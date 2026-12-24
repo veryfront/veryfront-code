@@ -2,7 +2,11 @@ import {
   type SnapshotAgentToolApprovalRule,
   snapshotAgentToolApprovalRules,
 } from "../tool-approval-rules.ts";
-import { MAX_RUNTIME_PROVIDER_STREAM_RETRIES } from "./provider-stream-retry-policy.ts";
+import {
+  MAX_RUNTIME_PROVIDER_STREAM_RETRIES,
+  resolveRuntimeProviderStreamRetryDelayMs,
+} from "./provider-stream-retry-policy.ts";
+import { sleep } from "#veryfront/utils/sleep.ts";
 import {
   MAX_STEPS_REACHED_METADATA_KEY,
   normalizeRunStepCount,
@@ -1257,11 +1261,87 @@ function hasRetryableProviderCause(error: unknown): boolean {
   return false;
 }
 
-function hasRuntimeVisibleStreamProgress(state: ChatStreamState): boolean {
-  return state.accumulatedText.length > 0 || state.reasoningParts.length > 0 ||
+function readProviderStreamRetryAfterMs(error: unknown): unknown {
+  const providerFailure = readRuntimeProviderStreamFailureCause(error);
+  if (!providerFailure.found || !isRecord(providerFailure.cause)) return undefined;
+  return ObjectGetOwnPropertyDescriptor(providerFailure.cause, "retryAfterMs")?.value;
+}
+
+/**
+ * Progress a failed attempt made that a replay cannot take back. Reasoning is
+ * excluded: the client has seen it only as closed reasoning blocks, and a replay
+ * opens its own block instead of rewriting them.
+ */
+function hasRuntimeCommittedStreamProgress(state: ChatStreamState): boolean {
+  return state.accumulatedText.length > 0 ||
     state.toolCalls.size > 0 || state.toolResults.length > 0 ||
     state.suppressedToolCalls.length > 0 || state.finishReason !== null ||
     intrinsicArraySome(ObjectValues(state.usage), (value) => value !== undefined && value !== 0);
+}
+
+/**
+ * What one model call's provider attempts have sent to the client. Only
+ * reasoning blocks can precede a replay; every other event commits the call.
+ */
+interface ProviderStreamAttemptOutput {
+  sawNonReasoningEvent: boolean;
+  /** Open reasoning blocks by id, with the observation their start carried. */
+  openReasoningBlocks: Map<string, unknown>;
+}
+
+function createProviderStreamAttemptOutput(): ProviderStreamAttemptOutput {
+  return { sawNonReasoningEvent: false, openReasoningBlocks: createPrivateMap() };
+}
+
+function noteProviderStreamAttemptChunk(
+  output: ProviderStreamAttemptOutput,
+  chunk: Uint8Array,
+): void {
+  const payload = createPrivateTextDecoder().decode(chunk);
+  let event: { type?: unknown; id?: unknown; privateRuntimeObservation?: unknown } | undefined;
+  if (privateTextStartsWith(payload, "data: ")) {
+    try {
+      const parsed = privateJsonParse(privateTextSlice(payload, "data: ".length));
+      if (isRecord(parsed)) event = parsed;
+    } catch {
+      event = undefined;
+    }
+  }
+  if (event === undefined || typeof event.id !== "string") {
+    output.sawNonReasoningEvent = true;
+    return;
+  }
+  switch (event.type) {
+    case "reasoning-start":
+      output.openReasoningBlocks.set(event.id, event.privateRuntimeObservation);
+      return;
+    case "reasoning-delta":
+      return;
+    case "reasoning-end":
+      output.openReasoningBlocks.delete(event.id);
+      return;
+    default:
+      output.sawNonReasoningEvent = true;
+  }
+}
+
+/**
+ * Close the reasoning blocks a failed attempt left open. A provider that rejects
+ * its stream mid-reasoning ends the attempt without a `reasoning-end`, and the
+ * replay must not open its own block inside an unterminated one.
+ */
+function closeProviderStreamAttemptReasoning(
+  output: ProviderStreamAttemptOutput,
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+): void {
+  for (const [id, observation] of output.openReasoningBlocks) {
+    sendSSE(controller, encoder, {
+      type: "reasoning-end",
+      id,
+      ...(observation === undefined ? {} : { privateRuntimeObservation: observation }),
+    });
+  }
 }
 
 function shouldRetryRuntimeProviderStreamFailure(input: {
@@ -1270,14 +1350,14 @@ function shouldRetryRuntimeProviderStreamFailure(input: {
   attempts: number;
   abortSignal: AbortSignal | undefined;
   hasUsageProgress: boolean;
-  hasEmittedStreamEvent: boolean;
+  attemptOutput: ProviderStreamAttemptOutput;
 }): boolean {
   return input.attempts < MAX_RUNTIME_PROVIDER_STREAM_RETRIES &&
     (input.abortSignal === undefined || !isAbortSignalAborted(input.abortSignal)) &&
     hasRetryableProviderCause(input.error) &&
     !input.hasUsageProgress &&
-    !input.hasEmittedStreamEvent &&
-    !hasRuntimeVisibleStreamProgress(input.state);
+    !input.attemptOutput.sawNonReasoningEvent &&
+    !hasRuntimeCommittedStreamProgress(input.state);
 }
 
 function isTextSseChunk(chunk: Uint8Array): boolean {
@@ -6992,9 +7072,9 @@ export class AgentRuntime {
         deferredRecoverySseText = "";
         deferredRecoveryCallbackText = "";
       };
-      let sawProviderStreamEvent = false;
+      const providerStreamAttemptOutput = createProviderStreamAttemptOutput();
       const enqueueStepChunk = (chunk: Uint8Array): void => {
-        sawProviderStreamEvent = true;
+        noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
         enqueuePrivateStream(controller, chunk);
       };
       const stepController = deferredRecoveryOutput === undefined
@@ -7003,7 +7083,7 @@ export class AgentRuntime {
         } as ReadableStreamDefaultController
         : {
           enqueue(chunk: Uint8Array) {
-            sawProviderStreamEvent = true;
+            noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
             if (releasedDeferredRecoveryOutput) {
               enqueuePrivateStream(
                 controller,
@@ -7095,7 +7175,7 @@ export class AgentRuntime {
               attempts: providerStreamRetryAttempts,
               abortSignal,
               hasUsageProgress: sawProviderStreamUsage,
-              hasEmittedStreamEvent: sawProviderStreamEvent,
+              attemptOutput: providerStreamAttemptOutput,
             })
           ) {
             // Later turns replay a refused attachment only as its reference.
@@ -7103,6 +7183,11 @@ export class AgentRuntime {
             throw error;
           }
 
+          closeProviderStreamAttemptReasoning(providerStreamAttemptOutput, stepController, encoder);
+          const retryDelayMs = resolveRuntimeProviderStreamRetryDelayMs(
+            readProviderStreamRetryAfterMs(error),
+          );
+          if (retryDelayMs > 0) await sleep(retryDelayMs, abortSignal);
           providerStreamRetryAttempts += 1;
           state = createStreamState();
         }
