@@ -12,6 +12,8 @@ import {
   createCtx,
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import { logger } from "#veryfront/utils/logger/logger.ts";
+import { redactSensitive } from "#veryfront/utils/logger/redact.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { verifyIntegrationHelperCredential } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 
@@ -95,6 +97,35 @@ async function discoveryBearer(
   return authorization;
 }
 
+/** Everything the credential receipt of one discovery recorded, at either severity. */
+async function discoveryCredentialReceipts(
+  claims: Awaited<ReturnType<typeof verified>> | undefined,
+  contextToken: string,
+): Promise<{ info: unknown[]; debug: unknown[] }> {
+  const info: unknown[] = [];
+  const debug: unknown[] = [];
+  const originalInfo = logger.info;
+  const originalDebug = logger.debug;
+  logger.info = (_message: string, fields?: unknown) => {
+    info.push(fields);
+  };
+  logger.debug = (_message: string, fields?: unknown) => {
+    debug.push(fields);
+  };
+  try {
+    await discoveryBearer(claims, contextToken);
+  } finally {
+    logger.info = originalInfo;
+    logger.debug = originalDebug;
+  }
+  // Logs pass through redaction before anyone reads them, so assert what survives it.
+  const receipts = (entries: unknown[]) =>
+    entries.filter((fields) =>
+      typeof fields === "object" && fields !== null && "requestAuthority" in fields
+    ).map((fields) => redactSensitive(fields));
+  return { info: receipts(info), debug: receipts(debug) };
+}
+
 const ENV_KEYS = ["VERYFRONT_API_BASE_URL", "VERYFRONT_API_URL", "PROXY_MODE"] as const;
 const originalEnv = new Map(ENV_KEYS.map((key) => [key, getEnv(key)]));
 
@@ -163,6 +194,39 @@ describe("verified integration helper credential", () => {
       const claims = await verified(run, helper);
       assertEquals(await discoveryBearer(claims, run) === `Bearer ${run}`, true);
     }
+  });
+
+  // Without a receipt the swap is invisible on a deployment: neither consumer logged it,
+  // so three verify attempts on #4019 could not prove the isolation live. The class must
+  // also survive redaction, which masks every key containing "credential".
+  it("records a readable receipt naming the credential class of each discovery", async () => {
+    const run = token({ scope: RUN_SCOPES });
+    const helper = token({ scope: HELPER_SCOPES });
+    const swapped = await discoveryCredentialReceipts(await verified(run, helper), run);
+    assertEquals(swapped.info, [{
+      phase: "discovery",
+      requestAuthority: "scoped-helper",
+      projectSlug: "proj-1",
+    }]);
+    assertEquals(swapped.debug, []);
+
+    // The legacy credential is a debug receipt, so a quiet info log is unambiguous.
+    const legacy = await discoveryCredentialReceipts(undefined, run);
+    assertEquals(legacy.info, []);
+    assertEquals(legacy.debug, [{
+      phase: "discovery",
+      requestAuthority: "run",
+      projectSlug: "proj-1",
+    }]);
+  });
+
+  it("never records the credential itself", async () => {
+    const run = token({ scope: RUN_SCOPES });
+    const helper = token({ scope: HELPER_SCOPES });
+    const receipts = await discoveryCredentialReceipts(await verified(run, helper), run);
+    const recorded = JSON.stringify(receipts);
+    assertEquals(recorded.includes(helper), false);
+    assertEquals(recorded.includes(run), false);
   });
 
   it("keeps the legacy path for shared-source dispatches", async () => {

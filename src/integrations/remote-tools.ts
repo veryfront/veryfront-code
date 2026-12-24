@@ -265,32 +265,47 @@ function snapshotToolExecutionContext(
 const resolveWorkerHelper = claimWorkerHelperReader("integrations");
 
 /**
+ * Which credential a framework integration request carries. `run` is the exact run
+ * credential project tools also receive; both helper kinds narrow it away from project
+ * code, and `host` is a single-project runtime's own credential.
+ */
+type IntegrationRequestCredentialKind = "run" | "worker-helper" | "scoped-helper" | "host";
+
+/**
  * Resolve the API token for the active runtime mode.
  * Proxy mode requires a valid request-scoped project token. Single-project
  * runtimes may use their process-wide environment token.
  */
 function resolveRequestAuth(
   context: RemoteIntegrationExecutionContext,
-): { baseUrl: string; token: string | undefined } {
+): {
+  baseUrl: string;
+  token: string | undefined;
+  credentialKind?: IntegrationRequestCredentialKind;
+} {
   const requestContext = context.hasExplicitCredential ? null : getRuntimeRequestContext();
   const baseUrl = getApiBaseUrlEnv();
   if (context.hasExplicitCredential || requestContext) {
     const credential = context.hasExplicitCredential ? context.authToken : requestContext?.token;
     if (!isValidApiToken(credential)) return { baseUrl, token: undefined };
     const helper = resolveWorkerHelper(credential);
-    if (helper) return helper;
+    if (helper) return { ...helper, credentialKind: "worker-helper" };
     const token = resolveIntegrationCallToken(credential);
-    if (context.hasExplicitCredential) return { baseUrl, token };
+    const credentialKind: IntegrationRequestCredentialKind = token === credential
+      ? "run"
+      : "scoped-helper";
+    if (context.hasExplicitCredential) return { baseUrl, token, credentialKind };
     return {
       baseUrl: token === getHostSecret("VERYFRONT_API_TOKEN")
         ? requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl())
         : baseUrl,
       token,
+      credentialKind,
     };
   }
   // A connected worker keeps its invocation token out of project tool contexts.
   const worker = resolveWorkerHelper(undefined);
-  if (worker) return worker;
+  if (worker) return { ...worker, credentialKind: "worker-helper" };
   if (getEnvironmentConfig().proxyMode) return { baseUrl, token: undefined };
 
   // Single-project runtimes may also authenticate from a stored
@@ -303,14 +318,58 @@ function resolveRequestAuth(
   // An unusable exported value (blank, or otherwise not a valid token) must not
   // shadow the stored credential, so the snapshot only wins when it is valid.
   const environmentToken = getApiTokenEnv();
-  if (isValidApiToken(environmentToken)) return { baseUrl, token: environmentToken };
+  if (isValidApiToken(environmentToken)) {
+    return { baseUrl, token: environmentToken, credentialKind: "host" };
+  }
 
   const hostToken = getHostEnv("VERYFRONT_API_TOKEN");
   if (!isValidApiToken(hostToken)) return { baseUrl, token: undefined };
   return {
     baseUrl: requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl()),
     token: hostToken,
+    credentialKind: "host",
   };
+}
+
+/**
+ * Record which credential class a framework integration request carried, so runtime
+ * credential isolation stays readable on a live deployment
+ * (veryfront-issue-inbox#4019). Only the class and the request target are recorded;
+ * no credential value is ever logged.
+ *
+ * A narrowed credential is the isolation receipt, so it is readable without debug
+ * logging. The run credential keeps a debug receipt, so a request that fell back is
+ * still distinguishable from a request that was never made.
+ *
+ * The field is `requestAuthority`, not `credential`: log redaction masks every key
+ * containing `credential`, which would hide the class the receipt exists to report.
+ *
+ * The receipt is built from object literals only, and emitting it never changes the
+ * request: the logger facade forwards its arguments with an array spread, so project
+ * code that replaced the array iterator would otherwise turn a receipt into a failed
+ * discovery. A dropped receipt is the safe outcome; a broken integration call is not.
+ */
+function recordIntegrationRequestCredential(
+  credentialKind: IntegrationRequestCredentialKind | undefined,
+  phase: "discovery" | "call",
+  target: { projectSlug?: string | undefined; integration?: string | undefined },
+): void {
+  if (credentialKind === undefined) return;
+  const receipt = {
+    requestAuthority: credentialKind,
+    phase,
+    ...(target.projectSlug === undefined ? {} : { projectSlug: target.projectSlug }),
+    ...(target.integration === undefined ? {} : { integration: target.integration }),
+  };
+  try {
+    if (credentialKind === "scoped-helper" || credentialKind === "worker-helper") {
+      logger.info("Framework integration request used a scoped helper credential", receipt);
+      return;
+    }
+    logger.debug("Framework integration request used its own runtime credential", receipt);
+  } catch {
+    // A hostile global replaced something the logger reaches; keep serving the request.
+  }
 }
 
 function normalizeProjectSlug(projectSlug: unknown): string | undefined {
@@ -1142,13 +1201,14 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
 ): Promise<RemoteIntegrationToolDiscoveryResult> {
   const requestContext = snapshotToolExecutionContext(context, false);
   requestContext.abortSignal?.throwIfAborted();
-  const { baseUrl, token } = resolveRequestAuth(requestContext);
+  const { baseUrl, token, credentialKind } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) return { status: "ok", tools: [] };
 
   try {
     // No query parameters: the API then returns the complete list in one response.
     const toolListUrl = createVeryfrontApiRequestUrlResolver(baseUrl)("/integration-tools");
     const projectSlug = resolveRequestProjectSlug(requestContext);
+    recordIntegrationRequestCredential(credentialKind, "discovery", { projectSlug });
     const catalog = await getRemoteIntegrationToolCatalog(
       toolListUrl,
       token,
@@ -1278,7 +1338,7 @@ export async function runRemoteIntegrationToolForAgent(
     throw new Error(`Tool "${toolName}" is not allowed by the source integration policy`);
   }
 
-  const { baseUrl, token } = resolveRequestAuth(requestContext);
+  const { baseUrl, token, credentialKind } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) {
     if (requestContext.throwOnRefusal) {
       const { integrationDisplayName } = await import("./unconnected.ts");
@@ -1294,6 +1354,9 @@ export async function runRemoteIntegrationToolForAgent(
     return { error: "no_api_token", message: "No API token available" };
   }
 
+  recordIntegrationRequestCredential(credentialKind, "call", {
+    integration: identity.integration,
+  });
   return callRemoteTool(
     baseUrl,
     token,
