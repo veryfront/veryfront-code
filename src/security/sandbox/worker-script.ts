@@ -1,4 +1,3 @@
-import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 /**
  * Worker Script — Runs inside each per-project Deno Worker
  *
@@ -13,6 +12,7 @@ import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/a
 
 // Capture host-environment primordials before any project module is imported.
 import "#veryfront/platform/compat/process/env.ts";
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import "#veryfront/observability/index.ts";
 import { createWorkerTraceRecorder } from "#veryfront/observability/tracing/worker-trace-recorder.ts";
 
