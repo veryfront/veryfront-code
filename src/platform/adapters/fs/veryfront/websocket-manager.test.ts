@@ -451,8 +451,11 @@ describe("WebSocketManager", () => {
     manager.setApiToken("replacement-token");
     socket.emitClose(4401, "UNAUTHORIZED");
 
-    manager.connect("project-1");
-    assertEquals(MockWebSocket.instances.length, 2, "the replacement credential still gets a turn");
+    assertEquals(
+      MockWebSocket.instances.length,
+      2,
+      "the replacement credential reconnects automatically",
+    );
     assertEquals(MockWebSocket.instances.at(-1)?.protocols, ["bearer-replacement-token"]);
 
     manager.dispose();
@@ -470,7 +473,6 @@ describe("WebSocketManager", () => {
     // A request-scoped token comes and goes on the same manager, so the refusal binds to the
     // credential that earned it: a different one is still worth a connection.
     manager.setApiToken("fresh-token");
-    manager.connect("project-1");
 
     assertEquals(MockWebSocket.instances.length, 2);
     assertEquals(MockWebSocket.instances.at(-1)?.protocols, ["bearer-fresh-token"]);
@@ -483,6 +485,31 @@ describe("WebSocketManager", () => {
     manager.connect("project-1");
     assertEquals(MockWebSocket.instances.length, reconnected);
 
+    manager.dispose();
+  });
+
+  it("does not open a connection for token setters before initialization or after disposal", () => {
+    const manager = createWebSocketManager();
+    manager.setApiToken("initial-token");
+    assertEquals(MockWebSocket.instances.length, 0);
+    manager.connect("project-1");
+    MockWebSocket.instances.at(-1)?.emitClose(4403);
+    manager.dispose();
+    manager.setApiToken("fresh-token");
+    assertEquals(MockWebSocket.instances.length, 1);
+  });
+
+  it("does not duplicate a recovered socket when request credentials change again", () => {
+    const manager = createWebSocketManager();
+    manager.connect("project-1");
+    MockWebSocket.instances.at(-1)?.emitClose(4404);
+    manager.setApiToken("test-token");
+    assertEquals(MockWebSocket.instances.length, 1, "same refused token stays stopped");
+    manager.setApiToken("fresh-token");
+    assertEquals(MockWebSocket.instances.length, 2);
+    manager.setApiToken("another-token");
+    assertEquals(MockWebSocket.instances.length, 2, "active socket is left alone");
+    assertEquals(scheduledTimers.size, 0);
     manager.dispose();
   });
 

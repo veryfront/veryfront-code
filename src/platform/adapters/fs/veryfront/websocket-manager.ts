@@ -257,6 +257,8 @@ export class WebSocketManager {
    * different token is always worth one connection.
    */
   private wsRefusedToken: string | null = null;
+  /** Project awaiting a replacement credential after a terminal close. */
+  private wsStoppedProjectId: string | null = null;
   #createWebSocket: WebSocketFactory;
 
   constructor(private readonly deps: WebSocketDeps) {
@@ -266,6 +268,9 @@ export class WebSocketManager {
 
   setApiToken(token: string): void {
     this.apiToken = token;
+    if (this.wsStoppedProjectId !== null && token !== this.wsRefusedToken) {
+      this.connect(this.wsStoppedProjectId);
+    }
   }
 
   private getConnectionLogContext(context: Record<string, unknown> = {}): Record<string, unknown> {
@@ -500,6 +505,8 @@ export class WebSocketManager {
       return;
     }
 
+    this.wsStoppedProjectId = null;
+
     if (this.wsConsecutiveFailures >= WS_RECONNECT_MAX_FAILURES) {
       // Intentional infinite-retry: once the failure cap is hit the counter
       // resets so reconnection continues at the maximum back-off delay rather
@@ -608,6 +615,7 @@ export class WebSocketManager {
         // the ladder is being stopped.
         if (isTerminalWebSocketCloseCode(event.code)) {
           this.wsRefusedToken = connectionToken;
+          this.wsStoppedProjectId = projectId;
           logger.error(
             "WebSocket refused by the API; not reconnecting",
             this.getConnectionLogContext({
@@ -620,6 +628,8 @@ export class WebSocketManager {
               consecutiveFailures: this.wsConsecutiveFailures,
             }),
           );
+          // Token setters can run while the refused socket is still closing.
+          if (this.apiToken !== connectionToken) this.connect(projectId);
           return;
         }
 
