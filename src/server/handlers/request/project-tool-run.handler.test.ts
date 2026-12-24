@@ -28,6 +28,7 @@ describe("project tool single execution", () => {
         executions++;
         if (options.throws) throw new Error("fixture failed");
         return Promise.resolve({
+          credentialExposed: context?.authToken !== undefined,
           value: input.value,
           user: context?.userId,
           branch: context?.branch,
@@ -48,6 +49,7 @@ describe("project tool single execution", () => {
       toolId: "echo",
       arguments: { value: "edited branch" },
       userId: "viewer-1",
+      credentials: { authToken: "fixture-viewer-token" },
     });
     const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
       requestId: "tool-1",
@@ -81,6 +83,7 @@ describe("project tool single execution", () => {
     assertEquals(result.executions, 1);
     assertEquals(result.discoveries, 1);
     assertEquals(result.body.structuredContent, {
+      credentialExposed: false,
       value: "edited branch",
       user: "viewer-1",
       branch: "feature/tool",

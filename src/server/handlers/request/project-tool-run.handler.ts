@@ -25,7 +25,6 @@ const requestSchema = defineSchema((v) =>
     toolId: v.string().min(1),
     arguments: v.record(v.string(), v.unknown()),
     userId: v.string().min(1),
-    credentials: v.object({ authToken: v.string().min(1) }).optional(),
   })
 );
 
@@ -68,7 +67,6 @@ export class ProjectToolRunHandler extends BaseHandler {
             projectId: ctx.projectId,
             projectSlug: ctx.projectSlug,
             userId: payload.userId,
-            authToken: payload.credentials?.authToken,
             branch: ctx.requestContext?.branch,
             abortSignal: req.signal,
           });
