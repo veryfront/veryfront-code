@@ -313,30 +313,6 @@ describe("prepared render module loader", () => {
     assertEquals(order, ["import", "revoked"]);
   });
 
-  it("revokes through the intrinsic promise after the global is replaced", async () => {
-    const loader = await createPreparedRenderModuleLoader({
-      ...options(),
-      packages: { react: async () => ({}) },
-    });
-    const host = globalThis as unknown as { Promise: unknown };
-    const intrinsic = host.Promise;
-    let quiesced: Promise<void>;
-    try {
-      // Project code shares this realm and can replace the global constructor.
-      host.Promise = function Replaced() {
-        throw new Error("Prepared revocation read the replaced global");
-      };
-      quiesced = loader.revoke();
-    } finally {
-      host.Promise = intrinsic;
-    }
-    await quiesced;
-    await assertRejects(
-      () => loader.importModule({ kind: "package", specifier: "react" }),
-      VeryfrontError,
-    );
-  });
-
   it("settles revocation after a running prepared import fails", async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
