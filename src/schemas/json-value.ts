@@ -192,15 +192,6 @@ export function snapshotBoundedJsonValueWithByteLength(
   return snapshotBoundedJsonWithSize(value, undefined, maxStringBytes, maxSerializedBytes);
 }
 
-/**
- * UTF-8 byte length of a string, counted without allocating an encoded copy.
- * Matches `new TextEncoder().encode(value).byteLength`, including the
- * three-byte replacement character an unpaired surrogate encodes as.
- */
-export function utf8ByteLength(value: string): number {
-  return encodedByteLength(value);
-}
-
 /** Data-only output whose existing contract is a serialized byte budget, not request node/depth ceilings.
  * Every node, key and level still consumes the bounded byte budget. Detach copied prototypes
  * when the snapshot will be serialized after authored code may have installed toJSON hooks. */

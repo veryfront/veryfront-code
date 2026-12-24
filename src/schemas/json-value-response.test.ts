@@ -5,7 +5,6 @@ import {
   snapshotBoundedJsonValue,
   snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
-  utf8ByteLength,
 } from "./json-value.ts";
 
 describe("byte-bounded parsed JSON snapshots", () => {
@@ -147,14 +146,5 @@ describe("snapshots that report their own serialized size", () => {
       assertEquals(snapshotBoundedJsonValueWithByteLength(accessor, 1024, limit).success, false);
     }
     assertEquals(access, 0);
-  });
-
-  it("counts UTF-8 bytes for a string without encoding it", () => {
-    const verify = (value: string) =>
-      assertEquals(utf8ByteLength(value), encoder.encode(value).byteLength);
-    for (let code = 0; code <= 0xffff; code++) verify(String.fromCharCode(code));
-    for (const value of ["", "ascii", "é中😀", "\ud800𐀀", "\udc00\ud800", "􏿿"]) {
-      verify(value);
-    }
   });
 });

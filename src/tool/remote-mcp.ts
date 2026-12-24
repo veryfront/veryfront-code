@@ -20,8 +20,8 @@ import {
   snapshotBoundedJsonValue,
   snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
-  utf8ByteLength,
 } from "#veryfront/schemas/json-value.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { JsonSchema } from "./schema/json-schema.ts";
 import { hasToolExecutionErrorMarker } from "./result.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
@@ -255,7 +255,9 @@ function protocolError(detail: string): Error {
 }
 
 function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
-  return value.length <= maxBytes && utf8ByteLength(value) <= maxBytes;
+  // `stopAfter` leaves the count as soon as the ceiling is passed, so an
+  // oversized name or description costs the prefix rather than the whole string.
+  return value.length <= maxBytes && utf8ByteLength(value, maxBytes) <= maxBytes;
 }
 
 function isJsonStructureWithin(
@@ -772,9 +774,12 @@ async function readBoundedResponseText(
     signal,
     { fatalUtf8: true },
   );
-  // Counted rather than encoded: a discovery body is megabytes, and an encoded
-  // copy of it is allocated only to read its length.
-  if (truncated || utf8ByteLength(text) > maxBytes) {
+  // `truncated` already decides this: the prefix read stops at `maxBytes + 1`
+  // and reports truncation as soon as it consumes that many bytes, so an
+  // untruncated read consumed at most `maxBytes`, and `fatalUtf8` rejects the
+  // malformed input that could otherwise grow the text past its bytes. Re-measuring
+  // `text` here only walked or reserialized a megabyte-sized body to learn that.
+  if (truncated) {
     throw protocolError(
       `Remote MCP response exceeds the ${maxBytes}-byte response limit`,
     );

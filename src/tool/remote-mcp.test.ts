@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertThrows,
@@ -1575,6 +1576,46 @@ describe("tool/remote-mcp", () => {
     assertEquals(canceled, true);
   });
 
+  it("accepts a call response body of exactly the limit, split inside a character", async () => {
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const envelope = (padding: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "docs:tools:call:search_docs",
+        result: { content: [{ text: padding }] },
+      });
+    // "é" is two bytes and one code unit, so a text of exactly the limit has
+    // fewer code units than bytes: only the byte accounting can accept it.
+    const overhead = new TextEncoder().encode(envelope("é")).byteLength - 2;
+    const padding = "é" + "a".repeat(MAX_REMOTE_MCP_CALL_RESPONSE_BYTES - overhead - 2);
+    const serialized = envelope(padding);
+    const bytes = new TextEncoder().encode(serialized);
+    assertEquals(bytes.byteLength, MAX_REMOTE_MCP_CALL_RESPONSE_BYTES);
+
+    // Cut between the two bytes of "é" so the prefix read has to carry a
+    // partial character across chunks before it reaches the exact boundary.
+    const split =
+      new TextEncoder().encode(serialized.slice(0, serialized.indexOf("é"))).byteLength +
+      1;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, split));
+        controller.enqueue(bytes.subarray(split));
+        controller.close();
+      },
+    });
+
+    const result = await withMockFetch(
+      async () => new Response(body, { headers: { "Content-Type": "application/json" } }),
+      async () => await source.executeTool("search_docs", {}),
+    );
+
+    assertEquals(result, padding);
+  });
+
   it("rejects JSON-RPC responses with a mismatched protocol version or request id", async () => {
     const source = createRemoteMCPToolSource({
       id: "docs",
@@ -1857,8 +1898,10 @@ describe("tool/remote-mcp", () => {
 
     const accepted = await listTools(schemaOfSerializedBytes(16_384));
     assertEquals(accepted.length, 1);
+    const [acceptedTool] = accepted;
+    assertExists(acceptedTool);
     assertEquals(
-      new TextEncoder().encode(JSON.stringify(accepted[0].parameters)).byteLength,
+      new TextEncoder().encode(JSON.stringify(acceptedTool.parameters)).byteLength,
       16_384,
     );
 
