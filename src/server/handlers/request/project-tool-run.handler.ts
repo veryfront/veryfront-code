@@ -13,7 +13,10 @@ import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
-import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
+import {
+  hasToolExecutionErrorMarker,
+  readToolResultOwnDataProperty,
+} from "#veryfront/tool/result.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 
@@ -69,7 +72,8 @@ export class ProjectToolRunHandler extends BaseHandler {
             branch: ctx.requestContext?.branch,
             abortSignal: req.signal,
           });
-          const isError = hasToolExecutionErrorMarker(output);
+          const isError = hasToolExecutionErrorMarker(output) ||
+            readToolResultOwnDataProperty(output, "status") === "not_approved";
           const result = output !== null && typeof output === "object" && !Array.isArray(output)
             ? output as Record<string, unknown>
             : undefined;

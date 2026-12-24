@@ -13,7 +13,7 @@ const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
 
 describe("project tool single execution", () => {
   async function invoke(
-    options: { throws?: boolean; approval?: boolean; unsigned?: boolean } = {},
+    options: { throws?: boolean; approval?: boolean; denied?: boolean; unsigned?: boolean } = {},
   ) {
     let executions = 0;
     let discoveries = 0;
@@ -21,6 +21,9 @@ describe("project tool single execution", () => {
       id: "echo",
       inputSchema,
       ...(options.approval ? { approval: { approvers: [role("admin")] } } : {}),
+      ...(options.denied
+        ? { approval: () => ({ denied: true as const, reason: "fixture refusal" }) }
+        : {}),
       execute: (input, context) => {
         executions++;
         if (options.throws) throw new Error("fixture failed");
@@ -93,6 +96,11 @@ describe("project tool single execution", () => {
   it("keeps approval enforcement and returns the refusal as a tool error", async () => {
     const result = await invoke({ approval: true });
     assertEquals(result.status, 200);
+    assertEquals(result.body.isError, true);
+    assertEquals(result.executions, 0);
+  });
+  it("marks a per-call approval denial as an error", async () => {
+    const result = await invoke({ denied: true });
     assertEquals(result.body.isError, true);
     assertEquals(result.executions, 0);
   });
