@@ -6688,6 +6688,38 @@ describe("internal-agents/run-stream", () => {
       );
     });
 
+    it("streams skipped MCP diagnostics under the runtime event name", async () => {
+      const response = await createRuntimeAgentStreamResponse(
+        contextRunInput("run_mcp_skip"),
+        contextAgent(),
+        {
+          sessionManager: new AgentRunSessionManager(),
+          createRuntime: () => ({
+            stream: async () => {
+              await getActiveRunEventSinks().mandatory?.({
+                type: "RUNTIME_EVENT_RECORDED",
+                runtime: "veryfront",
+                kind: "inline_mcp_server_skipped",
+                value: { serverName: "docs", reason: "registered_servers_only" },
+              });
+              return new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.close();
+                },
+              });
+            },
+          }),
+        },
+      );
+      const frames = parseSseFrames(await response.text());
+      const diagnostics = frames.filter((frame) =>
+        (frame.data as Record<string, unknown>).type === "RUNTIME_EVENT_RECORDED"
+      );
+      assertEquals(diagnostics.length, 1);
+      assertExists(diagnostics[0]);
+      assertEquals(diagnostics[0].event, "RuntimeEventRecorded");
+    });
+
     it("keeps the context ahead of the step it describes", async () => {
       const response = await createRuntimeAgentStreamResponse(
         contextRunInput("run_context_order"),
