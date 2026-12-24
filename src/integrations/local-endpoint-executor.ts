@@ -642,11 +642,11 @@ function isBinaryResponse(endpoint: IntegrationEndpoint): boolean {
   return endpoint.response?.encoding === "base64";
 }
 
-/** Encoded content is GET-only and never reshaped by a JSON transform. */
+/** Binary content is GET-only; encoded responses never use a JSON transform. */
 function assertSupportedResponseEncoding(endpoint: IntegrationEndpoint): void {
   if (endpoint.response?.encoding === undefined) return;
-  if (endpoint.method !== "GET") {
-    requestInvalid("Local integration encoded responses require a GET endpoint");
+  if (endpoint.response.encoding === "base64" && endpoint.method !== "GET") {
+    requestInvalid("Local integration binary responses require a GET endpoint");
   }
   const transform = endpoint.response?.transform;
   if (transform !== undefined && transform !== "") {
@@ -1337,6 +1337,12 @@ export async function executeLocalIntegrationEndpoint(
       options.endpoint.response?.linkCursor !== undefined,
     );
     throwIfCallerAborted(options.signal);
+    // ActiveCampaign reports refused campaign transitions as HTTP 200.
+    // Check before the write-response fallback so a refusal cannot become success.
+    if (
+      options.connectorName === "activecampaign" && isRecord(result.value) &&
+      ownValue(result.value, "succeeded").value === 0
+    ) requestFailed(options, 400);
     if (binary) return result.value;
     let omitted: OmittedResponse;
     if (result.value instanceof ResponseOmitted) omitted = result.value.reason;

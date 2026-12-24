@@ -156,6 +156,96 @@ describe("createLocalIntegrationToolSource", () => {
     assertEquals(requests, [{ contact }]);
   });
 
+  it("creates ActiveCampaign contacts without allowing list subscription", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const id = "activecampaign__create_contact";
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [id], credentialProvider: testCredentialProvider },
+      (request) => {
+        assertEquals(request.url.href, "https://example.api-us1.com/api/3/contacts");
+        assertEquals(request.init.method, "POST");
+        requests.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(Response.json({ contact: { id: "42" } }));
+      },
+    );
+    const contact = { email: "alex@example.org", firstName: "Alex" };
+    await source.executeTool(id, { account: "example", contact });
+    for (
+      const invalid of [{ ...contact, lists: [{ list: 1, status: 1 }] }, { firstName: "Alex" }]
+    ) {
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", contact: invalid }),
+        VeryfrontError,
+        "does not match its input schema",
+      );
+    }
+    assertEquals(requests, [{ contact }]);
+  });
+
+  it("reports ActiveCampaign campaign business-rule failures even on HTTP 200", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    for (const action of ["schedule", "pause", "resume", "stop"]) {
+      const id = `activecampaign__${action}_campaign`;
+      let succeeded = 0;
+      const source = _createLocalIntegrationToolSourceForTesting(
+        { tools: [id], credentialProvider: testCredentialProvider },
+        () => Promise.resolve(Response.json({ succeeded, message: "Provider result" })),
+      );
+      const error = await assertRejects(
+        () => source.executeTool(id, { account: "example", campaignId: "42" }),
+        VeryfrontError,
+      );
+      assertEquals((error as VeryfrontError).slug, "local-integration-request-failed");
+      succeeded = 1;
+      assertEquals(await source.executeTool(id, { account: "example", campaignId: "42" }), {
+        succeeded: 1,
+        message: "Provider result",
+      });
+    }
+  });
+
+  it("bounds ActiveCampaign automation batches and sends campaign tests as text", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const automation = "activecampaign__add_contact_to_automation";
+    const send = "activecampaign__send_campaign_test";
+    const calls: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [automation, send], credentialProvider: testCredentialProvider },
+      (request) => {
+        calls.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(
+          request.url.pathname.endsWith("test-send")
+            ? new Response("test email sent", { headers: { "content-type": "text/plain" } })
+            : Response.json({ contactAutomations: [], meta: { succeeded: [1], failed: [2] } }),
+        );
+      },
+    );
+    for (const automations of [[], Array.from({ length: 26 }, (_, i) => i + 1)]) {
+      await assertRejects(() =>
+        source.executeTool(automation, {
+          account: "example",
+          contactAutomation: { contact: 42, automations },
+        }), VeryfrontError);
+    }
+    assertEquals(calls, []);
+    const result = await source.executeTool(automation, {
+      account: "example",
+      contactAutomation: { contact: 42, automations: [1, 2] },
+    });
+    assertEquals(result, { contactAutomations: [], meta: { succeeded: [1], failed: [2] } });
+    assertEquals(
+      await source.executeTool(send, {
+        account: "example",
+        campaignId: 1,
+        messageId: 2,
+        subject: "Test",
+        toEmail: "test@example.com",
+      }),
+      { content: "test email sent", content_type: "text/plain" },
+    );
+  });
+
   it("publishes nested request contracts in local tool definitions", () => {
     const ids = [
       "sheets__find_replace",

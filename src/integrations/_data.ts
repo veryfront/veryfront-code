@@ -145,7 +145,18 @@ export const connectors: IntegrationConfig[] = [
           "contact": {
             "type": "object",
             "description":
-              'Contact payload, e.g. { "email": "jane@acme.com", "firstName": "Jane", "lastName": "Doe", "phone": "+15551234567" }',
+              "Contact details only. List subscriptions are not supported; use update_contact_list_status with a named allowance.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["email"],
+              "properties": {
+                "email": { "type": "string", "minLength": 1 },
+                "firstName": { "type": "string" },
+                "lastName": { "type": "string" },
+                "phone": { "type": "string" },
+              },
+              "additionalProperties": false,
+            },
             "required": true,
           },
         },
@@ -177,7 +188,18 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "contact": {
             "type": "object",
-            "description": 'Contact fields to update, e.g. { "firstName": "Jane" }',
+            "description":
+              "Contact details only. List subscriptions are not supported; use update_contact_list_status with a named allowance.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "email": { "type": "string", "minLength": 1 },
+                "firstName": { "type": "string" },
+                "lastName": { "type": "string" },
+                "phone": { "type": "string" },
+              },
+              "additionalProperties": false,
+            },
             "required": true,
           },
         },
@@ -2776,6 +2798,517 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "activecampaign__update_contact_list_status",
+      "name": "Update contact list status",
+      "description": "Update contact list status",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contactLists",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contactList": {
+            "type": "object",
+            "description": "Contact and list IDs, status 1 to subscribe or 2 to unsubscribe.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["contact", "list", "status"],
+              "properties": {
+                "contact": { "type": "string", "minLength": 1 },
+                "list": { "type": "string", "minLength": 1 },
+                "status": { "type": "integer", "enum": [1, 2] },
+              },
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__add_contact_to_automation",
+      "name": "Add contact to automation",
+      "description": "Add contact to automation",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contactAutomations",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "contactAutomation": {
+            "type": "object",
+            "description": "Existing contact ID and automation ID or automations (up to 25).",
+            "inputSchema": {
+              "type": "object",
+              "required": ["contact"],
+              "properties": {
+                "contact": {
+                  "anyOf": [{ "type": "integer", "minimum": 1 }, {
+                    "type": "string",
+                    "minLength": 1,
+                  }],
+                },
+                "automation": { "type": "integer", "minimum": 1 },
+                "automations": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 25,
+                  "items": { "type": "integer", "minimum": 1 },
+                },
+              },
+              "anyOf": [{
+                "type": "object",
+                "properties": { "automation": {} },
+                "required": ["automation"],
+              }, {
+                "type": "object",
+                "properties": { "automations": {} },
+                "required": ["automations"],
+              }],
+              "additionalProperties": false,
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__schedule_campaign",
+      "name": "Schedule campaign",
+      "description": "Schedule campaign",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/enable",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__pause_campaign",
+      "name": "Pause campaign",
+      "description": "Pause campaign",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/pause",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__resume_campaign",
+      "name": "Resume campaign",
+      "description": "Resume campaign",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/resume",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__stop_campaign",
+      "name": "Stop campaign",
+      "description": "Stop campaign",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{campaignId}/stop",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "campaignId": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__send_campaign_test",
+      "name": "Send campaign test",
+      "description": "Send campaign test",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/test-send",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "campaignId": {
+            "type": "number",
+            "description": "Campaign ID (integer)",
+            "required": true,
+          },
+          "messageId": {
+            "type": "number",
+            "description": "Message ID (integer)",
+            "required": true,
+          },
+          "subject": { "type": "string", "description": "Test email subject", "required": true },
+          "toEmail": {
+            "type": "string",
+            "description": "Recipient email address",
+            "required": true,
+          },
+        },
+        "response": { "encoding": "text" },
+      },
+    }, {
+      "id": "activecampaign__delete_contact",
+      "name": "Delete contact",
+      "description": "Delete contact",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/contacts/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_deal",
+      "name": "Delete deal",
+      "description": "Delete deal",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/deals/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_task",
+      "name": "Delete task",
+      "description": "Delete task",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/dealTasks/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_note",
+      "name": "Delete note",
+      "description": "Delete note",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/notes/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_account",
+      "name": "Delete account",
+      "description": "Delete account",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/accounts/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_tag",
+      "name": "Delete tag",
+      "description": "Delete tag",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/tags/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_list",
+      "name": "Delete list",
+      "description": "Delete list",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/lists/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_campaign",
+      "name": "Delete campaign",
+      "description": "Delete campaign",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/campaigns/{id}/delete",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign record ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__bulk_delete_contacts",
+      "name": "Bulk delete contacts",
+      "description": "Bulk delete contacts",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/contacts/bulk_delete",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "ids": {
+            "type": "array",
+            "description": "Explicit contact IDs to delete.",
+            "inputSchema": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "integer", "minimum": 1 },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__merge_contacts",
+      "name": "Merge contacts",
+      "description": "Merge contacts",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://{account}.api-us1.com/api/3/contact/merge",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+        },
+        "body": {
+          "source": {
+            "type": "number",
+            "description":
+              "Id of the contact to merge in. This contact is deleted once the merge completes.",
+            "required": true,
+          },
+          "destination": {
+            "type": "number",
+            "description": "Id of the contact that survives the merge.",
+            "required": true,
+          },
+          "resolutionFieldId": {
+            "type": "number",
+            "description":
+              "Id of the contact whose field values win where both contacts hold a value. Must be the `source` or the `destination`.",
+            "required": false,
+          },
+          "resolutionAutomationId": {
+            "type": "number",
+            "description":
+              "Id of the contact whose automation membership wins where both contacts are in the same automation. Must be the `source` or the `destination`.",
+            "required": false,
+          },
+        },
+      },
+    }, {
+      "id": "activecampaign__delete_field",
+      "name": "Delete contact custom field",
+      "description": "Delete contact custom field",
+      "requiresWrite": true,
+      "kind": "destructive",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://{account}.api-us1.com/api/3/fields/{id}",
+        "params": {
+          "account": {
+            "type": "string",
+            "in": "path",
+            "description": "ActiveCampaign subdomain, such as acme in acme.api-us1.com",
+            "required": true,
+          },
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Contact custom field ID",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "find_contact",
@@ -2813,6 +3346,15 @@ export const connectors: IntegrationConfig[] = [
         "The API key is sent in the Api-Token header; each user in the account has their own key with that user's permissions",
         "Every tool requires the 'account' parameter (your API URL subdomain) because the base URL is account-specific (https://{account}.api-us1.com)",
         "Deal values are expressed in cents",
+        "Destructive tools send email, start automations, change live campaigns or delete data. They require a named project allowance in the hosted API.",
+        "update_contact_list_status can fire autoresponders when subscribing.",
+        "add_contact_to_automation accepts one automation or up to 25; inspect meta.failed for partial failures.",
+        "schedule_campaign, pause_campaign, resume_campaign and stop_campaign report succeeded: 0 business-rule refusals as failures.",
+        "merge_contacts is irreversible, deletes the source and requires pg_subscriber_merge.",
+        "bulk_delete_contacts accepts explicit IDs only; inspect failed IDs for partial failures.",
+        "delete_field permanently deletes the field definition, its options and all contact values. Use a field definition ID, never a field option ID.",
+        "delete_campaign uses the documented /campaigns/{id}/delete route.",
+        "send_campaign_test sends email; prefix toEmail with + to use the normal mail server.",
       ],
       "documentation": "https://developers.activecampaign.com/reference/overview",
     },
