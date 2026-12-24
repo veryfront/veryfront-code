@@ -1904,16 +1904,16 @@ const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 
 /**
  * Capture a served fingerprint only when the branch still describes this receipt.
- * The control plane reverses only proven API dependency pin writes before
- * comparing the upload digest. A foreign edit stays a mismatch, including when
- * this invocation reuses an existing receipt instead of pushing.
+ * The branch digest is compared as the control plane reports it: nothing is
+ * reversed first, so any difference from the uploaded digest — a foreign edit or
+ * a server-owned file the branch lists — stays a mismatch, including when this
+ * invocation reuses an existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
   project: DeployProjectRecord;
   branch: string;
   sourceDigest: string;
-  projectDir: string;
   timeoutMs?: number;
 }): Promise<string | null | undefined> {
   if (!input.controlPlane.getBranchSourceSnapshot) return undefined;
@@ -2033,9 +2033,10 @@ export async function waitForServedSource(
         answered && served !== null && served !== expected &&
         !reconciledSnapshots.has(served) && options.refreshExpectedSnapshot
       ) {
-        // The API can pin dependencies after the initial branch read. Only a
-        // fresh branch that still validates against the receipt may replace
-        // that expectation; a served header alone never proves provenance.
+        // The API can write its resolved pins to `veryfront.dependencies.lock`
+        // after the initial branch read. Only a fresh branch that still
+        // validates against the receipt may replace that expectation; a served
+        // header alone never proves provenance.
         // A completed read can still precede pin or provenance publication.
         // Only a read that validates the served fingerprint reconciles it.
         const remainingMs = deadline - Date.now();
@@ -2630,7 +2631,6 @@ export function createDeployProject(options: {
             project: project!,
             branch,
             sourceDigest: source.sourceDigest,
-            projectDir: request.projectDir,
             timeoutMs: sourceMatchBudgetMs,
           })
           : undefined;
@@ -2649,7 +2649,6 @@ export function createDeployProject(options: {
               project: project!,
               branch,
               sourceDigest: source.sourceDigest,
-              projectDir: request.projectDir,
               timeoutMs,
             }),
           readiness,

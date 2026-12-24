@@ -6,6 +6,23 @@ versions are listed at
 
 ## Unreleased
 
+### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
+
+Both flags selected how a push treated a `package.json` the API had rewritten
+with its resolved dependency versions. The API no longer makes that write: it
+resolves pins into `veryfront.dependencies.lock` beside the manifest, so there
+is no server-authored manifest edit left for a push to adopt or decline. The
+flags are gone rather than accepted as no-ops, so a script that still passes one
+fails with `Unknown option` instead of silently selecting nothing; drop them
+from the invocation. They were also forwarded by `up`, `deploy` and `dev`, and
+are removed there too.
+
+A project whose `package.json` the old API already pinned keeps working — an
+exact declaration is still honoured and nothing is migrated — but its first push
+from this release reports `push-conflict`, because the remote manifest no longer
+matches the bytes the last push recorded. Run `veryfront pull` once to take the
+pinned manifest, then push.
+
 ### Changed: a runner process's memory budget bounds what it took on
 
 `WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
