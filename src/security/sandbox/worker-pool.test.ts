@@ -2589,6 +2589,73 @@ testSuite("WorkerPool - per-project limits", () => {
     assertEquals((await busy).type, "result");
   });
 
+  it("keeps idle runners whose figures a sandboxed runtime inflates within the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      maxPoolSize: 4,
+      runnerMemoryTotalBudgetBytes: 2048 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const workers: ControlledWorker[] = [];
+    for (const id of ["a", "b", "c", "d"]) {
+      const done = pool.execute(
+        `project-${id}`,
+        [`/srv/${id}`],
+        makeRequest(`${id}-1`, undefined, `/srv/${id}/m.ts`),
+      );
+      const worker = latestWorker(controlled.workers, `project-${id}`);
+      worker.complete(`${id}-1`);
+      await done;
+      // A fresh runner under gVisor: it reports 677 MiB, of which it has taken
+      // on 77 MiB since it connected.
+      worker.runnerMemoryBytes = 677 * mib;
+      worker.runnerMemoryGrowthBytes = 77 * mib;
+      workers.push(worker);
+    }
+
+    sampleMemory(pool);
+    assertEquals(workers.map((worker) => worker.terminateCalls), [0, 0, 0, 0]);
+
+    // What the runners took on since they connected still counts.
+    for (const worker of workers) {
+      worker.runnerMemoryBytes = 1100 * mib;
+      worker.runnerMemoryGrowthBytes = 500 * mib;
+    }
+    sampleMemory(pool);
+    assertEquals(workers.map((worker) => worker.terminateCalls), [1, 0, 0, 0]);
+  });
+
+  it("counts what a runner reported when it connected towards the total budget", async () => {
+    const mib = 1024 * 1024;
+    const controlled = createControlledPool({
+      runnerMemoryTotalBudgetBytes: 300 * mib,
+      memorySampleIntervalMs: 60_000,
+    });
+    pool = controlled.pool;
+
+    const workers: ControlledWorker[] = [];
+    for (const id of ["a", "b", "c"]) {
+      const done = pool.execute(
+        `project-${id}`,
+        [`/srv/${id}`],
+        makeRequest(`${id}-1`, undefined, `/srv/${id}/m.ts`),
+      );
+      const worker = latestWorker(controlled.workers, `project-${id}`);
+      worker.complete(`${id}-1`);
+      await done;
+      // A fresh runner under runc: it reports 123 MiB, 49 MiB of it from
+      // before it connected. The host handed out all of it.
+      worker.runnerMemoryBytes = 123 * mib;
+      worker.runnerMemoryGrowthBytes = 74 * mib;
+      workers.push(worker);
+    }
+
+    sampleMemory(pool);
+    assertEquals(workers.map((worker) => worker.terminateCalls), [1, 0, 0]);
+  });
+
   it("never stops a busy runner process for the total budget", async () => {
     const mib = 1024 * 1024;
     const controlled = createControlledPool({
