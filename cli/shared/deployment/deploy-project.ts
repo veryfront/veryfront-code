@@ -143,16 +143,6 @@ export interface DeployProjectRequest {
        * stale source reaches {@link validatePushReceipt} as a refusal.
        */
       refreshStaleSource?: boolean;
-      /**
-       * Let the source push accept dependencies the platform's resolver added
-       * to `package.json` or moved out of `devDependencies`.
-       *
-       * That push runs quiet, so it can never ask, and left off it refuses
-       * those changes and reports the conflict. Only an explicit operator
-       * opt-in (`--adopt-new-deps`) may set this: it writes a server-chosen
-       * package into the checkout.
-       */
-      adoptNewDeps?: boolean;
     }
     | {
       kind: "already-pushed";
@@ -1940,23 +1930,11 @@ async function captureBranchSourceSnapshot(input: {
   });
   try {
     const branchSource = await Promise.race([
-      (async () => {
-        // Only use a local manifest as the upload preimage when its complete
-        // file set still matches the receipt. Older receipts can prove this
-        // only when the upload had no preserved remote-only files.
-        const receipt = await readPushReceipt(input.projectDir);
-        const local = await capturePushSourceDigest(input.projectDir);
-        const uploadedPackageJson = local.sourceDigest ===
-            (receipt?.localSourceDigest ?? receipt?.sourceDigest)
-          ? local.files.find((file) => file.path === "package.json")?.content
-          : undefined;
-        return await input.controlPlane.getBranchSourceSnapshot!(
-          input.project,
-          input.branch,
-          abort.signal,
-          uploadedPackageJson,
-        );
-      })(),
+      input.controlPlane.getBranchSourceSnapshot!(
+        input.project,
+        input.branch,
+        abort.signal,
+      ),
       timedOut,
     ]);
     return branchSource.sourceDigest === input.sourceDigest ? branchSource.snapshot : null;
@@ -2488,10 +2466,6 @@ export function createDeployProject(options: {
               : undefined,
             dryRun: request.mode === "dry-run",
             quiet: true,
-            // Quiet means this push cannot ask, so without the operator's
-            // opt-in it keeps refusing a dependency the resolver added or moved.
-            adoptNewDeps: request.source.kind === "ensure-pushed" &&
-              request.source.adoptNewDeps === true,
             // This deploy already settled the inferred reference (created,
             // confirmed, or linked it). A dry run links nothing, so the push
             // would otherwise meet the same folder name and refuse it.

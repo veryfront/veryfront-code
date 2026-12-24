@@ -469,7 +469,6 @@ function getDocumentedFlagKind(
  */
 export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "accept-dispatch",
-  "adopt-new-deps",
   "all",
   "auto",
   "binary",
@@ -495,7 +494,6 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "list",
   "microsoft",
   "ndjson",
-  "no-adopt-pins",
   "no-animation",
   "no-browser",
   "no-color",

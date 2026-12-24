@@ -1,7 +1,7 @@
-import { pushedBranchDigest } from "./branch-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
+  computeSourceDigest,
   getProjectTarget,
   normalizeControlPlane,
   type ProjectTarget,
@@ -101,14 +101,12 @@ export interface DeployControlPlane {
    * `branch` as the API lists it now. `snapshot` is the
    * `x-veryfront-source-snapshot` value Preview serves once it renders that
    * list, from the renderer's own fingerprint function; `undefined` when the
-   * list has no fingerprint. `sourceDigest` covers the same list, reversing
-   * only API-proven dependency pins against `uploadedPackageJson` when given.
+   * list has no fingerprint. `sourceDigest` covers the same list.
    */
   getBranchSourceSnapshot?(
     project: DeployProjectRecord,
     branch: string,
     signal?: AbortSignal,
-    uploadedPackageJson?: string,
   ): Promise<{ snapshot: string | undefined; sourceDigest: string }>;
 }
 
@@ -283,7 +281,7 @@ export function createHttpDeployControlPlane(
       return lookupSignedInAccountWith(client, config.apiToken);
     },
 
-    async getBranchSourceSnapshot(project, branch, signal, uploadedPackageJson) {
+    async getBranchSourceSnapshot(project, branch, signal) {
       // The renderer lists a branch through this client; reading it the same
       // way keeps the expected value computed from the very records it hashes.
       const sourceClient = new VeryfrontApiClient({
@@ -302,19 +300,9 @@ export function createHttpDeployControlPlane(
         path: file.path,
         content: getReleaseFileContent(file),
       }));
-      const manifest = sourceFiles.find((file) => file.path === "package.json");
-      const history = uploadedPackageJson !== undefined && manifest &&
-          manifest.content !== uploadedPackageJson
-        ? await sourceClient.dependencies.getHistory({ branch, signal })
-        : undefined;
       return {
         snapshot: await computeSourceSnapshotHeaderValue(files),
-        sourceDigest: await pushedBranchDigest(
-          sourceFiles,
-          uploadedPackageJson,
-          history?.entries.filter((entry) => entry.expiresAt > Date.now())
-            .map((entry) => ({ ...entry.dependencies })),
-        ),
+        sourceDigest: await computeSourceDigest(sourceFiles),
       };
     },
 

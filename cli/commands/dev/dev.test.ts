@@ -469,7 +469,6 @@ it("connected startup sync preserves guards and streams source responses", async
         assertEquals(options.projectId, "resolved-project-id");
         assertEquals(options.force, undefined);
         assertEquals(options.prune, undefined);
-        assertEquals(options.noAdoptPins, true);
         assertEquals(options.quiet, true);
         const response = await options.transport!("https://api.veryfront.com/projects/demo/files", {
           signal: controller.signal,
