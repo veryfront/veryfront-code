@@ -24,6 +24,7 @@ import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
+  getToolDisplay,
   isDynamicTool,
   parseToolArgs,
   resolveConfiguredTool,
@@ -244,6 +245,44 @@ describe("tool-helpers", () => {
       assertEquals(isDynamicTool("search", { search: localSearch }), true);
       assertEquals(isDynamicTool("search"), true);
       toolRegistryInternal.clearAll();
+    });
+  });
+
+  describe("getToolDisplay", () => {
+    it("reads declared labels from the agent config or the project registry", () => {
+      toolRegistryInternal.clearAll();
+      const declared = tool({
+        id: "search_knowledge",
+        description: "Search the book",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        display: { running: "Searching the book", done: "Searched the book" },
+        execute: async () => ({}),
+      });
+      const plain = tool({
+        id: "search_knowledge",
+        description: "Search the book",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: async () => ({}),
+      });
+
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: declared }), {
+        running: "Searching the book",
+        done: "Searched the book",
+      });
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: plain }), undefined);
+
+      toolRegistry.register("search_knowledge", declared);
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: plain }), {
+        running: "Searching the book",
+        done: "Searched the book",
+      });
+      assertEquals(getToolDisplay("search_knowledge")?.done, "Searched the book");
+      toolRegistryInternal.clearAll();
+    });
+
+    it("returns undefined for a tool that declares nothing", () => {
+      toolRegistryInternal.clearAll();
+      assertEquals(getToolDisplay("never_declared"), undefined);
     });
   });
 

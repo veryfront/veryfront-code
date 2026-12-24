@@ -43,6 +43,8 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
 import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import { refreshFrameworkSkillLoaderAuthority } from "#veryfront/skill/loader-provenance.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
@@ -436,6 +438,26 @@ export function isDynamicTool(
     : undefined;
   return (typeof entry === "object" && entry.type === "dynamic") ||
     toolRegistry.get(name)?.type === "dynamic";
+}
+
+/**
+ * Read a tool's declared state labels for the chat stream, from the tool object
+ * in the agent config or from the project registry entry.
+ *
+ * The declaration lives next to the tool's code (`tool({ display: … })`), so
+ * only the server knows it. A deployed page renders whatever the stream tells
+ * it, which is why the label has to travel with the call rather than be looked
+ * up in the browser.
+ */
+export function getToolDisplay(
+  name: string,
+  toolsConfig?: boolean | Record<string, ToolConfigEntry>,
+): Readonly<ToolDisplay> | undefined {
+  const entry = typeof toolsConfig === "object" && intrinsicHasOwn(toolsConfig, name)
+    ? toolsConfig[name]
+    : undefined;
+  const declared = typeof entry === "object" ? entry.display : undefined;
+  return normalizeToolDisplay(declared) ?? normalizeToolDisplay(toolRegistry.get(name)?.display);
 }
 
 /**

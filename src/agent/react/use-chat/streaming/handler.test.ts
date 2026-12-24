@@ -167,6 +167,39 @@ describe("use-chat streaming handler", () => {
     assertEquals((textPart as { text: string }).text, "abc");
   });
 
+  it("keeps the streamed display labels on the tool part through its lifecycle", async () => {
+    const rec = recorder();
+    await handleStreamingResponse(
+      sseStream([
+        { type: "message-start", messageId: "msg-display" },
+        {
+          type: "tool-input-start",
+          toolCallId: "d1",
+          toolName: "search_knowledge",
+          display: { running: "Searching the book", done: "Searched the book" },
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "d1",
+          toolName: "search_knowledge",
+          input: { q: "pulpit" },
+        },
+        { type: "tool-output-available", toolCallId: "d1", output: { hits: 1 } },
+        { type: "message-finish" },
+      ]),
+      rec.callbacks,
+    );
+
+    const toolPart = rec.messages[0]!.parts.find((p) =>
+      p.type.startsWith("tool-") || p.type === "dynamic-tool"
+    );
+    assertEquals(
+      (toolPart as { display?: unknown }).display,
+      { running: "Searching the book", done: "Searched the book" },
+      "the label declared next to the tool must survive to the rendered part",
+    );
+  });
+
   it("drives a full tool-call lifecycle to a result part", async () => {
     const rec = recorder();
     await handleStreamingResponse(

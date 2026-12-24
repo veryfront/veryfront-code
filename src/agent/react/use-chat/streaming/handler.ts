@@ -1,4 +1,5 @@
 import { captureFormAnswer, formLifecyclePart } from "#veryfront/chat/form-answer.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { AGENT_ERROR } from "#veryfront/errors/error-registry/agent.ts";
 import {
   createAgUiChatEventDecoderState,
@@ -675,6 +676,9 @@ function handleToolInputStart(
 
   const toolCallId = (parsed.toolCallId as string) || generateClientId("tool");
   const providerExecuted = getProviderExecuted(parsed);
+  // Wire data: normalize rather than trust, so a malformed or oversized label
+  // cannot reach the renderer.
+  const display = normalizeToolDisplay(parsed.display);
   const toolCall: OrderedToolCall = {
     toolCallId,
     toolName: (parsed.toolName as string) || "unknown",
@@ -682,6 +686,7 @@ function handleToolInputStart(
     state: "input-streaming",
     dynamic: parsed.dynamic === true,
     ...(providerExecuted !== undefined ? { providerExecuted } : {}),
+    ...(display ? { display } : {}),
     order: state.partOrderCounter++,
   };
 

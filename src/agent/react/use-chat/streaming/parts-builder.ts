@@ -103,6 +103,7 @@ function addToolParts(
       ...(tool.output !== undefined ? { output: tool.output } : {}),
       ...(tool.error !== undefined ? { errorText: tool.error } : {}),
       ...(tool.providerExecuted !== undefined ? { providerExecuted: tool.providerExecuted } : {}),
+      ...(tool.display ? { display: tool.display } : {}),
     };
 
     const part: ChatMessagePart = tool.dynamic

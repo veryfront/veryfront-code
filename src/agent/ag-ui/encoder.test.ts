@@ -629,6 +629,44 @@ describe("agent/ag-ui-encoder", () => {
     );
   });
 
+  it("forwards declared tool display labels onto ToolCallStart", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
+
+    assertEquals(
+      mapRuntimeStreamEventToAgUiEvents(state, {
+        type: "tool-input-start",
+        toolCallId: "tool-display",
+        toolName: "veryfront__search_knowledge",
+        display: { running: "Searching the book", done: "Searched the book" },
+      }),
+      [{
+        event: "ToolCallStart",
+        payload: {
+          toolCallId: "tool-display",
+          toolCallName: "veryfront__search_knowledge",
+          display: { running: "Searching the book", done: "Searched the book" },
+        },
+      }],
+    );
+  });
+
+  it("omits tool display labels that are not own string data", () => {
+    const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
+
+    assertEquals(
+      mapRuntimeStreamEventToAgUiEvents(state, {
+        type: "tool-input-start",
+        toolCallId: "tool-bad-display",
+        toolName: "search",
+        display: { running: "", done: 7 },
+      }),
+      [{
+        event: "ToolCallStart",
+        payload: { toolCallId: "tool-bad-display", toolCallName: "search" },
+      }],
+    );
+  });
+
   it("keeps provider-executed tools open until the provider returns a result", () => {
     const state = createAgUiEncoderState({ nowMs: null, epochMs: null });
 

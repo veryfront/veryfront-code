@@ -46,7 +46,8 @@ import {
   parseToolInputObject,
   stripLeadingEmptyObjectPlaceholder,
 } from "../streaming/data-stream.ts";
-import { isDynamicTool } from "./tool-helpers.ts";
+import { getToolDisplay, isDynamicTool } from "./tool-helpers.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   getStreamErrorMessage,
   hasCompletedStepSignal,
@@ -434,17 +435,20 @@ export function announceStreamedToolCallInput(
   encoder: TextEncoder,
   toolCall: StreamingToolCall,
   isDynamic: (toolName: string) => boolean = isDynamicTool,
+  getDisplay: (toolName: string) => Readonly<ToolDisplay> | undefined = getToolDisplay,
 ): void {
   if (toolCall.inputAnnounced === true) {
     return;
   }
 
   const dynamic = toolCall.dynamic ?? isDynamic(toolCall.name);
+  const display = getDisplay(toolCall.name);
   const occurrenceId = introduceToolCallOccurrence(toolCall);
   sendSSE(controller, encoder, {
     type: "tool-input-start",
     toolCallId: toolCall.id,
     toolName: toolCall.name,
+    ...(display ? { display } : {}),
     ...(occurrenceId ? { privateToolCallOccurrenceId: occurrenceId } : {}),
     ...(dynamic ? { dynamic: true } : {}),
   });
@@ -1418,10 +1422,12 @@ export function processStreamInternal(
           ...(dynamic ? { dynamic: true } : {}),
           inputAnnounced: true,
         });
+        const display = getToolDisplay(part.toolName);
         sendSSE(controller, encoder, {
           type: "tool-input-start",
           toolCallId: part.toolCallId,
           toolName: part.toolName,
+          ...(display ? { display } : {}),
           ...(observationOnly
             ? {
               privateObservedToolResult: true,
