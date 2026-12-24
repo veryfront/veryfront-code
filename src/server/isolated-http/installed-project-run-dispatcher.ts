@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import {
   createInstalledConfigurationRegistry,
@@ -18,7 +19,14 @@ import {
 } from "#veryfront/security/http/ingress-credentials.ts";
 import type { HandlerContext } from "#veryfront/types";
 
-const headersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  Request.prototype,
+  "headers",
+  "Request",
+);
 const getHeader = Headers.prototype.get, apply = Reflect.apply, now = Date.now;
 const newId = crypto.randomUUID.bind(crypto);
 
@@ -54,7 +62,7 @@ export function createInstalledProjectRunDispatcher(options: {
     const eventToken = readIngressCredential(request, INGRESS_RUN_EVENT_TOKEN_HEADER);
     const inferenceToken = readIngressCredential(request, INGRESS_INFERENCE_TOKEN_HEADER);
     const stopToken = readIngressCredential(request, INGRESS_RUN_STOP_TOKEN_HEADER);
-    const signature = apply(getHeader, apply(headersGetter, request, []), [
+    const signature = apply(getHeader, readRequestHeaders(request), [
       "x-veryfront-control-plane-jws",
     ]);
     const credentials = snapshotExecutorProjectRunCredentials({
