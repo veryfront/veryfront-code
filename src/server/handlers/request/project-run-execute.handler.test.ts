@@ -21,6 +21,7 @@ import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
+import { list, role } from "#veryfront/tool/approval.ts";
 import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
 import {
   assert,
@@ -9632,7 +9633,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       success: true,
       status: "waiting",
       waiting_reason: "approval",
-      waiting: { pending_approvals: ["review"], resume_at: "2026-09-29T21:00:00.000Z" },
+      waiting: {
+        pending_approvals: ["review"],
+        approval_approvers: [{ node_id: "review", approvers: [] }],
+        resume_at: "2026-09-29T21:00:00.000Z",
+      },
       duration_ms: 0,
       logs: null,
     });
@@ -9685,6 +9690,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting_reason, "approval");
     assertEquals(withoutWaitId(payload.waiting), {
       pending_approvals: ["review"],
+      approval_approvers: [{ node_id: "review", approvers: [] }],
       event: "invoice.received",
       events: ["invoice.received"],
     });
@@ -10031,6 +10037,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
                 nodeId: "review",
                 message: "Publish this job listing?",
                 payload: listing,
+                approvers: ["list:finance", "role:admin"],
               },
               { id: "a2", nodeId: "huge", message: "Big", payload: { blob: "x".repeat(70_000) } },
               { id: "a3", nodeId: "__proto__", message: "Proto", payload: 1 },
@@ -10053,6 +10060,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     const result = await handler.handle(request, createCtx(publicKeyPem));
     assertExists(result.response);
     const payload = await result.response.json();
+    assertEquals(payload.waiting.approval_approvers, [
+      { node_id: "review", approvers: ["list:finance", "role:admin"] },
+      { node_id: "huge", approvers: [] },
+      { node_id: "__proto__", approvers: [] },
+      { node_id: "silent", approvers: [] },
+    ]);
     const reported = payload.waiting.approval_requests;
     assertEquals(reported.review, { message: "Publish this job listing?", payload: listing });
     assertEquals(reported.huge, { message: "Big" });
@@ -11332,7 +11345,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     assertEquals(payload.status, "waiting");
-    assertEquals(withoutWaitId(payload.waiting), { pending_approvals: ["finance-review"] });
+    assertEquals(withoutWaitId(payload.waiting), {
+      pending_approvals: ["finance-review"],
+      approval_approvers: [{ node_id: "finance-review", approvers: [] }],
+    });
   });
 
   it("keeps polling while the decided approval has left the pending set but the run still reads waiting", async () => {
@@ -11542,6 +11558,42 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         inputSchema: defineSchema((v) => v.object({}).passthrough())(),
         execute: () => Promise.resolve({ finalized: true }),
       },
+    });
+
+    it("refuses a resolution for different selectors on the same step", async () => {
+      const parked = await parkRun([waitForApproval("review", { approvers: [role("admin")] })]);
+      // Closing the dispatch client clears its memory backend. Observe the durable wait first.
+      let pending: string[] = [];
+      const destroy = parked.backend.destroy.bind(parked.backend);
+      parked.backend.destroy = async () => {
+        pending = (await parked.backend.getPendingApprovals(runId)).map((item) => item.nodeId);
+        await destroy();
+      };
+      const payload = await dispatchResume(parked, {
+        type: "approval",
+        node_id: "review",
+        approved: true,
+        approver: "user:alice",
+        resolved_approvers: ["list:finance"],
+      });
+      assertEquals(payload.success, false);
+      assertEquals(pending, ["review"]);
+    });
+
+    it("resumes a named wait with a control-plane decision and retains the actual person", async () => {
+      const parked = await parkRun([
+        waitForApproval("review", { approvers: [list("finance"), role("admin")] }),
+        dependsOn(finalize, "review"),
+      ], (context) => context.review);
+      const payload = await dispatchResume(parked, {
+        type: "approval",
+        node_id: "review",
+        approved: true,
+        approver: "user:alice",
+        resolved_approvers: ["list:finance", "role:admin"],
+      });
+      assertEquals(payload.success, true);
+      assertEquals(payload.result.approver, "user:alice");
     });
 
     it("continues an approved run to completion through a second client", async () => {

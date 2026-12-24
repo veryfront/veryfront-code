@@ -3,6 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * Wait DSL Tests
  */
 
+import { list, role, user } from "#veryfront/tool/approval.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -45,6 +46,20 @@ describe("waitForApproval()", () => {
     assertEquals(node.id, "quick-review");
     assertEquals(config.type, "wait");
     assertEquals(config.waitType, "approval");
+  });
+
+  it("snapshots tool approvers alongside legacy user identities", () => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    const config = expectWaitConfig(waitForApproval("pay", {
+      approvers: [list("finance"), role("admin"), user(id), "user:legacy"],
+    }));
+    assertEquals(config.approvers, ["list:finance", "role:admin", `user:${id}`, "user:legacy"]);
+  });
+
+  it("refuses more approvers than the control plane can resolve", () => {
+    const approvers = Array.from({ length: 21 }, (_, index) => `user:person-${index}`);
+    assertThrows(() => waitForApproval("too-many", { approvers }), VeryfrontError, "at most 20");
+    expectWaitConfig(waitForApproval("enough", { approvers: approvers.slice(0, 20) }));
   });
 
   it("should support approvers list", () => {
