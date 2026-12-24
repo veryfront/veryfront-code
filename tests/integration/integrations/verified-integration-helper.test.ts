@@ -11,7 +11,11 @@ import {
   createControlPlaneSignature,
   createCtx,
 } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
-import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import {
+  getRemoteIntegrationToolDiscovery,
+  runRemoteIntegrationTool,
+  runWithRemoteIntegrationToolDiscoveryScope,
+} from "#veryfront/integrations/remote-tools.ts";
 import { logger } from "#veryfront/utils/logger/logger.ts";
 import { redactSensitive } from "#veryfront/utils/logger/redact.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
@@ -97,10 +101,9 @@ async function discoveryBearer(
   return authorization;
 }
 
-/** Everything the credential receipt of one discovery recorded, at either severity. */
-async function discoveryCredentialReceipts(
-  claims: Awaited<ReturnType<typeof verified>> | undefined,
-  contextToken: string,
+/** Every credential receipt one action recorded, at either severity. */
+async function credentialReceipts(
+  action: () => Promise<unknown>,
 ): Promise<{ info: unknown[]; debug: unknown[] }> {
   const info: unknown[] = [];
   const debug: unknown[] = [];
@@ -113,7 +116,7 @@ async function discoveryCredentialReceipts(
     debug.push(fields);
   };
   try {
-    await discoveryBearer(claims, contextToken);
+    await action();
   } finally {
     logger.info = originalInfo;
     logger.debug = originalDebug;
@@ -124,6 +127,14 @@ async function discoveryCredentialReceipts(
       typeof fields === "object" && fields !== null && "requestAuthority" in fields
     ).map((fields) => redactSensitive(fields));
   return { info: receipts(info), debug: receipts(debug) };
+}
+
+/** Everything the credential receipt of one discovery recorded, at either severity. */
+function discoveryCredentialReceipts(
+  claims: Awaited<ReturnType<typeof verified>> | undefined,
+  contextToken: string,
+): Promise<{ info: unknown[]; debug: unknown[] }> {
+  return credentialReceipts(() => discoveryBearer(claims, contextToken));
 }
 
 const ENV_KEYS = ["VERYFRONT_API_BASE_URL", "VERYFRONT_API_URL", "PROXY_MODE"] as const;
@@ -218,6 +229,80 @@ describe("verified integration helper credential", () => {
       requestAuthority: "run",
       projectSlug: "proj-1",
     }]);
+  });
+
+  // A receipt counts requests that went out, not credentials that were selected: the
+  // agent loop discovers repeatedly inside one scope, and a cached catalog sends nothing.
+  it("records one receipt per discovery request, not per cached lookup", async () => {
+    const run = token({ scope: RUN_SCOPES });
+    const helper = token({ scope: HELPER_SCOPES });
+    const claims = await verified(run, helper);
+    let fetches = 0;
+    const discover = () =>
+      getRemoteIntegrationToolDiscovery({ authToken: run, projectSlug: "proj-1" });
+    const { info, debug } = await credentialReceipts(() =>
+      withMockFetch(() => {
+        fetches++;
+        return Promise.resolve(Response.json({ tools: [] }));
+      }, () =>
+        runWithVerifiedIntegrationHelper(
+          claims,
+          () =>
+            runWithRemoteIntegrationToolDiscoveryScope(async () => {
+              await discover();
+              await discover();
+              await discover();
+            }),
+        ))
+    );
+    assertEquals(fetches, 1);
+    assertEquals(info, [{
+      phase: "discovery",
+      requestAuthority: "scoped-helper",
+      projectSlug: "proj-1",
+    }]);
+    assertEquals(debug, []);
+  });
+
+  it("records a call receipt only once the call request is dispatched", async () => {
+    const run = token({ scope: RUN_SCOPES });
+    const helper = token({ scope: HELPER_SCOPES });
+    const context = { authToken: run, projectSlug: "proj-1" };
+    const call = async (args: Record<string, unknown>) =>
+      await runWithVerifiedIntegrationHelper(
+        await verified(run, helper),
+        () => runRemoteIntegrationTool("github__get_current_user", args, context),
+      );
+
+    let fetches = 0;
+    const sent = await credentialReceipts(() =>
+      withMockFetch(() => {
+        fetches++;
+        return Promise.resolve(Response.json({ content: [{ type: "text", text: "ok" }] }));
+      }, () => call({})).catch(() => undefined)
+    );
+    assertEquals(fetches, 1);
+    assertEquals(sent.info, [{
+      phase: "call",
+      requestAuthority: "scoped-helper",
+      projectSlug: "proj-1",
+      integration: "github",
+    }]);
+
+    // Arguments the transport refuses to serialize never reach the API, so a receipt
+    // here would claim a credential was used by a request that was never made.
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    let refusedFetches = 0;
+    const refused = await credentialReceipts(() =>
+      withMockFetch(() => {
+        refusedFetches++;
+        return Promise.resolve(Response.json({ content: [] }));
+      }, () => call(cyclic)).catch(() => undefined)
+    );
+    assertEquals(refusedFetches, 0);
+    assertEquals(refused.info, []);
+    assertEquals(refused.debug, []);
   });
 
   it("never records the credential itself", async () => {
