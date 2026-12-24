@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: the total over runner processes counts a runner's start up to 128 MiB
+
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figure each runner process
+reports, but the part of it from before the runner connected now counts up to
+128 MiB. A sandboxed runtime reports more there than the host has handed out:
+under gVisor's runsc one fresh runner reports 675 MiB while the host counts
+386 MiB for its whole container, so about three fresh runners reached a 2 GiB total
+and the pool retired idle runners. What a runner takes on after it connected
+counts in full. Nothing changes under a runtime that accounts memory as the
+host does: a runner's first report there is about 49 MiB, which is under the
+limit.
+
 ### Changed: a runner process's memory budget bounds what it took on
 
 `WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
@@ -15,8 +27,8 @@ one charges the runner for its own start-up cost: serving one trivial route,
 the same runner image reports 123 MiB under runc and 677 MiB under gVisor's
 runsc, and under runsc a runner was over the 512 MiB budget on its very first
 report, so every runner was replaced on its first request. The budget is
-unchanged for a worker that runs in the host process, and
-`WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figures the runners report.
+unchanged for a worker that runs in the host process.
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` has its own entry above.
 
 A runner may now report up to its first report plus the budget, so to keep the
 ceiling the reported figure used to have, lower the budget by what a runner

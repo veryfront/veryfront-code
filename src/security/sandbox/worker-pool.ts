@@ -64,8 +64,10 @@
  * accounts resident memory, so the absolute figure is not comparable across
  * runtimes, while the growth over the runner's own start is.
  * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
- * runners are retired, least recently used first. `runnerCpuBudgetMs` bounds
- * the CPU time one runner uses within a window.
+ * runners are retired, least recently used first. A runner counts for the
+ * figure it reports, of which the part from before it connected counts up to
+ * `RUNNER_START_MEMORY_LIMIT_BYTES`. `runnerCpuBudgetMs` bounds the CPU time
+ * one runner uses within a window.
  *
  * Start-up: a runner process takes longer to start than a worker.
  * `runnerSpareCount` keeps that many runners started ahead of time, so a
@@ -175,6 +177,18 @@ const STREAM_BREACH_DETAIL: Readonly<Record<RouteStreamBreach, string>> = Object
 /** Most runner processes the pool keeps started ahead of time. */
 export const MAX_RUNNER_SPARE_COUNT = 16;
 const MIB = 1024 * 1024;
+
+/**
+ * How much of the figure a runner reported when it connected counts towards
+ * `runnerMemoryTotalBudgetBytes`. A runner's start costs the host about 49 MiB
+ * (its first report under runc), so under a runtime that accounts memory as
+ * the host does the whole figure counts. A sandboxed runtime can report far
+ * more than the host has handed out: under gVisor's runsc one fresh runner
+ * reports 675 MiB while the host counts 386 MiB for its whole container, the
+ * server included. What a runner takes on after it connected counts in full
+ * under every runtime.
+ */
+const RUNNER_START_MEMORY_LIMIT_BYTES = 128 * MIB;
 /**
  * Shortest window a runner's CPU time is counted over. A runner reports once
  * per interval, so the reading at a window's edge may hold up to one interval
@@ -227,12 +241,14 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
   /**
-   * Memory all runner processes together may report before the pool retires
+   * Memory all runner processes together may hold before the pool retires
    * idle runners, least recently used first; 0 sets no total (default: 0).
-   * This total is the figures the runners report, not the growth
-   * `workerMemoryBudgetBytes` bounds, because it is about the memory the host
-   * has handed out. `workerMemoryBudgetBytes` still bounds each runner on its
-   * own.
+   * This total is about the memory the host has handed out, so a runner
+   * counts for the figure it reports, not only for the growth
+   * `workerMemoryBudgetBytes` bounds. The part of that figure from before the
+   * runner connected counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`, because
+   * a sandboxed runtime can report more there than the host has handed out.
+   * `workerMemoryBudgetBytes` still bounds each runner on its own.
    */
   runnerMemoryTotalBudgetBytes: number;
   /**
@@ -1700,8 +1716,10 @@ export class WorkerPool {
    * reporting is replaced as well: an unmeasured runner would have no budget
    * at all.
    *
-   * The total over all runners keeps the reported figure, because that total
-   * is about the memory the host has handed out, not about one project's use.
+   * The total over all runners is about the memory the host has handed out,
+   * not about one project's use, so it counts the reported figure. The part
+   * of it from before the runner connected is the part a sandboxed runtime
+   * inflates, so that part counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`.
    */
   private enforceRunnerMemoryBudgets(): void {
     const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
@@ -1719,7 +1737,11 @@ export class WorkerPool {
       }
       if (bytes === undefined || growth === undefined) continue;
       if (growth <= this.config.workerMemoryBudgetBytes) {
-        measured.push({ projectId, entry, bytes });
+        measured.push({
+          projectId,
+          entry,
+          bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
+        });
         continue;
       }
       this.breachWorker(
