@@ -1,4 +1,5 @@
-import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
+import type { ToolDiscoveryMetadata } from "#veryfront/tool";
+import { toolGroupPrefix } from "./tool-group.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
   concatPrivateArrays,
@@ -50,6 +51,7 @@ const MAX_DEFERRED_TOOL_DESCRIPTION_LENGTH = 240;
 export interface DeferredToolSummary {
   readonly name: string;
   readonly description?: string;
+  readonly discovery?: ToolDiscoveryMetadata;
 }
 
 function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
@@ -68,9 +70,8 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): stri
   const groups: { prefix: string; count: number }[] = [];
   for (let index = 0; index < deferredTools.length; index++) {
     const tool = deferredTools[index]!;
-    const identity = parseIntegrationToolIdentity(tool.name);
-    if (!identity) continue;
-    const prefix = `${identity.integration}__`;
+    const prefix = toolGroupPrefix(tool);
+    if (!prefix) continue;
     let found = false;
     for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
       const group = groups[groupIndex]!;

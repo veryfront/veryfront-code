@@ -2652,3 +2652,59 @@ it("keeps question punctuation out of namespace routing and rejects empty questi
     assertEquals(state.loadedToolNames.size, 0);
   }
 });
+
+it("loads a platform resource group from catalog metadata without sibling resources", () => {
+  const authorized = [
+    {
+      ...definition("veryfront__list_project_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__get_project_member", "Get member"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__list_files", "List files"),
+      discovery: platform("projects", "files"),
+    },
+    {
+      ...definition("outlook__list_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    definition("veryfront__unclassified", "No metadata"),
+  ];
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query: "veryfront__projects__members__", authorized, state });
+  assertEquals(result.matches.map((entry) => entry.name), [
+    "veryfront__get_project_member",
+    "veryfront__list_project_members",
+  ]);
+  assertEquals(result.remaining, 0);
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__members__", authorized }).matches.map(
+      (entry) => entry.name,
+    ),
+    result.matches.map((entry) => entry.name),
+  );
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__missing__", authorized }).miss,
+    true,
+  );
+});
+
+it("platform resource groups paginate through the same bounded loading path as apps", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, i) => ({
+      ...definition(`veryfront__member_${i}`, "Member"),
+      discovery: platform("projects", "members"),
+    }),
+  );
+  const result = searchToolExposure({
+    query: "veryfront__projects__members__",
+    authorized,
+    state: createToolExposureState(),
+  });
+  assertEquals(result.loadedCount, 10);
+  assertEquals(result.remaining, 2);
+});

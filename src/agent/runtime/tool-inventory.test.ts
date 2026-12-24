@@ -404,3 +404,35 @@ it("lists namespace groups beyond the first twenty deferred tools", () => {
     false,
   );
 });
+
+it("lists platform resource groups using the catalog metadata", () => {
+  const deferred = [
+    {
+      name: "veryfront__list_members",
+      discovery: {
+        version: 1 as const,
+        type: "platform" as const,
+        domain: "projects",
+        resource: "members",
+      },
+    },
+    {
+      name: "veryfront__get_member",
+      discovery: {
+        version: 1 as const,
+        type: "platform" as const,
+        domain: "projects",
+        resource: "members",
+      },
+    },
+    { name: "outlook__list_mail" },
+    { name: "veryfront__unclassified" },
+  ];
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
+  assertStringIncludes(
+    content,
+    '- veryfront__projects__members__: 2 tools; load with query: "veryfront__projects__members__"',
+  );
+  assertStringIncludes(content, "- outlook__: 1 tool");
+  assertStringIncludes(content, "- veryfront__: 1 tool");
+});
