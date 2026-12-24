@@ -434,5 +434,41 @@ it("lists platform resource groups using the catalog metadata", () => {
     '- veryfront__projects__members__: 2 tools; load with query: "veryfront__projects__members__"',
   );
   assertStringIncludes(content, "- outlook__: 1 tool");
-  assertStringIncludes(content, "- veryfront__: 1 tool");
+  assertStringIncludes(content, "- veryfront__: 3 tools");
+});
+
+it("keeps app namespaces visible when platform resources exceed the resource cap", () => {
+  const deferred = Array.from({ length: 22 }, (_, index) => ({
+    name: `veryfront__tool_${index}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: `resource_${index}`,
+    },
+  }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
+    ...deferred,
+    { name: "zendesk__list_tickets" },
+  ])[0]!.content;
+  assertStringIncludes(content, '- zendesk__: 1 tool; load with query: "zendesk__"');
+  assertStringIncludes(content, "2 additional resource groups are omitted.");
+});
+
+it("counts the complete deferred namespace advertised by a broad group query", () => {
+  const deferred = Array.from({ length: 12 }, (_, index) => ({
+    name: `veryfront__member_${index}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: "members",
+    },
+  }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
+    ...deferred,
+    { name: "veryfront__unclassified" },
+  ])[0]!.content;
+  assertStringIncludes(content, '- veryfront__: 13 tools; load with query: "veryfront__"');
+  assertStringIncludes(content, "- veryfront__projects__members__: 12 tools");
 });

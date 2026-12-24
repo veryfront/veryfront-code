@@ -12,7 +12,9 @@ export function isPlatformResourceGroup(query: string): boolean {
 }
 
 /** The same group key drives startup guidance and deferred search. */
-export function toolGroupPrefix(tool: { readonly name: string }): string | undefined {
+export function toolGroupPrefix(
+  tool: { readonly name: string; readonly discovery?: unknown },
+): string | undefined {
   const identity = parseIntegrationToolIdentity(tool.name);
   const discovery = readToolDiscoveryMetadata(tool);
   if ((!identity || identity.integration === "veryfront") && discovery?.type === "platform") {

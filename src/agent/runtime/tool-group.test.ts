@@ -5,19 +5,19 @@ import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 it("uses qualified resource groups only for platform tools with usable catalog metadata", () => {
   const discovery = { version: 1, type: "platform", domain: "projects", resource: "members" };
   assertEquals(
-    toolGroupPrefix({ name: "veryfront__list_members", ...{ discovery } }),
+    toolGroupPrefix({ name: "veryfront__list_members", discovery }),
     "veryfront__projects__members__",
   );
-  assertEquals(toolGroupPrefix({ name: "outlook__list_members", ...{ discovery } }), "outlook__");
+  assertEquals(toolGroupPrefix({ name: "outlook__list_members", discovery }), "outlook__");
   assertEquals(
-    toolGroupPrefix({ name: "list_members", ...{ discovery } }),
+    toolGroupPrefix({ name: "list_members", discovery }),
     "veryfront__projects__members__",
   );
   for (const resource of ["bad resource", "x".repeat(129), "Bad", ""]) {
     assertEquals(
       toolGroupPrefix({
         name: "veryfront__list_members",
-        ...{ discovery: { ...discovery, resource } },
+        discovery: { ...discovery, resource },
       }),
       "veryfront__",
     );

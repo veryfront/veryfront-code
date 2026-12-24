@@ -109,6 +109,9 @@ integer, or list of strings:
   can appear together. Repeating the query on the next model step prioritizes deferred
   members so groups larger than ten can load in successive batches. `remaining` counts
   members still unavailable, including those excluded by the current schema limit.
+  Platform resource groups use the catalog's discovery metadata, for example
+  `{"query":"veryfront__projects__members__"}`. They select only tools whose
+  platform domain and resource match, including unprefixed local platform tools.
   An unmatched group retains integration catalog guidance. `search` accepts the same
   prefix and returns up to ten metadata entries without loading them; use inventory
   pagination to browse the rest. Exact-name and phrase queries
@@ -116,7 +119,10 @@ integer, or list of strings:
 
 The startup inventory also lists up to twenty namespace groups from the complete
 run-authorized deferred catalog, including namespaces whose tools fall beyond the
-first twenty tool summaries. Group counts describe deferred tools. A group entry
+first twenty tool summaries. It separately lists up to twenty platform resource
+groups, so resource groups cannot crowd connected apps out of the namespace map.
+Namespace counts include all deferred members of that namespace, including tools
+also listed under resource groups. Group counts describe deferred tools. A group entry
 never makes a tool callable and never includes tools outside the run's authorization.
 
 The `veryfront__tool_search` parameter schema declares no root `oneOf`, `anyOf`, or `allOf`
