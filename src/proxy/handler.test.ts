@@ -402,6 +402,60 @@ describe("Proxy Handler", () => {
     }
   });
 
+  it("resolves an overflow preview through project access and its own branch", async () => {
+    const projectId = "10000000-1000-4000-8000-100000000001";
+    const branchId = "10000000-1000-4000-8000-100000000002";
+    const slug = "p".repeat(51);
+    const name = "b".repeat(46);
+    const host = "vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.org";
+    let owner = projectId;
+    let protectedPreview = false;
+    let reads = 0;
+    const { server, port } = createMockServer((req: Request) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/auth/token") {
+        return Response.json({
+          access_token: createTestServiceToken({ projectId }, "preview"),
+          token_type: "Bearer",
+          expires_in: 3600,
+        });
+      }
+      if (pathname === `/projects/${projectId}/branches/${branchId}`) {
+        reads++;
+        return Response.json({ id: branchId, project_id: owner, name, status: "active" });
+      }
+      if (pathname.endsWith("/" + projectId)) {
+        return Response.json({
+          id: projectId,
+          slug,
+          environments: [{ id: "env-1", name: "preview", protected: protectedPreview }],
+        });
+      }
+      return createNotFoundResponse();
+    });
+    const handler = createHandler(port);
+    try {
+      const req = new Request(`https://${host}/`, { headers: { host } });
+      const ctx = await handler.processRequest(req);
+      assertEquals(ctx.error, undefined);
+      assertEquals(ctx.projectSlug, slug);
+      assertEquals(
+        injectContextHeaders(req, ctx).headers.get("x-branch-preview"),
+        `${branchId}:${name}`,
+      );
+      assertEquals(ctx.parsedDomain.branch, name);
+      assertEquals(ctx.contentSourceId, `preview-${name}`);
+      owner = branchId;
+      assertEquals((await handler.processRequest(req)).error?.status, 404);
+      protectedPreview = true;
+      assertEquals((await handler.processRequest(req)).error?.status, 302);
+      assertEquals(reads, 2);
+    } finally {
+      await handler.close();
+      await server.shutdown();
+    }
+  });
+
   describe("processRequest with custom domains", () => {
     it("resolves project slug for custom domain via domain lookup", async () => {
       const { server, port } = createMockServer((req: Request) => {
@@ -3326,6 +3380,66 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.environmentName, "preview");
         await handler.close();
       } finally {
+        await server.shutdown();
+      }
+    });
+
+    it("binds a signed overflow preview to the resolved audience and project", async () => {
+      const projectId = "10000000-1000-4000-8000-100000000001";
+      const branchId = "10000000-1000-4000-8000-100000000002";
+      const slug = "p".repeat(51);
+      const name = "b".repeat(46);
+      const host =
+        "vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.org";
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+        if (pathname === `/projects/${projectId}/branches/${branchId}`) {
+          return Response.json({ id: branchId, project_id: projectId, name, status: "active" });
+        }
+        if (pathname.endsWith("/" + projectId)) {
+          return Response.json({
+            id: projectId,
+            slug,
+            environments: [{ id: "env-1", name: "preview", protected: true }],
+          });
+        }
+        return createNotFoundResponse();
+      });
+      const handler = createHandler(port);
+      const previousKey = Deno.env.get("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
+      try {
+        const body = createSignedPreviewTargetBody(branchId, name)
+          .replace("protected-project", slug)
+          .replace("10000000-1000-4000-8000-100000000005", projectId);
+        for (const aud of [slug, "other"]) {
+          const { jws, publicKeyPem } = await mintControlPlaneJws({ body, aud, projectId });
+          Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", publicKeyPem);
+          const req = new Request(`https://${host}/api/control-plane/runs/run_1/stream`, {
+            method: "POST",
+            headers: {
+              host,
+              "x-token": "project-agent-token",
+              "x-veryfront-control-plane-jws": jws,
+            },
+            body,
+          });
+          const ctx = await handler.processRequest(req);
+          if (aud !== slug) {
+            assertEquals(ctx.error?.status, 401);
+            continue;
+          }
+          assertEquals(ctx.error, undefined);
+          assertEquals(ctx.projectSlug, slug);
+          assertEquals(ctx.branchId, branchId);
+          assertEquals(ctx.branchName, name);
+          ensureTestSchemaValidator();
+          const invocation = await parseRuntimeAgentRunInvocation(injectContextHeaders(req, ctx));
+          assertEquals(invocation.run.project.runtimeTargetBranchId, branchId);
+        }
+      } finally {
+        if (previousKey === undefined) Deno.env.delete("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY");
+        else Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", previousKey);
+        await handler.close();
         await server.shutdown();
       }
     });

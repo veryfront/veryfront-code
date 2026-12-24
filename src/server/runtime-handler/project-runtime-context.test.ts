@@ -216,6 +216,31 @@ async function assertJsonResponse(
 }
 
 describe("prepareProjectRequest", () => {
+  it("uses the bound branch when the preview label carries IDs", async () => {
+    const req = new Request("http://runtime.internal/page", {
+      headers: {
+        "x-forwarded-host":
+          "vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.org",
+        "x-project-id": "10000000-1000-4000-8000-100000000001",
+        "x-project-slug": "p".repeat(51),
+        "x-branch-preview": "10000000-1000-4000-8000-100000000002:" + "b".repeat(46),
+        "x-token": "test-token",
+      },
+    });
+    const prepare = () =>
+      prepareProjectRequest({
+        req,
+        url: new URL(req.url),
+        isProxyMode: true,
+        trustProxy: () => Promise.resolve(true),
+      });
+    const prepared = await prepare();
+    assertEquals(prepared.proxyGuard, undefined);
+    assertEquals(prepared.requestContext.branch, "b".repeat(46));
+    req.headers.set("x-branch-preview", "10000000-1000-4000-8000-100000000003:wrong");
+    assertEquals((await prepare()).proxyGuard?.response.status, 502);
+  });
+
   it("records preview target facts only from a trusted proxy", async () => {
     const req = new Request("http://runtime.internal/page", {
       headers: {
