@@ -1,10 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
 
-import { VeryfrontError } from "#veryfront/errors";
+import { TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { resolve } from "#veryfront/compat/path";
-import { createPreparedRenderModuleLoader } from "#veryfront/rendering/prepared-module-loader.ts";
+import {
+  createPreparedRenderModuleLoader,
+  revokePreparedRenderImports,
+} from "#veryfront/rendering/prepared-module-loader.ts";
 
 const binding = () => ({
   projectId: "project",
@@ -65,6 +68,46 @@ describe("prepared render module loader intrinsic integration", () => {
     assertEquals(error instanceof VeryfrontError, true);
     release.resolve();
     await quiesced!;
+    assertEquals(await pending, {});
+  });
+
+  it("bounds revocation through the captured timer after project code replaces the global", async () => {
+    const nativeSetTimeout = globalThis.setTimeout;
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const loader = await createPreparedRenderModuleLoader({
+      binding: binding(),
+      projectDir: resolve("/prepared-project"),
+      sources: {},
+      packages: {
+        stalled: async () => {
+          started.resolve();
+          await release.promise;
+          return {};
+        },
+      },
+      maxEntries: 8,
+    });
+    const pending = loader.importModule({ kind: "package", specifier: "stalled" });
+    await started.promise;
+    let scheduled = 0;
+    try {
+      // Project code that never schedules must not disable the shutdown bound.
+      globalThis.setTimeout = ((): number => {
+        scheduled++;
+        return 0;
+      }) as unknown as typeof setTimeout;
+      const error = await assertRejects(
+        () => revokePreparedRenderImports(loader, 1),
+        VeryfrontError,
+      );
+      assertEquals(error instanceof VeryfrontError, true);
+      assertEquals((error as VeryfrontError).slug, TIMEOUT_ERROR.slug);
+      assertEquals(scheduled, 0);
+    } finally {
+      globalThis.setTimeout = nativeSetTimeout;
+    }
+    release.resolve();
     assertEquals(await pending, {});
   });
 });

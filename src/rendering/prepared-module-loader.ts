@@ -1,4 +1,9 @@
-import { IMPORT_RESOLUTION_ERROR, INVALID_ARGUMENT, MODULE_NOT_FOUND } from "#veryfront/errors";
+import {
+  IMPORT_RESOLUTION_ERROR,
+  INVALID_ARGUMENT,
+  MODULE_NOT_FOUND,
+  TIMEOUT_ERROR,
+} from "#veryfront/errors";
 import type {
   RuntimeModuleLoader,
   RuntimeModuleReference,
@@ -14,6 +19,8 @@ import {
   toCanonicalProjectRelativePath,
 } from "#veryfront/utils/project-relative-path.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
+import { normalizeTimerDurationMs } from "#veryfront/utils/timer.ts";
+import { primordialPromiseThen } from "#veryfront/platform/compat/primordials/promise.ts";
 import type { WorkerGenerationIdentity } from "#veryfront/security/sandbox/worker-generation.ts";
 import {
   type RenderGenerationBinding,
@@ -73,6 +80,10 @@ const ownKeys = Reflect.ownKeys;
 const hasOwn = Object.hasOwn;
 const isSafeInteger = Number.isSafeInteger;
 const IntrinsicPromise = Promise;
+// The shutdown bound is read at module load, so project code that replaces the
+// global timers cannot keep a stalled import from being reported.
+const setTimer: typeof setTimeout = globalThis.setTimeout.bind(globalThis);
+const clearTimer: typeof clearTimeout = globalThis.clearTimeout.bind(globalThis);
 
 function invalidInput() {
   return INVALID_ARGUMENT.create({ detail: "Prepared render imports require valid bounded data" });
@@ -213,5 +224,61 @@ export async function createPreparedRenderModuleLoader(
       }
       return module as Record<string, unknown>;
     },
+  });
+}
+
+/**
+ * Revoke a prepared import capability and bound the wait for the imports it has
+ * already started.
+ *
+ * `revoke()` itself never times out, so one prepared callback that never
+ * settles leaves an owner's shutdown pending for the life of the process: its
+ * artifacts are never released and the admission slot the generation holds is
+ * never returned. Bounding that wait turns the stall into a rejection the owner
+ * observes, which is the outcome its contract already defines — quiescence that
+ * cannot be confirmed keeps the artifacts owned, so the owner can retry, replace
+ * the generation or terminate its executor instead of waiting forever.
+ *
+ * Further prepared imports are refused from this call on, whether or not the
+ * bound expires. Expiry does not abandon the capability either: a later call
+ * awaits the same quiescence and settles as soon as the import does, so a
+ * retried shutdown still releases the artifacts. A bound of zero accepts only an
+ * already quiesced capability.
+ *
+ * This bounds the prepared graph only. An already loaded module that reads the
+ * artifacts through a native import is outside it, so the owner must still
+ * confirm that renders and loaded modules have stopped, for example by executor
+ * process exit.
+ */
+export function revokePreparedRenderImports(
+  loader: Pick<PreparedRenderModuleLoader, "revoke">,
+  timeoutMs: number,
+): Promise<void> {
+  const bound = normalizeTimerDurationMs(timeoutMs, "Prepared render import revocation bound");
+  // Refuse further imports before the bound can expire, so an expired bound
+  // never leaves a capability that still admits imports.
+  const quiesced = loader.revoke();
+  return new IntrinsicPromise<void>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimer(() => {
+      if (settled) return;
+      settled = true;
+      reject(
+        TIMEOUT_ERROR.create({
+          detail: "Prepared render imports did not stop within the revocation bound",
+        }),
+      );
+    }, bound);
+    void primordialPromiseThen(quiesced, () => {
+      if (settled) return;
+      settled = true;
+      clearTimer(timer);
+      resolve();
+    }, (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimer(timer);
+      reject(error);
+    });
   });
 }
