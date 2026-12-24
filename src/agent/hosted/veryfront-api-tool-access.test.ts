@@ -2,7 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
-  createCachedVeryfrontApiToolAccessFilter,
+  createCachedVeryfrontApiToolVisibility,
   filterVeryfrontApiToolDefinitionsByAccessProfile,
   filterVeryfrontApiToolDefinitionsWithAccessProfile,
   parseVeryfrontApiToolAccessProfile,
@@ -307,7 +307,17 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
   );
 });
 
-describe("createCachedVeryfrontApiToolAccessFilter", () => {
+describe("createCachedVeryfrontApiToolVisibility", () => {
+  function createFilter() {
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    return async (
+      input: Parameters<typeof visibility>[0] & { toolDefinitions: ToolDefinition[] },
+    ) => {
+      const visible = await visibility(input);
+      return input.toolDefinitions.filter(({ name }) => visible(name));
+    };
+  }
+
   function profileSource(input: {
     onFetch?: (context: ToolExecutionContext | undefined) => Promise<void>;
     fail?: () => boolean;
@@ -335,7 +345,7 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
 
   it("reuses a fresh profile for the same scope and refetches for another project", async () => {
     const { source, fetches } = profileSource();
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const list = (projectId: string) =>
       filter({ source, toolDefinitions: tools, projectId, context: { authToken: "a" } });
 
@@ -349,7 +359,7 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
   it("fails closed on a failed fetch and fetches again next time", async () => {
     let failing = true;
     const { source, fetches } = profileSource({ fail: () => failing });
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const list = () => filter({ source, toolDefinitions: tools, projectId: "project-1" });
 
     assertEquals(names(await list()), ["get_file"]);
@@ -367,7 +377,7 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
         context?.abortSignal?.throwIfAborted();
       },
     });
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const controller = new AbortController();
     const cancelled = filter({
       source,

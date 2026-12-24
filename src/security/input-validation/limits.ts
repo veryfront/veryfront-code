@@ -97,7 +97,7 @@ export interface ReadBodyLimitOptions {
 
 function readNativeRequestValue<T>(
   request: Request,
-  getter: ((this: Request) => unknown) | undefined,
+  getter: ((this: unknown) => unknown) | undefined,
   name: string,
 ): T {
   if (!getter) throw new TypeError(`Request accessor ${name} is unavailable`);

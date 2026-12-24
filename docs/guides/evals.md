@@ -1,6 +1,6 @@
 ---
 title: "Evals"
-description: "Define and run quality checks for agents and datasets."
+description: "Define and run quality checks for agents, tools, and datasets."
 order: 160
 ---
 
@@ -12,8 +12,10 @@ run every discovered eval, or `veryfront eval <eval-id>` to run one.
 - A dataset with stable example IDs.
 - For agent evals (`evalAgent`), a Veryfront project with an `agents/` directory
   and an agent target such as `agent:researcher`.
+- For tool evals (`evalTool`), a [project tool](./tools.md) such as `tool:shout`.
 
-Dataset evals (`evalDataset`) grade stored values directly and need neither. See
+Dataset evals (`evalDataset`) grade stored values directly without an agent or tool.
+See
 [Evals](../concepts/eval.md) for that shape.
 
 ## Quick start
@@ -169,6 +171,12 @@ export default evalTool({
   ],
 });
 ```
+
+A project run of `task:eval` resolves `tool:classify_support_case` and
+`classify_support_case` to the same tool in the project's source. It calls the
+tool directly once per example and repetition. It does not start an agent.
+If the tool is missing, the run fails before grading. Each hosted tool output
+must fit the 1 MiB JSON run output limit. A larger output fails that case.
 
 When an `input` mapper is present, reports keep the original dataset example in
 `record.input` and write the actual tool input to `record.executionInput`.
@@ -808,11 +816,14 @@ register(EvalReportExporterRegistryName, registry);
 registry.register({
   id: "custom-eval-platform",
   async export(report, context) {
-    await fetch("https://evals.example.com/reports", {
+    const response = await fetch("https://evals.example.com/reports", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ report, context }),
     });
+    if (!response.ok) {
+      throw new Error(`Eval report export failed with HTTP ${response.status}`);
+    }
   },
 });
 

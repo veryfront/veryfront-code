@@ -135,7 +135,7 @@ export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
     canonicalRunId: v.string().uuid(),
     attemptId: v.string().uuid(),
     requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
-    kind: v.enum(["task", "workflow"] as const),
+    kind: v.enum(["task", "workflow", "tool"] as const),
     target: v.string().min(1).max(512),
     runtimeConfiguration: getRuntimeConfigurationReferenceSchema(),
   }).strict().refine(

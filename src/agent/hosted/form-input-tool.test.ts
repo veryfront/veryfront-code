@@ -179,7 +179,10 @@ describe("agent/hosted-form-input-tool", () => {
       `${API_URL}/runs/${RUN_ID}/input-requests`,
     );
     assertEquals(calls[0]?.init?.method, "POST");
-    assertEquals(JSON.parse(String(calls[0]?.init?.body)).run_id, undefined);
+    const created = JSON.parse(String(calls[0]?.init?.body));
+    assertEquals(created.run_id, undefined);
+    assertEquals(created.delivery, undefined);
+    assertEquals(created.metadata?.visitor_answers, undefined);
     assertEquals(JSON.parse(String(calls[0]?.init?.body)).tool_call_id, TOOL_CALL_ID);
     assertEquals(
       String(calls[1]?.input),
@@ -975,6 +978,7 @@ it("issues a visitor answer only for the open created event and keeps the update
   const events: unknown[] = [];
   const form = createHostedFormInputTool(createContext(), API_URL, { visitorAnswers: true });
   const paths: string[] = [];
+  let created: Record<string, unknown> = {};
   await withMockFetch((input, init) => {
     const req = new Request(input, init);
     const path = new URL(req.url).pathname;
@@ -984,6 +988,7 @@ it("issues a visitor answer only for the open created event and keeps the update
       assert(req.headers.has("authorization"));
       return Promise.resolve(Response.json({ answer_token: "visitor-fixture" }));
     }
+    if (req.method === "POST") created = JSON.parse(String(init?.body));
     return Promise.resolve(
       req.method === "POST" ? jsonResponse(createInputRequestRecord(), 201) : jsonResponse(
         createInputRequestRecord({ status: "cancelled", cancelled_at: CREATED_AT }),
@@ -992,7 +997,10 @@ it("issues a visitor answer only for the open created event and keeps the update
     );
   }, async () => {
     await form.execute(
-      createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+      {
+        ...createExecuteInput([{ type: "confirm", name: "confirmed", label: "Confirm?" }]),
+        submitLabel: "Confirm",
+      },
       {
         toolCallId: TOOL_CALL_ID,
         publishDataEvent: (event) => {
@@ -1001,6 +1009,8 @@ it("issues a visitor answer only for the open created event and keeps the update
       },
     );
   });
+  assertEquals(created.delivery, "none");
+  assertEquals(created.metadata, { visitor_answers: true, submitLabel: "Confirm" });
   assertEquals(paths[1], "/input-requests/" + INPUT_REQUEST_ID + "/answer-token");
   assertEquals(events.length, 2);
   assertEquals(

@@ -6,19 +6,11 @@ import { dirname, isAbsolute, relative, resolve } from "veryfront/platform/path"
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
 import { runWithEvalEnvironmentContext } from "../../../src/agent/runtime/eval-environment-context-scope.ts";
-import {
-  resolveEvalCaseEnvironmentContext,
-  stringifyEvalError,
-} from "../../../src/eval/validation.ts";
+import { resolveEvalCaseEnvironmentContext } from "../../../src/eval/validation.ts";
 import { MAX_TIMER_DELAY_MS, normalizeTimerDurationMs } from "../../../src/utils/timer.ts";
 import type { Agent, AgentResponse } from "veryfront/agent";
 import { getEnvironmentConfig, type VeryfrontConfig } from "veryfront/config";
-import {
-  isErroredToolExecutionResult,
-  type Tool,
-  type ToolExecutionContext,
-  type ToolSet,
-} from "veryfront/tool";
+import type { ToolExecutionContext, ToolSet } from "veryfront/tool";
 import type {
   DiscoveredEval,
   EvalAgentAdapterContext,
@@ -32,7 +24,6 @@ import type {
   EvalReportComparison,
   EvalReportComparisonPolicy,
   EvalReportExportConfig,
-  EvalToolAdapterContext,
   EvalToolCall,
 } from "veryfront/eval";
 import { runWithLocalEvalIdentity } from "../../../src/runtime/local-eval-context.ts";
@@ -66,13 +57,11 @@ import {
   runWithProjectAgentRuntime,
 } from "../../../src/agent/project/agent-runtime.ts";
 import { runEvalReport } from "../../../src/eval/run-report.ts";
-import { getRemoteToolProvenance } from "../../../src/tool/remote-tool-provenance.ts";
+import { createToolAdapter, resolveToolTargetId } from "../../../src/eval/tool-adapter.ts";
 import {
-  classifyEvalModelAccessDenial,
   type EvalModelAccessDenialKind,
   explainConfiguredProjectDenial,
   getEvalModelAccessDenialKind,
-  isEvalModelAccessDeniedError,
 } from "../../../src/eval/model-access.ts";
 import {
   createErrorEnvelope,
@@ -685,9 +674,7 @@ function resolveAgentTargetId(target: string): string {
   return target.startsWith("agent:") ? target.slice("agent:".length) : target;
 }
 
-export function resolveToolTargetId(target: string): string {
-  return target.startsWith("tool:") ? target.slice("tool:".length) : target;
-}
+export { createToolAdapter, resolveToolTargetId };
 
 type EvalRuntimeAuthConfig = Pick<VeryfrontConfig, "projectSlug" | "fs"> & {
   projectSlug?: string;
@@ -849,19 +836,6 @@ export function normalizeToolCalls(response: AgentResponse): EvalToolCall[] {
   }));
 }
 
-function getToolExecutionErrorMessage(output: unknown): string | undefined {
-  if (!isErroredToolExecutionResult(output)) return undefined;
-  if (isRecord(output) && typeof output.error === "string") return output.error;
-  if (isRecord(output) && isRecord(output.output) && typeof output.output.error === "string") {
-    return output.output.error;
-  }
-  return "Tool execution returned an error result.";
-}
-
-function createEvalToolCallId(toolId: string, context: EvalToolAdapterContext): string {
-  return `eval-${toolId}-${context.example.id}-${context.repetition}-${crypto.randomUUID()}`;
-}
-
 async function resolveEvalMockTools(
   mockTools: EvalMockTools | undefined,
   context: EvalMockToolsResolverContext,
@@ -948,51 +922,6 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
         ...(response.status === "error" ? { error: response.text } : {}),
       };
     });
-}
-
-export function createToolAdapter(tool: Tool, baseContext: ToolExecutionContext = {}) {
-  return async (context: EvalToolAdapterContext) => {
-    const started = Date.now();
-    const toolCallId = createEvalToolCallId(tool.id, context);
-    let output: unknown;
-    try {
-      output = await tool.execute(context.input, {
-        ...baseContext,
-        runId: context.runId,
-        toolCallId,
-        // The runner aborts this when the case passes --record-timeout.
-        ...(context.signal ? { abortSignal: context.signal } : {}),
-      });
-    } catch (thrown) {
-      // A remote tool returns its own error as a result, so whatever it throws is a
-      // transport or server failure. A cancelled run or a denied model is not a tool error either.
-      if (
-        getRemoteToolProvenance(tool) !== undefined || context.signal?.aborted ||
-        isEvalModelAccessDeniedError(thrown) || classifyEvalModelAccessDenial(thrown)
-      ) {
-        throw thrown;
-      }
-      // Throwing is how a tool signals an error, so it counts as the error outcome.
-      const error = stringifyEvalError(thrown);
-      return {
-        output: undefined,
-        toolCallId,
-        durationMs: Date.now() - started,
-        completed: false,
-        outcome: "error" as const,
-        error,
-      };
-    }
-    const error = getToolExecutionErrorMessage(output);
-    return {
-      output,
-      toolCallId,
-      durationMs: Date.now() - started,
-      completed: !error,
-      ...(error ? { outcome: "error" as const } : {}),
-      ...(error ? { error } : {}),
-    };
-  };
 }
 
 function listEvals(evals: DiscoveredEval[], projectDir: string) {

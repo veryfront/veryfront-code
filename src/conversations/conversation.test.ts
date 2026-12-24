@@ -195,6 +195,31 @@ function attached(responses: Response[]) {
 }
 
 describe("conversations SDK collection methods", () => {
+  it("reads conversations without type or responding_agent_id alongside legacy rows", async () => {
+    const current = { ...WIRE_CONVERSATION, type: undefined, responding_agent_id: undefined };
+    const legacy = { ...WIRE_CONVERSATION, type: "project_agent", responding_agent_id: "agent-1" };
+    const { transport } = createRecordingTransport([
+      Response.json({ data: [current, legacy], page_info: EMPTY_PAGE_INFO }),
+      Response.json(current),
+      Response.json({ ...current, initial_message_id: MESSAGE_ID }, { status: 201 }),
+      Response.json({ ...current, status: "archived" }),
+    ]);
+
+    const page = await Conversation.list({}, { transport });
+    assertEquals(page.data[0]?.details, SDK_CONVERSATION);
+    assertEquals(page.data[1]?.details, {
+      ...SDK_CONVERSATION,
+      type: "project_agent",
+      respondingAgentId: "agent-1",
+    });
+    const conversation = await Conversation.get(CONVERSATION_ID, { transport });
+    assertEquals(conversation.details, SDK_CONVERSATION);
+    const created = await Conversation.create({}, { transport });
+    assertEquals(created.details, { ...SDK_CONVERSATION, initialMessageId: MESSAGE_ID });
+    const updated = await conversation.update({ status: "archived" });
+    assertEquals(updated.details, { ...SDK_CONVERSATION, status: "archived" });
+  });
+
   it("lists conversations with the canonical query names and returns clients", async () => {
     const { transport, requests } = createRecordingTransport([
       Response.json({
@@ -765,6 +790,7 @@ describe("conversations SDK request handling", () => {
       ["role", (c) => c.getMessage(MESSAGE_ID), { ...WIRE_MESSAGE, role: "system" }],
       ["sender_type", (c) => c.getMessage(MESSAGE_ID), { ...WIRE_MESSAGE, sender_type: "bot" }],
       ["type", (c) => c.update({ title: "x" }), { ...WIRE_CONVERSATION, type: "secret-type" }],
+      ["type", (c) => c.update({ title: "x" }), { ...WIRE_CONVERSATION, type: null }],
       ["status", (c) => c.update({ title: "x" }), { ...WIRE_CONVERSATION, status: "paused" }],
       ["role", (c) => c.createParticipant({ userId: USER_ID }), {
         ...WIRE_PARTICIPANT,

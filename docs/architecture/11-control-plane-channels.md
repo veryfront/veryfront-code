@@ -63,6 +63,12 @@ protocol before loading configuration or project modules; unsupported versions
 fail closed. Built-in task targets that do not support this capture protocol are
 also refused in required mode. Omitting the field preserves existing execution.
 
+For a direct source tool run, send `kind: "tool"` and `target: "tool:<id>"`.
+Omit `schema_snapshot_protocol`. Tool runs reject this field before discovery.
+The task runner validates the arguments and reports the schema hashes in the
+response. A tool with static or per-call approval returns `TOOL_APPROVAL_REQUIRED`
+with its published approval metadata without running the tool or its policy.
+
 The signed request binds the canonical persisted run UUID and project identity.
 The host also requires the existing nondelegating `projectExecutionAttempt` event
 writer in `x-veryfront-run-event-token`; the field or capability alone grants no

@@ -563,6 +563,11 @@ The ephemeral agent stays out of the project agent registry. The visitor
 tool stays out of the shared tool registry and accepts one call. Group
 related questions into one form. Use a fresh tool for the next turn.
 
+With `visitorAnswers: true`, the tool asks the API to store the answer for
+the live run to read. It sends `delivery: "none"` and
+`metadata.visitor_answers: true` when it creates the form. The tool polls
+the request while the chat stays open.
+
 The API issues a single-use answer token for the open form. The live
 `InputRequestCreated` event carries the token. Treat the stream as private.
 Keep it out of caches and logs. The chat sends the answer through your route,
