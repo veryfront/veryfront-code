@@ -234,6 +234,35 @@ export async function createPreparedRenderModuleLoader(
   });
 }
 
+type RevocationWaiter = (failure?: Error) => void;
+
+const pendingRevocations = new WeakMap<Promise<void>, Set<RevocationWaiter>>();
+const getWaiters = pendingRevocations.get.bind(pendingRevocations);
+const setWaiters = pendingRevocations.set.bind(pendingRevocations);
+const deleteWaiters = pendingRevocations.delete.bind(pendingRevocations);
+const IntrinsicSet = Set;
+const setAdd = Set.prototype.add;
+const setDelete = Set.prototype.delete;
+const setForEach = Set.prototype.forEach;
+
+function revocationWaiters(quiesced: Promise<void>): Set<RevocationWaiter> {
+  const existing = getWaiters(quiesced);
+  if (existing) return existing;
+
+  // Keep the observer even when the last deadline expires. A retry must reuse
+  // it while the same import is stalled, without retaining any expired wait.
+  const waiters = new IntrinsicSet<RevocationWaiter>();
+  setWaiters(quiesced, waiters);
+  function finish(failure?: Error) {
+    deleteWaiters(quiesced);
+    apply(setForEach, waiters, [(notify: RevocationWaiter) => notify(failure)]);
+  }
+  void primordialPromiseThen(quiesced, () => finish(), (error: unknown) => {
+    finish(isErrorAcrossRealms(error) ? error : stalledImports());
+  });
+  return waiters;
+}
+
 /**
  * Revoke a prepared import capability and bound the wait for the imports it has
  * already started.
@@ -264,27 +293,17 @@ export function revokePreparedRenderImports(
   const bound = normalizeTimerDurationMs(timeoutMs, "Prepared render import revocation bound");
   // Refuse further imports before the bound can expire, so an expired bound
   // never leaves a capability that still admits imports.
-  const quiesced = loader.revoke();
+  const waiters = revocationWaiters(loader.revoke());
   return new IntrinsicPromise<void>((resolve, reject) => {
-    let settled = false;
     const timer = setTimer(() => {
-      if (settled) return;
-      settled = true;
+      apply(setDelete, waiters, [notify]);
       reject(stalledImports());
     }, bound);
-    void primordialPromiseThen(quiesced, () => {
-      if (settled) return;
-      settled = true;
+    function notify(failure?: Error) {
       clearTimer(timer);
-      resolve();
-    }, (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      clearTimer(timer);
-      // Revocation never rejects, so this branch is defensive. A reason that is
-      // not an error carries nothing an owner can act on, and quiescence is
-      // still unconfirmed either way, so report it as the stall it is.
-      reject(isErrorAcrossRealms(error) ? error : stalledImports());
-    });
+      if (failure) reject(failure);
+      else resolve();
+    }
+    apply(setAdd, waiters, [notify]);
   });
 }

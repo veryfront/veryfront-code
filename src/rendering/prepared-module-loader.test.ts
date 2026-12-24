@@ -379,6 +379,37 @@ describe("prepared render module loader", () => {
     await revokePreparedRenderImports(loader, 1_000);
   });
 
+  it("shares one revocation observer across timeouts and concurrent waits", async () => {
+    let observers = 0;
+    // Await observes a Promise subclass through its then method.
+    class Quiescence extends Promise<void> {
+      override then<T = void, E = never>(
+        fulfilled?: ((value: void) => T | PromiseLike<T>) | null,
+        rejected?: ((reason: unknown) => E | PromiseLike<E>) | null,
+      ): Promise<T | E> {
+        observers++;
+        return super.then(fulfilled, rejected);
+      }
+    }
+    const release = Promise.withResolvers<void>();
+    const quiesced = new Quiescence((resolve) => resolve(release.promise));
+    const loader = { revoke: () => quiesced };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const error = await assertRejects(
+        () => revokePreparedRenderImports(loader, 1),
+        VeryfrontError,
+      );
+      assert(error instanceof VeryfrontError);
+      assertEquals(error.slug, TIMEOUT_ERROR.slug);
+    }
+    const first = revokePreparedRenderImports(loader, 1_000);
+    const second = revokePreparedRenderImports(loader, 1_000);
+    await assertRejects(() => revokePreparedRenderImports(loader, 1), VeryfrontError);
+    release.resolve();
+    await Promise.all([first, second]);
+    assertEquals(observers, 1);
+  });
+
   it("settles a bounded revocation without waiting when no prepared import is running", async () => {
     const loader = await createPreparedRenderModuleLoader({
       ...options(),
