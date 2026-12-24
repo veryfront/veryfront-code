@@ -364,7 +364,7 @@ describe("VeryfrontRunsClient", () => {
   it("reads a project tool run through the compatibility client", async () => {
     const resource = makeRun({ kind: "tool", target: "tool:design-review" });
     mockFetch([jsonResponse(resource)]);
-    const run = await createTestClient().get(resource.id);
+    const run = await compatibilityRead(createTestClient(), resource.id);
     assertEquals(run.kind, "tool");
     assertEquals(run.target, "tool:design-review");
   });
