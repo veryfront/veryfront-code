@@ -3,6 +3,7 @@ import {
   pushPrivateArray,
   slicePrivateArray,
 } from "#veryfront/security/private-array.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
@@ -433,6 +434,23 @@ export function createProjectScopedRemoteToolCatalog(
   return createScopedCatalogWithVisibility(input);
 }
 
+const cloneCatalog = globalThis.structuredClone?.bind(globalThis);
+const freeze = Object.freeze;
+const setPrototypeOf = Object.setPrototypeOf;
+const hasOwn = Object.hasOwn;
+
+// Only clone private, validated data. Structured clone restores ordinary
+// prototypes and writable fields, so restore the two metadata contracts.
+function copyNormalizedCatalog(snapshot: ToolDefinition[]): ToolDefinition[] {
+  const copy = cloneCatalog(snapshot);
+  for (let index = 0; index < copy.length; index++) {
+    const tool = copy[index]!;
+    if (hasOwn(tool, "display")) freeze(tool.display);
+    if (hasOwn(tool, "discovery")) setPrototypeOf(tool.discovery!, null);
+  }
+  return copy;
+}
+
 /** @internal Resolve name visibility without exposing the normalized schemas to the selector. */
 export function createScopedCatalogWithVisibility(
   input: ProjectScopedRemoteToolCatalogOptions,
@@ -441,10 +459,32 @@ export function createScopedCatalogWithVisibility(
     context?: ToolExecutionContext,
   ) => Promise<(name: string) => boolean>,
   trace?: HostToolTraceRunner,
+  stableCatalog = false,
 ): ProjectScopedRemoteToolCatalog {
+  // The run cache owns a new array for every successful fetch, including
+  // refreshes in the same scope. Never key by a source-supplied definition.
+  const snapshots = stableCatalog && typeof cloneCatalog === "function"
+    ? createPrivateWeakStore<readonly ToolDefinition[], ToolDefinition[]>()
+    : undefined;
+
   function normalize(definitions: readonly ToolDefinition[]) {
     const operation = () => normalizeToolDefinitions(input.source.id, definitions);
     return trace ? trace("chat.normalizeRemoteCatalog", operation) : operation();
+  }
+
+  function readCatalog(definitions: readonly ToolDefinition[]) {
+    if (!snapshots) return normalize(definitions);
+    if (!snapshots.get(definitions)) {
+      // A host trace runner can retain its operation's result. Keep the
+      // private snapshot inside the operation, including on the first read.
+      const capture = () => {
+        snapshots.set(definitions, normalizeToolDefinitions(input.source.id, definitions));
+      };
+      if (trace) trace("chat.normalizeRemoteCatalog", capture);
+      else capture();
+    }
+    const copy = () => copyNormalizedCatalog(snapshots.get(definitions)!);
+    return trace ? trace("chat.copyRemoteCatalog", copy) : copy();
   }
 
   async function listActiveToolDefinitions(
@@ -457,7 +497,7 @@ export function createScopedCatalogWithVisibility(
 
     const sourceContext = withActiveProjectContext(context, activeProjectId);
     let toolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      normalize(await input.source.listTools(sourceContext)),
+      readCatalog(await input.source.listTools(sourceContext)),
       activeProjectId,
       input.projectScopedRemoteToolOptions,
     );
