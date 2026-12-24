@@ -35,6 +35,7 @@ describe("project tool single execution", () => {
         }),
       })
     )();
+    const contractSchema = options.transform ? transformedSchema : inputSchema;
     const selected = tool({
       id: "echo",
       description: "Echo the fixture input",
@@ -44,9 +45,7 @@ describe("project tool single execution", () => {
           properties: { value: { type: "number" } },
           required: ["value"],
         }
-        : options.transform
-        ? transformedSchema
-        : inputSchema,
+        : contractSchema,
       ...(options.approval ? { approval: { approvers: [role("admin")] } } : {}),
       ...(options.denied
         ? { approval: () => ({ denied: true as const, reason: "fixture refusal" }) }

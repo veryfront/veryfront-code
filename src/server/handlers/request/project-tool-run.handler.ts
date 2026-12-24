@@ -30,6 +30,29 @@ const requestSchema = defineSchema((v) =>
   })
 );
 
+async function validateToolArguments(selected: Tool, args: Record<string, unknown>): Promise<void> {
+  // Contract schemas are parsed by execute(), once, including any transforms.
+  if (isCallableContractSchema(selected.inputSchema)) return;
+  const schema = snapshotJsonSchemaObject(selected.inputSchema);
+  if (!schema) throw new TypeError("Invalid tool input schema");
+  const validation = await compileJsonSchemaValidator(schema)(args);
+  if (!validation.success) throw new TypeError("Invalid tool arguments");
+}
+
+function formatToolOutput(output: unknown): Record<string, unknown> {
+  const isError = isToolResultErrorOutput(output) ||
+    readToolResultOwnDataProperty(output, "status") === "not_approved";
+  const result = output !== null && typeof output === "object" && !Array.isArray(output)
+    ? output as Record<string, unknown>
+    : undefined;
+  if (result && Array.isArray(result.content)) return { ...result, isError };
+  return {
+    content: [{ type: "text", text: JSON.stringify(output) ?? "null" }],
+    ...(result ? { structuredContent: result } : {}),
+    isError,
+  };
+}
+
 export class ProjectToolRunHandler extends BaseHandler {
   metadata: HandlerMetadata = {
     name: "ProjectToolRunHandler",
@@ -64,14 +87,7 @@ export class ProjectToolRunHandler extends BaseHandler {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
         try {
-          // Contract schemas are parsed by execute(), once, including any transforms.
-          // Raw JSON Schema tools have no parser in the factory, so validate here.
-          if (!isCallableContractSchema(selected.inputSchema)) {
-            const schema = snapshotJsonSchemaObject(selected.inputSchema);
-            if (!schema) throw new TypeError("Invalid tool input schema");
-            const validation = await compileJsonSchemaValidator(schema)(payload.arguments);
-            if (!validation.success) throw new TypeError("Invalid tool arguments");
-          }
+          await validateToolArguments(selected, payload.arguments);
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
             projectId: ctx.projectId,
@@ -80,18 +96,7 @@ export class ProjectToolRunHandler extends BaseHandler {
             branch: ctx.requestContext?.branch,
             abortSignal: req.signal,
           });
-          const isError = isToolResultErrorOutput(output) ||
-            readToolResultOwnDataProperty(output, "status") === "not_approved";
-          const result = output !== null && typeof output === "object" && !Array.isArray(output)
-            ? output as Record<string, unknown>
-            : undefined;
-          return this.respond(builder.json({
-            ...(result && Array.isArray(result.content) ? result : {
-              content: [{ type: "text", text: JSON.stringify(output) ?? "null" }],
-              ...(result ? { structuredContent: result } : {}),
-            }),
-            isError,
-          }, 200));
+          return this.respond(builder.json(formatToolOutput(output), 200));
         } catch {
           return this.respond(
             builder.json({
