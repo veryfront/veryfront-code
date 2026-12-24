@@ -2,6 +2,7 @@ import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts"
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
+import { isTransientProjectEnvFailure } from "#veryfront/server/project-env/transient-failure.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { sanitizeTelemetryAttributes, sanitizeTelemetryText } from "./telemetry-error.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
@@ -229,6 +230,7 @@ export function initializeApplicationErrorReporter(options: {
 
 const TENANT_BUILD_ERROR_CLASS = "tenant-build";
 const SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS = "source-snapshot-changed";
+const UPSTREAM_TRANSIENT_ERROR_CLASS = "upstream-transient";
 
 /**
  * Tag applied by the module loader only after an explicit tenant-source
@@ -285,6 +287,12 @@ export function captureApplicationError(
       // a framework fault, so it stays visible without paging at error level.
       : isSourceSnapshotChangedError(error)
       ? SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS
+      // The API answered 408/429/502/503/504 or timed out for every attempt of
+      // a project environment fetch. That is a temporary upstream condition the
+      // fetcher already retried and logged, so it is tagged and downgraded
+      // rather than reported as a framework fault.
+      : isTransientProjectEnvFailure(error)
+      ? UPSTREAM_TRANSIENT_ERROR_CLASS
       : undefined;
     const classifiedContext = errorClass
       ? {

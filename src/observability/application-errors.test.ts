@@ -14,6 +14,7 @@ import {
 } from "./application-errors.ts";
 import type { ApplicationErrorContext as SharedApplicationErrorContext } from "./application-error-contract.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
+import { markTransientProjectEnvFailure } from "#veryfront/server/project-env/transient-failure.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import {
   ASSET_OPTIMIZATION_ERROR,
@@ -26,6 +27,7 @@ import {
   INITIALIZATION_ERROR,
   MARKDOWN_COMPILE_ERROR,
   MDX_COMPILE_ERROR,
+  NETWORK_ERROR,
   RENDER_ERROR,
   SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE,
   SOURCEMAP_ERROR,
@@ -245,6 +247,38 @@ it("application error reporter downgrades mid-request source snapshot changes to
   assertEquals(captures[2]?.context.level, undefined);
   // An explicit caller level still wins.
   assertEquals(captures[3]?.context.level, "error");
+});
+
+it("application error reporter downgrades transient project environment failures to tagged warnings", () => {
+  const captures: Array<{ error: unknown; context: SharedApplicationErrorContext }> = [];
+  setApplicationErrorReporter({
+    capture(error, context) {
+      captures.push({ error, context });
+      return "event-id";
+    },
+    flush: () => Promise.resolve(true),
+  });
+
+  const transient = markTransientProjectEnvFailure(NETWORK_ERROR.create({
+    detail: "Project environment authorization request failed",
+  }));
+  // Same slug and message but never marked transient: a real fault.
+  const permanent = NETWORK_ERROR.create({
+    detail: "Project environment authorization request failed",
+  });
+
+  try {
+    captureApplicationError(transient, { boundary: "renderer.request" });
+    captureApplicationError(permanent, { boundary: "renderer.request" });
+  } finally {
+    setApplicationErrorReporter(undefined);
+  }
+
+  assertEquals(captures.length, 2);
+  assertEquals(captures[0]?.context.errorClass, "upstream-transient");
+  assertEquals(captures[0]?.context.level, "warning");
+  assertEquals(captures[1]?.context.errorClass, undefined);
+  assertEquals(captures[1]?.context.level, undefined);
 });
 
 it("application error reporter downgrades tenant build errors to tagged warnings", () => {
