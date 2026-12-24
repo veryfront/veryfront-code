@@ -344,10 +344,14 @@ function resolveRequestAuth(
  * logging. The run credential keeps a debug receipt, so a request that fell back is
  * still distinguishable from a request that was never made.
  *
- * The receipt is emitted from the transport's dispatch hook, and at most once: a
- * receipt then counts requests that went out, not credentials that were selected. A
- * cached discovery, a rejected argument snapshot and a pre-send origin failure send
- * nothing, and a retried discovery is still one discovery.
+ * Dispatch is marked from the transport's hook and recorded once the request settles,
+ * at most once: a receipt then counts requests that went out, not credentials that
+ * were selected. A cached discovery, a rejected argument snapshot and a pre-send
+ * origin failure send nothing, and a retried discovery is still one discovery.
+ *
+ * A cancelled request records nothing. The dev connection check runs a discovery that
+ * shutdown may interrupt, and every diagnostic on that path stays silent once the
+ * signal is aborted; a receipt is not the line that breaks that silence.
  *
  * The field is `requestAuthority`, not `credential`: log redaction masks every key
  * containing `credential`, which would hide the class the receipt exists to report.
@@ -361,26 +365,34 @@ function createIntegrationRequestCredentialReceipt(
   credentialKind: IntegrationRequestCredentialKind | undefined,
   phase: "discovery" | "call",
   target: { projectSlug: string | undefined; integration: string | undefined },
-): () => void {
+  abortSignal: AbortSignal | undefined,
+): { markDispatched: () => void; record: () => void } {
+  let dispatched = false;
   let recorded = false;
-  return () => {
-    if (credentialKind === undefined || recorded) return;
-    recorded = true;
-    const receipt = {
-      requestAuthority: credentialKind,
-      phase,
-      ...(target.projectSlug === undefined ? {} : { projectSlug: target.projectSlug }),
-      ...(target.integration === undefined ? {} : { integration: target.integration }),
-    };
-    try {
-      if (credentialKind === "scoped-helper" || credentialKind === "worker-helper") {
-        logger.info("Framework integration request used a scoped helper credential", receipt);
-        return;
+  return {
+    markDispatched: () => {
+      dispatched = true;
+    },
+    record: () => {
+      if (credentialKind === undefined || !dispatched || recorded) return;
+      recorded = true;
+      const receipt = {
+        requestAuthority: credentialKind,
+        phase,
+        ...(target.projectSlug === undefined ? {} : { projectSlug: target.projectSlug }),
+        ...(target.integration === undefined ? {} : { integration: target.integration }),
+      };
+      try {
+        if (abortSignal?.aborted) return;
+        if (credentialKind === "scoped-helper" || credentialKind === "worker-helper") {
+          logger.info("Framework integration request used a scoped helper credential", receipt);
+          return;
+        }
+        logger.debug("Framework integration request used its own runtime credential", receipt);
+      } catch {
+        // A hostile global replaced something the logger reaches; keep serving the request.
       }
-      logger.debug("Framework integration request used its own runtime credential", receipt);
-    } catch {
-      // A hostile global replaced something the logger reaches; keep serving the request.
-    }
+    },
   };
 }
 
@@ -1077,16 +1089,20 @@ async function callRemoteTool(
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
+  // Recorded once the request has settled, so a cancelled call stays silent.
+  let credentialReceipt: ReturnType<typeof createIntegrationRequestCredentialReceipt> | undefined;
   try {
     const { serialized: serializedBody, argumentsJson } = serializeCallRequest(args, context);
     // The arguments recorded on the run are the ones sent, read once from their snapshot.
     // Recording is queued, never awaited here, so it cannot spend the request's deadline.
     onArguments?.(argumentsJson);
     const projectSlug = resolveRequestProjectSlug(context);
-    const recordCredential = createIntegrationRequestCredentialReceipt(credentialKind, "call", {
-      projectSlug,
-      integration,
-    });
+    credentialReceipt = createIntegrationRequestCredentialReceipt(
+      credentialKind,
+      "call",
+      { projectSlug, integration },
+      context.abortSignal,
+    );
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
     const requestUrl = resolveRequestUrl(
@@ -1102,12 +1118,12 @@ async function callRemoteTool(
       // failure never ran the tool, so the step may retry it.
       onRequestDispatched: () => {
         dispatched = true;
-        recordCredential();
+        credentialReceipt?.markDispatched();
       },
     });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;
-    recordCredential();
+    credentialReceipt?.markDispatched();
 
     if (!response.ok) {
       const { text } = await readResponseTextPrefix(
@@ -1158,6 +1174,7 @@ async function callRemoteTool(
   } catch (error) {
     throw await fenceDispatchedCallFailure(error, dispatched, integration, toolId, context);
   } finally {
+    credentialReceipt?.record();
     requestScope.dispose();
   }
 }
@@ -1247,16 +1264,20 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
     // No query parameters: the API then returns the complete list in one response.
     const toolListUrl = createVeryfrontApiRequestUrlResolver(baseUrl)("/integration-tools");
     const projectSlug = resolveRequestProjectSlug(requestContext);
+    const credentialReceipt = createIntegrationRequestCredentialReceipt(
+      credentialKind,
+      "discovery",
+      { projectSlug, integration: undefined },
+      requestContext.abortSignal,
+    );
     const catalog = await getRemoteIntegrationToolCatalog(
       toolListUrl,
       token,
       projectSlug,
       requestContext,
-      createIntegrationRequestCredentialReceipt(credentialKind, "discovery", {
-        projectSlug,
-        integration: undefined,
-      }),
+      credentialReceipt.markDispatched,
     );
+    credentialReceipt.record();
     if (catalog.status === "unavailable") return catalog;
     options?.onCatalogDiscovered?.();
 
