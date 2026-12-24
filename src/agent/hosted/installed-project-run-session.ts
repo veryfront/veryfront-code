@@ -1,3 +1,5 @@
+import { createRunCredentialVault } from "./run-credential-vault.ts";
+import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import { decodeProjectRunOutput } from "./project-run-output-stream.ts";
 import {
   getHostedExecutorAllocationRequestSchema,
@@ -30,8 +32,20 @@ export async function executeInstalledProjectRun(options: {
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
+  /** Trusted host routes only. Does not switch the legacy executor bootstrap to credential-free mode. */
+  credentialEgress?: Omit<
+    Parameters<typeof createRunCredentialEgressOperation>[0],
+    "vault" | "signal"
+  >;
 }) {
   const rawBody = options.rawBody;
+  const credentialEgress = options.credentialEgress
+    ? {
+      allowedOrigins: [...options.credentialEgress.allowedOrigins],
+      routes: options.credentialEgress.routes.map((route) => ({ ...route })),
+      fetch: options.credentialEgress.fetch,
+    }
+    : undefined;
   const session = {
     ...options.session,
     request: parseHostedExecutorData(
@@ -74,7 +88,7 @@ export async function executeInstalledProjectRun(options: {
   const started = sessions.start({
     ...session,
     readMetricsProjectToken: () => credentials.invocationToken,
-    createOperations(binding) {
+    createOperations(binding, signal) {
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
         ...installation,
         binding: {
@@ -88,12 +102,36 @@ export async function executeInstalledProjectRun(options: {
         "project.run.context",
         createExecutorProjectRunContextOperation(bound, configuration, credentials),
       );
-      return {
-        operations,
-        revoke() {
-          operations.clear();
-        },
-      };
+      const vault = credentialEgress
+        ? createRunCredentialVault({
+          binding: bound.binding,
+          credentials,
+          expiresAtMs: session.request.hardDeadlineAt,
+          signal,
+        })
+        : undefined;
+      try {
+        if (vault && credentialEgress) {
+          operations.set(
+            "vf.egress",
+            createRunCredentialEgressOperation({
+              ...credentialEgress,
+              vault,
+              signal,
+            }),
+          );
+        }
+        return {
+          operations,
+          revoke() {
+            vault?.close();
+            operations.clear();
+          },
+        };
+      } catch (error) {
+        vault?.close();
+        throw error;
+      }
     },
   });
   try {
