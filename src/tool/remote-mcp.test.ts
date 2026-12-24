@@ -1833,6 +1833,42 @@ describe("tool/remote-mcp", () => {
     );
   });
 
+  it("keeps the remote schema byte ceiling exactly at its boundary", async () => {
+    // `{"description":"<padding>"}` is the padding plus 18 bytes of punctuation,
+    // so this pair sits either side of the 16 KiB serialized-schema ceiling.
+    const schemaOfSerializedBytes = (bytes: number) => ({
+      description: "a".repeat(bytes - 18),
+    });
+    const listTools = (inputSchema: Record<string, unknown>) => {
+      const source = createRemoteMCPToolSource({
+        id: "docs",
+        endpoint: "https://93.184.216.34",
+      });
+      return withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: { tools: [{ name: "wide", description: "Tool", inputSchema }] },
+          }),
+        async () => await source.listTools(),
+      );
+    };
+
+    const accepted = await listTools(schemaOfSerializedBytes(16_384));
+    assertEquals(accepted.length, 1);
+    assertEquals(
+      new TextEncoder().encode(JSON.stringify(accepted[0].parameters)).byteLength,
+      16_384,
+    );
+
+    await assertRejects(
+      () => listTools(schemaOfSerializedBytes(16_385)),
+      Error,
+      "malformed input schema",
+    );
+  });
+
   it("rejects duplicate tool names and repeated pagination cursors", async () => {
     let callCount = 0;
     const duplicateSource = createRemoteMCPToolSource({
