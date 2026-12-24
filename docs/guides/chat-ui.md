@@ -306,13 +306,18 @@ reads the nearest `<Chat.Root>`, where `ctx.isEmpty` is true only while
 `messages` is empty. Without the gate, the empty state stays mounted below the
 conversation once the first message is sent.
 
-Use `Message` when individual message rendering needs custom structure:
+The default assistant header shows the agent's avatar and name. To show the
+message creation time too, compose `Message.Header` with `Message.Header.Timestamp`:
 
 ```tsx
 import { Message } from "veryfront/chat";
 
 <Message.Root message={message}>
-  <Message.Avatar />
+  <Message.Header>
+    <Message.Avatar />
+    <Message.Header.Name />
+    <Message.Header.Timestamp />
+  </Message.Header>
   <Message.Content />
   <Message.Sources />
   <Message.Actions />

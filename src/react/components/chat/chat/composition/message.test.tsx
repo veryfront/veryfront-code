@@ -226,6 +226,31 @@ describe("Message.Content — composability contract", () => {
 // The header's name + timestamp are addressable leaves a consumer can restyle,
 // reorder, or replace by composing — without re-implementing the header.
 describe("Message.Header — sub-parts", () => {
+  it("shows the assistant name without a clock unless the header includes Timestamp", () => {
+    const message = {
+      ...assistantMessage,
+      createdAt: "2026-06-29T09:00:04.000Z",
+      metadata: { agentName: "Ada" },
+    };
+    const time = new Date(message.createdAt).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const preset = renderToString(<Message message={message} />);
+    assertStringIncludes(preset, "Ada");
+    assert(!preset.includes(time), "the default assistant header should omit the clock");
+
+    const composed = renderToString(
+      <Message.Root message={message}>
+        <Message.Header>
+          <Message.Header.Name />
+          <Message.Header.Timestamp />
+        </Message.Header>
+      </Message.Root>,
+    );
+    assertStringIncludes(composed, time);
+  });
+
   it("exposes Name and Timestamp as functions", () => {
     assert(typeof Message.Header.Name === "function");
     assert(typeof Message.Header.Timestamp === "function");
