@@ -58,6 +58,17 @@ issuance client, workload credential provisioning, sandbox launcher or default
 renderer selection. Live supervisor composition, native rendering and replica
 lifecycle qualification remain prerequisites for activation.
 
+A prepared import capability is revocable. `revoke()` refuses every further
+prepared import and settles only once no prepared callback this capability
+started is still running, including one that failed. An executor must await it
+before its owner releases the generation's artifacts, because a callback that is
+still running can read them; stopping request admission alone does not confirm
+that. An import nested inside a running one is refused as well, so a forced stop
+fails closed instead of loading more of the module graph. A revoked import is
+refused exactly like an unprepared one, so project code learns nothing about the
+generation's lifecycle. Revocation cannot be undone; the owner replaces the
+generation instead.
+
 Each call verifies the grant before admission. A host that uses this helper for
 every request must obtain a current grant; an expired bootstrap grant cannot
 authorize later requests through this helper. Existing pool owners retain their

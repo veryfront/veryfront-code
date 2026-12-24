@@ -38,6 +38,18 @@ export interface PreparedRenderModuleLoaderOptions {
 /** One executor-owned import capability, never rebound to a different generation. */
 export interface PreparedRenderModuleLoader extends RuntimeModuleLoader {
   readonly identity: Readonly<WorkerGenerationIdentity>;
+  /**
+   * Refuse every further prepared import, then settle once no import this
+   * capability started is still running.
+   *
+   * An executor must await this before its owner releases the generation's
+   * artifacts: a prepared callback that is still running can read them, so
+   * stopping admission alone does not confirm quiescence. An import nested
+   * inside a running one is refused too, so a forced stop fails closed instead
+   * of loading more of the graph. Repeated calls settle together and never
+   * reject; revocation cannot be undone.
+   */
+  revoke(): Promise<void>;
 }
 
 const apply = Reflect.apply;
@@ -130,9 +142,25 @@ export async function createPreparedRenderModuleLoader(
   const sources = capture(dataProperty(input, "sources"), true);
   const packages = capture(dataProperty(input, "packages"), false);
   const identity = await resolveRenderGenerationIdentity(binding);
+  let revoked = false;
+  let running = 0;
+  let quiesced: Promise<void> | undefined;
+  let settle: (() => void) | undefined;
   return freeze({
     identity,
+    revoke(): Promise<void> {
+      revoked = true;
+      // An import reserves itself synchronously after its refusal check, so no
+      // import can start between this assignment and the count read below.
+      quiesced ??= running === 0 ? Promise.resolve() : new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      return quiesced;
+    },
     async importModule(reference: RuntimeModuleReference): Promise<Record<string, unknown>> {
+      if (revoked) {
+        throw MODULE_NOT_FOUND.create({ detail: "Module was not prepared for this generation" });
+      }
       const value = requireRecord(reference);
       const kind = dataProperty(value, "kind");
       let key: string;
@@ -152,7 +180,16 @@ export async function createPreparedRenderModuleLoader(
       if (!load) {
         throw MODULE_NOT_FOUND.create({ detail: "Module was not prepared for this generation" });
       }
-      const module: unknown = await apply(load, undefined, []);
+      // Hold the generation open for exactly as long as the callback can read
+      // its artifacts, whether it resolves or throws.
+      running++;
+      let module: unknown;
+      try {
+        module = await apply(load, undefined, []);
+      } finally {
+        running--;
+        if (revoked && running === 0) settle?.();
+      }
       if (module === null || typeof module !== "object") {
         throw IMPORT_RESOLUTION_ERROR.create({
           detail: "Prepared import did not return a module namespace",
