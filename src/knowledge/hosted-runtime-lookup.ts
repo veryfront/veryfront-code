@@ -23,6 +23,7 @@ import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platf
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
+import { logger } from "#veryfront/utils/logger/index.ts";
 import type {
   ProjectKnowledgeLookupInput,
   ProjectKnowledgeLookupOutput,
@@ -598,6 +599,54 @@ export async function verifyIntegrationHelperCredential(
   }
 }
 
+/**
+ * Which credential one framework knowledge request carried. `run` is the exact run credential
+ * project tools also receive; both helper kinds are narrowed credentials the framework keeps
+ * private, so a receipt naming one is what reads as isolation.
+ */
+type KnowledgeRequestCredentialKind = "run" | "scoped-helper" | "worker-helper";
+
+/**
+ * A receipt for the credential class one framework knowledge request carried, so runtime
+ * credential isolation stays readable on a live deployment (veryfront-issue-inbox#4019).
+ * Only the class, the request phase and the bound project are recorded; no credential value
+ * is ever logged.
+ *
+ * A narrowed credential is the isolation receipt, so it is readable without debug logging.
+ * The run credential keeps a debug receipt, so a lookup that fell back to it stays
+ * distinguishable from one that never sent a request.
+ *
+ * It is recorded once the API has answered, because a response proves the request was sent:
+ * an input the binding refuses, a body it cannot serialize and a pre-send origin failure all
+ * send nothing, while a transport failure cannot say whether anything left the process. A
+ * dropped receipt is the safe outcome; counting a request that never went out is not.
+ *
+ * The field is `requestAuthority`, not `credential`: log redaction masks every key containing
+ * `credential`, which would hide the class the receipt exists to report.
+ *
+ * The receipt is built from object literals only, and emitting it never changes the lookup:
+ * the logger facade forwards its arguments with an array spread, so project code that replaced
+ * the array iterator would otherwise turn a receipt into a failed knowledge search.
+ */
+function recordKnowledgeRequestCredential(
+  requestAuthority: KnowledgeRequestCredentialKind,
+  phase: "search" | "document",
+  projectSlug: string,
+  abortSignal: AbortSignal,
+): void {
+  const receipt = { requestAuthority, phase, projectSlug };
+  try {
+    if (abortSignal.aborted) return;
+    if (requestAuthority === "run") {
+      logger.debug("Framework knowledge request used its own run credential", receipt);
+      return;
+    }
+    logger.info("Framework knowledge request used a scoped helper credential", receipt);
+  } catch {
+    // A hostile global replaced something the logger reaches; keep serving the lookup.
+  }
+}
+
 /** Called only while authenticating the exact signed ingress body; it grants no ambient scope. */
 export async function prepareHostedKnowledgeLookup(
   rawBody: string,
@@ -636,6 +685,10 @@ export async function prepareHostedKnowledgeLookup(
       if (!original || !isScopedHelper(binding, original)) return null;
       expiresAt = Math.min(expiresAt, original.expiresAt);
     }
+    // A dispatch without a helper keeps the legacy run credential; the helper narrows it.
+    const dispatchAuthority: KnowledgeRequestCredentialKind = ingressHelperToken === null
+      ? "run"
+      : "scoped-helper";
     let sourceToken: string | undefined;
     if (shared) {
       // The source credential arrives only as its ingress header; a body that
@@ -766,6 +819,9 @@ export async function prepareHostedKnowledgeLookup(
         ? searchEndpoint.slice(0, -6) + "document"
         : searchEndpoint;
       const send = child ? createVeryfrontApiOriginBoundOutboundFetch(searchEndpoint) : outbound;
+      const requestAuthority: KnowledgeRequestCredentialKind = child
+        ? "worker-helper"
+        : dispatchAuthority;
       const output = exactDocument ? documentOutput : searchOutput;
       const timeout = abortTimeout(15_000);
       const abort = signal ? abortAny([signal, timeout]) : timeout;
@@ -792,6 +848,13 @@ export async function prepareHostedKnowledgeLookup(
           body: serialized,
         });
         phase = "response";
+        // A response proves the request was sent, whatever the API answered.
+        recordKnowledgeRequestCredential(
+          requestAuthority,
+          exactDocument ? "document" : "search",
+          identity.projectReference,
+          abort,
+        );
         if (
           !response.ok || response.redirected ||
           response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
