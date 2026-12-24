@@ -445,7 +445,13 @@ case "\${1:-}" in
   install)
     printf 'args=%s\\n' "$*" >>"$VF_FAKE_NPM_LOG"
     printf 'overrides=%s\\n' "$(jq -c .overrides package.json)" >>"$VF_FAKE_NPM_LOG"
-    printf 'npmrc=%s\\n' "$(cat .npmrc)" >>"$VF_FAKE_NPM_LOG"
+    registry="$(sed -n 's/^@veryfront:registry=//p' .npmrc)"
+    "$VF_REAL_DENO" eval --no-config '
+      const url = new URL("@veryfront%2fext-parser-babel", Deno.args[0]);
+      if (url.hostname !== "127.0.0.1") throw new Error("expected a closed loopback registry");
+      const response = await fetch(url, { redirect: "error" });
+      console.log("registry status=" + response.status);
+    ' "$registry" >>"$VF_FAKE_NPM_LOG" || exit 1
     mkdir -p node_modules/jose
     exit 0
     ;;
@@ -458,6 +464,10 @@ exit 0
       `#!/usr/bin/env bash
 case "$*" in
   *"--version"*) printf '%s\\n' "Veryfront CLI test" ;;
+  *"UNEXPECTEDLY_LOADED"*)
+    printf '%s\\n' "install @veryfront/ext-auth-jwt alongside veryfront" >&2
+    exit 1
+    ;;
 esac
 exit 0
 `,
@@ -470,6 +480,7 @@ exit 0
           PATH: `${binDir}:${Deno.env.get("PATH") ?? ""}`,
           VF_FAKE_NPM_LOG: npmLog,
           VF_FAKE_DENO_LOG: denoLog,
+          VF_REAL_DENO: Deno.execPath(),
           VF_NPM_REGISTRY_PACKAGES:
             "veryfront\n@veryfront/ext-parser-babel\n@veryfront/ext-auth-jwt",
           VF_NPM_REGISTRY_URL: "https://registry.example.test/npm/",
@@ -486,7 +497,7 @@ exit 0
       const babel = `${base}/veryfront-ext-parser-babel-${version}.tgz`;
       const auth = `${base}/veryfront-ext-auth-jwt-${version}.tgz`;
       assertStringIncludes(log, `${core} ${babel}`, stderr);
-      assertStringIncludes(log, auth, stderr);
+      assertStringIncludes(log, `--prefer-online ${auth}`, stderr);
       assertEquals(log.includes(`@veryfront/ext-parser-babel@${version}`), false);
       assertStringIncludes(
         log,
@@ -498,7 +509,12 @@ exit 0
           })
         }`,
       );
-      assertStringIncludes(log, "npmrc=@veryfront:registry=https://registry.invalid/");
+      // Both the root install and the later auth install must fail closed
+      // immediately for scoped lookups, without npm's DNS failure backoff.
+      assertEquals(log.match(/^registry status=.*$/gm), [
+        "registry status=404",
+        "registry status=404",
+      ], stderr);
       assertStringIncludes(
         await Deno.readTextFile(denoLog),
         "eval --node-modules-dir=manual",
