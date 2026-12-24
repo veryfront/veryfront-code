@@ -44,6 +44,7 @@ import {
   createHostedRunEventWriterCapability,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
+import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
 import { recordApprovedToolCallArguments } from "../../runtime/tool-call-approval-hash.ts";
 
 import {
@@ -377,6 +378,43 @@ describe("private tool-call admission", () => {
     const admitted = { id: "admitted-call" };
     bindToolCallStartOccurrence(admitted, occurrenceId);
     assertThrows(() => bindObservedToolResultStart(admitted), TypeError);
+  });
+
+  it("correlates an approved call at the private writer endpoint outside the environment API", async () => {
+    const apiUrl = "https://api.example.test/prefix";
+    let received: unknown;
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: (_url, init) => {
+        const body = JSON.parse(String((init as RequestInit).body));
+        received = body.params._meta.registered_tool_call;
+        return Promise.resolve(
+          Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
+        );
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const invocation = { id: receipt.toolCallId };
+    bindToolCallStartOccurrence(invocation, occurrenceId);
+    await runWithToolCallOccurrenceDispatch(invocation, async () => {
+      rememberRegisteredToolApproval("tracker__close_issue", invocation.id, occurrenceId);
+      const source = createPlatformRemoteMCPToolSource({ endpoint: apiUrl + "/mcp" });
+      await runWithToolCallAdmissionReceipt(
+        receipt,
+        () => {},
+        async () => await source.executeTool("tracker__close_issue", {}),
+        callback,
+      );
+    });
+    assertEquals(received, { tool_call_id: invocation.id, occurrence_id: occurrenceId });
   });
 
   it("pins private proof to owning endpoints and scrubs caller selectors from list and other transports", async () => {

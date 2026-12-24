@@ -4,7 +4,12 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { role, tool } from "#veryfront/tool";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
-import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { registeredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
+import {
+  bindToolCallStartOccurrence,
+  runWithResumedToolCallDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import { createEphemeralAgentWithRuntimeOptions } from "../factory.ts";
 import { scriptedModel } from "./model-runtime.test-helpers.ts";
 
@@ -101,6 +106,32 @@ it("runs a resumed call on the approval already decided for it, without asking a
   const executions = await resumeTransfer(gate);
 
   assertEquals(executions, [ARGS]);
+  assertEquals(sent, [`GET /runs/${RUN_ID}/input-requests`]);
+});
+
+it("dispatches a resumed registered call under the occurrence the checker approved", async () => {
+  const name = "tracker__transfer";
+  const call = { id: CALL_ID };
+  const mcpServerId = crypto.randomUUID();
+  const original = crypto.randomUUID();
+  bindToolCallStartOccurrence(call, crypto.randomUUID());
+  const { gate, sent } = runsApi([
+    storedRequest({
+      tool_call: { name, arguments: ARGS },
+      metadata: { mcp_server_id: mcpServerId, tool_call_occurrence: original },
+    }),
+  ]);
+
+  await runWithResumedToolCallDispatch(call, async () => {
+    await gate({
+      toolName: name,
+      toolCallId: CALL_ID,
+      input: ARGS,
+      policy: { approvers: [role("admin")] },
+      mcpServerId,
+    });
+    assertEquals(registeredToolCall(name), { tool_call_id: CALL_ID, occurrence_id: original });
+  });
   assertEquals(sent, [`GET /runs/${RUN_ID}/input-requests`]);
 });
 

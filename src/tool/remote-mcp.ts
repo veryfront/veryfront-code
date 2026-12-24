@@ -1,4 +1,7 @@
-import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import {
+  readRegisteredMcpServer,
+  registeredToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -1872,7 +1875,15 @@ function createRemoteMCPToolSourceWithFetch(
   ): Promise<unknown> {
     const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
     const headers = await resolveHeaders(config.headers, context);
-    const meta = buildRunContextMeta(context, endpoint);
+    const runMeta = buildRunContextMeta(context, endpoint);
+    const admissionFetch = platformAdmission
+      ? getHostedToolCallAdmissionRequestFetch(endpoint)
+      : undefined;
+    const approvedCall =
+      platformAdmission && (admissionFetch || endpointBindsToolAuthorization(endpoint))
+        ? registeredToolCall(toolName)
+        : undefined;
+    const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
     try {
@@ -1891,9 +1902,7 @@ function createRemoteMCPToolSourceWithFetch(
         },
         // Only a platform source may carry the run's writer token and the
         // call's admission receipt. Any other source sends the plain request.
-        requestFetch:
-          (platformAdmission ? getHostedToolCallAdmissionRequestFetch(endpoint) : undefined) ??
-            getRequestFetch(endpoint),
+        requestFetch: admissionFetch ?? getRequestFetch(endpoint),
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",
