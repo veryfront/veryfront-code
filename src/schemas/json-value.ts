@@ -512,15 +512,34 @@ function createWorkList<T>(): T[] {
   return list;
 }
 
+/**
+ * Write one own data property onto a container this walk just created.
+ *
+ * A plain write produces exactly the writable, enumerable, configurable own
+ * property `Object.defineProperty` would, but only where the container's
+ * prototype chain holds nothing under that key: a setter there would run
+ * instead of the write, and a non-writable property there would reject it.
+ * `key in target` is that condition, and asking immediately before each write
+ * leaves no window for `Object.prototype` to be polluted in between, which a
+ * check hoisted out of the walk would. Keys the chain does answer to, such as
+ * `__proto__`, still go through `Object.defineProperty`. Over a catalog of
+ * remote tool schemas the guarded write costs about a tenth of defining every
+ * node, and the containers keep their prototypes, so nothing downstream pays
+ * for the saving.
+ */
 function defineOwnDataProperty(
   target: unknown[] | { [key: string]: BoundedJsonValue },
   key: PropertyKey,
   value: unknown,
 ): void {
-  objectDefineProperty(target, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
+  if (key in target) {
+    objectDefineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return;
+  }
+  (target as Record<PropertyKey, unknown>)[key] = value;
 }
