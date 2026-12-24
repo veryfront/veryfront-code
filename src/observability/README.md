@@ -221,7 +221,13 @@ Reporter context is sanitized before capture. Public fields include
 `errorClass`, `level`, and scalar `attributes`. Tenant-authored build and
 content compile failures are still captured, but Veryfront tags them with
 `errorClass: "tenant-build"` and downgrades the default `level` to `"warning"`.
-Sentry integrations consume that class as the `veryfront.error_class` tag.
+
+When the project environment variables endpoint returns HTTP 408, 429, 502,
+503, or 504, Veryfront tags the failure with `errorClass: "upstream-transient"`
+and defaults to `"warning"`. The reporter filters local timeouts as client
+errors. Connection failures and rejected redirects retain the default error
+severity. Explicit caller values for `level` and `errorClass` take precedence.
+Sentry integrations use `errorClass` for the `veryfront.error_class` tag.
 
 Concrete reporters are separate extension packages. Sentry configuration and
 runtime setup are documented by `@veryfront/ext-observability-sentry`.

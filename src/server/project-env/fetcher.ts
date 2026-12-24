@@ -22,8 +22,8 @@ import {
   requiresProjectEnvInternalAuthorization,
 } from "./internal-authorization.ts";
 import {
-  isTransientProjectEnvStatus,
   markTransientProjectEnvFailure,
+  markTransientProjectEnvHttpFailure,
 } from "./transient-failure.ts";
 
 const baseLogger = getBaseLogger("PROJECT-ENV");
@@ -205,7 +205,7 @@ function projectAuthorizationError(status: number): Error {
   const error = NETWORK_ERROR.create({
     detail: "Project environment authorization request failed",
   });
-  return isTransientProjectEnvStatus(status) ? markTransientProjectEnvFailure(error) : error;
+  return markTransientProjectEnvHttpFailure(error, status);
 }
 
 /**
@@ -291,9 +291,7 @@ export async function fetchProjectEnvVars(
       status: response.status,
     });
     const error = NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
-    throw isTransientProjectEnvStatus(response.status)
-      ? markTransientProjectEnvFailure(error)
-      : error;
+    throw markTransientProjectEnvHttpFailure(error, response.status);
   }
 
   try {

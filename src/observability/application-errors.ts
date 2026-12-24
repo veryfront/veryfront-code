@@ -2,6 +2,7 @@ import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts"
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
+import { isTransientProjectEnvHttpFailure } from "#veryfront/server/project-env/transient-failure.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { sanitizeTelemetryAttributes, sanitizeTelemetryText } from "./telemetry-error.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
@@ -229,6 +230,7 @@ export function initializeApplicationErrorReporter(options: {
 
 const TENANT_BUILD_ERROR_CLASS = "tenant-build";
 const SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS = "source-snapshot-changed";
+const UPSTREAM_TRANSIENT_ERROR_CLASS = "upstream-transient";
 
 /**
  * Tag applied by the module loader only after an explicit tenant-source
@@ -266,6 +268,14 @@ function isTenantBuildError(error: unknown): boolean {
   }
 }
 
+/** Keep expected failures visible without reporting them as framework faults. */
+function warningErrorClass(error: unknown): string | undefined {
+  if (isTenantBuildError(error)) return TENANT_BUILD_ERROR_CLASS;
+  if (isSourceSnapshotChangedError(error)) return SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS;
+  if (isTransientProjectEnvHttpFailure(error)) return UPSTREAM_TRANSIENT_ERROR_CLASS;
+  return undefined;
+}
+
 export function captureApplicationError(
   error: unknown,
   context: ApplicationErrorContext,
@@ -275,17 +285,7 @@ export function captureApplicationError(
   if (!currentReporter) return undefined;
 
   try {
-    // Tenant build/content failures stay captured for escalation analysis,
-    // but are tagged and downgraded so per-request tenant mistakes stop
-    // surfacing as error-level framework issues.
-    const errorClass = isTenantBuildError(error)
-      ? TENANT_BUILD_ERROR_CLASS
-      // A mutable source advancing mid-request is rejected so the caller can
-      // retry on one generation. That is expected under concurrent edits, not
-      // a framework fault, so it stays visible without paging at error level.
-      : isSourceSnapshotChangedError(error)
-      ? SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS
-      : undefined;
+    const errorClass = warningErrorClass(error);
     const classifiedContext = errorClass
       ? {
         ...context,
