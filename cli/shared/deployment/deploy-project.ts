@@ -1923,8 +1923,9 @@ const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
  * Capture a served fingerprint only when the branch still describes this receipt.
  * The control plane reverses only proven API dependency pin writes, and sets
  * aside only the dependency lockfile the API owns, before comparing the upload
- * digest. A foreign edit stays a mismatch, including when this invocation
- * reuses an existing receipt instead of pushing.
+ * digest. Whether the API created that file or rewrote one the push preserved,
+ * the comparison accepts it and nothing else: a foreign edit stays a mismatch,
+ * including when this invocation reuses an existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
@@ -1947,7 +1948,7 @@ async function captureBranchSourceSnapshot(input: {
     }, timeoutMs);
   });
   try {
-    const branchSource = await Promise.race([
+    const { branchSource, receiptOmittedDigest } = await Promise.race([
       (async () => {
         // Only use a local manifest as the upload preimage when its complete
         // file set still matches the receipt. Older receipts can prove this
@@ -1958,21 +1959,32 @@ async function captureBranchSourceSnapshot(input: {
             (receipt?.localSourceDigest ?? receipt?.sourceDigest)
           ? local.files.find((file) => file.path === "package.json")?.content
           : undefined;
-        return await input.controlPlane.getBranchSourceSnapshot!(
-          input.project,
-          input.branch,
-          abort.signal,
-          uploadedPackageJson,
-        );
+        return {
+          branchSource: await input.controlPlane.getBranchSourceSnapshot!(
+            input.project,
+            input.branch,
+            abort.signal,
+            uploadedPackageJson,
+          ),
+          // Only the receipt this comparison is about can contribute the
+          // omission; a directory holding some other receipt proves nothing.
+          receiptOmittedDigest: receipt?.sourceDigest === input.sourceDigest
+            ? receipt.serverOwnedOmittedSourceDigest
+            : undefined,
+        };
       })(),
       timedOut,
     ]);
-    // The receipt names one of two digests: the branch as listed, or the branch
-    // without the dependency lockfile the API writes for it. A push made before
-    // that write recorded the second; one made after it preserved the file and
-    // recorded the first, so a rewrite of that file is still a mismatch.
+    // Three ways the branch can describe this receipt, and nothing else: it
+    // lists what the push recorded; it lists that plus the dependency lockfile
+    // the API wrote for a push that uploaded none; or the push preserved a
+    // lockfile and the API has since rewritten it, which both sides see once
+    // that one file is set aside. A foreign edit changes a file no omission
+    // covers, so it reaches none of the three.
     const describesReceipt = branchSource.sourceDigest === input.sourceDigest ||
-      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest;
+      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest ||
+      (receiptOmittedDigest !== undefined &&
+        branchSource.serverOwnedOmittedSourceDigest === receiptOmittedDigest);
     return describesReceipt ? branchSource.snapshot : null;
   } catch {
     return undefined;

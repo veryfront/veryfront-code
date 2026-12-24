@@ -83,6 +83,10 @@ export function projectConfigText(): string {
  * receipt digest, so a suite that needs a file beyond the default two still
  * starts from a clean checkout: writing that file after the receipt would leave
  * uncommitted changes, which deploy now refuses as source the push never saw.
+ *
+ * The receipt records the server-owned omission the same way `veryfront push`
+ * does, so a suite that starts from a branch already carrying the dependency
+ * lockfile gets the receipt a real push would have left.
  */
 export async function createPushedProject(
   extraFiles: readonly DeployReleaseFile[] = [],
@@ -101,6 +105,7 @@ export async function createPushedProject(
     ...extraFiles,
   ];
   const sourceDigest = await computeSourceDigest(files);
+  const omitted = await serverOwnedOmittedSourceDigest(files, computeSourceDigest);
   await writePushReceipt(projectDir, {
     controlPlane: CONTROL_PLANE,
     projectId: PROJECT_ID,
@@ -108,6 +113,7 @@ export async function createPushedProject(
     branch: "main",
     commitSha,
     sourceDigest,
+    ...(omitted === undefined ? {} : { serverOwnedOmittedSourceDigest: omitted }),
     clean: true,
   });
   return { projectDir, commitSha, files };

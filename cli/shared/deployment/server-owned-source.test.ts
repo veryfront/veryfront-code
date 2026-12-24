@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { computeSourceDigest } from "../deployment-provenance.ts";
+import { DEPENDENCY_LOCKFILE_NAME } from "../../../src/transforms/esm/dependency-lockfile.ts";
 import {
   DEPENDENCY_LOCKFILE_PATH,
   serverOwnedOmittedSourceDigest,
@@ -44,15 +45,31 @@ describe("serverOwnedOmittedSourceDigest", () => {
     );
   });
 
-  it("keeps a rewritten lockfile different from a receipt that already covered one", async () => {
-    // A push preserves a remote-only lockfile into the digest it records, so
-    // omitting the file cannot reproduce that digest.
+  it("answers the same digest for a push and a rewrite of the lockfile it preserved", async () => {
+    // Both sides of the comparison set that one file aside, which is the only
+    // way the rewrite is accepted: neither digest over the full list matches.
     const rewritten = [...uploaded, { path: DEPENDENCY_LOCKFILE_PATH, content: "{}\n" }];
+    assertEquals(
+      await serverOwnedOmittedSourceDigest(rewritten, computeSourceDigest),
+      await serverOwnedOmittedSourceDigest(withLockfile, computeSourceDigest),
+    );
     assertNotEquals(
       await serverOwnedOmittedSourceDigest(rewritten, computeSourceDigest),
       await computeSourceDigest(withLockfile),
     );
     assertNotEquals(await computeSourceDigest(rewritten), await computeSourceDigest(withLockfile));
+  });
+
+  it("separates a rewrite from a foreign edit made alongside it", async () => {
+    const rewrittenWithForeignEdit = [
+      { path: "app/page.tsx", content: "foreign" },
+      uploaded[1]!,
+      { path: DEPENDENCY_LOCKFILE_PATH, content: "{}\n" },
+    ];
+    assertNotEquals(
+      await serverOwnedOmittedSourceDigest(rewrittenWithForeignEdit, computeSourceDigest),
+      await serverOwnedOmittedSourceDigest(withLockfile, computeSourceDigest),
+    );
   });
 
   it("passes the remaining files to the digest it is given", async () => {
@@ -62,6 +79,15 @@ describe("serverOwnedOmittedSourceDigest", () => {
       return Promise.resolve("sha256:" + "0".repeat(64));
     });
     assertEquals(seen.map((file) => file.path), ["app/page.tsx", "package.json"]);
+  });
+});
+
+describe("DEPENDENCY_LOCKFILE_PATH", () => {
+  it("names the path the renderer reads its pins from", () => {
+    // The CLI keeps its own copy because `cli/` may only reach framework code
+    // through published `veryfront/*` surfaces. This comparison is what makes
+    // the two copies drifting a CI failure rather than a silent `unconfirmed`.
+    assertEquals(DEPENDENCY_LOCKFILE_PATH, DEPENDENCY_LOCKFILE_NAME);
   });
 });
 
