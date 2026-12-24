@@ -192,6 +192,34 @@
                 },
                 "phone": {
                   "type": "string"
+                },
+                "fieldValues": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "field",
+                      "value"
+                    ],
+                    "properties": {
+                      "field": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        ]
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
                 }
               },
               "additionalProperties": false
@@ -245,6 +273,34 @@
                 },
                 "phone": {
                   "type": "string"
+                },
+                "fieldValues": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "field",
+                      "value"
+                    ],
+                    "properties": {
+                      "field": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        ]
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
                 }
               },
               "additionalProperties": false
@@ -3043,7 +3099,7 @@
         "body": {
           "contactList": {
             "type": "object",
-            "description": "Contact and list IDs, status 1 to subscribe or 2 to unsubscribe.",
+            "description": "Contact and list IDs, status 1 to subscribe or 2 to unsubscribe. Subscribe or unsubscribe a contact. Subscribing can fire autoresponders that send email.",
             "required": true,
             "inputSchema": {
               "type": "object",
@@ -3095,7 +3151,7 @@
         "body": {
           "contactAutomation": {
             "type": "object",
-            "description": "Existing contact ID and automation ID or automations (up to 25).",
+            "description": "Existing contact ID and automation ID or automations (up to 25). Enrol an existing contact in one or up to 25 automations, which can send email. Partial success is possible; inspect meta.failed before reporting success.",
             "required": true,
             "inputSchema": {
               "type": "object",
@@ -3129,7 +3185,8 @@
                   }
                 }
               },
-              "anyOf": [
+              "additionalProperties": false,
+              "oneOf": [
                 {
                   "type": "object",
                   "properties": {
@@ -3148,8 +3205,7 @@
                     "automations"
                   ]
                 }
-              ],
-              "additionalProperties": false
+              ]
             }
           }
         }
@@ -3174,7 +3230,7 @@
           "campaignId": {
             "type": "string",
             "in": "path",
-            "description": "ActiveCampaign record ID",
+            "description": "ActiveCampaign record ID Schedule or enable a campaign, which sends email to recipients. Provider business-rule refusals are reported as failures.",
             "required": true
           }
         }
@@ -3519,7 +3575,7 @@
         "body": {
           "ids": {
             "type": "array",
-            "description": "Explicit contact IDs to delete.",
+            "description": "Explicit contact IDs to delete. Delete up to 100 explicit contact IDs. Contacts are removed from accessible lists and archived if no lists remain. Partial success is possible; inspect deleted and failed IDs.",
             "required": true,
             "inputSchema": {
               "type": "array",
@@ -3527,7 +3583,8 @@
               "items": {
                 "type": "integer",
                 "minimum": 1
-              }
+              },
+              "maxItems": 100
             }
           }
         }
@@ -3553,23 +3610,39 @@
         "body": {
           "source": {
             "type": "number",
-            "description": "Id of the contact to merge in. This contact is deleted once the merge completes.",
-            "required": true
+            "description": "Id of the contact to merge in. This contact is deleted once the merge completes. Merge two distinct contacts irreversibly. The source is deleted; source and destination must differ. Requires pg_subscriber_merge permission.",
+            "required": true,
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "destination": {
             "type": "number",
             "description": "Id of the contact that survives the merge.",
-            "required": true
+            "required": true,
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "resolutionFieldId": {
             "type": "number",
             "description": "Id of the contact whose field values win where both contacts hold a value. Must be the `source` or the `destination`.",
-            "required": false
+            "required": false,
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1
+            }
           },
           "resolutionAutomationId": {
             "type": "number",
             "description": "Id of the contact whose automation membership wins where both contacts are in the same automation. Must be the `source` or the `destination`.",
-            "required": false
+            "required": false,
+            "inputSchema": {
+              "type": "integer",
+              "minimum": 1
+            }
           }
         }
       }
@@ -3593,7 +3666,7 @@
           "id": {
             "type": "string",
             "in": "path",
-            "description": "Contact custom field ID",
+            "description": "Contact custom field ID Delete a contact custom field and all values stored for that field.",
             "required": true
           }
         }

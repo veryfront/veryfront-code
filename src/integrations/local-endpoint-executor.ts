@@ -12,6 +12,7 @@ import {
 import { guardedEgressFetch } from "#veryfront/security/sandbox/worker-egress-guard.ts";
 import { readResponseBytesPrefix, readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import {
+  LOCAL_INTEGRATION_REQUEST_FAILED,
   LOCAL_INTEGRATION_REQUEST_INVALID,
   localIntegrationConfigurationError,
   type LocalIntegrationDiagnosticIdentity,
@@ -1340,9 +1341,20 @@ export async function executeLocalIntegrationEndpoint(
     // ActiveCampaign reports refused campaign transitions as HTTP 200.
     // Check before the write-response fallback so a refusal cannot become success.
     if (
-      options.connectorName === "activecampaign" && isRecord(result.value) &&
-      ownValue(result.value, "succeeded").value === 0
-    ) requestFailed(options, 400);
+      options.connectorName === "activecampaign" &&
+      [
+        "activecampaign__schedule_campaign",
+        "activecampaign__pause_campaign",
+        "activecampaign__resume_campaign",
+        "activecampaign__stop_campaign",
+      ].includes(options.toolId) &&
+      isRecord(result.value) &&
+      [0, "0"].includes(ownValue(result.value, "succeeded").value as number | string)
+    ) {
+      throw LOCAL_INTEGRATION_REQUEST_FAILED.create({
+        detail: "the provider refused this operation",
+      });
+    }
     if (binary) return result.value;
     let omitted: OmittedResponse;
     if (result.value instanceof ResponseOmitted) omitted = result.value.reason;

@@ -169,7 +169,11 @@ describe("createLocalIntegrationToolSource", () => {
         return Promise.resolve(Response.json({ contact: { id: "42" } }));
       },
     );
-    const contact = { email: "alex@example.org", firstName: "Alex" };
+    const contact = {
+      email: "alex@example.org",
+      firstName: "Alex",
+      fieldValues: [{ field: "1", value: "Example" }],
+    };
     await source.executeTool(id, { account: "example", contact });
     for (
       const invalid of [{ ...contact, lists: [{ list: 1, status: 1 }] }, { firstName: "Alex" }]
@@ -187,7 +191,7 @@ describe("createLocalIntegrationToolSource", () => {
     setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
     for (const action of ["schedule", "pause", "resume", "stop"]) {
       const id = `activecampaign__${action}_campaign`;
-      let succeeded = 0;
+      let succeeded: number | string = "0";
       const source = _createLocalIntegrationToolSourceForTesting(
         { tools: [id], credentialProvider: testCredentialProvider },
         () => Promise.resolve(Response.json({ succeeded, message: "Provider result" })),
@@ -197,6 +201,13 @@ describe("createLocalIntegrationToolSource", () => {
         VeryfrontError,
       );
       assertEquals((error as VeryfrontError).slug, "local-integration-request-failed");
+      assertStringIncludes(String(error), "provider refused this operation");
+      succeeded = 0;
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", campaignId: "42" }),
+        VeryfrontError,
+        "provider refused this operation",
+      );
       succeeded = 1;
       assertEquals(await source.executeTool(id, { account: "example", campaignId: "42" }), {
         succeeded: 1,
@@ -244,6 +255,35 @@ describe("createLocalIntegrationToolSource", () => {
       }),
       { content: "test email sent", content_type: "text/plain" },
     );
+  });
+
+  it("rejects unsafe ActiveCampaign destructive inputs before transport", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const inputs: [string, Record<string, unknown>][] = [
+      ["add_contact_to_automation", {
+        contactAutomation: { contact: 42, automation: 1, automations: [2] },
+      }],
+      ["bulk_delete_contacts", { ids: Array.from({ length: 101 }, (_, i) => i + 1) }],
+      ["merge_contacts", { source: 1.5, destination: 2 }],
+      ["merge_contacts", { source: 1, destination: 0 }],
+      ["update_contact", { contactId: "42", contact: { lists: [{ list: 1, status: 1 }] } }],
+    ];
+    let calls = 0;
+    for (const [name, input] of inputs) {
+      const id = `activecampaign__${name}`;
+      const source = _createLocalIntegrationToolSourceForTesting(
+        { tools: [id], credentialProvider: testCredentialProvider },
+        () => {
+          calls++;
+          return Promise.resolve(Response.json({}));
+        },
+      );
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", ...input }),
+        VeryfrontError,
+      );
+    }
+    assertEquals(calls, 0);
   });
 
   it("publishes nested request contracts in local tool definitions", () => {

@@ -154,6 +154,23 @@ export const connectors: IntegrationConfig[] = [
                 "firstName": { "type": "string" },
                 "lastName": { "type": "string" },
                 "phone": { "type": "string" },
+                "fieldValues": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["field", "value"],
+                    "properties": {
+                      "field": {
+                        "anyOf": [{ "type": "integer", "minimum": 1 }, {
+                          "type": "string",
+                          "minLength": 1,
+                        }],
+                      },
+                      "value": { "type": "string" },
+                    },
+                    "additionalProperties": false,
+                  },
+                },
               },
               "additionalProperties": false,
             },
@@ -197,6 +214,23 @@ export const connectors: IntegrationConfig[] = [
                 "firstName": { "type": "string" },
                 "lastName": { "type": "string" },
                 "phone": { "type": "string" },
+                "fieldValues": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["field", "value"],
+                    "properties": {
+                      "field": {
+                        "anyOf": [{ "type": "integer", "minimum": 1 }, {
+                          "type": "string",
+                          "minLength": 1,
+                        }],
+                      },
+                      "value": { "type": "string" },
+                    },
+                    "additionalProperties": false,
+                  },
+                },
               },
               "additionalProperties": false,
             },
@@ -2818,7 +2852,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "contactList": {
             "type": "object",
-            "description": "Contact and list IDs, status 1 to subscribe or 2 to unsubscribe.",
+            "description":
+              "Contact and list IDs, status 1 to subscribe or 2 to unsubscribe. Subscribe or unsubscribe a contact. Subscribing can fire autoresponders that send email.",
             "inputSchema": {
               "type": "object",
               "required": ["contact", "list", "status"],
@@ -2853,7 +2888,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "contactAutomation": {
             "type": "object",
-            "description": "Existing contact ID and automation ID or automations (up to 25).",
+            "description":
+              "Existing contact ID and automation ID or automations (up to 25). Enrol an existing contact in one or up to 25 automations, which can send email. Partial success is possible; inspect meta.failed before reporting success.",
             "inputSchema": {
               "type": "object",
               "required": ["contact"],
@@ -2872,7 +2908,8 @@ export const connectors: IntegrationConfig[] = [
                   "items": { "type": "integer", "minimum": 1 },
                 },
               },
-              "anyOf": [{
+              "additionalProperties": false,
+              "oneOf": [{
                 "type": "object",
                 "properties": { "automation": {} },
                 "required": ["automation"],
@@ -2881,7 +2918,6 @@ export const connectors: IntegrationConfig[] = [
                 "properties": { "automations": {} },
                 "required": ["automations"],
               }],
-              "additionalProperties": false,
             },
             "required": true,
           },
@@ -2906,7 +2942,8 @@ export const connectors: IntegrationConfig[] = [
           "campaignId": {
             "type": "string",
             "in": "path",
-            "description": "ActiveCampaign record ID",
+            "description":
+              "ActiveCampaign record ID Schedule or enable a campaign, which sends email to recipients. Provider business-rule refusals are reported as failures.",
             "required": true,
           },
         },
@@ -3232,11 +3269,13 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "ids": {
             "type": "array",
-            "description": "Explicit contact IDs to delete.",
+            "description":
+              "Explicit contact IDs to delete. Delete up to 100 explicit contact IDs. Contacts are removed from accessible lists and archived if no lists remain. Partial success is possible; inspect deleted and failed IDs.",
             "inputSchema": {
               "type": "array",
               "minItems": 1,
               "items": { "type": "integer", "minimum": 1 },
+              "maxItems": 100,
             },
             "required": true,
           },
@@ -3263,24 +3302,28 @@ export const connectors: IntegrationConfig[] = [
           "source": {
             "type": "number",
             "description":
-              "Id of the contact to merge in. This contact is deleted once the merge completes.",
+              "Id of the contact to merge in. This contact is deleted once the merge completes. Merge two distinct contacts irreversibly. The source is deleted; source and destination must differ. Requires pg_subscriber_merge permission.",
+            "inputSchema": { "type": "integer", "minimum": 1 },
             "required": true,
           },
           "destination": {
             "type": "number",
             "description": "Id of the contact that survives the merge.",
+            "inputSchema": { "type": "integer", "minimum": 1 },
             "required": true,
           },
           "resolutionFieldId": {
             "type": "number",
             "description":
               "Id of the contact whose field values win where both contacts hold a value. Must be the `source` or the `destination`.",
+            "inputSchema": { "type": "integer", "minimum": 1 },
             "required": false,
           },
           "resolutionAutomationId": {
             "type": "number",
             "description":
               "Id of the contact whose automation membership wins where both contacts are in the same automation. Must be the `source` or the `destination`.",
+            "inputSchema": { "type": "integer", "minimum": 1 },
             "required": false,
           },
         },
@@ -3304,7 +3347,8 @@ export const connectors: IntegrationConfig[] = [
           "id": {
             "type": "string",
             "in": "path",
-            "description": "Contact custom field ID",
+            "description":
+              "Contact custom field ID Delete a contact custom field and all values stored for that field.",
             "required": true,
           },
         },
