@@ -78,6 +78,19 @@ exactly like an unprepared one, so project code learns nothing about the
 generation's lifecycle. Revocation cannot be undone; the owner replaces the
 generation instead.
 
+`revokePreparedRenderImports(loader, timeoutMs)` is that bound. One prepared
+callback that never settles would otherwise leave an owner's shutdown pending
+for the life of the process, so its artifacts are never released and the
+admission slot the generation holds is never returned. The bound turns the stall
+into the rejection the executor contract already defines, so unconfirmed
+quiescence keeps the artifacts owned and the owner can retry, replace the
+generation or terminate its executor. Imports stay refused whether or not the
+bound expires, and expiry abandons nothing: a later call awaits the same
+quiescence and settles as soon as the import does, so a retried shutdown still
+releases the artifacts. A bound of zero accepts only an already quiesced
+capability. The bound uses the timers captured when the module loaded, so
+project code that replaces them cannot keep a stall from being reported.
+
 Each call verifies the grant before admission. A host that uses this helper for
 every request must obtain a current grant; an expired bootstrap grant cannot
 authorize later requests through this helper. Existing pool owners retain their
