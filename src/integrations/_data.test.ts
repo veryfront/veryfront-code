@@ -1674,6 +1674,126 @@ describe("integration endpoint specs", () => {
     );
   });
 
+  it("reads the sub-entities the high-priority SAP rows name, not just their headers", () => {
+    // veryfront-issue-inbox#5556: the high rows are "business partners (+ company,
+    // purchasing org, sales area, bank, address, tax, roles)", "purchase orders
+    // (header, item, schedule line, account assignment, pricing, notes)", "sales
+    // orders (+ partners, schedule lines, billing plan, pricing, text, process
+    // flow)" and "products (plant, sales, valuation, storage, descriptions,
+    // units)". The first pass shipped only the headers, so "check bank details"
+    // and the three-way match the rows ask for were still impossible.
+    //
+    // Entity sets, key arity and navigation property names come from SAP's own
+    // generated metadata (@sap/cloud-sdk-vdm-business-partner-service,
+    // -purchase-order-service, -sales-order-service, -product-service). Note
+    // to_BusinessPartnerTax, not to_BusinessPartnerTaxNumber: the association is
+    // named for the facet, the entity for the record.
+    const BP = "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')";
+    const SUP = "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')";
+    const CUS = "/API_BUSINESS_PARTNER/A_Customer('{customer}')";
+    const PO = "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')";
+    // The schedule line, account assignment and pricing element all hang off the
+    // *item*, whose key is the (order, item) pair; only the note is on the header.
+    const POI = "/API_PURCHASEORDER_PROCESS_SRV" +
+      "/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')";
+    const SO = "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')";
+    const SOI =
+      "/API_SALES_ORDER_SRV/A_SalesOrderItem(SalesOrder='{salesOrder}',SalesOrderItem='{salesOrderItem}')";
+    const PR = "/API_PRODUCT_SRV/A_Product('{product}')";
+
+    const collections: [string, string][] = [
+      ["list_business_partner_addresses", `${BP}/to_BusinessPartnerAddress`],
+      ["list_business_partner_bank_details", `${BP}/to_BusinessPartnerBank`],
+      ["list_business_partner_roles", `${BP}/to_BusinessPartnerRole`],
+      ["list_business_partner_tax_numbers", `${BP}/to_BusinessPartnerTax`],
+      ["list_supplier_company_codes", `${SUP}/to_SupplierCompany`],
+      ["list_supplier_purchasing_organizations", `${SUP}/to_SupplierPurchasingOrg`],
+      ["list_customer_company_codes", `${CUS}/to_CustomerCompany`],
+      ["list_customer_sales_areas", `${CUS}/to_CustomerSalesArea`],
+      ["list_purchase_order_schedule_lines", `${POI}/to_ScheduleLine`],
+      ["list_purchase_order_account_assignments", `${POI}/to_AccountAssignment`],
+      ["list_purchase_order_pricing_elements", `${POI}/to_PurchaseOrderPricingElement`],
+      ["list_purchase_order_notes", `${PO}/to_PurchaseOrderNote`],
+      ["list_sales_order_schedule_lines", `${SOI}/to_ScheduleLine`],
+      ["list_sales_order_partners", `${SO}/to_Partner`],
+      ["list_sales_order_pricing_elements", `${SO}/to_PricingElement`],
+      ["list_sales_order_texts", `${SO}/to_Text`],
+      ["list_sales_order_process_flow", `${SO}/to_SubsequentProcFlowDoc`],
+      ["list_product_plants", `${PR}/to_Plant`],
+      ["list_product_descriptions", `${PR}/to_Description`],
+      ["list_product_units_of_measure", `${PR}/to_ProductUnitsOfMeasure`],
+      ["list_product_valuations", `${PR}/to_Valuation`],
+      // The audit's "Journal entries (post G/L), GL line items" row was recorded
+      // as "no verified service path". Both paths are declared by SAP's own
+      // packages: @sap/cloud-sdk-vdm-journal-entry-item-basic-service and
+      // @sap/cloud-sdk-vdm-glaccount-line-item-service. Posting stays a write.
+      ["list_journal_entry_items", "/API_JOURNALENTRYITEMBASIC_SRV/A_JournalEntryItemBasic"],
+      ["list_gl_account_line_items", "/API_GLACCOUNTLINEITEM/GLAccountLineItem"],
+    ];
+    // to_BillingPlan, to_ProductSales and to_ProductStorage are declared with
+    // cardinality one, so they return a record and take no paging or filter.
+    const singles: [string, string][] = [
+      ["get_sales_order_billing_plan", `${SO}/to_BillingPlan`],
+      ["get_product_sales", `${PR}/to_ProductSales`],
+      ["get_product_storage", `${PR}/to_ProductStorage`],
+    ];
+
+    for (const [toolId, path] of [...collections, ...singles]) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`, toolId);
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    for (const [toolId] of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$orderby?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    for (const [toolId] of singles) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top, undefined, toolId);
+      assertEquals(params.$filter, undefined, toolId);
+    }
+
+    // Every key the parent entity declares is a required path parameter, so the
+    // agent cannot call an item sub-entity with only the order number.
+    const requiredKeys: [string, string[]][] = [
+      ["list_business_partner_bank_details", ["businessPartner"]],
+      ["list_supplier_company_codes", ["supplier"]],
+      ["list_customer_sales_areas", ["customer"]],
+      ["list_purchase_order_notes", ["purchaseOrder"]],
+      ["list_purchase_order_schedule_lines", ["purchaseOrder", "purchaseOrderItem"]],
+      ["list_sales_order_schedule_lines", ["salesOrder", "salesOrderItem"]],
+      ["list_sales_order_partners", ["salesOrder"]],
+      ["list_product_plants", ["product"]],
+    ];
+    for (const [toolId, keys] of requiredKeys) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      for (const key of keys) {
+        assertEquals(params[key]?.in, "path", `${toolId}.${key}`);
+        assertEquals(params[key]?.required, true, `${toolId}.${key}`);
+      }
+    }
+
+    // The two services the journal entry reads need are declared for setup, and
+    // this pass still ships no write.
+    const requiredApis = getConnector("sap").auth?.requiredApis?.map((api) => api.enableUrl) ?? [];
+    assertStringIncludes(requiredApis.join(" "), "API_JOURNALENTRYITEMBASIC_SRV");
+    assertStringIncludes(requiredApis.join(" "), "API_GLACCOUNTLINEITEM");
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
+  });
+
   it("embeds icons for the operations integration providers", () => {
     assertStringIncludes(icons.sap ?? "", "<svg");
     assertStringIncludes(icons.persona ?? "", "<svg");

@@ -36,6 +36,14 @@
       {
         "name": "SAP S/4HANA Operational Accounting Document Item OData API",
         "enableUrl": "https://api.sap.com/api/API_OPLACCTGDOCITEMCUBE_SRV/overview"
+      },
+      {
+        "name": "SAP S/4HANA Journal Entry Item OData API",
+        "enableUrl": "https://api.sap.com/api/API_JOURNALENTRYITEMBASIC_SRV/overview"
+      },
+      {
+        "name": "SAP S/4HANA G/L Account Line Item OData API",
+        "enableUrl": "https://api.sap.com/api/API_GLACCOUNTLINEITEM/overview"
       }
     ]
   },
@@ -562,6 +570,246 @@
       }
     },
     {
+      "id": "sap__list_business_partner_addresses",
+      "name": "List Business Partner Addresses",
+      "description": "List business partner addresses",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')/to_BusinessPartnerAddress",
+        "params": {
+          "businessPartner": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP business partner number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example Country eq 'DE'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_business_partner_bank_details",
+      "name": "List Business Partner Bank Details",
+      "description": "List business partner bank details",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')/to_BusinessPartnerBank",
+        "params": {
+          "businessPartner": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP business partner number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example BankCountryKey eq 'DE'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_business_partner_roles",
+      "name": "List Business Partner Roles",
+      "description": "List business partner roles",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')/to_BusinessPartnerRole",
+        "params": {
+          "businessPartner": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP business partner number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example BusinessPartnerRole eq 'FLVN01'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_business_partner_tax_numbers",
+      "name": "List Business Partner Tax Numbers",
+      "description": "List business partner tax numbers",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')/to_BusinessPartnerTax",
+        "params": {
+          "businessPartner": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP business partner number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example BPTaxType eq 'DE0'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
       "id": "sap__list_suppliers",
       "name": "List Suppliers",
       "description": "List suppliers",
@@ -650,6 +898,126 @@
       }
     },
     {
+      "id": "sap__list_supplier_company_codes",
+      "name": "List Supplier Company Code Data",
+      "description": "List supplier company code data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_Supplier('{supplier}')/to_SupplierCompany",
+        "params": {
+          "supplier": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP supplier number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example CompanyCode eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_supplier_purchasing_organizations",
+      "name": "List Supplier Purchasing Organizations",
+      "description": "List supplier purchasing organizations",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_Supplier('{supplier}')/to_SupplierPurchasingOrg",
+        "params": {
+          "supplier": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP supplier number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example PurchasingOrganization eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
       "id": "sap__list_customers",
       "name": "List Customers",
       "description": "List customers",
@@ -727,6 +1095,126 @@
             "type": "string",
             "in": "query",
             "description": "Comma-separated navigation properties to include"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_customer_company_codes",
+      "name": "List Customer Company Code Data",
+      "description": "List customer company code data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_Customer('{customer}')/to_CustomerCompany",
+        "params": {
+          "customer": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP customer number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example CompanyCode eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_customer_sales_areas",
+      "name": "List Customer Sales Areas",
+      "description": "List customer sales areas",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_BUSINESS_PARTNER/A_Customer('{customer}')/to_CustomerSalesArea",
+        "params": {
+          "customer": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP customer number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example SalesOrganization eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
           },
           "$format": {
             "type": "string",
@@ -845,6 +1333,264 @@
             "type": "string",
             "in": "query",
             "description": "OData filter expression"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_purchase_order_schedule_lines",
+      "name": "List Purchase Order Schedule Lines",
+      "description": "List purchase order schedule lines",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')/to_ScheduleLine",
+        "params": {
+          "purchaseOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP purchase order number",
+            "required": true
+          },
+          "purchaseOrderItem": {
+            "type": "string",
+            "in": "path",
+            "description": "Purchase order item number, for example 00010",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example ScheduleLineDeliveryDate gt datetime'2026-01-01T00:00:00'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_purchase_order_account_assignments",
+      "name": "List Purchase Order Account Assignments",
+      "description": "List purchase order account assignments",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')/to_AccountAssignment",
+        "params": {
+          "purchaseOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP purchase order number",
+            "required": true
+          },
+          "purchaseOrderItem": {
+            "type": "string",
+            "in": "path",
+            "description": "Purchase order item number, for example 00010",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example CostCenter eq '0010101101'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_purchase_order_pricing_elements",
+      "name": "List Purchase Order Pricing Elements",
+      "description": "List purchase order pricing elements",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')/to_PurchaseOrderPricingElement",
+        "params": {
+          "purchaseOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP purchase order number",
+            "required": true
+          },
+          "purchaseOrderItem": {
+            "type": "string",
+            "in": "path",
+            "description": "Purchase order item number, for example 00010",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example ConditionType eq 'PPR0'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_purchase_order_notes",
+      "name": "List Purchase Order Notes",
+      "description": "List purchase order notes",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')/to_PurchaseOrderNote",
+        "params": {
+          "purchaseOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP purchase order number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example Language eq 'EN'"
           },
           "$select": {
             "type": "string",
@@ -1036,6 +1782,346 @@
       }
     },
     {
+      "id": "sap__list_sales_order_schedule_lines",
+      "name": "List Sales Order Schedule Lines",
+      "description": "List sales order schedule lines",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrderItem(SalesOrder='{salesOrder}',SalesOrderItem='{salesOrderItem}')/to_ScheduleLine",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "salesOrderItem": {
+            "type": "string",
+            "in": "path",
+            "description": "Sales order item number, for example 000010",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example ConfdOrderQtyByMatlAvailCheck gt 0"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_sales_order_partners",
+      "name": "List Sales Order Partners",
+      "description": "List sales order partners",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Partner",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example PartnerFunction eq 'SH'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_sales_order_pricing_elements",
+      "name": "List Sales Order Pricing Elements",
+      "description": "List sales order pricing elements",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_PricingElement",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example ConditionType eq 'PPR0'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__get_sales_order_billing_plan",
+      "name": "Get Sales Order Billing Plan",
+      "description": "Get sales order billing plan",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_BillingPlan",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_sales_order_texts",
+      "name": "List Sales Order Texts",
+      "description": "List sales order texts",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Text",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example Language eq 'EN'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_sales_order_process_flow",
+      "name": "List Subsequent Sales Order Documents",
+      "description": "List subsequent sales order documents",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_SubsequentProcFlowDoc",
+        "params": {
+          "salesOrder": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP sales order number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example SubsequentDocumentCategory eq 'J'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
       "id": "sap__list_material_stock",
       "name": "List Material Stock",
       "description": "List stock quantities by plant",
@@ -1178,6 +2264,314 @@
       }
     },
     {
+      "id": "sap__list_product_plants",
+      "name": "List Product Plant Data",
+      "description": "List product plant data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_Plant",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example Plant eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_product_descriptions",
+      "name": "List Product Descriptions",
+      "description": "List product descriptions",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_Description",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example Language eq 'EN'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_product_units_of_measure",
+      "name": "List Product Units Of Measure",
+      "description": "List product units of measure",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_ProductUnitsOfMeasure",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example AlternativeUnit eq 'CAR'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__get_product_sales",
+      "name": "Get Product Sales Data",
+      "description": "Get product sales data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_ProductSales",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__get_product_storage",
+      "name": "Get Product Storage Data",
+      "description": "Get product storage data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_ProductStorage",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_product_valuations",
+      "name": "List Product Valuation Data",
+      "description": "List product valuation data",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_PRODUCT_SRV/A_Product('{product}')/to_Valuation",
+        "params": {
+          "product": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP product (material) number",
+            "required": true
+          },
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example ValuationArea eq '1710'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
       "id": "sap__list_accounting_document_items",
       "name": "List Accounting Document Items",
       "description": "List accounting document items",
@@ -1216,6 +2610,114 @@
             "type": "string",
             "in": "query",
             "description": "OData ordering expression"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_journal_entry_items",
+      "name": "List Journal Entry Line Items",
+      "description": "List journal entry line items",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_JOURNALENTRYITEMBASIC_SRV/A_JournalEntryItemBasic",
+        "params": {
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example CompanyCode eq '1710' and GLAccount eq '0021100000'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression, for example PostingDate desc"
+          },
+          "$inlinecount": {
+            "type": "string",
+            "in": "query",
+            "description": "Set to allpages for the total count"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap__list_gl_account_line_items",
+      "name": "List G/L Account Line Items",
+      "description": "List G/L account line items",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.SAP_HOST}}/sap/opu/odata/sap/API_GLACCOUNTLINEITEM/GLAccountLineItem",
+        "params": {
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression, for example CompanyCode eq '1710' and FiscalYear eq '2026'"
+          },
+          "$select": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated fields to return"
+          },
+          "$expand": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated navigation properties to include"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum records to return",
+            "default": 25
+          },
+          "$skip": {
+            "type": "number",
+            "in": "query",
+            "description": "Records to skip before returning results"
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression, for example PostingDate desc"
           },
           "$inlinecount": {
             "type": "string",
@@ -1286,7 +2788,7 @@
       {
         "step": 1,
         "title": "Expose the OData services",
-        "description": "In SAP S/4HANA Cloud, give a communication system access to the OData services the tools use and create a communication arrangement for each: API_SUPPLIERINVOICE_PROCESS_SRV, API_BUSINESS_PARTNER, API_PURCHASEORDER_PROCESS_SRV, API_SALES_ORDER_SRV, API_PRODUCT_SRV, API_MATERIAL_STOCK_SRV and API_OPLACCTGDOCITEMCUBE_SRV. Without the arrangement the tenant answers 403 to every call on that service; tools for services you do not enable simply stay unusable.",
+        "description": "In SAP S/4HANA Cloud, give a communication system access to the OData services the tools use and create a communication arrangement for each: API_SUPPLIERINVOICE_PROCESS_SRV, API_BUSINESS_PARTNER, API_PURCHASEORDER_PROCESS_SRV, API_SALES_ORDER_SRV, API_PRODUCT_SRV, API_MATERIAL_STOCK_SRV, API_OPLACCTGDOCITEMCUBE_SRV, API_JOURNALENTRYITEMBASIC_SRV and API_GLACCOUNTLINEITEM. Without the arrangement the tenant answers 403 to every call on that service; tools for services you do not enable simply stay unusable.",
         "url": "https://api.sap.com/package/SAPS4HANACloud"
       },
       {
