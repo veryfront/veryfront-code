@@ -19,6 +19,7 @@ describe("project tool single execution", () => {
     let discoveries = 0;
     const selected = tool({
       id: "echo",
+      description: "Echo the fixture input",
       inputSchema,
       ...(options.approval ? { approval: { approvers: [role("admin")] } } : {}),
       ...(options.denied
