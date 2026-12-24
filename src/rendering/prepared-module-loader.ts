@@ -42,12 +42,24 @@ export interface PreparedRenderModuleLoader extends RuntimeModuleLoader {
    * Refuse every further prepared import, then settle once no import this
    * capability started is still running.
    *
-   * An executor must await this before its owner releases the generation's
-   * artifacts: a prepared callback that is still running can read them, so
-   * stopping admission alone does not confirm quiescence. An import nested
-   * inside a running one is refused too, so a forced stop fails closed instead
-   * of loading more of the graph. Repeated calls settle together and never
-   * reject; revocation cannot be undone.
+   * Awaiting this is necessary before an owner releases the generation's
+   * artifacts, and it is not sufficient. A prepared callback that is still
+   * running reads those artifacts, and stopping request admission never reaches
+   * it, so the owner must wait here too. An already loaded module can also read
+   * them through a native static or dynamic import that this capability never
+   * sees. Confirm that renders and loaded modules have stopped as well, for
+   * example by executor process exit.
+   *
+   * A prepared import nested inside a running one is refused too, so a forced
+   * stop admits no more of the prepared graph. Native imports are outside that
+   * refusal for the same reason. A revoked import is refused exactly like an
+   * unprepared one, so project code learns nothing about the generation's
+   * lifecycle.
+   *
+   * There is no timeout. A prepared callback that never settles leaves this
+   * pending forever, so the executor must bound its own wait and reject its
+   * stop() or terminate its process when that bound expires. Repeated calls
+   * settle together and never reject; revocation cannot be undone.
    */
   revoke(): Promise<void>;
 }
@@ -60,6 +72,7 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ownKeys = Reflect.ownKeys;
 const hasOwn = Object.hasOwn;
 const isSafeInteger = Number.isSafeInteger;
+const IntrinsicPromise = Promise;
 
 function invalidInput() {
   return INVALID_ARGUMENT.create({ detail: "Prepared render imports require valid bounded data" });
@@ -150,11 +163,14 @@ export async function createPreparedRenderModuleLoader(
     identity,
     revoke(): Promise<void> {
       revoked = true;
-      // An import reserves itself synchronously after its refusal check, so no
-      // import can start between this assignment and the count read below.
-      quiesced ??= running === 0 ? Promise.resolve() : new Promise<void>((resolve) => {
-        settle = resolve;
-      });
+      if (!quiesced) {
+        quiesced = new IntrinsicPromise<void>((resolve) => {
+          settle = resolve;
+        });
+        // A prepared import reserves itself synchronously after its refusal
+        // check, so none can start between the assignment above and this read.
+        if (running === 0) settle?.();
+      }
       return quiesced;
     },
     async importModule(reference: RuntimeModuleReference): Promise<Record<string, unknown>> {

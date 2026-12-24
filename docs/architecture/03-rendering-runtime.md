@@ -60,12 +60,21 @@ lifecycle qualification remain prerequisites for activation.
 
 A prepared import capability is revocable. `revoke()` refuses every further
 prepared import and settles only once no prepared callback this capability
-started is still running, including one that failed. An executor must await it
-before its owner releases the generation's artifacts, because a callback that is
-still running can read them; stopping request admission alone does not confirm
-that. An import nested inside a running one is refused as well, so a forced stop
-fails closed instead of loading more of the module graph. A revoked import is
-refused exactly like an unprepared one, so project code learns nothing about the
+started is still running, including one that failed.
+
+Awaiting it is necessary before an owner releases the generation's artifacts,
+and it is not sufficient. A prepared callback that is still running reads those
+artifacts and stopping request admission never reaches it, so the owner must
+wait here too. An already loaded module can also read them through a native
+static or dynamic import that this capability never sees, so the owner must
+confirm that renders and loaded modules have stopped as well, for example by
+executor process exit. For the same reason, the refusal of a prepared import
+nested inside a running one bounds the prepared graph only, not native imports.
+
+`revoke()` has no timeout: a prepared callback that never settles leaves it
+pending, so the executor must bound its own wait and reject its `stop()` or
+terminate its process when that bound expires. A revoked import is refused
+exactly like an unprepared one, so project code learns nothing about the
 generation's lifecycle. Revocation cannot be undone; the owner replaces the
 generation instead.
 
