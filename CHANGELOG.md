@@ -11,14 +11,17 @@ versions are listed at
 `WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
 memory has grown since the runner connected, instead of the figure it reports.
 A runtime decides how it accounts a process's resident memory, and a sandboxed
-one charges the runner for its own start-up cost: the same runner image reports
-123 MiB under runc and 677 MiB under gVisor's runsc before it has served
-anything, so under runsc every runner was replaced on its first request. The
-budget is unchanged for a worker that runs in the host process, and
+one charges the runner for its own start-up cost: serving one trivial route,
+the same runner image reports 123 MiB under runc and 677 MiB under gVisor's
+runsc, and under runsc a runner was over the 512 MiB budget on its very first
+report, so every runner was replaced on its first request. The budget is
+unchanged for a worker that runs in the host process, and
 `WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figures the runners report.
-A runner may now hold its start-up cost on top of the budget, so lower the
-budget by what a runner reports at rest if the old total was the limit you
-wanted.
+
+A runner may now report up to its first report plus the budget, so to keep the
+ceiling the reported figure used to have, lower the budget by what a runner
+reports when it connects — its first report, which is well below what it
+reports at rest.
 
 ### Changed: a prompt registers under its declared id
 

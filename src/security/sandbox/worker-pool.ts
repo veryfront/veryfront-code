@@ -216,14 +216,23 @@ export interface WorkerPoolLimitConfig extends RouteStreamLimits {
    * is terminated and replaced (default: `requestTimeoutMs`).
    */
   requestWallTimeMs: number;
-  /** Attributed process memory growth after which a worker is terminated (default: 512 MiB). */
+  /**
+   * Attributed process memory growth after which a worker is terminated
+   * (default: 512 MiB). For a worker in a runner process of its own, the
+   * growth is measured over the runner's first report, so the runtime's own
+   * start-up cost is outside the budget and the runner's reported figure may
+   * pass it by that much.
+   */
   workerMemoryBudgetBytes: number;
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
   /**
    * Memory all runner processes together may report before the pool retires
    * idle runners, least recently used first; 0 sets no total (default: 0).
-   * `workerMemoryBudgetBytes` still bounds each runner on its own.
+   * This total is the figures the runners report, not the growth
+   * `workerMemoryBudgetBytes` bounds, because it is about the memory the host
+   * has handed out. `workerMemoryBudgetBytes` still bounds each runner on its
+   * own.
    */
   runnerMemoryTotalBudgetBytes: number;
   /**
@@ -1702,7 +1711,7 @@ export class WorkerPool {
       let growth: number | undefined;
       try {
         bytes = entry.worker.readRunnerMemoryBytes?.();
-        growth = entry.worker.readRunnerMemoryGrowthBytes?.() ?? bytes;
+        growth = entry.worker.readRunnerMemoryGrowthBytes?.();
       } catch (error) {
         logger.debug("Runner memory statistics unavailable for worker guard", { error });
         bytes = Number.POSITIVE_INFINITY;

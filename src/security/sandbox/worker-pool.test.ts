@@ -175,7 +175,11 @@ class ControlledWorker {
   readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   /** What the runner process reports; a function may throw. */
   runnerMemoryBytes: number | undefined | (() => number) = undefined;
-  /** What the runner process took on since it connected; undefined falls back to the report. */
+  /**
+   * What the runner process took on since it connected. Unset stands for a
+   * runner whose whole report is growth, which is what a test that only sets
+   * `runnerMemoryBytes` means.
+   */
   runnerMemoryGrowthBytes: number | undefined = undefined;
   /** CPU milliseconds the runner process reports. */
   runnerCpuMs: number | undefined = undefined;
@@ -333,7 +337,7 @@ class ControlledWorker {
   }
 
   readRunnerMemoryGrowthBytes(): number | undefined {
-    return this.runnerMemoryGrowthBytes;
+    return this.runnerMemoryGrowthBytes ?? this.readRunnerMemoryBytes();
   }
 
   readRunnerCpuMs(): number | undefined {
