@@ -23666,6 +23666,77 @@ describe("project run tool target", () => {
     assertEquals(calls, 0);
   });
 
+  it("calls a tool whose schema admits null with the null the caller supplied", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      "clear-desk": tool({
+        id: "clear-desk",
+        description: "Clear the desk",
+        inputSchema: defineSchema((v) => v.object({ amount: v.number() }).nullable())(),
+        execute: (input: unknown) => {
+          calls.push(input);
+          return { cleared: input === null };
+        },
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_null_input", {
+      kind: "tool",
+      target: "tool:clear-desk",
+      input: null,
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { cleared: true });
+    // Not the empty object an omitted input stands for: a supplied null is an argument.
+    assertEquals(calls, [null]);
+  });
+
+  it("refuses a supplied null the tool's schema rejects, rather than substituting an object", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_null_rejected", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: null,
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(entered, 0);
+  });
+
+  it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: undefined,
+        inputSchemaJson: { type: "object", properties: {} },
+        outputSchemaJson: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+        },
+        execute: () => ({ ok: "yes" }),
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_output_json", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: {},
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    // The declared contract lives only in outputSchemaJson, so without the fallback the run
+    // reported no output schema identity and no violation at all.
+    assertExists(body.output_schema_sha256);
+    const violation = body.schema_violation as { phase?: string; reason?: string };
+    assertEquals(violation?.phase, "output");
+    assertEquals(violation?.reason, "invalid");
+  });
+
   it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {
     let entered = 0;
     const handler = toolHandler({

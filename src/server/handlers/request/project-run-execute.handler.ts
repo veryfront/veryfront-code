@@ -1621,8 +1621,10 @@ function resolveToolRun(
       duration_ms: 0,
     };
   }
-  // Omitted arguments still go through input validation, even on a run with config.
-  const input = request.input ?? {};
+  // Omitted arguments still go through input validation, even on a run with config. An explicit
+  // null is a supplied argument, not an omission: the request contract carries any JSON value, and
+  // a tool whose schema admits null is called with it rather than with a substituted object.
+  const input = request.input === undefined ? {} : request.input;
   // A tool() or dynamicTool() parses its own input inside execute. Validating with the same schema
   // first and handing that result over keeps a stateful transform or default to a single run, as an
   // agent call does; without the handover the schema would compose twice.
@@ -1631,11 +1633,14 @@ function resolveToolRun(
   // A dynamic tool may declare only a JSON Schema, which its own parser does not check. Validate
   // against it so such a tool still refuses mismatched input before it runs.
   const inputSchema = tool.inputSchema ?? tool.inputSchemaJson;
+  // A dynamic tool declares its result contract in outputSchemaJson only. Carrying it here keeps
+  // the run's output schema identity and violation reporting on such a tool.
+  const outputSchema = tool.outputSchema ?? tool.outputSchemaJson;
   const definition: TaskDefinition = {
     name: tool.id,
     description: tool.description,
     ...(inputSchema === undefined ? {} : { inputSchema }),
-    ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
+    ...(outputSchema === undefined ? {} : { outputSchema }),
     // Pass the original arguments as agents do, so a tool that parses them itself sees the call as
     // made; the runner's parse of this exact input is handed over so it is not repeated.
     run: async (ctx) => {

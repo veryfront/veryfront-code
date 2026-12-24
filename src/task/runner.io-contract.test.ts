@@ -63,6 +63,18 @@ describe("src/task/runner io contract", () => {
     assertEquals(seen(), { input: { ticket: "T-legacy" }, config: { ticket: "T-legacy" } });
   });
 
+  it("keeps a null input as the argument of a tool run instead of falling back to config", async () => {
+    const { task, seen } = captureContext();
+
+    await runTask(
+      { task, targetKind: "tool", config: { ticket: "T-legacy" }, input: null },
+      createInMemoryHostRuntime(),
+    );
+
+    // A tool is called with arguments: the null the caller supplied is one, not their absence.
+    assertEquals(seen(), { input: null, config: { ticket: "T-legacy" } });
+  });
+
   it("falls back to an empty config for ctx.input when neither input nor config was submitted", async () => {
     const { task, seen } = captureContext();
 

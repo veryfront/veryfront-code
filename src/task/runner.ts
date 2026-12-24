@@ -306,13 +306,17 @@ type TaskInputResolution =
  * Resolve the value passed to `run()` as `ctx.input`. Submitted input that
  * violates the declared inputSchema is rejected; config-only runs fall back to
  * `config` unchanged and return the failed check so it can be recorded.
+ *
+ * `nullIsInput` is set for a tool run: a tool is called with arguments, so an
+ * explicit null is one the caller supplied and never stands for their absence.
  */
 async function resolveTaskInput(
   inputSchema: unknown,
   input: unknown,
   config: unknown,
+  nullIsInput: boolean,
 ): Promise<TaskInputResolution> {
-  const hasInput = input !== undefined && input !== null;
+  const hasInput = input !== undefined && (nullIsInput || input !== null);
   const value = hasInput ? input : config;
   if (inputSchema === undefined) return { kind: "resolved", value, check: null };
   const check = await checkDeclaredSchema(inputSchema, value);
@@ -386,7 +390,7 @@ export async function runTask(
       : await schemaIdentitySha256(outputSchema);
     const identities = { inputSchemaSha256, outputSchemaSha256 };
 
-    const inputCheck = await resolveTaskInput(inputSchema, input, config);
+    const inputCheck = await resolveTaskInput(inputSchema, input, config, targetKind === "tool");
     if (inputCheck.kind === "rejected") {
       logger.warn(`${label} "${task.id}" input failed its inputSchema`, {
         ...(targetKind === "tool" ? { toolId: task.id } : { taskId: task.id }),

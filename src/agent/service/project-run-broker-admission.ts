@@ -16,7 +16,7 @@ const getReceipt = defineSchema((v) =>
       project_id: v.string().uuid(),
       canonical_run_id: v.string().uuid(),
       public_run_id: v.string().min(1).max(256),
-      kind: v.enum(["task", "workflow"]),
+      kind: v.enum(["task", "workflow", "tool"]),
     }).strict(),
     attempt_id: v.string().uuid(),
     request_sha256: v.string().regex(/^[a-f0-9]{64}$/),
@@ -30,7 +30,7 @@ const getSelection = defineSchema((v) =>
     projectId: v.string().uuid(),
     canonicalRunId: v.string().uuid(),
     runId: v.string().min(1).max(256),
-    kind: v.enum(["task", "workflow"]),
+    kind: v.enum(["task", "workflow", "tool"]),
     attemptId: v.string().uuid(),
     requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
   }).strict()
@@ -46,7 +46,7 @@ async function readProjectRunAdmission(
     projectId: string;
     canonicalRunId: string;
     runId: string;
-    kind: "task" | "workflow";
+    kind: "task" | "workflow" | "tool";
     attemptId: string;
     requestSha256: string;
     runtimeConfiguration: RuntimeConfigurationReference;
