@@ -1,4 +1,3 @@
-import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { captureLocalReactPeers } from "#veryfront/platform/compat/react-paths.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
@@ -29,6 +28,10 @@ import {
   resolveRequestedDependencyPinningSnapshot,
 } from "#veryfront/transforms/esm/package-registry.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
+import {
+  type PrototypeObject,
+  resolveInheritedGetter,
+} from "#veryfront/platform/compat/primordials/accessor.ts";
 import { RSC_DEPENDENCY_PINNING_HEADER } from "#veryfront/rendering/rsc/constants.ts";
 import {
   RSC_ACTION_AUTHORIZATION_TERMINATION_GRACE_MS,
@@ -117,7 +120,7 @@ if (
  * is what keeps that from failing the load of every module importing this one.
  */
 function captureIntrinsicGetter(
-  prototype: object,
+  prototype: PrototypeObject,
   intrinsic: "Request" | "Response",
   key: string,
 ): () => unknown {
