@@ -143,7 +143,7 @@ export async function dispatchIntegrationApiRequest(input: {
   requestUrl: string;
   token: string;
   serializedBody?: string | undefined;
-  registeredToolCall?: { tool_call_id: string; occurrence_id: string } | undefined;
+  registeredToolCall?: { tool_call_id: string; occurrence_id: string };
   projectSlug?: string | undefined;
   expectedProjectId?: string | undefined;
   signal: AbortSignal;

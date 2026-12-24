@@ -996,6 +996,7 @@ async function callRemoteTool(
     const projectSlug = resolveRequestProjectSlug(context);
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
+    const approvedCall = registeredToolCall(remoteToolName);
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
@@ -1003,7 +1004,7 @@ async function callRemoteTool(
       requestUrl,
       token,
       serializedBody,
-      registeredToolCall: registeredToolCall(remoteToolName),
+      ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
       projectSlug,
       signal: requestScope.signal,
       // Set only once the transport sends: an origin, DNS or other pre-send
