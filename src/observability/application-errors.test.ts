@@ -14,7 +14,10 @@ import {
 } from "./application-errors.ts";
 import type { ApplicationErrorContext as SharedApplicationErrorContext } from "./application-error-contract.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
-import { markTransientProjectEnvFailure } from "#veryfront/server/project-env/transient-failure.ts";
+import {
+  markTransientProjectEnvFailure,
+  markTransientProjectEnvHttpFailure,
+} from "#veryfront/server/project-env/transient-failure.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import {
   ASSET_OPTIMIZATION_ERROR,
@@ -32,6 +35,7 @@ import {
   SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE,
   SOURCEMAP_ERROR,
   SSG_GENERATION_ERROR,
+  TIMEOUT_ERROR,
   toError,
   TYPESCRIPT_ERROR,
 } from "#veryfront/errors";
@@ -250,35 +254,40 @@ it("application error reporter downgrades mid-request source snapshot changes to
 });
 
 it("application error reporter downgrades transient project environment failures to tagged warnings", () => {
-  const captures: Array<{ error: unknown; context: SharedApplicationErrorContext }> = [];
+  const captures: ApplicationErrorContext[] = [];
+  const context = { boundary: "renderer.request" };
+  const networkError = () =>
+    NETWORK_ERROR.create({ detail: "Project environment authorization request failed" });
+  const transient = markTransientProjectEnvHttpFailure(networkError(), 503);
+  const upstreamTimeout = markTransientProjectEnvHttpFailure(networkError(), 408);
+  const localTimeout = markTransientProjectEnvFailure(TIMEOUT_ERROR.create({
+    detail: "Project environment fetch timed out",
+  }));
+
   setApplicationErrorReporter({
-    capture(error, context) {
-      captures.push({ error, context });
+    capture(_error, context) {
+      captures.push(context);
       return "event-id";
     },
     flush: () => Promise.resolve(true),
   });
-
-  const transient = markTransientProjectEnvFailure(NETWORK_ERROR.create({
-    detail: "Project environment authorization request failed",
-  }));
-  // Same slug and message but never marked transient: a real fault.
-  const permanent = NETWORK_ERROR.create({
-    detail: "Project environment authorization request failed",
-  });
-
   try {
-    captureApplicationError(transient, { boundary: "renderer.request" });
-    captureApplicationError(permanent, { boundary: "renderer.request" });
+    captureApplicationError(transient, context);
+    // The same slug and message without the HTTP mark retain error severity.
+    captureApplicationError(networkError(), context);
+    assertEquals(captureApplicationError(localTimeout, context), undefined);
+    captureApplicationError(upstreamTimeout, context);
+    captureApplicationError(transient, { ...context, errorClass: "caller-class", level: "error" });
   } finally {
     setApplicationErrorReporter(undefined);
   }
 
-  assertEquals(captures.length, 2);
-  assertEquals(captures[0]?.context.errorClass, "upstream-transient");
-  assertEquals(captures[0]?.context.level, "warning");
-  assertEquals(captures[1]?.context.errorClass, undefined);
-  assertEquals(captures[1]?.context.level, undefined);
+  assertEquals(captures.map(({ errorClass, level }) => [errorClass, level]), [
+    ["upstream-transient", "warning"],
+    [undefined, undefined],
+    ["upstream-transient", "warning"],
+    ["caller-class", "error"],
+  ]);
 });
 
 it("application error reporter downgrades tenant build errors to tagged warnings", () => {
