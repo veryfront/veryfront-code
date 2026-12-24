@@ -125,6 +125,7 @@ function getNativeRequestUrl(request: Request): string {
 }
 
 function getRequestUrlForValidation(request: Request): string {
+  if (!RequestUrlGet) throw new TypeError("Request accessor url is unavailable");
   try {
     return getNativeRequestUrl(request);
   } catch {
@@ -135,6 +136,7 @@ function getRequestUrlForValidation(request: Request): string {
 }
 
 function getRequestHeadersForValidation(request: Request): Headers {
+  if (!RequestHeadersGet) throw new TypeError("Request accessor headers is unavailable");
   try {
     return getNativeRequestHeaders(request);
   } catch {
