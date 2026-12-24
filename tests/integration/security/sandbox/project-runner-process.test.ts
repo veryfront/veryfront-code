@@ -134,6 +134,9 @@ describe("project runner process", () => {
 
       const memory = worker.readRunnerMemoryBytes();
       assert(memory !== undefined && memory > 1024 * 1024);
+      // What the runner took on since it connected is part of what it reports.
+      const growth = worker.readRunnerMemoryGrowthBytes();
+      assert(growth !== undefined && growth >= 0 && growth <= memory);
       const cpuMs = worker.readRunnerCpuMs();
       assert(cpuMs !== undefined && cpuMs > 0);
 
