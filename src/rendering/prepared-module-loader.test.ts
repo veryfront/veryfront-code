@@ -381,14 +381,12 @@ describe("prepared render module loader", () => {
 
   it("shares one revocation observer across timeouts and concurrent waits", async () => {
     let observers = 0;
-    // Await observes a Promise subclass through its then method.
+    // Each await on this subclass calls native then, which reads the species
+    // once to construct its result promise.
     class Quiescence extends Promise<void> {
-      override then<T = void, E = never>(
-        fulfilled?: ((value: void) => T | PromiseLike<T>) | null,
-        rejected?: ((reason: unknown) => E | PromiseLike<E>) | null,
-      ): Promise<T | E> {
+      static override get [Symbol.species](): PromiseConstructor {
         observers++;
-        return super.then(fulfilled, rejected);
+        return Promise;
       }
     }
     const release = Promise.withResolvers<void>();
