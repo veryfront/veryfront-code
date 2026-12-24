@@ -393,6 +393,24 @@ describe("prepared render module loader", () => {
     assertEquals(refused.slug, MODULE_NOT_FOUND.slug);
   });
 
+  it("keeps a failed revocation actionable for the owner", async () => {
+    const failure = new Error("Synthetic revocation failure");
+    assertStrictEquals(
+      await revokePreparedRenderImports({ revoke: () => Promise.reject(failure) }, 1_000)
+        .then(() => undefined, (error: unknown) => error),
+      failure,
+    );
+    // A capability outside the framework can reject with a reason that only
+    // looks like an error, and such a reason says nothing an owner can act on.
+    const shaped = { name: "Error", message: "stalled" } as unknown as Error;
+    const error = await assertRejects(
+      () => revokePreparedRenderImports({ revoke: () => Promise.reject(shaped) }, 1_000),
+      VeryfrontError,
+    );
+    assert(error instanceof VeryfrontError);
+    assertEquals(error.slug, TIMEOUT_ERROR.slug);
+  });
+
   it("refuses a revocation bound outside the supported timer range", async () => {
     const loader = await createPreparedRenderModuleLoader(options());
     let revocations = 0;

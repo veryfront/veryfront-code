@@ -10,6 +10,7 @@ import type {
 } from "#veryfront/platform/adapters/base.ts";
 import {
   canIdentifyProxyWithoutHooks,
+  isErrorAcrossRealms,
   isProxyWithoutHooks,
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { isAbsolute, resolve } from "#veryfront/compat/path";
@@ -87,6 +88,12 @@ const clearTimer: typeof clearTimeout = globalThis.clearTimeout.bind(globalThis)
 
 function invalidInput() {
   return INVALID_ARGUMENT.create({ detail: "Prepared render imports require valid bounded data" });
+}
+
+function stalledImports() {
+  return TIMEOUT_ERROR.create({
+    detail: "Prepared render imports did not stop within the revocation bound",
+  });
 }
 
 function requireRecord(value: unknown): DataRecord {
@@ -263,11 +270,7 @@ export function revokePreparedRenderImports(
     const timer = setTimer(() => {
       if (settled) return;
       settled = true;
-      reject(
-        TIMEOUT_ERROR.create({
-          detail: "Prepared render imports did not stop within the revocation bound",
-        }),
-      );
+      reject(stalledImports());
     }, bound);
     void primordialPromiseThen(quiesced, () => {
       if (settled) return;
@@ -278,7 +281,10 @@ export function revokePreparedRenderImports(
       if (settled) return;
       settled = true;
       clearTimer(timer);
-      reject(error);
+      // Revocation never rejects, so this branch is defensive. A reason that is
+      // not an error carries nothing an owner can act on, and quiescence is
+      // still unconfirmed either way, so report it as the stall it is.
+      reject(isErrorAcrossRealms(error) ? error : stalledImports());
     });
   });
 }
