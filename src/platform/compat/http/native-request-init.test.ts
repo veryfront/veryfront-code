@@ -345,9 +345,19 @@ describe("platform/compat/http/native-request-init", () => {
     assertEquals(request instanceof SubclassedRequest, true);
     assertEquals(request.headers.get("authorization"), BEARER);
     assertEquals(request.headers.getSetCookie(), [expiring]);
-    // The native prototype behind the subclass is still what the guard checks.
+    // Both prototypes behind the subclass global are what the guard checks:
+    // `signal` was snapshotted on the subclass prototype as absent, so an
+    // exact copy of the native accessor shadowed there still refuses. The
+    // shadow is the case this subclass path introduced, and unlike replacing
+    // the native accessor it works on every runtime: Bun's Web IDL accessors
+    // are non-configurable, so there `replaceRequestSignalGetter` throws
+    // `Attempting to change the getter of an unconfigurable property` — which
+    // is why the native replacement is only asserted in the Deno case above.
     isolated.assertNativeRequestProcessing();
-    const restoreSignal = replaceRequestSignalGetter();
+    Object.defineProperty(SubclassedRequest.prototype, "signal", {
+      ...Object.getOwnPropertyDescriptor(Request.prototype, "signal")!,
+      configurable: true,
+    });
     try {
       assertThrows(
         () => isolated.assertNativeRequestProcessing(),
@@ -355,7 +365,7 @@ describe("platform/compat/http/native-request-init", () => {
         "Request.prototype.signal was replaced",
       );
     } finally {
-      restoreSignal();
+      Reflect.deleteProperty(SubclassedRequest.prototype, "signal");
     }
     isolated.assertNativeRequestProcessing();
   });
