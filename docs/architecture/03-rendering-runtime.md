@@ -58,6 +58,22 @@ issuance client, workload credential provisioning, sandbox launcher or default
 renderer selection. Live supervisor composition, native rendering and replica
 lifecycle qualification remain prerequisites for activation.
 
+For prepared pages, the trusted supervisor calls
+`renderPreparedGenerationWithGrant` with a pool dedicated to this path.
+On the first admitted render, the owner publishes its replica-local graph.
+It compares the publication ID with the artifact ID captured during grant
+verification before handing any entrypoint to the executor factory. Concurrent
+requests share that startup. A failed publication or mismatched graph retires
+the owner. If cleanup fails, the pool keeps the reservation until retirement
+succeeds.
+
+The host supplies a fresh artifact owner, a lazy executor and an application
+request safe for project execution. The executor must confirm process exit
+before its `stop()` resolves, including during startup. The native page test
+uses a fixture issuer and a dedicated child process to exercise this contract.
+Cloud isolation, request filtering and supervisor credentials remain host
+responsibilities. Default request routing is unchanged.
+
 A prepared import capability is revocable. `revoke()` refuses every further
 prepared import and settles only once no prepared callback this capability
 started is still running, including one that failed.

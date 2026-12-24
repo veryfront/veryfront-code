@@ -5,6 +5,12 @@ import {
   type RenderGenerationBinding,
   resolveRenderGenerationIdentity,
 } from "./render-generation-binding.ts";
+import type {
+  PreparedRenderArtifacts,
+  RenderArtifacts,
+} from "#veryfront/transforms/esm/render-artifacts.ts";
+import type { WorkerGenerationIdentity } from "#veryfront/security/sandbox/worker-generation.ts";
+import { RenderGeneration, type RenderGenerationExecutor } from "./render-generation.ts";
 import type { RenderGenerationFactory, RenderGenerationPool } from "./render-generation-pool.ts";
 
 const getGrantSchema = defineSchema((z) =>
@@ -78,4 +84,96 @@ export async function renderWithGenerationGrant(
   const identity = await verifyRenderGenerationGrant(input);
   request.signal.throwIfAborted();
   return await pool.render(request, identity, create);
+}
+
+interface PreparedDispatch {
+  maxConcurrentRenders: number;
+  drainTimeoutMs: number;
+  /** Construct a fresh, unpublished owner synchronously, without starting I/O. */
+  createArtifacts(): Pick<RenderArtifacts, "prepare" | "release">;
+  /** Return a lazy executor. Its stop must cover pending launch and confirm exit. */
+  createExecutor(
+    publication: PreparedRenderArtifacts,
+    identity: Readonly<WorkerGenerationIdentity>,
+  ): RenderGenerationExecutor;
+}
+
+class PublicationFailure extends Error {
+  readonly retirement: Promise<void>;
+
+  constructor(cause: unknown, retirement: Promise<void>) {
+    super("Could not start prepared render generation", { cause });
+    this.retirement = retirement;
+  }
+}
+
+function preparedOwner(
+  dispatch: PreparedDispatch,
+  pool: RenderGenerationPool,
+  identity: Readonly<WorkerGenerationIdentity>,
+  artifactId: string,
+): RenderGeneration {
+  const artifacts = dispatch.createArtifacts();
+  const createExecutor = dispatch.createExecutor.bind(dispatch);
+  let starting: Promise<RenderGenerationExecutor> | undefined;
+  let stopped = false;
+  const start = async () => {
+    try {
+      const publication = await artifacts.prepare();
+      if (stopped) throw new Error("Render generation stopped during publication");
+      if (publication.id !== artifactId) throw new Error("Render artifact identity mismatch");
+      return createExecutor(publication, identity);
+    } catch (error) {
+      // Mark this exact owner as retiring before another request can use it.
+      // Waiting here would deadlock with the owner's drain of this request.
+      throw new PublicationFailure(error, pool.retire(identity));
+    }
+  };
+  return new RenderGeneration({
+    maxConcurrentRenders: dispatch.maxConcurrentRenders,
+    drainTimeoutMs: dispatch.drainTimeoutMs,
+    executor: {
+      async render(request) {
+        starting ??= start();
+        const executor = await starting;
+        request.signal.throwIfAborted();
+        if (stopped) throw new Error("Render generation stopped before dispatch");
+        return await executor.render(request);
+      },
+      async stop() {
+        stopped = true;
+        const executor = await starting?.catch(() => undefined);
+        await executor?.stop();
+      },
+    },
+    releaseArtifacts: () => artifacts.release(),
+  });
+}
+
+/**
+ * Trusted supervisor only. Use a pool dedicated to this path and pass only
+ * application requests safe for project execution. The host owns isolation,
+ * immutable source capture and the executor transport.
+ */
+export async function renderPreparedGenerationWithGrant(
+  input: GrantInput & { request: Request; pool: RenderGenerationPool; dispatch: PreparedDispatch },
+): Promise<Response> {
+  const { request, pool, binding, token, publicKey, auth, dispatch } = input;
+  const artifactId = readOwnDataProperty(binding, "artifactId", "Render binding");
+  if (typeof artifactId !== "string") throw new Error("Invalid render generation grant");
+  try {
+    return await renderWithGenerationGrant({
+      request,
+      pool,
+      binding,
+      token,
+      publicKey,
+      auth,
+      create: (identity) => preparedOwner(dispatch, pool, identity, artifactId),
+    });
+  } catch (error) {
+    if (!(error instanceof PublicationFailure)) throw error;
+    await error.retirement;
+    throw error.cause;
+  }
 }
