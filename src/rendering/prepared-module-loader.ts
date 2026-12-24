@@ -38,6 +38,30 @@ export interface PreparedRenderModuleLoaderOptions {
 /** One executor-owned import capability, never rebound to a different generation. */
 export interface PreparedRenderModuleLoader extends RuntimeModuleLoader {
   readonly identity: Readonly<WorkerGenerationIdentity>;
+  /**
+   * Refuse every further prepared import, then settle once no import this
+   * capability started is still running.
+   *
+   * Awaiting this is necessary before an owner releases the generation's
+   * artifacts, and it is not sufficient. A prepared callback that is still
+   * running reads those artifacts, and stopping request admission never reaches
+   * it, so the owner must wait here too. An already loaded module can also read
+   * them through a native static or dynamic import that this capability never
+   * sees. Confirm that renders and loaded modules have stopped as well, for
+   * example by executor process exit.
+   *
+   * A prepared import nested inside a running one is refused too, so a forced
+   * stop admits no more of the prepared graph. Native imports are outside that
+   * refusal for the same reason. A revoked import is refused exactly like an
+   * unprepared one, so project code learns nothing about the generation's
+   * lifecycle.
+   *
+   * There is no timeout. A prepared callback that never settles leaves this
+   * pending forever, so the executor must bound its own wait and reject its
+   * stop() or terminate its process when that bound expires. Repeated calls
+   * settle together and never reject; revocation cannot be undone.
+   */
+  revoke(): Promise<void>;
 }
 
 const apply = Reflect.apply;
@@ -48,6 +72,7 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const ownKeys = Reflect.ownKeys;
 const hasOwn = Object.hasOwn;
 const isSafeInteger = Number.isSafeInteger;
+const IntrinsicPromise = Promise;
 
 function invalidInput() {
   return INVALID_ARGUMENT.create({ detail: "Prepared render imports require valid bounded data" });
@@ -130,9 +155,28 @@ export async function createPreparedRenderModuleLoader(
   const sources = capture(dataProperty(input, "sources"), true);
   const packages = capture(dataProperty(input, "packages"), false);
   const identity = await resolveRenderGenerationIdentity(binding);
+  let revoked = false;
+  let running = 0;
+  let quiesced: Promise<void> | undefined;
+  let settle: (() => void) | undefined;
   return freeze({
     identity,
+    revoke(): Promise<void> {
+      revoked = true;
+      if (!quiesced) {
+        quiesced = new IntrinsicPromise<void>((resolve) => {
+          settle = resolve;
+        });
+        // A prepared import reserves itself synchronously after its refusal
+        // check, so none can start between the assignment above and this read.
+        if (running === 0) settle?.();
+      }
+      return quiesced;
+    },
     async importModule(reference: RuntimeModuleReference): Promise<Record<string, unknown>> {
+      if (revoked) {
+        throw MODULE_NOT_FOUND.create({ detail: "Module was not prepared for this generation" });
+      }
       const value = requireRecord(reference);
       const kind = dataProperty(value, "kind");
       let key: string;
@@ -152,7 +196,16 @@ export async function createPreparedRenderModuleLoader(
       if (!load) {
         throw MODULE_NOT_FOUND.create({ detail: "Module was not prepared for this generation" });
       }
-      const module: unknown = await apply(load, undefined, []);
+      // Hold the generation open for exactly as long as the callback can read
+      // its artifacts, whether it resolves or throws.
+      running++;
+      let module: unknown;
+      try {
+        module = await apply(load, undefined, []);
+      } finally {
+        running--;
+        if (revoked && running === 0) settle?.();
+      }
       if (module === null || typeof module !== "object") {
         throw IMPORT_RESOLUTION_ERROR.create({
           detail: "Prepared import did not return a module namespace",

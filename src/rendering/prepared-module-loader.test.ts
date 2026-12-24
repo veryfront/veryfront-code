@@ -255,6 +255,92 @@ describe("prepared render module loader", () => {
     assertEquals(error.slug, IMPORT_RESOLUTION_ERROR.slug);
   });
 
+  it("refuses further prepared imports once the capability is revoked", async () => {
+    let imports = 0;
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      sources: {
+        "app/page.tsx": async () => {
+          imports++;
+          return { default: "prepared page" };
+        },
+      },
+    });
+    const reference = { kind: "source", path: join(projectDir, "app/page.tsx") } as const;
+    await loader.importModule(reference);
+    assertEquals(imports, 1);
+    // No import is running, so revocation settles without waiting for one.
+    await loader.revoke();
+    const error = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(error instanceof VeryfrontError);
+    assertEquals(error.slug, MODULE_NOT_FOUND.slug);
+    // Repeated revocation stays safe and keeps refusing, without a second callback.
+    await loader.revoke();
+    await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assertEquals(imports, 1);
+    assertEquals(loader.identity, await resolveRenderGenerationIdentity(binding()));
+  });
+
+  it("settles revocation only after a running prepared import finishes", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const module = { value: "slow" };
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: {
+        slow: async () => {
+          started.resolve();
+          await release.promise;
+          order.push("import");
+          return module;
+        },
+      },
+    });
+    const reference = { kind: "package", specifier: "slow" } as const;
+    const pending = loader.importModule(reference);
+    await started.promise;
+    const quiesced = loader.revoke().then(() => {
+      order.push("revoked");
+    });
+    // An import nested inside the running one fails closed instead of loading more graph.
+    const nested = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(nested instanceof VeryfrontError);
+    assertEquals(nested.slug, MODULE_NOT_FOUND.slug);
+    release.resolve();
+    await quiesced;
+    assertStrictEquals(await pending, module);
+    assertEquals(order, ["import", "revoked"]);
+  });
+
+  it("settles revocation after a running prepared import fails", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const failure = new Error("Synthetic import failure");
+    const order: string[] = [];
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: {
+        broken: async () => {
+          started.resolve();
+          await release.promise;
+          order.push("import");
+          throw failure;
+        },
+      },
+    });
+    const pending = loader.importModule({ kind: "package", specifier: "broken" })
+      .then(() => undefined, (error: unknown) => error);
+    await started.promise;
+    const quiesced = loader.revoke().then(() => {
+      order.push("revoked");
+    });
+    release.resolve();
+    await quiesced;
+    assertStrictEquals(await pending, failure);
+    assertEquals(order, ["import", "revoked"]);
+  });
+
   it("uses replica-local roots with the same logical binding and separate imported modules", async () => {
     const firstModule = { value: "page" };
     const secondModule = { value: "page" };
