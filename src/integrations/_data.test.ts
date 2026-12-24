@@ -4456,9 +4456,9 @@ describe("integration endpoint specs", () => {
       assertEquals(Object.keys(tool.endpoint?.body ?? {}), ["account"], id);
     }
 
-    // Destructive and send kinds stay out until the kind gating in #5528 lands: only these writes ship.
+    // Ordinary writes remain separate from tools requiring a named destructive allowance.
     const writes = getConnector("activecampaign").tools
-      .filter((tool) => tool.requiresWrite)
+      .filter((tool) => tool.requiresWrite && tool.kind !== "destructive")
       .map((tool) => tool.id?.replace("activecampaign__", ""))
       .sort();
     assertEquals(
@@ -4515,5 +4515,34 @@ describe("integration endpoint specs", () => {
     );
     const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
     assertEquals(new Set(ids).size, ids.length);
+  });
+  it("declares ActiveCampaign sends, enrolments and deletes as destructive", () => {
+    const cases = [
+      ["update_contact_list_status", "POST", "/contactLists"],
+      ["add_contact_to_automation", "POST", "/contactAutomations"],
+      ["schedule_campaign", "PUT", "/campaigns/{campaignId}/enable"],
+      ["pause_campaign", "PUT", "/campaigns/{campaignId}/pause"],
+      ["resume_campaign", "PUT", "/campaigns/{campaignId}/resume"],
+      ["stop_campaign", "PUT", "/campaigns/{campaignId}/stop"],
+      ["send_campaign_test", "POST", "/campaigns/test-send"],
+      ["delete_contact", "DELETE", "/contacts/{id}"],
+      ["delete_deal", "DELETE", "/deals/{id}"],
+      ["delete_task", "DELETE", "/dealTasks/{id}"],
+      ["delete_note", "DELETE", "/notes/{id}"],
+      ["delete_account", "DELETE", "/accounts/{id}"],
+      ["delete_tag", "DELETE", "/tags/{id}"],
+      ["delete_list", "DELETE", "/lists/{id}"],
+      ["delete_campaign", "DELETE", "/campaigns/{id}/delete"],
+      ["bulk_delete_contacts", "DELETE", "/contacts/bulk_delete"],
+      ["merge_contacts", "POST", "/contact/merge"],
+      ["delete_field", "DELETE", "/fields/{id}"],
+    ];
+    for (const [id, method, path] of cases) {
+      const tool = getTool("activecampaign", id!);
+      assertEquals(tool.kind, "destructive", id);
+      assertEquals(tool.requiresWrite, true, id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `https://{account}.api-us1.com/api/3${path}`, id);
+    }
   });
 });
