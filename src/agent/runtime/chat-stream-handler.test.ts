@@ -18,8 +18,10 @@ import {
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { createMockResult, createSSECollector } from "./chat-stream-handler.test-helpers.ts";
 import {
+  createToolDisplayResolver,
   resolveRelayableExecutionFailure,
   resolveRuntimeExecutionErrorEvent,
+  withToolDisplay,
 } from "./chat-stream-handler.ts";
 import {
   createRuntimeProviderStreamFailure,
@@ -125,6 +127,59 @@ describe("chat-stream-handler", () => {
     ]);
     assertEquals(reads, 0);
   });
+  describe("tool display propagation", () => {
+    it("prefers the step's own labels over a registry entry sharing the name", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { search: { done: "Searched the replacement" } },
+      });
+
+      assertEquals(resolve("search"), { done: "Searched the replacement" });
+      // Not in the step's index and not registered: no labels, not a crash.
+      assertEquals(resolve("unknown_tool"), undefined);
+      // Inherited keys must not be mistaken for a declaration.
+      assertEquals(resolve("toString"), undefined);
+    });
+
+    it("stamps declared labels on a start event from any lifecycle path", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { jira: { running: "Searching Jira" } },
+      });
+
+      // The active lifecycle adapter emits this shape; legacy emitters the same.
+      assertEquals(
+        withToolDisplay({ type: "tool-input-start", toolCallId: "c1", toolName: "jira" }, resolve),
+        {
+          type: "tool-input-start",
+          toolCallId: "c1",
+          toolName: "jira",
+          display: { running: "Searching Jira" },
+        },
+      );
+    });
+
+    it("leaves other events and already-stamped events untouched", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { jira: { running: "Searching Jira" } },
+      });
+
+      assertEquals(
+        withToolDisplay({ type: "tool-input-delta", toolName: "jira" }, resolve),
+        { type: "tool-input-delta", toolName: "jira" },
+      );
+      assertEquals(
+        withToolDisplay(
+          { type: "tool-input-start", toolName: "jira", display: { running: "Already set" } },
+          resolve,
+        ),
+        { type: "tool-input-start", toolName: "jira", display: { running: "Already set" } },
+      );
+      assertEquals(
+        withToolDisplay({ type: "tool-input-start", toolCallId: "c2" }, resolve),
+        { type: "tool-input-start", toolCallId: "c2" },
+      );
+    });
+  });
+
   describe("summarizeProviderToolDebugValue", () => {
     it("redacts sensitive provider tool debug fields", () => {
       assertEquals(

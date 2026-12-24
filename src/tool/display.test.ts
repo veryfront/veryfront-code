@@ -3,7 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd";
 import { assertEquals } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { dynamicTool, tool } from "./factory.ts";
-import { normalizeToolDisplay } from "./display.ts";
+import { collectToolDisplays, normalizeToolDisplay } from "./display.ts";
 import { createToolsFromRemoteDefinitions } from "./remote-source-tools.ts";
 import { toolToProviderDefinition } from "./registry.ts";
 import { createProjectScopedRemoteToolCatalog } from "./project-scoped-remote-tools.ts";
@@ -11,6 +11,27 @@ import { createToolsFromHostDefinitions } from "./host-tools.ts";
 import type { RemoteToolSource, ToolConfig } from "./types.ts";
 
 describe("tool display metadata", () => {
+  it("indexes a step's own definitions, including names the registry cannot answer", () => {
+    // A canonical remote-source tool is never registered, and a request-scoped
+    // replacement shares its original's name — the step's definitions are the
+    // only place either one's labels can be read from.
+    const displays = collectToolDisplays([
+      { name: "jira", display: { running: "Searching Jira", done: "Searched Jira" } },
+      { name: "search", display: { done: "Searched the replacement" } },
+      { name: "no_labels" },
+      { name: "malformed", display: { done: "  " } as never },
+    ]);
+
+    assertEquals(displays.jira, { running: "Searching Jira", done: "Searched Jira" });
+    assertEquals(displays.search, { done: "Searched the replacement" });
+    assertEquals(Object.keys(displays).sort(), ["jira", "search"]);
+  });
+
+  it("returns an empty index for a step that exposes no declarations", () => {
+    assertEquals(Object.keys(collectToolDisplays(undefined)), []);
+    assertEquals(Object.keys(collectToolDisplays([])), []);
+  });
+
   it("ignores malformed and inherited labels without evaluating accessors", () => {
     const value = Object.create({ done: "Inherited" });
     Object.defineProperty(value, "running", {

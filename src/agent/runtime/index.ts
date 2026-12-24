@@ -253,6 +253,7 @@ import {
   validateRuntimeSkillBootstrapResult,
 } from "./skill-bootstrap.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { collectToolDisplays } from "#veryfront/tool/display.ts";
 import {
   prepareFrameworkSkillBootstrap,
   runWithFrameworkSkillBootstrap,
@@ -422,6 +423,7 @@ import { closeSSEStream, generateMessageId, sendSSE } from "./sse-utils.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
+  getToolDisplay,
   isDynamicTool,
   resolveConfiguredTool,
   type ToolConfigEntry,
@@ -6449,6 +6451,7 @@ export class AgentRuntime {
           encoder,
           streamedCall,
           (name) => isDynamicTool(name, this.config.tools),
+          (name) => getToolDisplay(name, this.config.tools),
         );
         sendSSE(controller, encoder, {
           type: "tool-input-available",
@@ -7034,6 +7037,9 @@ export class AgentRuntime {
             requireProviderFinish:
               languageModel.runtimeCapabilities?.toolCallStreamRequiresFinish === true,
             providerExecutedToolNames: getProviderExecutedToolNames(runtimeTools),
+            // From this step's own definitions, so a config-only or replaced
+            // tool is described by the labels it actually runs with.
+            toolDisplays: collectToolDisplays(tools),
             availableToolNames: acceptedRuntimeToolNames,
             dynamicToolNames: runtimeToolNames.filter((name) =>
               isDynamicTool(name, this.config.tools)
@@ -7286,6 +7292,7 @@ export class AgentRuntime {
               encoder,
               toolCall,
               (name) => isDynamicTool(name, this.config.tools),
+              (name) => getToolDisplay(name, this.config.tools),
             );
           }
         }
@@ -7391,6 +7398,7 @@ export class AgentRuntime {
             encoder,
             toolCall,
             (name) => isDynamicTool(name, this.config.tools),
+            (name) => getToolDisplay(name, this.config.tools),
           );
         }
         const incompleteToolCall: ToolCall = {
