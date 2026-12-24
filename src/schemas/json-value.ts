@@ -512,15 +512,41 @@ function createWorkList<T>(): T[] {
   return list;
 }
 
+/**
+ * Write one own data property onto a container this walk just created.
+ *
+ * A plain write produces exactly the writable, enumerable, configurable own
+ * property `Object.defineProperty` would, but only where the container's
+ * prototype chain holds nothing under that key: a setter there would run
+ * instead of the write, and a non-writable property there would reject it.
+ * For a plain object `key in target` settles that, because the chain is
+ * `Object.prototype` and then `null` and can be nothing else: `Object.
+ * prototype` is an immutable prototype exotic object, so no Proxy can be
+ * spliced in behind it and the lookup sees every link. Asking immediately
+ * before each write also leaves no window for `Object.prototype` to be
+ * polluted in between, which a check hoisted out of the walk would. Keys the
+ * chain does answer to, such as `__proto__`, go through `defineProperty`.
+ *
+ * Arrays get no such guarantee and so are always defined. `Array.prototype`
+ * is an ordinary object, so hostile code in the realm can reparent it to a
+ * Proxy whose `has` trap answers `false` for an index while its `set` trap
+ * still runs the write. The lookup would then say the index is free and be
+ * wrong. Objects carry the keys and most of the nodes in a tool catalog, so
+ * conceding arrays keeps nearly all of the saving.
+ */
 function defineOwnDataProperty(
   target: unknown[] | { [key: string]: BoundedJsonValue },
   key: PropertyKey,
   value: unknown,
 ): void {
-  objectDefineProperty(target, key, {
-    value,
-    enumerable: true,
-    configurable: true,
-    writable: true,
-  });
+  if (arrayIsArray(target) || key in target) {
+    objectDefineProperty(target, key, {
+      value,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    return;
+  }
+  (target as Record<PropertyKey, unknown>)[key] = value;
 }

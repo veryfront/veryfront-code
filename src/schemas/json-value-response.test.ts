@@ -132,6 +132,41 @@ describe("snapshots that report their own serialized size", () => {
     }
   });
 
+  it("copies keys the prototype chain answers to as plain own data properties", () => {
+    // `__proto__` is the native instance of the hazard a plain write carries:
+    // on a runtime that keeps Object.prototype's accessor, assigning it would
+    // reparent the copy instead of creating the property. `toString` and
+    // `constructor` are inherited data properties, which must be shadowed by
+    // own ones rather than read through. This test deliberately pollutes
+    // nothing: a unit test that mutates a shared intrinsic is not hermetic.
+    const source = '{"__proto__":{"polluted":true},"toString":"own","constructor":1,"kept":[2,3]}';
+    const parsed = JSON.parse(source) as Record<string, unknown>;
+    const snapshot = snapshotBoundedJsonValue(parsed);
+    assertEquals(snapshot.success, true);
+    if (!snapshot.success) return;
+    const copy = snapshot.value as Record<string, unknown>;
+    assertEquals(Object.getPrototypeOf(copy), Object.prototype);
+    assertEquals(Object.keys(copy), ["__proto__", "toString", "constructor", "kept"]);
+    for (const key of ["__proto__", "toString", "constructor", "kept"]) {
+      assertEquals(Object.getOwnPropertyDescriptor(copy, key), {
+        value: parsed[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    // Array elements are always defined rather than written, since
+    // Array.prototype can be reparented, and must look the same either way.
+    assertEquals(Object.getOwnPropertyDescriptor(copy.kept as unknown[], "0"), {
+      value: 2,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    assertEquals(({} as Record<string, unknown>).polluted, undefined);
+    assertEquals(JSON.stringify(copy), JSON.stringify(parsed));
+  });
+
   it("rejects invalid ceilings without walking the value", () => {
     let access = 0;
     const accessor = Object.defineProperty({}, "secret", {
