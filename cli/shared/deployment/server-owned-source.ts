@@ -29,11 +29,14 @@ export function withoutServerOwnedSourceFiles<T extends SourceFile>(files: reado
  * the latter reads the API's own write as drift.
  *
  * Removing the file, rather than accepting whatever the branch now hashes to,
- * is what keeps every other difference a mismatch. A foreign edit produces no
- * digest here that the receipt names. Neither does a rewrite of a lockfile the
- * branch already carried at push time: a push preserves remote-only files into
- * the digest it records, so that receipt names the list as listed, and omitting
- * the file cannot reproduce it.
+ * is what keeps every other difference a mismatch: a foreign edit produces no
+ * digest here that the receipt names.
+ *
+ * A push that preserved an existing lockfile records this digest too, so the
+ * API rewriting that file — what any change to a declaration asks it to do —
+ * leaves both sides agreeing on the omission. Comparing the two omissions is
+ * the only way that rewrite is accepted; the receipt's own digest still names
+ * the lockfile it was written with.
  */
 export async function serverOwnedOmittedSourceDigest(
   files: readonly SourceFile[],

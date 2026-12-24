@@ -6,6 +6,11 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
+import {
+  type ApplicationErrorContext,
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createMockServer } from "../../../tests/_helpers/utils.ts";
 import {
@@ -728,6 +733,7 @@ describe("project-env/fetcher", () => {
         if (endpoint === "internal" && url.pathname.startsWith("/projects/")) {
           return Response.json({ data: [] });
         }
+        if (status === 302) return Response.redirect(new URL("/sign-in", url), status);
         return new Response("upstream detail", { status });
       });
       try {
@@ -743,6 +749,36 @@ describe("project-env/fetcher", () => {
         await server.shutdown();
       }
     }
+
+    it("reports upstream 503s as warnings but keeps rejected redirects at error severity", async () => {
+      const unavailable = await failureFor(503, "management");
+      const internal = await failureFor(503, "internal");
+      const permanent = await failureFor(500, "management");
+      const redirect = await failureFor(302, "management");
+      assertEquals(isTransientProjectEnvFailure(redirect), true);
+
+      const captures: ApplicationErrorContext[] = [];
+      setApplicationErrorReporter({
+        capture(_error, context) {
+          captures.push(context);
+          return "event-id";
+        },
+        flush: () => Promise.resolve(true),
+      });
+      try {
+        for (const error of [unavailable, internal, permanent, redirect]) {
+          captureApplicationError(error, { boundary: "renderer.request" });
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+      assertEquals(captures.map(({ errorClass, level }) => [errorClass, level]), [
+        ["upstream-transient", "warning"],
+        ["upstream-transient", "warning"],
+        [undefined, undefined],
+        [undefined, undefined],
+      ]);
+    });
 
     for (const endpoint of ["management", "internal"] as const) {
       for (const status of [408, 429, 502, 503, 504]) {

@@ -84,6 +84,7 @@ import {
   resolveGitTrackedSourcePaths,
   writePushReceipt,
 } from "../../shared/deployment-provenance.ts";
+import { serverOwnedOmittedSourceDigest } from "../../shared/deployment/server-owned-source.ts";
 import { getBranchByName } from "../merge/command.ts";
 import { buildStudioUrl } from "../studio/command.ts";
 import { getCloudDomain } from "#cli/shared/constants";
@@ -1168,15 +1169,33 @@ async function buildSyncFilesAfterAppliedChanges(
   return files;
 }
 
+/** The digests a push records for the remote tree it produced. */
+export interface PushedSourceDigests {
+  sourceDigest: string;
+  serverOwnedOmittedSourceDigest?: string;
+}
+
+/**
+ * The digests this push records for the remote tree it produced.
+ *
+ * The second one covers the same tree without the dependency lockfile the API
+ * owns, so a later `veryfront up` can accept the API rewriting that file
+ * without accepting anything else. It is absent when the tree holds none.
+ */
 async function computePushedSourceDigest(
   localFiles: readonly UploadOp[],
   remoteFiles: readonly RemoteFile[],
-): Promise<string> {
+): Promise<PushedSourceDigests> {
   const localPaths = new Set(localFiles.map((file) => file.path));
   const preservedRemoteFiles = remoteFiles
     .filter((file) => !localPaths.has(file.path))
     .map((file) => ({ path: file.path, content: requireRemoteContent(file) }));
-  return await computeSourceDigest([...localFiles, ...preservedRemoteFiles]);
+  const pushedFiles = [...localFiles, ...preservedRemoteFiles];
+  const omitted = await serverOwnedOmittedSourceDigest(pushedFiles, computeSourceDigest);
+  return {
+    sourceDigest: await computeSourceDigest(pushedFiles),
+    ...(omitted === undefined ? {} : { serverOwnedOmittedSourceDigest: omitted }),
+  };
 }
 
 async function writeAppliedSyncTarget(
@@ -1205,7 +1224,7 @@ export async function recordPushReceipt(
   branch: string,
   snapshot: PushSourceSnapshot,
   ignoreChecker: IgnoreChecker,
-  pushedSourceDigest = snapshot.sourceDigest,
+  pushedSourceDigest: PushedSourceDigests = { sourceDigest: snapshot.sourceDigest },
   retainedLocalPaths: readonly string[] = [],
 ): Promise<void> {
   const project = await getProjectTarget(client, projectApiReference(config));
@@ -1224,7 +1243,12 @@ export async function recordPushReceipt(
     projectSlug: project.slug,
     branch,
     commitSha: snapshot.gitSource.commitSha,
-    sourceDigest: pushedSourceDigest,
+    sourceDigest: pushedSourceDigest.sourceDigest,
+    // The remote tree without the dependency lockfile the API owns, so a later
+    // `up` can accept that one rewrite without accepting any other change.
+    ...(pushedSourceDigest.serverOwnedOmittedSourceDigest === undefined ? {} : {
+      serverOwnedOmittedSourceDigest: pushedSourceDigest.serverOwnedOmittedSourceDigest,
+    }),
     // The local file set this push uploaded, recorded next to the remote tree
     // digest so deploy can recompute it from the directory and prove the source
     // is still the one that was pushed.
@@ -1628,7 +1652,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
       // cannot be the first to discover it.
       const deletePaths = new Set(toDelete);
       requirePreservedRemoteContent(target.remoteFiles, localPaths, deletePaths);
-      let pushedSourceDigest: string;
+      let pushedSourceDigest: PushedSourceDigests;
 
       const managedRemoteFiles = target.remoteFiles.filter((file) =>
         (pruneRemoteMissing && ignoreChecker.isProtected(file.path)) ||

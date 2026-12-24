@@ -86,6 +86,7 @@ import {
   type DeployRelease,
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
+import { DEPENDENCY_LOCKFILE_PATH, serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { DeployResult, LiveSourceResult, SourceMatch } from "./result.ts";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
@@ -804,18 +805,6 @@ function formatSourceReference(commitSha: string | null): string {
   return commitSha ? `pushed commit ${commitSha}` : "pushed source digest";
 }
 
-async function getReleaseSourceDigest(
-  controlPlane: DeployControlPlane,
-  projectReference: string,
-  releaseId: string,
-): Promise<string> {
-  const files = [];
-  for await (const file of controlPlane.listReleaseFiles(projectReference, releaseId)) {
-    files.push(file);
-  }
-  return computeSourceDigest(files);
-}
-
 function boundedReleaseSourceVerificationOptions(
   options: VerificationRetryOptions,
 ): Required<VerificationRetryOptions> {
@@ -863,7 +852,11 @@ export async function verifyReleaseSource(
   let sourceDigest = "";
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    sourceDigest = await getReleaseSourceDigest(controlPlane, projectReference, expected.releaseId);
+    const files = [];
+    for await (const file of controlPlane.listReleaseFiles(projectReference, expected.releaseId)) {
+      files.push(file);
+    }
+    sourceDigest = await computeSourceDigest(files);
     if (sourceDigest === expected.sourceDigest) {
       return {
         projectId: expected.projectId,
@@ -872,6 +865,20 @@ export async function verifyReleaseSource(
         commitSha: expected.commitSha,
         sourceDigest,
       };
+    }
+
+    // Only diagnose the final listing. Pins affect the served release, so a
+    // match without them can explain the mismatch but cannot authorize it.
+    if (
+      attempt === attempts - 1 &&
+      await serverOwnedOmittedSourceDigest(files, computeSourceDigest) === expected.sourceDigest
+    ) {
+      throw SOURCE_DIGEST_MISMATCH.create({
+        detail:
+          `Release ${expected.releaseId} includes ${DEPENDENCY_LOCKFILE_PATH} added after your push. ` +
+          "Preview can add this file when it resolves dependencies. Review the pins, then run " +
+          "veryfront push --branch <branch> for the release branch before deploying again.",
+      });
     }
 
     if (attempt < attempts - 1 && delayMs > 0) await wait(delayMs);
@@ -1905,15 +1912,17 @@ const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 /**
  * Capture a served fingerprint only when the branch still describes this receipt.
  * Nothing in the branch digest is reversed: the control plane only sets aside
- * the dependency lockfile the API owns before comparing the upload digest. A
- * foreign edit stays a mismatch, including when this invocation reuses an
- * existing receipt instead of pushing.
+ * the dependency lockfile the API owns before comparing the upload digest.
+ * Whether the API created that file or rewrote one the push preserved, the
+ * comparison accepts it and nothing else: a foreign edit stays a mismatch,
+ * including when this invocation reuses an existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
   project: DeployProjectRecord;
   branch: string;
   sourceDigest: string;
+  projectDir: string;
   timeoutMs?: number;
 }): Promise<string | null | undefined> {
   if (!input.controlPlane.getBranchSourceSnapshot) return undefined;
@@ -1929,20 +1938,34 @@ async function captureBranchSourceSnapshot(input: {
     }, timeoutMs);
   });
   try {
-    const branchSource = await Promise.race([
-      input.controlPlane.getBranchSourceSnapshot!(
-        input.project,
-        input.branch,
-        abort.signal,
-      ),
+    const { branchSource, receiptOmittedDigest } = await Promise.race([
+      (async () => {
+        const receipt = await readPushReceipt(input.projectDir);
+        return {
+          branchSource: await input.controlPlane.getBranchSourceSnapshot!(
+            input.project,
+            input.branch,
+            abort.signal,
+          ),
+          // Only the receipt this comparison is about can contribute the
+          // omission; a directory holding some other receipt proves nothing.
+          receiptOmittedDigest: receipt?.sourceDigest === input.sourceDigest
+            ? receipt.serverOwnedOmittedSourceDigest
+            : undefined,
+        };
+      })(),
       timedOut,
     ]);
-    // The receipt names one of two digests: the branch as listed, or the branch
-    // without the dependency lockfile the API writes for it. A push made before
-    // that write recorded the second; one made after it preserved the file and
-    // recorded the first, so a rewrite of that file is still a mismatch.
+    // Three ways the branch can describe this receipt, and nothing else: it
+    // lists what the push recorded; it lists that plus the dependency lockfile
+    // the API wrote for a push that uploaded none; or the push preserved a
+    // lockfile and the API has since rewritten it, which both sides see once
+    // that one file is set aside. A foreign edit changes a file no omission
+    // covers, so it reaches none of the three.
     const describesReceipt = branchSource.sourceDigest === input.sourceDigest ||
-      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest;
+      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest ||
+      (receiptOmittedDigest !== undefined &&
+        branchSource.serverOwnedOmittedSourceDigest === receiptOmittedDigest);
     return describesReceipt ? branchSource.snapshot : null;
   } catch {
     return undefined;
@@ -2637,6 +2660,7 @@ export function createDeployProject(options: {
             project: project!,
             branch,
             sourceDigest: source.sourceDigest,
+            projectDir: request.projectDir,
             timeoutMs: sourceMatchBudgetMs,
           })
           : undefined;
@@ -2655,6 +2679,7 @@ export function createDeployProject(options: {
               project: project!,
               branch,
               sourceDigest: source.sourceDigest,
+              projectDir: request.projectDir,
               timeoutMs,
             }),
           readiness,
