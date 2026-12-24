@@ -1,0 +1,105 @@
+import { BaseHandler } from "../response/base.ts";
+import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
+import {
+  authenticateControlPlaneProjectMetadataRequest,
+  ControlPlaneRequestError,
+} from "#veryfront/internal-agents/control-plane-auth.ts";
+import {
+  INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
+  InternalAgentRequestBodyTooLargeError,
+  readInternalAgentRequestBody,
+} from "#veryfront/internal-agents/request-body.ts";
+import { ensureProjectDiscovery } from "./api/project-discovery.ts";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
+import type { Tool } from "#veryfront/tool/types.ts";
+import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
+import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
+
+const requestSchema = defineSchema((v) =>
+  v.object({
+    toolId: v.string().min(1),
+    arguments: v.record(v.string(), v.unknown()),
+    userId: v.string().min(1),
+    credentials: v.object({ authToken: v.string().min(1) }).optional(),
+  })
+);
+
+export class ProjectToolRunHandler extends BaseHandler {
+  metadata: HandlerMetadata = {
+    name: "ProjectToolRunHandler",
+    priority: PRIORITY_MEDIUM_API as HandlerPriority,
+    patterns: [{ pattern: "/api/control-plane/tools/run", exact: true, method: "POST" }],
+  };
+
+  constructor(
+    private readonly deps: {
+      ensureProjectDiscovery: typeof ensureProjectDiscovery;
+      getTool: (id: string) => Tool | undefined;
+    } = { ensureProjectDiscovery, getTool: (id) => toolRegistry.get(id) },
+  ) {
+    super();
+  }
+
+  async handle(req: Request, ctx: HandlerContext): Promise<HandlerResult> {
+    if (!this.shouldHandle(req, ctx)) return this.continue();
+    return this.withProxyContext(ctx, async () => {
+      const builder = this.createResponseBuilder(ctx).withCORS(req, ctx.securityConfig?.cors)
+        .withSecurity(ctx.securityConfig ?? undefined, req);
+      try {
+        const rawBody = await readInternalAgentRequestBody(
+          req,
+          INTERNAL_AGENT_CONTROL_PLANE_MAX_BODY_BYTES,
+        );
+        await authenticateControlPlaneProjectMetadataRequest(req, ctx, rawBody);
+        const payload = requestSchema().parse(JSON.parse(rawBody));
+        await this.deps.ensureProjectDiscovery(ctx);
+        const selected = this.deps.getTool(payload.toolId);
+        if (!selected || !isToolVisibleTo(selected)) {
+          return this.respond(builder.json({ error: "Tool not found" }, 404));
+        }
+        try {
+          // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
+          const output = await selected.execute(payload.arguments, {
+            projectId: ctx.projectId,
+            projectSlug: ctx.projectSlug,
+            userId: payload.userId,
+            authToken: payload.credentials?.authToken,
+            branch: ctx.requestContext?.branch,
+            abortSignal: req.signal,
+          });
+          const isError = hasToolExecutionErrorMarker(output);
+          const result = output !== null && typeof output === "object" && !Array.isArray(output)
+            ? output as Record<string, unknown>
+            : undefined;
+          return this.respond(builder.json({
+            ...(result && Array.isArray(result.content) ? result : {
+              content: [{ type: "text", text: JSON.stringify(output) ?? "null" }],
+              ...(result ? { structuredContent: result } : {}),
+            }),
+            isError,
+          }, 200));
+        } catch {
+          return this.respond(
+            builder.json({
+              content: [{ type: "text", text: "Tool execution failed or was refused" }],
+              isError: true,
+            }, 200),
+          );
+        }
+      } catch (error) {
+        if (
+          error instanceof ControlPlaneRequestError ||
+          error instanceof InternalAgentRequestBodyTooLargeError
+        ) {
+          return this.respond(builder.json({ error: error.message }, error.status));
+        }
+        if (error instanceof SyntaxError || (error instanceof Error && "issues" in error)) {
+          return this.respond(builder.json({ error: "Invalid tool run request" }, 400));
+        }
+        throw error;
+      }
+    });
+  }
+}
