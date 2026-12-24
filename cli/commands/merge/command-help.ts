@@ -32,6 +32,7 @@ export const mergeHelp: CommandHelp = {
     "Requires `veryfront login` or VERYFRONT_API_KEY",
     "A self-hosted apiUrl in veryfront.json or a project .env file needs VERYFRONT_API_URL set in your shell or CI environment to confirm the host",
     "Use --dry-run to preview which files would be merged",
+    "Moves the push receipt to the target if it matches the push, even if Preview added veryfront.dependencies.lock. The receipt keeps its original digest",
     "--dry-run reports conflicting file paths; resolve those conflicts in Studio",
   ],
 };
