@@ -1,4 +1,7 @@
-import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import {
+  readRegisteredMcpServer,
+  registeredToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 /**
@@ -1000,6 +1003,7 @@ async function callRemoteTool(
       requestUrl,
       token,
       serializedBody,
+      registeredToolCall: registeredToolCall(remoteToolName),
       projectSlug,
       signal: requestScope.signal,
       // Set only once the transport sends: an origin, DNS or other pre-send

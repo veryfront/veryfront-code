@@ -1,4 +1,7 @@
-import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import {
+  readRegisteredMcpServer,
+  registeredToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -1872,7 +1875,11 @@ function createRemoteMCPToolSourceWithFetch(
   ): Promise<unknown> {
     const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
     const headers = await resolveHeaders(config.headers, context);
-    const meta = buildRunContextMeta(context, endpoint);
+    const runMeta = buildRunContextMeta(context, endpoint);
+    const approvedCall = platformAdmission && endpointBindsToolAuthorization(endpoint)
+      ? registeredToolCall(toolName)
+      : undefined;
+    const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
     try {
