@@ -15,19 +15,32 @@ metadata:
 
 # Veryfront
 
+In a Veryfront project, read `AGENTS.md` at the project root first.
+
 The docs are the source of truth. Read the page for the task before you act: the CLI, the models
 and the docs change every week, so do not work from memory.
 
 ## Find the page
 
-1. Start at the index you need, not the whole site. Framework files (agents, tools, skills, memory,
-   workflows, evals in code): https://veryfront.com/docs/code/llms.txt. CLI commands, MCP tools,
-   REST and the SDK: https://veryfront.com/docs/reference/llms.txt. Anything else, such as Studio
-   and Cloud: https://veryfront.com/docs/llms.txt, which lists the guides and links every index.
-2. Read the page as Markdown: add `.md` to its URL. Do its "Before you start" steps first.
-3. In a Veryfront project, read `AGENTS.md` at the project root first.
-4. If the guides do not answer it, open the Code or API Reference index before you answer. If the
-   docs still do not cover it, say so. Do not fill the gap from memory.
+Keep the environment the user started in. For staging, use `veryfront.org` and
+`api.veryfront.org` throughout, including the links below.
+
+| Task | Read first |
+| --- | --- |
+| Set up Veryfront or create a first agent | https://veryfront.com/docs/agent-setup.md |
+| Follow the Code quickstart | https://veryfront.com/docs/start/first-agent.md |
+| Diagnose a setup, model, connection or credit error | https://veryfront.com/docs/help/errors.md |
+
+For other tasks, find the page in the relevant index.
+
+- Framework files (agents, tools, skills, memory, workflows, evals in code) — https://veryfront.com/docs/code/llms.txt
+- CLI commands, MCP tools, REST and the SDK — https://veryfront.com/docs/reference/llms.txt
+- Everything else, including Studio and Cloud — https://veryfront.com/docs/llms.txt
+
+For every task, read the page as Markdown (append `.md` if missing) and do its
+"Before you start" steps first. If the guides do not answer the question, open the
+Code or API Reference index before you answer. If the docs still do not cover it,
+say so. Do not fill the gap from memory.
 
 ## Choose how to act
 
@@ -44,9 +57,10 @@ and the docs change every week, so do not work from memory.
 
 1. Prompts never reach you: pass every choice as a flag (`--template ai-agent`, `pull --yes`). If a
    choice has no flag, ask the user.
-2. An app needs a model: `npx veryfront login` (the AI Gateway) or a provider key such as
-   `OPENAI_API_KEY`. Signed in, the gateway is used unless the agent names a `<provider>/<model>`
-   you hold a key for. With neither, the app starts and chat fails.
+2. Choose the model path explicitly for both `init` and `dev`. With `--cloud`, authenticate
+   first. `init` links a new Cloud project and `dev` syncs source to preview. For local work
+   with a provider key such as `OPENAI_API_KEY`, use `--no-cloud`. Follow the setup guide for
+   prerequisites. Never ask for a secret in chat.
 3. Take model ids from the live catalog.
 4. Connect apps the way the user works: in a terminal, `npx veryfront integration connect <app>
    --project <slug>`, then the user approves in the browser; in a chat, the Connect card. Never tell a
@@ -57,6 +71,7 @@ and the docs change every week, so do not work from memory.
    `VERYFRONT_API_TOKEN` is deprecated: do not set it or tell users to.
 7. Cloud commands and gateway evals need a linked project: `pull` or `push` writes
    `.veryfront/project.json`, or set `VERYFRONT_PROJECT_SLUG`. `veryfront.json` is legacy.
-8. Verify before you report: run it and report only what you saw. There is no way yet to ask a local
-   agent a question without a browser; until there is, say what you could not check. Never
-   invent a key, id or URL.
+8. Verify before you report. To check the Code quickstart without a browser, send its
+   calculator question in the local request, replacing any sample greeting. Check the tool
+   result, the assistant's answer and `RunFinished`. Report any `RunError` even on HTTP 200.
+   Say what you could not check. Never invent a key, id or URL.

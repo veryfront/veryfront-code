@@ -754,6 +754,7 @@
       "react/**/*.tsx"
     ],
     "exclude": [
+      "cli/mcp/skills/veryfront/SKILL.md",
       "dist/",
       "coverage/",
       "src/runs/contract/runs-api.generated.ts",
