@@ -23,6 +23,7 @@ import {
   resolveRuntimeExecutionErrorEvent,
   withToolDisplay,
 } from "./chat-stream-handler.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   createRuntimeProviderStreamFailure,
   readRuntimeProviderStreamFailureCause,
@@ -146,15 +147,19 @@ describe("chat-stream-handler", () => {
       });
 
       // The active lifecycle adapter emits this shape; legacy emitters the same.
-      assertEquals(
-        withToolDisplay({ type: "tool-input-start", toolCallId: "c1", toolName: "jira" }, resolve),
-        {
-          type: "tool-input-start",
-          toolCallId: "c1",
-          toolName: "jira",
-          display: { running: "Searching Jira" },
-        },
-      );
+      const started: {
+        type: string;
+        toolCallId: string;
+        toolName: string;
+        display?: Readonly<ToolDisplay>;
+      } = { type: "tool-input-start", toolCallId: "c1", toolName: "jira" };
+
+      assertEquals(withToolDisplay(started, resolve), {
+        type: "tool-input-start",
+        toolCallId: "c1",
+        toolName: "jira",
+        display: { running: "Searching Jira" },
+      });
     });
 
     it("leaves other events and already-stamped events untouched", () => {
