@@ -214,6 +214,14 @@ denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preser
 the existing defaults above. Deferred inventories show up to 20 descriptions;
 `veryfront__tool_search` also finds authorized tools omitted from that initial inventory.
 
+The startup inventory lists connected-app namespace groups such as `outlook__` and
+platform resource groups such as `veryfront__projects__members__`, using the catalog's
+discovery domain and resource. Pass a listed prefix as `query` to
+`veryfront__tool_search` to load up to ten authorized group members. A `remaining`
+count reports members still deferred; repeat the group query on the next model
+step to load the next batch. Tools without resource metadata keep their namespace
+group. Group discovery never changes tool authorization.
+
 Tool schema compatibility follows the model backend as well as its wire protocol. Veryfront Cloud
 Mistral models retain root `oneOf` tool schemas, including each variant's required fields and
 `additionalProperties` constraints. Native OpenAI models retain their root schema restrictions.

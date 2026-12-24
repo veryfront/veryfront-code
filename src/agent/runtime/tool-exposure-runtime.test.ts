@@ -807,3 +807,31 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
   assertEquals(model.toolNames(2).includes("outlook__b"), true);
   assertEquals(executed, ["outlook__b"]);
 });
+
+it("the provider sees catalog resource groups in a hosted deferred inventory", async () => {
+  const model = scriptedModel([{ text: "Group available" }], {
+    modelId: "hosted/platform-resource-groups",
+    only: "generate",
+  });
+  const assistant = agent({
+    id: "resource-group-inventory",
+    model: "hosted/platform-resource-groups",
+    system: flattenSystemInstructions(
+      withRuntimeToolInventory("Use tools.", ["veryfront__tool_search"]),
+    ),
+    skills: false,
+    tools: {
+      list_project_members: tool({
+        id: "list_project_members",
+        description: "List project members",
+        discovery: { version: 1, type: "platform", domain: "projects", resource: "members" },
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({}),
+      }),
+    },
+    toolLoading: "deferred",
+    resolveModelTransport: () => ({ model }),
+  });
+  await assistant.generate({ input: "Which groups are available?" });
+  assert((model.systemPrompts()[0] ?? "").includes('query: "veryfront__projects__members__"'));
+});

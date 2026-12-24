@@ -2586,7 +2586,7 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
           input.plan.deferred,
           (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
         )
-        : [],
+        : input.plan.deferred,
     ),
     input.integrationToolDiscovery,
   );

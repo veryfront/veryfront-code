@@ -1,3 +1,5 @@
+import type { ToolDiscoveryMetadata } from "#veryfront/tool";
+import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -50,6 +52,7 @@ const MAX_DEFERRED_TOOL_DESCRIPTION_LENGTH = 240;
 export interface DeferredToolSummary {
   readonly name: string;
   readonly description?: string;
+  readonly discovery?: ToolDiscoveryMetadata;
 }
 
 function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
@@ -64,23 +67,23 @@ function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
 const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
   `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
 
-function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): string {
-  const groups: { prefix: string; count: number }[] = [];
-  for (let index = 0; index < deferredTools.length; index++) {
-    const tool = deferredTools[index]!;
-    const identity = parseIntegrationToolIdentity(tool.name);
-    if (!identity) continue;
-    const prefix = `${identity.integration}__`;
-    let found = false;
-    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
-      const group = groups[groupIndex]!;
-      if (group.prefix !== prefix) continue;
+interface ToolGroupSummary {
+  prefix: string;
+  count: number;
+}
+
+function countToolGroup(groups: ToolGroupSummary[], prefix: string): void {
+  for (let index = 0; index < groups.length; index++) {
+    const group = groups[index]!;
+    if (group.prefix === prefix) {
       group.count++;
-      found = true;
-      break;
+      return;
     }
-    if (!found) groups[groups.length] = { prefix, count: 1 };
   }
+  groups[groups.length] = { prefix, count: 1 };
+}
+
+function renderToolGroups(groups: readonly ToolGroupSummary[], kind: string): string {
   if (groups.length === 0) return "";
   const entries = mapPrivateArray(
     slicePrivateArray(groups, 0, 20),
@@ -90,11 +93,24 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): stri
       }; load with query: "${group.prefix}".`,
   );
   const remaining = groups.length > 20
-    ? `\n${groups.length - 20} additional groups are omitted.`
+    ? `\n${groups.length - 20} additional ${kind} groups are omitted.`
     : "";
-  return `\n\nAuthorized tool groups (load before calling):\n\n${
+  return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
     joinPrivateArray(entries, "\n")
   }${remaining}`;
+}
+
+function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): string {
+  const namespaces: ToolGroupSummary[] = [];
+  const resources: ToolGroupSummary[] = [];
+  for (let index = 0; index < deferredTools.length; index++) {
+    const tool = deferredTools[index]!;
+    const identity = parseIntegrationToolIdentity(tool.name);
+    if (identity) countToolGroup(namespaces, `${identity.integration}__`);
+    const prefix = toolGroupPrefix(tool);
+    if (prefix && isPlatformResourceGroup(prefix)) countToolGroup(resources, prefix);
+  }
+  return renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource");
 }
 
 /**
