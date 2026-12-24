@@ -263,6 +263,44 @@ async function readJson(
   return result.body;
 }
 
+/** The fields of a project that a search returns: enough to tell projects apart and open one. */
+const PROJECT_SEARCH_SUMMARY_FIELDS = [
+  "id",
+  "slug",
+  "name",
+  "account_id",
+  "account_name",
+  "type",
+  "created_at",
+  "updated_at",
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A project search page as the model reads it: each project's summary and the next page's cursor. A full project
+ * record carries its environments, members and capabilities, about 2.7 KB each, so a person with hundreds of
+ * projects filled the model's request with pages it does not need and the provider refused it as too large.
+ * `user_project_get` reads one project in full.
+ */
+function projectSearchSummary(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  const pageInfo = isPlainRecord(body.page_info) ? body.page_info : undefined;
+  return {
+    data: body.data.map((project) => {
+      if (!isPlainRecord(project)) return project;
+      const summary: Record<string, unknown> = {};
+      for (const field of PROJECT_SEARCH_SUMMARY_FIELDS) {
+        if (project[field] !== undefined) summary[field] = project[field];
+      }
+      return summary;
+    }),
+    ...(pageInfo ? { page_info: { next: pageInfo.next ?? null } } : {}),
+  };
+}
+
 /**
  * Send one JSON change as the person and return the JSON body of a 2xx answer.
  * The change carries the tool call's `Idempotency-Key`, kept across the 401
@@ -2234,19 +2272,21 @@ export function createHostedDelegatedUserTools(
     user_projects_search: tool<ProjectsSearchInput, unknown>({
       id: "user_projects_search",
       description:
-        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name and account.",
+        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name, account, type and dates, and page_info.next for the next page; read one project in full with user_project_get.",
       inputSchema: getProjectsSearchSchema(),
-      execute: (input, context) =>
-        readJson(
-          api,
-          buildPath("/projects", {
-            search: input.search,
-            account_id: input.account_id,
-            access: input.access,
-            limit: input.limit,
-            cursor: input.cursor,
-          }),
-          context,
+      execute: async (input, context) =>
+        projectSearchSummary(
+          await readJson(
+            api,
+            buildPath("/projects", {
+              search: input.search,
+              account_id: input.account_id,
+              access: input.access,
+              limit: input.limit,
+              cursor: input.cursor,
+            }),
+            context,
+          ),
         ),
     }),
     user_project_get: tool<ProjectGetInput, unknown>({

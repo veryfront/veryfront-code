@@ -342,6 +342,40 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     }
   });
 
+  it("returns each found project as its summary, not the whole project record", async () => {
+    const summary = {
+      id: PROJECT_ID,
+      slug: "bright-mountain",
+      name: "Bright Mountain",
+      account_id: ACCOUNT_ID,
+      account_name: "Bright Co",
+      type: "app",
+      created_at: "2026-12-01T10:00:00.000Z",
+      updated_at: "2026-12-20T10:00:00.000Z",
+    };
+    const { calls, client } = delegatedApi(() =>
+      Response.json({
+        data: [{
+          ...summary,
+          environments: [{ id: "env-1", name: "production", domains: ["bright.example"] }],
+          capabilities: Array.from({ length: 52 }, (_, index) => `capability-${index}`),
+          users: [{ id: "user-1", email: "owner@example.test", role: "owner" }],
+          config: {},
+          provider: { kind: "github" },
+          layout: {},
+        }],
+        page_info: { next: "page-2", self: null },
+      })
+    );
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      search: "bright",
+    });
+    assertEquals(result, { data: [summary], page_info: { next: "page-2" } });
+    assertEquals(calls.map((call) => `${call.url.pathname}${call.url.search}`), [
+      "/projects?search=bright",
+    ]);
+  });
+
   it("stops a read when the tool call is aborted", async () => {
     const abort = new AbortController();
     const { client } = delegatedApi((call) =>
