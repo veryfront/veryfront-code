@@ -16,8 +16,9 @@ the sealed `x-veryfront-source-token` ingress; a body `credentials.sourceAuthTok
 refuses. Both original JWT signatures are verified using
 captured private parsing, text, bytes and native RSA primitives against the boot
 public key (SPKI/PKCS1, >=2048 bits). No tokens or decoded secret claims are returned.
-No issuer, audience, ROOT, ancestry, grant-currentness or source association is
-inferred from local cryptographic verification.
+When the source token carries `iss`, it must match the origin of the API URL
+captured from the host. Older deployments omit the claim. The API enforces the
+cutoff for issuerless tokens and rechecks the grant and source association.
 
 Ordinary execution preserves its project/run/agent/purpose/family checks. Shared
 execution additionally requires the exact signed six-field worker generation,

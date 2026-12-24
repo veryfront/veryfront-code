@@ -20,7 +20,10 @@ import {
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { getHostBootEnv } from "#veryfront/platform/compat/process/env.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
-import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  createVeryfrontApiOriginBoundOutboundFetch,
+  parseOperatorVeryfrontApiOrigin,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { PermanentToolError } from "#veryfront/tool/permanent-tool-error.ts";
 import { logger } from "#veryfront/utils/logger/index.ts";
@@ -397,6 +400,7 @@ const sourceClaimsSchema = defineSchema((z) => {
     projectId: z.string().uuid(),
     sourceReleaseId: z.string().uuid(),
     aud: z.literal(SOURCE_BINDING.audience).optional(),
+    iss: z.string().optional(),
     scope: z.array(z.string()).min(2).max(2),
     iat: z.number().int().min(0),
     exp: z.number().int().min(1),
@@ -422,6 +426,7 @@ const sourceClaimsSchema = defineSchema((z) => {
 });
 async function sourceExpiry(
   token: string,
+  apiBaseUrl: string,
   projectId: string,
   releaseId: string,
   runId: string,
@@ -432,6 +437,10 @@ async function sourceExpiry(
   const parsed = sourceClaimsSchema().safeParse(await verifiedTokenPayload(token, SOURCE_BINDING));
   if (!parsed.success) return undefined;
   const claims = parsed.data;
+  // The API stamps its origin on new source tokens. Older issuers omit this claim.
+  if (claims.iss !== undefined && claims.iss !== parseOperatorVeryfrontApiOrigin(apiBaseUrl)) {
+    return undefined;
+  }
   if (
     claims.projectId !== projectId || claims.sourceReleaseId !== releaseId ||
     claims.userId !== getHostBootEnv("SERVICE_ACCOUNT_VERYFRONT_SERVER_ID") ||
@@ -689,6 +698,7 @@ export async function prepareHostedKnowledgeLookup(
     const dispatchAuthority: KnowledgeRequestCredentialKind = ingressHelperToken === null
       ? "run"
       : "scoped-helper";
+    const apiBaseUrl = resolveVeryfrontInferenceApiBaseUrlFromHostEnv();
     let sourceToken: string | undefined;
     if (shared) {
       // The source credential arrives only as its ingress header; a body that
@@ -704,6 +714,7 @@ export async function prepareHostedKnowledgeLookup(
       ) return null;
       const exp = await sourceExpiry(
         originalSourceToken,
+        apiBaseUrl,
         identity.projectId,
         releaseId,
         identity.runId,
@@ -727,8 +738,7 @@ export async function prepareHostedKnowledgeLookup(
     const route = shared
       ? `runs/${encodeComponent(binding.generation?.canonicalRunId ?? "")}`
       : `projects/${encodeComponent(identity.projectReference)}`;
-    const endpoint =
-      `${resolveVeryfrontInferenceApiBaseUrlFromHostEnv()}/${route}/knowledge/search`;
+    const endpoint = `${apiBaseUrl}/${route}/knowledge/search`;
     const outbound = createVeryfrontApiOriginBoundOutboundFetch(endpoint);
     // The short control-plane signature admits the run; the native bearer bounds subsequent reads.
     const requestSchema = inputSchema();
