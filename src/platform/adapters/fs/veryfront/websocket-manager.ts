@@ -257,7 +257,7 @@ export class WebSocketManager {
    * different token is always worth one connection.
    */
   private wsRefusedToken: string | null = null;
-  /** Project awaiting a replacement credential after a terminal close. */
+  /** Project awaiting a replacement credential after a refusal or blocked retry. */
   private wsStoppedProjectId: string | null = null;
   #createWebSocket: WebSocketFactory;
 
@@ -498,6 +498,7 @@ export class WebSocketManager {
     // heartbeat timeout and the adapter's own connect on initialize — so one refusal ends the loop
     // instead of each entry point restarting it.
     if (this.wsRefusedToken !== null && this.wsRefusedToken === this.apiToken) {
+      this.wsStoppedProjectId = projectId;
       logger.debug(
         "WebSocket not connecting: the API refused this token for good",
         this.getConnectionLogContext({ projectId }),

@@ -488,6 +488,41 @@ describe("WebSocketManager", () => {
     manager.dispose();
   });
 
+  for (const disconnect of ["network close", "heartbeat timeout"]) {
+    it(`recovers with a fresh token after a refused retry following ${disconnect}`, () => {
+      const manager = createWebSocketManager();
+      try {
+        manager.connect("project-1");
+        MockWebSocket.instances.at(-1)?.emitClose(4401);
+        manager.setApiToken("replacement-token");
+        const socket = MockWebSocket.instances.at(-1);
+        assertExists(socket);
+        assertEquals(MockWebSocket.instances.length, 2);
+        socket.onopen?.call(socket as unknown as WebSocket, new Event("open"));
+
+        manager.setApiToken("test-token");
+        if (disconnect === "network close") {
+          socket.emitClose(1006);
+          runOnlyScheduledTimer();
+        } else {
+          (manager as unknown as { wsLastPong: number }).wsLastPong = Date.now() - 300_001;
+          assertExists(heartbeatCallback);
+          heartbeatCallback();
+        }
+        assertEquals(MockWebSocket.instances.length, 2, "the refused token stays blocked");
+        assertEquals(scheduledTimers.size, 0, "no further retry is scheduled");
+
+        manager.setApiToken("fresh-token");
+        assertEquals(MockWebSocket.instances.length, 3, "a fresh credential resumes the project");
+        assertEquals(MockWebSocket.instances.at(-1)?.protocols, ["bearer-fresh-token"]);
+        manager.setApiToken("another-token");
+        assertEquals(MockWebSocket.instances.length, 3, "the active socket is left alone");
+      } finally {
+        manager.dispose();
+      }
+    });
+  }
+
   it("does not open a connection for token setters before initialization or after disposal", () => {
     const manager = createWebSocketManager();
     manager.setApiToken("initial-token");
