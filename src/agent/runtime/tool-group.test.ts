@@ -13,7 +13,7 @@ it("uses qualified resource groups only for platform tools with usable catalog m
     toolGroupPrefix({ name: "list_members", discovery }),
     "veryfront__projects__members__",
   );
-  for (const resource of ["bad resource", "x".repeat(129), "Bad", ""]) {
+  for (const resource of ["bad/resource", "x".repeat(129), "Bad!", "", "bad__resource"]) {
     assertEquals(
       toolGroupPrefix({
         name: "veryfront__list_members",
@@ -24,6 +24,23 @@ it("uses qualified resource groups only for platform tools with usable catalog m
   }
   assertEquals(isPlatformResourceGroup("veryfront__projects__members__"), true);
   assertEquals(isPlatformResourceGroup("outlook__projects__members__"), false);
+});
+
+it("derives group slugs from title-case and spaced catalog resource labels", () => {
+  for (
+    const [resource, slug] of [["Users", "users"], ["API keys", "api-keys"], [
+      "MCP servers",
+      "mcp-servers",
+    ]]
+  ) {
+    assertEquals(
+      toolGroupPrefix({
+        name: "veryfront__list_items",
+        discovery: { version: 1, type: "platform", domain: "identity-access", resource },
+      }),
+      `veryfront__identity-access__${slug}__`,
+    );
+  }
 });
 
 it("group navigation does not invoke metadata accessors", () => {

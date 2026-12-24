@@ -437,6 +437,21 @@ it("lists platform resource groups using the catalog metadata", () => {
   assertStringIncludes(content, "- veryfront__: 3 tools");
 });
 
+it("lists title-case catalog resources as searchable platform groups", () => {
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [{
+    name: "veryfront__list_project_members",
+    discovery: {
+      version: 1,
+      type: "platform",
+      domain: "identity-access",
+      resource: "Users",
+      subgroup: "Project members",
+      operation: "list",
+    },
+  }])[0]!.content;
+  assertStringIncludes(content, "- veryfront__identity-access__users__: 1 tool");
+});
+
 it("keeps app namespaces visible when platform resources exceed the resource cap", () => {
   const deferred = Array.from({ length: 22 }, (_, index) => ({
     name: `veryfront__tool_${index}`,

@@ -1,6 +1,7 @@
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
-import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { privateTextToLowerCase } from "#veryfront/security/private-text.ts";
 
 /** Qualified resource groups reuse the catalog's domain and resource, never tool-id guesses. */
 export function isPlatformResourceGroup(query: string): boolean {
@@ -20,7 +21,9 @@ export function toolGroupPrefix(
   if ((!identity || identity.integration === "veryfront") && discovery?.type === "platform") {
     const { domain, resource } = discovery;
     if (domain && resource) {
-      const prefix = `veryfront__${domain}__${resource}__`;
+      // Catalog resource labels are display text, such as "Users" and "API keys".
+      const resourceKey = replacePrivateRegExp(/ +/g, privateTextToLowerCase(resource), "-");
+      const prefix = `veryfront__${domain}__${resourceKey}__`;
       if (isPlatformResourceGroup(prefix)) return prefix;
     }
   }
