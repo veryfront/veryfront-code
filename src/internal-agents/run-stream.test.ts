@@ -6716,6 +6716,7 @@ describe("internal-agents/run-stream", () => {
         (frame.data as Record<string, unknown>).type === "RUNTIME_EVENT_RECORDED"
       );
       assertEquals(diagnostics.length, 1);
+      assertExists(diagnostics[0]);
       assertEquals(diagnostics[0].event, "RuntimeEventRecorded");
     });
 
