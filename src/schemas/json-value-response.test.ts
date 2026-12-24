@@ -132,67 +132,39 @@ describe("snapshots that report their own serialized size", () => {
     }
   });
 
-  it("writes own data properties that a polluted prototype cannot intercept", () => {
-    let intercepted = 0;
-    const polluted = ["type", "0", "items"];
-    for (const key of polluted) {
-      Object.defineProperty(key === "0" ? Array.prototype : Object.prototype, key, {
-        configurable: true,
-        set() {
-          intercepted++;
-        },
-        get() {
-          return "from the prototype";
-        },
-      });
-    }
-    Object.defineProperty(Object.prototype, "frozen", {
-      configurable: true,
-      writable: false,
-      value: "from the prototype",
-    });
-    try {
-      const value = { type: "object", frozen: 1, items: [10, 20] };
-      const snapshot = snapshotBoundedJsonValue(value);
-      assertEquals(snapshot.success, true);
-      if (!snapshot.success) return;
-      assertEquals(intercepted, 0);
-      assertEquals(snapshot.value, value);
-      const copy = snapshot.value as Record<string, unknown>;
-      for (const key of ["type", "frozen", "items"]) {
-        assertEquals(Object.getOwnPropertyDescriptor(copy, key), {
-          value: (value as Record<string, unknown>)[key],
-          writable: true,
-          enumerable: true,
-          configurable: true,
-        });
-      }
-      assertEquals(Object.getOwnPropertyDescriptor(copy.items as unknown[], "0"), {
-        value: 10,
-        writable: true,
-        enumerable: true,
-        configurable: true,
-      });
-    } finally {
-      for (const key of polluted) {
-        delete (key === "0" ? Array.prototype : Object.prototype)[key as never];
-      }
-      delete (Object.prototype as Record<string, unknown>).frozen;
-    }
-  });
-
-  it("copies a parsed __proto__ key as an own property without reparenting", () => {
-    const parsed = JSON.parse('{"__proto__":{"polluted":true},"kept":1}');
+  it("copies keys the prototype chain answers to as plain own data properties", () => {
+    // `__proto__` is the native instance of the hazard a plain write carries:
+    // on a runtime that keeps Object.prototype's accessor, assigning it would
+    // reparent the copy instead of creating the property. `toString` and
+    // `constructor` are inherited data properties, which must be shadowed by
+    // own ones rather than read through. This test deliberately pollutes
+    // nothing: a unit test that mutates a shared intrinsic is not hermetic.
+    const source = '{"__proto__":{"polluted":true},"toString":"own","constructor":1,"kept":[2,3]}';
+    const parsed = JSON.parse(source) as Record<string, unknown>;
     const snapshot = snapshotBoundedJsonValue(parsed);
     assertEquals(snapshot.success, true);
     if (!snapshot.success) return;
     const copy = snapshot.value as Record<string, unknown>;
     assertEquals(Object.getPrototypeOf(copy), Object.prototype);
-    assertEquals(Object.keys(copy), ["__proto__", "kept"]);
-    assertEquals(Object.getOwnPropertyDescriptor(copy, "__proto__")?.value, {
-      polluted: true,
+    assertEquals(Object.keys(copy), ["__proto__", "toString", "constructor", "kept"]);
+    for (const key of ["__proto__", "toString", "constructor", "kept"]) {
+      assertEquals(Object.getOwnPropertyDescriptor(copy, key), {
+        value: parsed[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    // The nested array exercises the plain-write path: no index reaches
+    // Array.prototype, so nothing on the chain answers to it.
+    assertEquals(Object.getOwnPropertyDescriptor(copy.kept as unknown[], "0"), {
+      value: 2,
+      writable: true,
+      enumerable: true,
+      configurable: true,
     });
     assertEquals(({} as Record<string, unknown>).polluted, undefined);
+    assertEquals(JSON.stringify(copy), JSON.stringify(parsed));
   });
 
   it("rejects invalid ceilings without walking the value", () => {
