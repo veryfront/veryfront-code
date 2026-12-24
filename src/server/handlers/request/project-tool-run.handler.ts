@@ -13,10 +13,12 @@ import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
+import { isToolResultErrorOutput, readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
+import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
 import {
-  hasToolExecutionErrorMarker,
-  readToolResultOwnDataProperty,
-} from "#veryfront/tool/result.ts";
+  isCallableContractSchema,
+  snapshotJsonSchemaObject,
+} from "#veryfront/schemas/schema-input.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 
@@ -62,6 +64,14 @@ export class ProjectToolRunHandler extends BaseHandler {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
         try {
+          // Contract schemas are parsed by execute(), once, including any transforms.
+          // Raw JSON Schema tools have no parser in the factory, so validate here.
+          if (!isCallableContractSchema(selected.inputSchema)) {
+            const schema = snapshotJsonSchemaObject(selected.inputSchema);
+            if (!schema) throw new TypeError("Invalid tool input schema");
+            const validation = await compileJsonSchemaValidator(schema)(payload.arguments);
+            if (!validation.success) throw new TypeError("Invalid tool arguments");
+          }
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
             projectId: ctx.projectId,
@@ -70,7 +80,7 @@ export class ProjectToolRunHandler extends BaseHandler {
             branch: ctx.requestContext?.branch,
             abortSignal: req.signal,
           });
-          const isError = hasToolExecutionErrorMarker(output) ||
+          const isError = isToolResultErrorOutput(output) ||
             readToolResultOwnDataProperty(output, "status") === "not_approved";
           const result = output !== null && typeof output === "object" && !Array.isArray(output)
             ? output as Record<string, unknown>

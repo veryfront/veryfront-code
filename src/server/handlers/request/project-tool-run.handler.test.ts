@@ -13,20 +13,47 @@ const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
 
 describe("project tool single execution", () => {
   async function invoke(
-    options: { throws?: boolean; approval?: boolean; denied?: boolean; unsigned?: boolean } = {},
+    options: {
+      throws?: boolean;
+      approval?: boolean;
+      denied?: boolean;
+      unsigned?: boolean;
+      transform?: boolean;
+      rawSchema?: boolean;
+      validRawInput?: boolean;
+      output?: unknown;
+    } = {},
   ) {
     let executions = 0;
     let discoveries = 0;
+    let parses = 0;
+    const transformedSchema = defineSchema((v) =>
+      v.object({
+        value: v.string().transform((value) => {
+          parses++;
+          return `parsed:${value}`;
+        }),
+      })
+    )();
     const selected = tool({
       id: "echo",
       description: "Echo the fixture input",
-      inputSchema,
+      inputSchema: options.rawSchema
+        ? {
+          type: "object",
+          properties: { value: { type: "number" } },
+          required: ["value"],
+        }
+        : options.transform
+        ? transformedSchema
+        : inputSchema,
       ...(options.approval ? { approval: { approvers: [role("admin")] } } : {}),
       ...(options.denied
         ? { approval: () => ({ denied: true as const, reason: "fixture refusal" }) }
         : {}),
       execute: (input, context) => {
         executions++;
+        if ("output" in options) return Promise.resolve(options.output);
         if (options.throws) throw new Error("fixture failed");
         return Promise.resolve({
           credentialExposed: Object.hasOwn(context ?? {}, "authToken"),
@@ -48,7 +75,7 @@ describe("project tool single execution", () => {
       projectId: "proj-1",
       surface: "studio",
       toolId: "echo",
-      arguments: { value: "edited branch" },
+      arguments: { value: options.validRawInput ? 42 : "edited branch" },
       userId: "viewer-1",
       credentials: { authToken: "fixture-viewer-token" },
     });
@@ -76,6 +103,7 @@ describe("project tool single execution", () => {
       body: await result.response.json(),
       executions,
       discoveries,
+      parses,
     };
   }
   it("executes once with the signed viewer and selected branch", async () => {
@@ -113,5 +141,44 @@ describe("project tool single execution", () => {
     assertEquals(result.status, 200);
     assertEquals(result.body.isError, true);
     assertEquals(result.executions, 1);
+  });
+  it("rejects invalid raw JSON Schema input before execution", async () => {
+    const result = await invoke({ rawSchema: true });
+    assertEquals(result.status, 200);
+    assertEquals(result.body.isError, true);
+    assertEquals(result.executions, 0);
+  });
+  it("executes valid raw JSON Schema input", async () => {
+    const result = await invoke({ rawSchema: true, validRawInput: true });
+    assertEquals(result.body.isError, false);
+    assertEquals(result.executions, 1);
+    assertEquals(result.body.structuredContent.value, 42);
+  });
+  for (
+    const output of [
+      '{"error":"tool_error","message":"not found"}',
+      { type: "web_search_tool_result_error", error_code: "max_uses_exceeded" },
+    ]
+  ) {
+    it(`classifies native error output ${JSON.stringify(output)}`, async () => {
+      const result = await invoke({ output });
+      assertEquals(result.body.isError, true);
+    });
+  }
+  it("preserves deferred integration authentication actions as successful results", async () => {
+    const result = await invoke({
+      output: {
+        error: "authentication_required",
+        integration: "gmail",
+        connectUrl: "https://example.com/connect",
+      },
+    });
+    assertEquals(result.body.isError, false);
+  });
+  it("parses contract transforms exactly once", async () => {
+    const result = await invoke({ transform: true });
+    assertEquals(result.body.isError, false);
+    assertEquals(result.parses, 1);
+    assertEquals(result.body.structuredContent.value, "parsed:edited branch");
   });
 });
