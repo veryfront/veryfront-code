@@ -244,6 +244,37 @@
           }
         }
       }
+    },
+    {
+      "id": "anthropic__list_invites",
+      "name": "List Invites",
+      "description": "List organization invites",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.anthropic.com/v1/organizations/invites",
+        "params": {
+          "anthropic_version": {
+            "type": "string",
+            "in": "header",
+            "description": "Anthropic API version header",
+            "default": "2023-06-01",
+            "headerName": "anthropic-version"
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Invites per page",
+            "default": 20
+          },
+          "after_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Return invites after this invite ID"
+          }
+        }
+      }
     }
   ],
   "SETUP_GUIDE": {

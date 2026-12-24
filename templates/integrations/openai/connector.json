@@ -453,6 +453,54 @@
           }
         }
       }
+    },
+    {
+      "id": "openai__list_vector_stores",
+      "name": "List Vector Stores",
+      "description": "List vector stores",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.openai.com/v1/vector_stores",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Vector stores per page (1 to 100)",
+            "default": 20
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return stores after this vector store ID"
+          }
+        }
+      }
+    },
+    {
+      "id": "openai__list_batches",
+      "name": "List Batches",
+      "description": "List batch jobs",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.openai.com/v1/batches",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Batches per page (1 to 100)",
+            "default": 20
+          },
+          "after": {
+            "type": "string",
+            "in": "query",
+            "description": "Return batches after this batch ID"
+          }
+        }
+      }
     }
   ],
   "prompts": [

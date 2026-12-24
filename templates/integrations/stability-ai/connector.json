@@ -2,7 +2,7 @@
   "name": "stability-ai",
   "displayName": "Stability AI",
   "icon": "stability-ai.svg",
-  "description": "Check your Stability AI account and credit balance",
+  "description": "Check your Stability AI account, credit balance and Signature Models",
   "auth": {
     "type": "api-key",
     "keyName": "STABILITY_API_KEY",
@@ -44,6 +44,30 @@
         "method": "GET",
         "url": "https://api.stability.ai/v1/user/account"
       }
+    },
+    {
+      "id": "stability-ai__list_signature_models",
+      "name": "List Signature Models",
+      "description": "List Signature Models",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.stability.ai/v2/fine-tuning",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Signature Models per page (1 to 100)",
+            "default": 20
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass next_cursor from the previous page"
+          }
+        }
+      }
     }
   ],
   "prompts": [
@@ -81,7 +105,7 @@
       }
     ],
     "notes": [
-      "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026; only the v1 account and balance endpoints are exposed here"
+      "Stability AI retired its image, 3D and legacy v1 generation APIs on 10 December 2026. List Signature Models reads your audio model training status"
     ],
     "documentation": "https://platform.stability.ai/docs/api-reference"
   }
