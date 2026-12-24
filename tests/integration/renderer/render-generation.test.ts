@@ -1,6 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { exportSPKI, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
+import { createAuthProvider } from "../../../extensions/ext-auth-jwt/src/index.ts";
+import { renderPreparedGenerationWithGrant } from "#veryfront/rendering/render-generation-grant.ts";
+import { RenderGenerationPool } from "#veryfront/rendering/render-generation-pool.ts";
 import { RenderGeneration } from "#veryfront/rendering/render-generation.ts";
 import { runtime } from "#veryfront/platform/adapters/registry.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
@@ -8,6 +12,7 @@ import { execPath, getEnv, runCommand } from "#veryfront/platform/compat/process
 import { isBun, isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl, join, relative, toFileUrl } from "#veryfront/compat/path";
 import {
+  type PreparedRenderArtifacts,
   type RenderArtifactInput,
   RenderArtifacts,
 } from "#veryfront/transforms/esm/render-artifacts.ts";
@@ -84,7 +89,7 @@ describe("render generation process lifetime", () => {
       let processExited = false;
       let artifactsReleased = false;
       let processResult: ReturnType<typeof runCommand> | undefined;
-      let generation: RenderGeneration | undefined;
+      let generation: Pick<RenderGeneration, "render" | "close"> | undefined;
       let artifacts: RenderArtifacts | undefined;
       let peerArtifacts: RenderArtifacts | undefined;
       try {
@@ -305,20 +310,9 @@ export async function createPage() {
             entrypoints: ["entry.mjs"],
           };
         }
-        artifacts = new RenderArtifacts(graph, limits);
         peerArtifacts = new RenderArtifacts(graph, limits);
-        const [prepared, peer] = await Promise.all([artifacts.prepare(), peerArtifacts.prepare()]);
-        assertEquals(prepared.id, peer.id, "replicas agree on the immutable graph identity");
-        assertEquals(
-          prepared.directory === peer.directory,
-          false,
-          "publication roots are replica-local",
-        );
-        assertEquals(
-          prepared.fileCount >= 3,
-          true,
-          "the fixture must contain separate lazy chunks",
-        );
+        const peer = await peerArtifacts.prepare();
+        let prepared!: PreparedRenderArtifacts;
         await fs.writeTextFile(join(cache, "leaf.mjs"), 'export const value = "changed";');
         const frameworkSSR = preparation === "project-ssr" || pipeline;
         const root = fromFileUrl(new URL("../../../", import.meta.url));
@@ -350,7 +344,74 @@ export async function createPage() {
           ? ["run", "--no-config", "--allow-read", "--allow-net=127.0.0.1"]
           : [];
         const denoDir = isDeno ? getEnv("DENO_DIR") : undefined;
-        let bindingData: string | undefined;
+        const launch = async (publication: PreparedRenderArtifacts, bindingData?: string) => {
+          processResult = runCommand(execPath(), {
+            args: [
+              ...runtimeArgs,
+              fixture,
+              publication.entrypointUrls[0]!,
+              `http://127.0.0.1:${coordinator.addr.port}`,
+              ...(pipeline ? [project, bindingData!] : []),
+            ],
+            clearEnv: true,
+            env: {
+              DENO_TESTING: "1",
+              VF_DISABLE_LRU_INTERVAL: "1",
+              NODE_ENV: "production",
+              ...(pipeline ? { VERYFRONT_CACHE_DIR: cache } : {}),
+              ...(denoDir === undefined ? {} : { DENO_DIR: denoDir }),
+            },
+            capture: true,
+            signal: stop.signal,
+            timeoutMs: frameworkSSR ? 30_000 : 15_000,
+            maxOutputBytes: 16_384,
+            terminateProcessTreeOnExit: true,
+          });
+          const terminated = processResult.then((result) => {
+            processExited = true;
+            return result;
+          });
+          return await Promise.race([
+            ready.promise,
+            terminated.then((result) => {
+              throw new Error(`Fixture exited before readiness: ${result.stderr}`);
+            }),
+          ]);
+        };
+        const createExecutor = (publication: PreparedRenderArtifacts, bindingData?: string) => {
+          prepared = publication;
+          let port: Promise<number> | undefined;
+          return {
+            render: async (request: Request) => {
+              port ??= launch(publication, bindingData);
+              const address = await port;
+              return await fetch(`http://127.0.0.1:${address}/page`, {
+                headers: request.headers,
+                signal: request.signal,
+              });
+            },
+            stop: async () => {
+              stop.abort();
+              await processResult;
+            },
+          };
+        };
+        const createArtifacts = () => {
+          const owner = new RenderArtifacts(graph, limits);
+          artifacts = owner;
+          return {
+            prepare: () => owner.prepare(),
+            release: async () => {
+              assertEquals(
+                processExited,
+                true,
+                "termination must complete before artifact deletion",
+              );
+              await owner.release();
+              artifactsReleased = true;
+            },
+          };
+        };
         if (pipeline) {
           // Only these test-owned files form this fixture's immutable source view.
           const sourceFiles = await Promise.all(
@@ -360,14 +421,14 @@ export async function createPage() {
               ),
           );
           const binding = {
-            projectId: "generation-test",
-            environmentId: "production",
+            projectId: "00000000-0000-4000-8000-000000000001",
+            environmentId: "00000000-0000-4000-8000-000000000002",
             sourceSnapshotId: await computeHash(JSON.stringify(sourceFiles)),
             configurationId: await computeHash(
               JSON.stringify({ react: { version: React.version } }),
             ),
             dependencySnapshotId: "off",
-            artifactId: prepared.id,
+            artifactId: peer.id,
             frameworkId: RUNTIME_VERSION,
             runtimeId: `${adapter.id}:${
               isDeno
@@ -378,78 +439,82 @@ export async function createPage() {
             }`,
             executionPolicyId: "fixture-dedicated-process-v1",
           };
-          bindingData = JSON.stringify({
+          const identity = await resolveRenderGenerationIdentity(binding);
+          const keys = await generateKeyPair("RS256");
+          const now = Math.floor(Date.now() / 1000);
+          const token = await new SignJWT({
+            projectId: binding.projectId,
+            environmentId: binding.environmentId,
+            ...identity,
+            tokenUse: "render_generation_grant",
+            aud: "veryfront-renderer",
+            iat: now,
+            exp: now + 60,
+          }).setProtectedHeader({ alg: "RS256", typ: "vf-render-generation+jwt" }).sign(
+            keys.privateKey,
+          );
+          const pool = new RenderGenerationPool({ maxGenerations: 1, maxConcurrentRenders: 3 });
+          const grant = {
             binding,
-            identity: await resolveRenderGenerationIdentity(binding),
+            token,
+            publicKey: await exportSPKI(keys.publicKey),
+            auth: createAuthProvider({}),
+          };
+          generation = {
+            render: (request) =>
+              renderPreparedGenerationWithGrant({
+                ...grant,
+                request,
+                pool,
+                dispatch: {
+                  createArtifacts,
+                  maxConcurrentRenders: 2,
+                  drainTimeoutMs: 10_000,
+                  createExecutor: (publication, admittedIdentity) =>
+                    createExecutor(
+                      publication,
+                      JSON.stringify({ binding, identity: admittedIdentity }),
+                    ),
+                },
+              }),
+            close: () => pool.retire(identity),
+          };
+        } else {
+          const owner = createArtifacts();
+          generation = new RenderGeneration({
+            maxConcurrentRenders: 2,
+            drainTimeoutMs: completion === "drain" ? 10_000 : 0,
+            executor: createExecutor(await owner.prepare()),
+            releaseArtifacts: owner.release,
           });
         }
-        processResult = runCommand(execPath(), {
-          args: [
-            ...runtimeArgs,
-            fixture,
-            prepared.entrypointUrls[0]!,
-            `http://127.0.0.1:${coordinator.addr.port}`,
-            ...(pipeline ? [project, bindingData!] : []),
-          ],
-          clearEnv: true,
-          env: {
-            DENO_TESTING: "1",
-            VF_DISABLE_LRU_INTERVAL: "1",
-            NODE_ENV: "production",
-            ...(pipeline ? { VERYFRONT_CACHE_DIR: cache } : {}),
-            ...(denoDir === undefined ? {} : { DENO_DIR: denoDir }),
-          },
-          capture: true,
-          signal: stop.signal,
-          timeoutMs: frameworkSSR ? 30_000 : 15_000,
-          maxOutputBytes: 16_384,
-          terminateProcessTreeOnExit: true,
-        });
-        const terminated = processResult.then((result) => {
-          processExited = true;
-          return result;
-        });
-        const port = await Promise.race([
-          ready.promise,
-          terminated.then((result) => {
-            throw new Error(`Fixture exited before readiness: ${result.stderr}`);
-          }),
-        ]);
-        generation = new RenderGeneration({
-          maxConcurrentRenders: 2,
-          drainTimeoutMs: completion === "drain" ? 10_000 : 0,
-          executor: {
-            render: (request) =>
-              fetch(`http://127.0.0.1:${port}/page`, { headers: request.headers }),
-            stop: async () => {
-              stop.abort();
-              await terminated;
-            },
-          },
-          releaseArtifacts: async () => {
-            assertEquals(processExited, true, "termination must complete before artifact deletion");
-            await artifacts!.release();
-            artifactsReleased = true;
-          },
-        });
         const request = (nonce = "first-nonce") =>
           new Request("http://localhost/page", { headers: { "x-fixture-nonce": nonce } });
         const responses = Promise.all([
           generation.render(request()),
           generation.render(request("second-nonce")),
         ]);
-        // Observe failures while waiting for the native executor to admit both requests.
-        void responses.catch(() => {});
         if (pipeline) {
           await Promise.race([
             admitted.promise,
-            terminated.then(() => {
-              throw new Error("Page executor exited before admission");
+            responses.then(() => {
+              throw new Error("Page executor returned before admission");
             }),
           ]);
         } else {
           await responses;
         }
+        assertEquals(prepared.id, peer.id, "replicas agree on the immutable graph identity");
+        assertEquals(
+          prepared.directory === peer.directory,
+          false,
+          "publication roots are replica-local",
+        );
+        assertEquals(
+          prepared.fileCount >= 3,
+          true,
+          "the fixture must contain separate lazy chunks",
+        );
         await fs.remove(cache, { recursive: true });
         // Another replica can discard its unexecuted copy without touching
         // this executor's live graph, even when both copies share a filesystem.
