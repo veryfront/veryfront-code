@@ -1,3 +1,4 @@
+import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
 import type { HostToolSet, RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
@@ -242,12 +243,20 @@ export function createMcpToolPolicyGate(
   };
 
   const filterDefinitions = <T extends { name: string }>(definitions: readonly T[]): T[] => {
+    // Platform policy getters expand every selector to its wire aliases.
+    // Index them once for this synchronous pass, after discovery resolves.
+    // Neither the next listing nor execution may reuse these decisions.
+    const denied = policy?.deny;
+    const allowed = policy?.allow;
+    const deny = denied === undefined ? undefined : createPrivateSet(denied);
+    const allow = allowed === undefined ? undefined : createPrivateSet(allowed);
     const filtered: T[] = [];
     for (let index = 0; index < definitions.length; index++) {
       const definition = definitions[index];
-      if (definition !== undefined && allows(definition.name)) {
-        filtered[filtered.length] = definition;
-      }
+      if (definition === undefined) continue;
+      const name = definition.name;
+      if (deny?.has(name) || (allow && !allow.has(name))) continue;
+      filtered[filtered.length] = definition;
     }
     return filtered;
   };
@@ -283,10 +292,12 @@ export function wrapRemoteToolSourceWithMcpPolicy(
     id: serverId,
     listTools: async (context) => {
       const definitions = gate.filterDefinitions(await source.listTools(context));
-      // A gated tool stays listed; its declared result also admits the refusal it can return.
+      // A gated tool stays listed with a result that admits the refusal it can return.
+      const approval = policy?.approval;
+      const gated = isToolsApproval(approval) ? createPrivateSet(approval.tools) : undefined;
       for (let index = 0; index < definitions.length; index++) {
         const definition = definitions[index]!;
-        if (gate.requiresApproval(definition.name)) {
+        if (gated ? gated.has(definition.name) : approvalGates(approval, definition.name)) {
           definitions[index] = withRefusalOutput(definition);
         }
       }
