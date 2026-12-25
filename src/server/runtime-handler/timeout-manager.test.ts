@@ -11,6 +11,94 @@ import { InternalAgentRequestBodyTooLargeError } from "#veryfront/internal-agent
 
 describe("timeout-manager", () => {
   describe("withRequestTimeout", () => {
+    const toolPath = "/api/control-plane/tools/run";
+
+    for (const [configured, budget] of [[900_000, 25_000], [10_000, 10_000]] as const) {
+      it(`rejects a late direct tool result after ${budget} ms even if the timer is delayed`, async () => {
+        let now = 100;
+        let aborted = false;
+        const { response, settled } = await withRequestTimeout(
+          (signal) => {
+            signal.addEventListener("abort", () => {
+              aborted = true;
+            });
+            now += budget;
+            return Promise.resolve(new Response("late success"));
+          },
+          toolPath,
+          "POST",
+          { timeoutMs: configured, now: () => now, settleResponseBody: true },
+        );
+        assertEquals(response.status, HTTP_GATEWAY_TIMEOUT);
+        assertEquals((await response.json()).timeoutMs, budget);
+        assertEquals(aborted, true);
+        await settled;
+      });
+    }
+
+    it("aborts pending tool work but only reports settlement when it finishes", async () => {
+      const work = Promise.withResolvers<Response>();
+      let signal: AbortSignal | undefined;
+      const { response, settled } = await withRequestTimeout(
+        (requestSignal) => {
+          signal = requestSignal;
+          return work.promise;
+        },
+        toolPath,
+        "POST",
+        { timeoutMs: 1, settleResponseBody: true },
+      );
+
+      assertEquals(response.status, HTTP_GATEWAY_TIMEOUT);
+      assertEquals(signal?.aborted, true);
+      let finished = false;
+      void settled.then(() => {
+        finished = true;
+      });
+      await Promise.resolve();
+      assertEquals(finished, false);
+      work.resolve(new Response("late"));
+      await settled;
+      assertEquals(finished, true);
+    });
+
+    it("treats a delayed failure as a timeout too", async () => {
+      let now = 0;
+      const { response, settled } = await withRequestTimeout(
+        () => {
+          now += 25_000;
+          throw new Error("late failure");
+        },
+        toolPath,
+        "POST",
+        { now: () => now, timeoutMs: 75_000 },
+      );
+      assertEquals(response.status, HTTP_GATEWAY_TIMEOUT);
+      await settled;
+    });
+
+    it("keeps earlier results and does not cap other requests", async () => {
+      for (
+        const [path, method, elapsed] of [
+          [toolPath, "POST", 24_999],
+          [toolPath, "GET", 40_000],
+          ["/api/control-plane/runs/run/execute", "POST", 40_000],
+        ] as const
+      ) {
+        let now = 100;
+        const { response } = await withRequestTimeout(
+          () => {
+            now += elapsed;
+            return Promise.resolve(new Response("ok"));
+          },
+          path,
+          method,
+          { timeoutMs: 75_000, now: () => now },
+        );
+        assertEquals(await response.text(), "ok");
+      }
+    });
+
     for (
       const failure of [
         new ControlPlaneRequestError(400, "private exception detail"),

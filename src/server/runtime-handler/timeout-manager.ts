@@ -6,6 +6,7 @@
  * @module server/runtime-handler/timeout-manager
  */
 
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import { isHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import { errorToResponse, isVeryfrontError } from "#veryfront/errors";
@@ -19,6 +20,18 @@ import { InternalAgentRequestBodyTooLargeError } from "#veryfront/internal-agent
 const baseLogger = getBaseLogger("SERVER");
 
 const logger = baseLogger.component("runtime-handler");
+
+// Leave time for the control plane to receive the failure before its 30s transport timeout.
+const DIRECT_TOOL_TIMEOUT_MS = 25_000;
+export const DIRECT_TOOL_RUN_PATH = "/api/control-plane/tools/run";
+const monotonicNow = performance.now.bind(performance);
+// Request cloning replaces the signal, so carry the original deadline across
+// setup and discovery independently of the handler's copy of the request.
+const toolDeadline = createPrivateAsyncLocalStorage<() => boolean>();
+
+export function isDirectToolDeadlineExpired(): boolean {
+  return toolDeadline.getStore()?.() ?? false;
+}
 
 function isControlPlaneExecuteIngressError(
   error: unknown,
@@ -35,6 +48,8 @@ interface RequestTimeoutOptions {
   signal?: AbortSignal;
   /** Override the configured timeout. Intended for focused tests. */
   timeoutMs?: number;
+  /** Monotonic time in milliseconds, injectable for delayed-timer tests. */
+  now?: () => number;
   /** Keep the drain promise pending until the returned response body settles. */
   settleResponseBody?: boolean;
 }
@@ -71,8 +86,17 @@ export async function withRequestTimeout(
     options.signal?.addEventListener("abort", abortFromParent, { once: true });
   }
 
-  const handlerPromise = Promise.resolve().then(() => executeHandler(controller.signal));
-  const timeoutMs = options.timeoutMs ?? getRequestTimeout();
+  const directTool = method === "POST" && pathname === DIRECT_TOOL_RUN_PATH;
+  const configured = options.timeoutMs ?? getRequestTimeout();
+  const timeoutMs = directTool ? Math.min(configured, DIRECT_TOOL_TIMEOUT_MS) : configured;
+  const now = options.now ?? monotonicNow;
+  const deadline = directTool ? now() + timeoutMs : undefined;
+  const expired = () => deadline !== undefined && now() >= deadline;
+  const handlerPromise = Promise.resolve().then(() =>
+    directTool
+      ? toolDeadline.run(expired, executeHandler, controller.signal)
+      : executeHandler(controller.signal)
+  );
 
   // settled resolves when the handler finishes regardless of outcome, giving
   // callers a hook to defer in-flight decrements until work truly completes.
@@ -109,9 +133,12 @@ export async function withRequestTimeout(
       }),
     ]);
 
+    // Synchronous work can delay the timer until after the handler has resolved.
+    // Abort the wrapped body through the same path as an ordinary timer expiry.
+    if (expired()) throw TIMEOUT_SENTINEL;
     return { response, settled };
   } catch (e) {
-    if (e === TIMEOUT_SENTINEL) {
+    if (e === TIMEOUT_SENTINEL || expired()) {
       controller.abort();
       logger.warn("Request timed out", {
         path: pathname,

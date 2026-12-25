@@ -374,10 +374,15 @@ curl "http://localhost:3000/api/weather?city=Tokyo"
 
 Use this pattern to verify the tool contract before giving the tool to an agent.
 
-When you test a single tool through the hosted project API, the JSON result can be up to
-1 MiB (1,048,576 UTF-8 bytes). Both the text and structured copies of an object count toward
-the limit. If the result exceeds the limit, the test returns `isError: true` with the size
-and limit. The response omits the oversized output.
+When you test a single tool through the hosted project API, the runtime allows up to
+25 seconds for setup, tool discovery, and execution. A shorter configured request timeout
+takes precedence. If the deadline passes, the test fails and the runtime signals cancellation.
+Pass `context?.abortSignal` as the `signal` option to `fetch`. Code that ignores
+cancellation can keep running after the test fails.
+
+The JSON result can be up to 1 MiB (1,048,576 UTF-8 bytes). Both the text and structured
+copies of an object count toward the limit. If the result exceeds the limit, the test
+returns `isError: true` with the size and limit. The response omits the oversized output.
 
 ## Ask with choices and show approval details
 
