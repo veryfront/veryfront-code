@@ -387,6 +387,7 @@ describe("managed broker delegated requests", () => {
       url: "https://orders.example.com/v1/orders",
       headers: { accept: "application/json" },
       body: { sku: "A-1" },
+      await_approval: true,
       tool_call_admission: {
         occurrence_id: receipt.occurrenceId,
         admission_event_id: "41",
@@ -409,6 +410,8 @@ describe("managed broker delegated requests", () => {
     });
     const sent = JSON.parse(String(f.calls[0]!.init.body));
     assertEquals([Object.hasOwn(sent, "headers"), Object.hasOwn(sent, "body")], [false, false]);
+    // Harmless on a read scope: the API waits on an approval only for a sensitive one.
+    assertEquals(sent.await_approval, true);
   });
 
   it("refuses a call outside this run's admitted tool call before reaching the API", async () => {
@@ -485,16 +488,244 @@ describe("managed broker delegated requests", () => {
     });
   }
 
-  it("passes the audience's own refusal through, and never waits on an approval for it", async () => {
-    const body = {
-      slug: "approval-required",
-      approval_id: "50000000-5000-4000-8000-500000000001",
-      expires_at: "2026-12-21T10:10:00.000Z",
-    };
-    const f = fixture({ respond: () => Response.json({ status: 403, headers: {}, body }) });
-    assertEquals(await f.delegated(), { ok: true, status: 403, headers: {}, body });
-    assertEquals(f.calls.length, 1);
-    assertEquals(f.sleeps, []);
+  it("passes the audience's own 403 through, and waits on no approval for it", async () => {
+    for (
+      const body of [
+        { error: "forbidden", detail: "This order belongs to someone else" },
+        // Shaped like the API's approval, but the audience's own answer: never a card.
+        {
+          slug: "approval-required",
+          approval_id: "50000000-5000-4000-8000-500000000001",
+          expires_at: "2026-12-21T10:10:00.000Z",
+        },
+      ]
+    ) {
+      const f = fixture({ respond: () => Response.json({ status: 403, headers: {}, body }) });
+      assertEquals(await f.delegated(), { ok: true, status: 403, headers: {}, body });
+      assertEquals(f.calls.length, 1);
+      assertEquals(f.sleeps, []);
+    }
+  });
+
+  for (
+    const [status, detail] of [
+      [
+        403,
+        "The person denied this request. Nothing was sent. Do not ask again or try to do it another way.",
+      ],
+      [
+        403,
+        "The approval of this request lapsed before it was sent. Nothing was sent. Ask again only if the person asks you to.",
+      ],
+      [403, "This approved request was already sent once. It is never sent again."],
+      [
+        409,
+        "This tool call already asked the person to approve another request. Nothing was sent; send exactly the request they were asked about.",
+      ],
+      [409, "This run already has an approval waiting for the person. Wait for their decision."],
+      [429, "This run already asked for 5 approvals and cannot ask for more"],
+    ] as const
+  ) {
+    it(`reports the API's ${status} approval refusal as refused: ${detail.slice(0, 40)}`, async () => {
+      const f = fixture({
+        respond: () =>
+          Response.json({ status, detail }, {
+            status,
+            headers: { "content-type": "application/problem+json" },
+          }),
+      });
+      assertEquals(await f.delegated(), {
+        ok: false,
+        code: "refused",
+        status,
+        reason: `Veryfront refused the delegated request (${status}): ${detail}`,
+      });
+      // Refused, so never tried again and never waited on.
+      assertEquals(f.calls.length, 1);
+      assertEquals(f.sleeps, []);
+    });
+  }
+
+  it("still reports a rate limit as unavailable", async () => {
+    const f = fixture({
+      respond: () =>
+        Response.json({ status: 429, detail: "Too many delegated requests; retry later" }, {
+          status: 429,
+          headers: { "content-type": "application/problem+json", "retry-after": "60" },
+        }),
+    });
+    const outcome = await f.delegated();
+    assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["unavailable", 429]);
+  });
+
+  describe("a sensitive request the person approves on a card", () => {
+    const approvalId = "50000000-5000-4000-8000-500000000002";
+    const statusUrl =
+      `https://api.example.test/runs/${canonicalRunId}/delegated-actions/approvals/${approvalId}`;
+    const approvalRequired = () =>
+      Response.json({
+        type: "https://veryfront.com/errors/approval-required",
+        status: 403,
+        slug: "approval-required",
+        detail:
+          "This request needs the person's approval. Nothing was sent; send it again once they approve it.",
+        approval_id: approvalId,
+        expires_at: "2026-12-21T10:10:00.000Z",
+      }, { status: 403, headers: { "content-type": "application/problem+json" } });
+    const status = (value: string, result: unknown = null) => () =>
+      Response.json({
+        approval_id: approvalId,
+        status: value,
+        expires_at: "2026-12-21T10:10:00.000Z",
+        result,
+      });
+    /**
+     * The first request answers approval-required, each status read the next of `reads`, and a
+     * request sent again `resent`.
+     */
+    function waiting(reads: Array<() => Response>, resent: () => Response = answered) {
+      const remaining = [...reads];
+      let requests = 0;
+      return fixture({
+        respond: (call) => {
+          if (call.url === statusUrl) {
+            // The last answer repeats once the others are used.
+            const next = remaining.length > 1 ? remaining.shift() : remaining[0];
+            return next!();
+          }
+          requests += 1;
+          return requests === 1 ? approvalRequired() : resent();
+        },
+      });
+    }
+    const requestsOf = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.url === delegatedEndpoint);
+
+    it("waits for the decision, then sends the identical request once", async () => {
+      const f = waiting([status("pending"), status("approved")]);
+      assertEquals(await f.delegated(), {
+        ok: true,
+        status: 201,
+        headers: { "content-type": "application/json", etag: '"v1"' },
+        body: { id: "order-1" },
+      });
+      assertEquals(f.calls.map((call) => call.url), [
+        delegatedEndpoint,
+        statusUrl,
+        statusUrl,
+        delegatedEndpoint,
+      ]);
+      const read = f.calls[1]!;
+      assertEquals(read.init.method, "GET");
+      assertEquals(read.init.redirect, "error");
+      const readHeaders = new Headers(read.init.headers);
+      assertEquals(readHeaders.get("authorization"), "Bearer run-event-token");
+      assertEquals(readHeaders.get("x-veryfront-managed-executor-broker-credential"), credential);
+      // The same tool call and receipt, audience, scope, method, URL, headers and body.
+      const [first, again] = requestsOf(f);
+      assertEquals(String(again!.init.body), String(first!.init.body));
+      assertEquals(JSON.parse(String(again!.init.body)).await_approval, true);
+      assertEquals(again!.init.method, "POST");
+      const headers = new Headers(again!.init.headers);
+      assertEquals(headers.get("authorization"), "Bearer run-event-token");
+      assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
+      // Backs off as the approval of an action does.
+      assertEquals(f.sleeps, [1_000, 2_000]);
+    });
+
+    it("answers the API's refusal of the request sent again, and sends it no third time", async () => {
+      const detail = "This approved request was already sent once. It is never sent again.";
+      const f = waiting(
+        [status("approved")],
+        () =>
+          Response.json({ status: 403, detail }, {
+            status: 403,
+            headers: { "content-type": "application/problem+json" },
+          }),
+      );
+      assertEquals(await f.delegated(), {
+        ok: false,
+        code: "refused",
+        status: 403,
+        reason: `Veryfront refused the delegated request (403): ${detail}`,
+      });
+      assertEquals(requestsOf(f).length, 2);
+    });
+
+    it("never waits twice when the request sent again still waits on the approval", async () => {
+      const f = waiting([status("approved")], approvalRequired);
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(requestsOf(f).length, 2);
+      assertEquals(f.calls.length, 3);
+    });
+
+    it("refuses, and sends nothing again, when the person denies or the card expires", async () => {
+      for (
+        const [value, start] of [
+          ["denied", "The person denied this request. Nothing was sent."],
+          ["expired", "The approval of this request lapsed before it was sent. Nothing was sent."],
+        ] as const
+      ) {
+        const f = waiting([status("pending"), status(value)]);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+        assertEquals(!outcome.ok && outcome.reason?.startsWith(start), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("never sends again a request another call already claimed and sent", async () => {
+      for (
+        const reads of [
+          [status("executing")],
+          [status("executed", { http_status: 201, response_bytes: 15, duration_ms: 12 })],
+          [status("failed", { http_status: 404, response_bytes: 0, duration_ms: 9 })],
+          [status("unknown", { reason: "send_failed" })],
+        ]
+      ) {
+        const f = waiting(reads);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+        assertEquals(
+          !outcome.ok && outcome.reason?.includes("Veryfront already sent it"),
+          true,
+        );
+        assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("answers unavailable, and sends nothing again, when the approval can no longer be read or never settles", async () => {
+      for (
+        const reads of [
+          [() => new Response(null, { status: 404 })],
+          [status("pending")],
+        ]
+      ) {
+        const f = waiting(reads);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+        assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("says it is not known whether an approved request was sent when the API cannot be reached", async () => {
+      let requests = 0;
+      const f = fixture({
+        respond: (call) => {
+          if (call.url === statusUrl) return status("approved")();
+          requests += 1;
+          if (requests === 1) return approvalRequired();
+          throw new TypeError("connection reset by https://api.example.test");
+        },
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+      assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+      assertEquals(JSON.stringify(outcome).includes("connection reset"), false);
+    });
   });
 
   it("answers unavailable on a malformed answer, and never with the credential", async () => {

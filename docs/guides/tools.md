@@ -267,8 +267,8 @@ scope is one OAuth scope token, in one group only. Veryfront compares URIs in
 canonical form, so `https://Orders.example.com/` and `https://orders.example.com`
 name the same audience; declaring both fails. Whether the account has the
 audience and the audience lists each scope is checked when the agent is
-published. The `sensitive` group is accepted, but Veryfront refuses requests
-under it for now.
+published. A request under a `sensitive` scope waits for the person's approval,
+as described in [Call a delegated audience with `delegatedRequest`](#call-a-delegated-audience-with-delegatedrequest).
 
 A tool selected by name, or through `tools: true`, is checked against the
 agent when the agent is published. An `agent.md` file declares the same field
@@ -392,6 +392,19 @@ It resolves with the audience's own `status`, its `content-type`,
 answer, otherwise text, or `null`. An audience that refuses the person answers
 with its own error status rather than an exception.
 
+A request under a `sensitive` scope first opens the person's approval card,
+which names the agent, the audience and the exact request, and
+`delegatedRequest` waits for the person's decision, up to the card's 10
+minutes. Nothing is sent before the person approves. Once they approve,
+Veryfront sends exactly the approved request once and `delegatedRequest`
+resolves with the audience's answer. When the person denies the request or the
+card expires, `delegatedRequest` rejects with `PERSON_ACTION_REFUSED` and
+status `403`, and nothing was sent. When Veryfront cannot tell whether the
+approved request was sent, it rejects with `PERSON_ACTION_UNAVAILABLE`; check
+before you try again. Only a member of the account can approve a sensitive
+request: for anyone else, Veryfront refuses it. A run can ask for at most 5
+approvals, and only one at a time.
+
 Veryfront gets a token for the person for the audience and attaches it as
 `Authorization` itself. The tool never sees the token, and a tool that sends
 `Authorization` is refused. As with `request`, one tool call sends each change
@@ -400,8 +413,10 @@ Veryfront gets a token for the person for the audience and attaches it as
 
 `delegatedRequest` rejects with a `PersonActionError` when the request does not
 reach the audience. It uses the same codes as `request`, with `status` set to
-the API status: `400` or `403` for a refusal, `429` when a rate limit is
-reached, and `502` or `504` when the audience or its authorization server fails
+the API status: `400` or `403` for a refusal, `409` when the tool call already
+asked the person to approve another request or the run already waits on an
+approval, `429` when a rate limit or the run's approval limit is reached, and
+`502` or `504` when the audience or its authorization server fails
 or does not answer. One more code applies:
 
 | Code                        | Meaning                                                                            |

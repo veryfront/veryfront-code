@@ -904,7 +904,10 @@ status and body to the tool. A delegated request (`asPerson.delegatedRequest`)
 goes the same way to `POST /runs/{run_id}/delegated-requests`, where the API
 attaches the person's token for the audience; the broker returns only the
 audience's status, its `content-type`, `retry-after` and `etag` headers, and its
-body. No credential or token reaches the executor. Project runs,
+body. A sensitive delegated request opens the person's approval card first: the
+broker waits for the decision on the run's approval status route and, once the
+person approves, sends the same request once more. No credential or token
+reaches the executor. Project runs,
 and brokers without the credential or tool-call admissions, give tools no
 `asPerson`.
 

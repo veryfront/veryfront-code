@@ -109,8 +109,11 @@ export interface PersonActions {
    * Call one of the account's delegated audiences (the customer's own API) for the person.
    * Veryfront checks the request against the agent's declaration, the account's allowance and
    * the person's consent, gets the person's token for the audience and attaches it. Resolves with
-   * the audience's own status, allowed headers and body. Rejects with a {@link PersonActionError}
-   * when the request is not sent, Veryfront refuses it, or delegated requests are not enabled.
+   * the audience's own status, allowed headers and body. A sensitive scope waits for the person,
+   * a member of the account, to approve the exact request on their approval card, then sends it
+   * once and resolves with the audience's answer. Rejects with a {@link PersonActionError} when
+   * the request is not sent, Veryfront refuses it, the person denies it or lets its card expire,
+   * or delegated requests are not enabled.
    */
   delegatedRequest(request: DelegatedRequest): Promise<DelegatedRequestResponse>;
 }
