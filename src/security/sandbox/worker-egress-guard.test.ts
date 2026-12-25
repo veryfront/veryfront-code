@@ -73,6 +73,26 @@ function closeTestConnection(connection: Deno.Conn): void {
 }
 
 describe("worker-egress-guard", () => {
+  it("checks admission before handing a request to the HTTP broker", async () => {
+    let calls = 0;
+    await assertRejects(
+      () =>
+        guardedEgressFetch("https://api.example.test", {}, {
+          fetchImpl: () => {
+            calls++;
+            return Promise.resolve(Response.json({}));
+          },
+          options: { httpBroker: { url: "http://127.0.0.1:1/fetch", token: "synthetic-broker" } },
+          assertBeforeSend: () => {
+            throw new Error("admission revoked");
+          },
+        }),
+      Error,
+      "admission revoked",
+    );
+    assertEquals(calls, 0);
+  });
+
   it("identifies loopback, metadata, private, and link-local addresses", () => {
     assertEquals(isInternalEgressIp("127.0.0.1"), true);
     assertEquals(isInternalEgressIp("169.254.169.254"), true);

@@ -21,6 +21,7 @@ import {
   createOutboundFetchBoundary,
   createVeryfrontApiDownloadOutboundFetch,
   createVeryfrontApiOriginBoundOutboundFetch,
+  guardedExactHttpLoopbackOutboundFetch,
   guardedOutboundFetch,
   HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV,
   HOST_INTERNAL_EGRESS_OVERRIDE_ENV,
@@ -37,6 +38,28 @@ function createTestBoundary(fetchImpl: typeof fetch) {
 }
 
 describe("guardedOutboundFetch", () => {
+  it("preserves the final admission check on the loopback transport", async () => {
+    let calls = 0;
+    await withMockFetch(
+      () => {
+        calls++;
+        return Promise.resolve(Response.json({}));
+      },
+      () =>
+        assertRejects(
+          () =>
+            guardedExactHttpLoopbackOutboundFetch("http://127.0.0.1/test", {}, {
+              assertBeforeSend: () => {
+                throw new Error("admission revoked");
+              },
+            }),
+          Error,
+          "admission revoked",
+        ),
+    );
+    assertEquals(calls, 0);
+  });
+
   it("adds a bounded PEM bundle after the runtime trust roots", async () => {
     let seenPath: string | undefined;
     let seenLimit: number | undefined;

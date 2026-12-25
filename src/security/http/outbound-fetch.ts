@@ -921,6 +921,7 @@ export async function guardedExactHttpLoopbackOutboundFetch(
       },
       onRedirect: options.onRedirect,
       onRequestDispatched: options.onRequestDispatched,
+      assertBeforeSend: options.assertBeforeSend,
     },
     getTrustedHostTransport(),
     true,

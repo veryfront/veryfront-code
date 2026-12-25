@@ -535,6 +535,7 @@ describe("private tool-call admission", () => {
       "other project",
       "custom endpoint",
       "redirect",
+      "missing location",
       "changed amount",
     ] as const
   ) {
@@ -616,6 +617,16 @@ describe("private tool-call admission", () => {
                 project_id: projectId,
               },
             });
+            if (scenario === "missing location") {
+              return new Response(
+                new ReadableStream({
+                  cancel() {
+                    steps.push("cancelled");
+                  },
+                }),
+                { status: 302 },
+              );
+            }
             return Promise.resolve(
               scenario === "redirect"
                 ? Response.redirect("https://elsewhere.test", 307)
@@ -658,6 +669,8 @@ describe("private tool-call admission", () => {
           if (scenario === "approved") assertEquals(await invoke(), { ok: true });
           else if (scenario === "redirect") {
             await assertRejects(invoke, Error, "unexpected redirect with redirect mode 'error'");
+          } else if (scenario === "missing location") {
+            await assertRejects(invoke, Error, "cannot follow a redirect");
           } else await assertRejects(invoke);
         });
       } finally {
@@ -666,7 +679,9 @@ describe("private tool-call admission", () => {
       }
       assertEquals(
         steps,
-        scenario === "approved" || scenario === "redirect"
+        scenario === "missing location"
+          ? ["approval", "dispatch", "cancelled"]
+          : scenario === "approved" || scenario === "redirect"
           ? ["approval", "dispatch"]
           : ["approval"],
       );

@@ -4,7 +4,7 @@ import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "#veryfront/integrations/limi
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import { hash } from "node:crypto";
-import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
+import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import type { HostedAcceptedChildEvidence } from "./accepted-child-evidence.ts";
 import {
   type HostedAcceptedTaskInputEvent,
@@ -386,6 +386,8 @@ export async function dispatchHostedPayment(toolName: string, request: {
   const response = await send(endpoint, init);
   const status = apply(responseStatus, response, []);
   if (status >= 300 && status < 400) {
+    const stream = apply(responseBody, response, []) as ReadableStream | null;
+    if (stream) await cancelPrivateStream(stream).catch(() => undefined);
     throw PERMISSION_DENIED.create({ detail: "A payment cannot follow a redirect" });
   }
   return response;

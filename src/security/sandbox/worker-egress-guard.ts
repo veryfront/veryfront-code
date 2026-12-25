@@ -1778,6 +1778,7 @@ export async function guardedEgressFetch(
 
     const timing = beginRequestAttempt(requestInit.signal);
     if (options.httpBroker && isNetworkRequest) {
+      deps.assertBeforeSend?.();
       response = await fetchThroughHttpBroker(
         doFetch,
         options.httpBroker,
