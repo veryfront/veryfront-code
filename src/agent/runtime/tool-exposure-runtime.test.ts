@@ -960,3 +960,70 @@ it("stream does not route a deferred project name to an exposed platform tool", 
   assertEquals(model.callCount, 4);
   assert(output.includes("Listed files."));
 });
+
+it("only sends current file selectors for an optional platform startup tool", async () => {
+  const name = "veryfront__list_files";
+  const model = scriptedModel([{ text: "Hello" }], {
+    modelId: "hosted/startup-files",
+    only: "generate",
+  });
+  const definition: ToolDefinition = {
+    name,
+    description: "List every matching source file on a selected branch.",
+    parameters: {
+      type: "object",
+      description: "Arguments for the veryfront__list_files tool.",
+      properties: {
+        project_reference: { type: "string" },
+        ref: { type: "string", description: "Deprecated: use branch or environment or release." },
+        pattern: { type: "string" },
+        cursor: { type: "string" },
+        sort_by: { type: "string" },
+        sort_order: { type: "string" },
+        branch: { type: "string" },
+        environment: { type: "string" },
+        release: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+      },
+      additionalProperties: false,
+    },
+  };
+  const original = structuredClone(definition);
+  const assistant = agent(
+    {
+      id: "startup-files",
+      model: "hosted/startup-files",
+      system: "Use tools.",
+      skills: false,
+      tools: true,
+      optionalBootstrapTools: [name],
+      __vfAllowedRemoteTools: [name],
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () => Promise.resolve([definition]),
+        executeTool: () => Promise.resolve({}),
+      })],
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  await assistant.generate({ input: "Hi" });
+  const files = model.calls[0]!.tools?.find((entry) => entry.name === name);
+  assert(files?.type === "function");
+  assertEquals(files.inputSchema, {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      project_reference: { type: "string", description: "Project ID or slug unless scoped." },
+      branch: { type: "string" },
+      environment: { type: "string" },
+      release: { type: "string" },
+      pattern: { type: "string" },
+      cursor: { type: "string", description: "Copy page_info.next unchanged." },
+      sort_by: { type: "string" },
+      sort_order: { type: "string" },
+      limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+    },
+  });
+  assert(files.description?.includes("glob pattern"));
+  assertEquals(definition, original);
+});

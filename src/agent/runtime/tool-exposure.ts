@@ -222,6 +222,8 @@ export type ToolExposureState = {
 export type ToolExposurePlan = {
   authorized: ToolDefinition[];
   visible: ToolDefinition[];
+  /** Includes optional startup tools selected for a deferred catalog. */
+  bootstrapToolNames?: ReadonlySet<string>;
   deferred: ToolDefinition[];
   loadedToolNames: Set<string>;
   maxLoadedTools?: number;
@@ -1669,6 +1671,7 @@ export function createToolExposurePlan(input: {
   return {
     authorized,
     visible,
+    bootstrapToolNames: bootstrap,
     deferred,
     loadedToolNames: input.state.loadedToolNames,
     ...(maxLoadedTools === undefined ? {} : { maxLoadedTools }),
