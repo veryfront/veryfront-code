@@ -29,7 +29,7 @@ import { type BoundedJsonValue, snapshotBoundedJsonValue } from "#veryfront/sche
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
-import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
+import { isPlatformResourceGroup, parseAppGroup, toolGroupPrefix } from "./tool-group.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import {
@@ -1143,18 +1143,32 @@ function rankCanonicalToolMatches(
   );
 }
 
-/** A trailing namespace separator selects a group, never a partial tool id. */
-function toolGroupQuery(query: string): string | undefined {
-  if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return undefined;
-  const canonical = parseCanonicalIntegrationQuery(query);
+interface ToolGroupQuery {
+  kind: "namespace" | "resource" | "app";
+  matches: (candidate: SearchableTool) => boolean;
+}
+
+/** Only explicit group syntax selects a group, never a partial tool id. */
+function toolGroupQuery(query: string): ToolGroupQuery | undefined {
+  if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return;
   const trimmed = privateTextToLowerCase(privateTextTrim(query));
-  return isPlatformResourceGroup(trimmed) ||
-      (canonical && trimmed === `${canonical.namespace}__`)
-    ? trimmed
-    : undefined;
+  if (isPlatformResourceGroup(trimmed)) {
+    return { kind: "resource", matches: (candidate) => toolGroupPrefix(candidate) === trimmed };
+  }
+  const app = parseAppGroup(privateTextTrim(query));
+  if (app) return { kind: "app", matches: (candidate) => app(candidate.name) };
+  const canonical = parseCanonicalIntegrationQuery(query);
+  if (!canonical || trimmed !== `${canonical.namespace}__`) return;
+  return {
+    kind: "namespace",
+    matches: (candidate) =>
+      parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
+        canonical.namespace,
+  };
 }
 
 function rankToolExposureMatches(input: {
+  group: ToolGroupQuery | undefined;
   query: string;
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
@@ -1167,7 +1181,7 @@ function rankToolExposureMatches(input: {
   );
   if (!query) return [];
   const candidates = collectSearchCandidates(input);
-  const group = toolGroupQuery(input.query);
+  const { group } = input;
   if (group !== undefined) {
     const availableNames = createPrivateSet(mapPrivateArray(
       filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
@@ -1179,17 +1193,16 @@ function rankToolExposureMatches(input: {
           candidates,
           (candidate) =>
             (candidate.status === "available" || !setHas(availableNames, candidate.name)) &&
-            (isPlatformResourceGroup(group)
-              ? toolGroupPrefix(candidate) === group
-              : parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))
-                ?.integration ===
-                privateTextSlice(group, 0, group.length - 2)),
+            group.matches(candidate),
         ),
         toSearchMatch,
       ),
-      (left, right) => compareAscii(left.name, right.name),
+      // App ranges describe deferred tools. Keep those ahead of already visible siblings.
+      group.kind === "app"
+        ? compareToolSearchMatches
+        : (left, right) => compareAscii(left.name, right.name),
     );
-    if (members.length > 0 || isPlatformResourceGroup(group)) return members;
+    if (members.length > 0 || group.kind !== "namespace") return members;
   }
 
   // Canonical integration ids are classified before any normalized matching.
@@ -1696,6 +1709,7 @@ export function searchToolExposure(input: {
   const reservation = openStepReservation(input.state, input.step);
   let ranked = reconcileEvictedMatches(
     rankToolExposureMatches({
+      group,
       query: input.query,
       available: input.available ?? [],
       authorized: input.authorized,
@@ -2073,12 +2087,13 @@ export function searchToolExposureMetadata(input: {
   authorized: readonly ToolDefinition[];
   available?: readonly ToolDefinition[];
 }): ToolMetadataSearchResult {
+  const group = toolGroupQuery(input.query);
   const ranked = rankToolExposureMatches({
+    group,
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,
   });
-  const group = toolGroupQuery(input.query);
   const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const seen = createPrivateSet<string>([]);
   const matches: ToolMetadataMatch[] = [];

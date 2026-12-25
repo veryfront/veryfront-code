@@ -228,6 +228,13 @@ count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
 
+When an app has ten or more deferred tools, the inventory also lists smaller
+queries such as `outlook__#calendar`. Each covers up to nine deferred tools.
+The runtime groups names by their last word and splits large groups into
+alphabetical ranges. Copy the entire listed query, including any range, to
+load that group. Use the app namespace if the inventory omits a group. The
+model's schema limit still applies.
+
 Tool schema compatibility follows the model backend as well as its wire protocol. Veryfront Cloud
 Mistral models retain root `oneOf` tool schemas, including each variant's required fields and
 `additionalProperties` constraints. Native OpenAI models retain their root schema restrictions.

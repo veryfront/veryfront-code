@@ -596,3 +596,34 @@ it("keeps small catalogs intact and summarizes namespaces beyond the map limit",
   assertStringIncludes(next, "- extra__send: Send a message.");
   assertEquals(next.includes("additional authorized deferred tools"), false);
 });
+
+it("offers bounded resource queries for large apps without changing small namespaces", () => {
+  const deferred = [
+    ...Array.from({ length: 10 }, (_, index) => ({ name: `outlook__op${9 - index}_email` })),
+    { name: "outlook__list_calendars" },
+    { name: "outlook__get_calendar" },
+    { name: "gmail__get_email" },
+  ];
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], deferred)[0]!.content;
+  assertStringIncludes(content, 'query: "outlook__"');
+  assertStringIncludes(content, 'query: "outlook__#calendar" (2 tools)');
+  assertStringIncludes(content, 'query: "outlook__#email:op0_email..op8_email" (9 tools)');
+  assertStringIncludes(content, 'query: "outlook__#email:op9_email..op9_email" (1 tool)');
+  assertEquals(content.includes("gmail__#"), false);
+});
+
+it("bounds app subgroups independently from the namespace and platform lists", () => {
+  const tools = Array.from({ length: 120 }, (_, i) => ({ name: `github__list_resource${i}` }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
+    ...tools,
+    {
+      name: "veryfront__list_members",
+      discovery: { type: "platform", version: 1, domain: "projects", resource: "Members" },
+    },
+    { name: "gmail__get_draft" },
+  ])[0]!.content;
+  assertStringIncludes(content, 'query: "gmail__"');
+  assertStringIncludes(content, 'query: "veryfront__projects__members__"');
+  assertStringIncludes(content, "additional app groups are omitted.");
+  assertEquals(content.includes("veryfront__#"), false);
+});

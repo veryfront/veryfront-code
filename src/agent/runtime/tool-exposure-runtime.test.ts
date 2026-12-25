@@ -1027,3 +1027,62 @@ it("only sends current file selectors for an optional platform startup tool", as
   assert(files.description?.includes("glob pattern"));
   assertEquals(definition, original);
 });
+
+it("advertises and loads a connected app subgroup in one search before execution", async () => {
+  const query = "outlook__#calendar";
+  const name = "outlook__list_calendars";
+  const names = [
+    name,
+    "outlook__get_calendar",
+    ...Array.from({ length: 10 }, (_, i) => `outlook__op${i}_draft`),
+  ];
+  const model = scriptedModel([
+    { toolCalls: [{ id: "search", name: "veryfront__tool_search", input: { query } }] },
+    { toolCalls: [{ id: "list", name, input: {} }] },
+    { text: "Done." },
+  ], { modelId: "hosted/app-groups", only: "generate" });
+  const executed: string[] = [];
+  const assistant = agent(
+    {
+      id: "app-group-inventory",
+      model: "hosted/app-groups",
+      system: flattenSystemInstructions(
+        withRuntimeToolInventory("Use tools.", ["veryfront__tool_search"]),
+      ),
+      skills: false,
+      tools: Object.fromEntries(names.map((id) => [id, true])),
+      toolLoading: "deferred",
+      __vfAllowedRemoteTools: names,
+      __vfRemoteToolSources: [{
+        id: "outlook",
+        listTools: () =>
+          Promise.resolve(names.map((id): ToolDefinition => ({
+            name: id,
+            description: "Outlook",
+            parameters: { type: "object", properties: { limit: { type: "integer" } } },
+          }))),
+        executeTool: (id: string) => {
+          executed.push(id);
+          return Promise.resolve({ ok: true });
+        },
+      }],
+      maxSteps: 3,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "List my calendars" });
+  assert((model.systemPrompts()[0] ?? "").includes(`query: "${query}"`));
+  assertEquals(response.toolCalls.map((call) => call.status), ["completed", "completed"]);
+  const group = response.toolCalls[0]!.result as {
+    matches: { name: string; signature?: string }[];
+  };
+  assertEquals(group.matches.map((m) => [m.name, m.signature]), [
+    ["outlook__get_calendar", "(limit?: integer)"],
+    [name, "(limit?: integer)"],
+  ]);
+  assertEquals(model.toolNames(1).filter((id) => id.startsWith("outlook__")), [
+    "outlook__get_calendar",
+    name,
+  ]);
+  assertEquals(executed, [name]);
+});
