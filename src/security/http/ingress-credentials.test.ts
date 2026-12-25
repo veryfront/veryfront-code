@@ -163,7 +163,7 @@ describe("security/http/ingress-credentials", () => {
         assertEquals(intercepted.headers.get(name), null);
         assertEquals(
           readIngressCredential(intercepted, name),
-          replacement ?? "original-credential",
+          replacement ?? (name === INGRESS_PROJECT_TOKEN_HEADER ? null : "original-credential"),
         );
         assertEquals(readIngressCredential(source, name), "original-credential");
       });
@@ -432,6 +432,18 @@ describe("security/http/ingress-credentials", () => {
     );
     // An interceptor that hands back its input unchanged changes nothing.
     assertStrictEquals(sealInterceptedRequest(source, source), source);
+  });
+
+  it("drops an arrival project token when the interceptor hands back its input", () => {
+    const source = sealIngressCredentials(
+      new Request("https://project.example/page", {
+        headers: { "x-token": API_TOKEN, [INGRESS_PROJECT_TOKEN_HEADER]: "client-supplied" },
+      }),
+    );
+    const intercepted = sealInterceptedRequest(source, source);
+
+    assertEquals(readIngressCredential(intercepted, INGRESS_PROJECT_TOKEN_HEADER), null);
+    assertEquals(readIngressCredential(intercepted, INGRESS_API_TOKEN_HEADER), API_TOKEN);
   });
 
   it("keeps the arrival x-token when the interceptor writes none", () => {

@@ -357,7 +357,8 @@ export function requestForWebSocketUpgrade(request: Request): Request {
  * combined mode) produced from the sealed `source`. A credential the
  * interceptor writes wins; any it does not write carries over from `source`,
  * since the interceptor no longer sees them in the headers it would have
- * forwarded.
+ * forwarded. The project token is the exception: only the proxy issues it, so
+ * a value the request arrived with is dropped.
  */
 export function sealInterceptedRequest(source: Request, intercepted: Request): Request {
   const before = IntrinsicReflectApply(WeakMapGet, ingressCredentials, [source]) as
@@ -390,7 +391,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
       if (!IntrinsicReflectApply(FunctionHasInstance, NativeTypeError, [error])) throw error;
     }
   } else if (registered !== undefined) {
-    if (intercepted === source) return source;
+    if (intercepted === source && registered[INGRESS_PROJECT_TOKEN_HEADER] === null) return source;
     sealed = intercepted;
     after = registered;
   } else {
@@ -406,8 +407,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
       // arrived with stays, as it did when interceptors saw the raw request.
       [INGRESS_API_TOKEN_HEADER]: after[INGRESS_API_TOKEN_HEADER] ??
         before[INGRESS_API_TOKEN_HEADER],
-      [INGRESS_PROJECT_TOKEN_HEADER]: after[INGRESS_PROJECT_TOKEN_HEADER] ??
-        before[INGRESS_PROJECT_TOKEN_HEADER],
+      [INGRESS_PROJECT_TOKEN_HEADER]: written[INGRESS_PROJECT_TOKEN_HEADER],
       [INGRESS_INFERENCE_TOKEN_HEADER]: after[INGRESS_INFERENCE_TOKEN_HEADER] ??
         before[INGRESS_INFERENCE_TOKEN_HEADER],
       [INGRESS_HELPER_TOKEN_HEADER]: after[INGRESS_HELPER_TOKEN_HEADER] ??

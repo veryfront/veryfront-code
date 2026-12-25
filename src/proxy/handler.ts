@@ -1571,6 +1571,14 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           serviceTokenIdentity,
           req.signal,
         );
+        if (!visitorProjectToken) {
+          // Either side may be the stale one; resolve routing again next time.
+          deleteCachedRoutingLookup(
+            normalizeProjectLookupKey(
+              serviceTokenIdentity.projectSlug ?? serviceTokenIdentity.customDomain ?? host,
+            ),
+          );
+        }
       }
     }
 
