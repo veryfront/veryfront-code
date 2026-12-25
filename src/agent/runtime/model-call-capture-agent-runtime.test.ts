@@ -108,20 +108,6 @@ function bindSyntheticRunEventSink(): AgentRunEventSink {
   return sink;
 }
 
-async function withLifecycleMode<T>(
-  mode: "legacy" | "active",
-  run: () => Promise<T>,
-): Promise<T> {
-  const previousMode = Deno.env.get("VF_STREAM_LIFECYCLE_MODE");
-  Deno.env.set("VF_STREAM_LIFECYCLE_MODE", mode);
-  try {
-    return await run();
-  } finally {
-    if (previousMode === undefined) Deno.env.delete("VF_STREAM_LIFECYCLE_MODE");
-    else Deno.env.set("VF_STREAM_LIFECYCLE_MODE", previousMode);
-  }
-}
-
 async function streamSyntheticTurn(
   name: string,
   model: ModelRuntime,
@@ -700,12 +686,12 @@ describe("agent runtime model-call capture", () => {
         } satisfies ModelRuntime,
       );
 
-      const body = await withLifecycleMode(mode, () =>
-        streamSyntheticTurn(
-          "model-call-capture-rate-limit-retry-after",
-          model,
-          bindSyntheticRunEventSink(),
-        ));
+      const body = await streamSyntheticTurn(
+        "model-call-capture-rate-limit-retry-after",
+        model,
+        bindSyntheticRunEventSink(),
+        { streamLifecycleMode: mode },
+      );
 
       assertEquals(dispatchedAt.length, 2);
       assertEquals(dispatchedAt[1]! - dispatchedAt[0]! >= 75, true);
@@ -736,13 +722,12 @@ describe("agent runtime model-call capture", () => {
         } satisfies ModelRuntime,
       );
 
-      const body = await withLifecycleMode(mode, () =>
-        streamSyntheticTurn(
-          "model-call-capture-rate-limit-short-watchdog",
-          model,
-          bindSyntheticRunEventSink(),
-          { streamIdleTimeoutMs: 2_000 },
-        ));
+      const body = await streamSyntheticTurn(
+        "model-call-capture-rate-limit-short-watchdog",
+        model,
+        bindSyntheticRunEventSink(),
+        { streamIdleTimeoutMs: 2_000, streamLifecycleMode: mode },
+      );
 
       assertEquals(dispatchedAt.length, 2);
       // Without the watchdog bound the replay would wait the full 5 seconds.
@@ -785,12 +770,12 @@ describe("agent runtime model-call capture", () => {
         } satisfies ModelRuntime,
       );
 
-      const body = await withLifecycleMode(mode, () =>
-        streamSyntheticTurn(
-          "model-call-capture-rate-limit-same-reasoning",
-          model,
-          bindSyntheticRunEventSink(),
-        ));
+      const body = await streamSyntheticTurn(
+        "model-call-capture-rate-limit-same-reasoning",
+        model,
+        bindSyntheticRunEventSink(),
+        { streamLifecycleMode: mode },
+      );
       let responseMessage: ChatUiMessage | undefined;
       for await (
         const _chunk of createChatUiMessageStreamFromDataStream({

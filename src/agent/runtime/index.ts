@@ -399,7 +399,10 @@ export {
 } from "./provider-tool-compat.ts";
 export { accumulateUsage, getMaxSteps, normalizeInput } from "./input-utils.ts";
 export { createStreamState, processStream } from "./chat-stream-handler.ts";
-import { resolveStreamLifecycleModeFromEnv } from "./stream-lifecycle-mode.ts";
+import {
+  resolveStreamLifecycleModeFromEnv,
+  type StreamLifecycleMode,
+} from "./stream-lifecycle-mode.ts";
 export type {
   ChatStreamCallbacks,
   ChatStreamState,
@@ -3647,6 +3650,8 @@ export type AgentRuntimeInternalOptions = {
    * wait before a provider stream replay stays inside it.
    */
   streamIdleTimeoutMs?: number;
+  /** Stream lifecycle mode to use instead of the one the host environment selects. */
+  streamLifecycleMode?: StreamLifecycleMode;
   /** Observe original producer settlement before it starts, including its full cleanup. */
   onStreamCompletion?: (completion: Promise<void>) => void;
   /** Exact pending tool invocation trusted by the hosted control plane. */
@@ -3786,6 +3791,7 @@ export class AgentRuntime {
   #modelCallThinking: AgentRuntimeInternalOptions["modelCallThinking"];
   #modelStreamTimeouts: AgentRuntimeInternalOptions["modelStreamTimeouts"];
   readonly #streamIdleTimeoutMs: AgentRuntimeInternalOptions["streamIdleTimeoutMs"];
+  readonly #streamLifecycleMode: AgentRuntimeInternalOptions["streamLifecycleMode"];
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
@@ -3821,6 +3827,7 @@ export class AgentRuntime {
     this.#modelCallThinking = internalOptions.modelCallThinking;
     this.#modelStreamTimeouts = internalOptions.modelStreamTimeouts;
     this.#streamIdleTimeoutMs = internalOptions.streamIdleTimeoutMs;
+    this.#streamLifecycleMode = internalOptions.streamLifecycleMode;
     this.#manualPause = internalOptions.manualPause;
     this.#onStreamCompletion = internalOptions.onStreamCompletion;
     this.#persistRecoveryBoundary = internalOptions.persistRecoveryBoundary;
@@ -6929,7 +6936,8 @@ export class AgentRuntime {
         modelMessages,
         { beforeAcceptance: fittedRequest.commitToolExposure },
       );
-      const streamLifecycleMode = resolveStreamLifecycleModeFromEnv();
+      const streamLifecycleMode = this.#streamLifecycleMode ??
+        resolveStreamLifecycleModeFromEnv();
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
       const firstCallOfUserTurn = searchFirstPending;
       searchFirstPending = false;
