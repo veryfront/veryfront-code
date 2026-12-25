@@ -3778,7 +3778,7 @@ export class AgentRuntime {
   #modelResolverState: AgentRuntimeModelResolverState;
   #modelCallThinking: AgentRuntimeInternalOptions["modelCallThinking"];
   #modelStreamTimeouts: AgentRuntimeInternalOptions["modelStreamTimeouts"];
-  #streamIdleTimeoutMs: AgentRuntimeInternalOptions["streamIdleTimeoutMs"];
+  readonly #streamIdleTimeoutMs: AgentRuntimeInternalOptions["streamIdleTimeoutMs"];
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
