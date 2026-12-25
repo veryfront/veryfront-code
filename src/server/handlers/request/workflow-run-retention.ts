@@ -66,24 +66,70 @@ export async function sweepExpiredWorkflowRuns(
     return { stores: 0, deleted: 0 };
   }
   let deleted = 0;
+  let failed = false;
   for (const prefix of prefixes) {
     const backend = stores.open(prefix);
     try {
       deleted += await reapExpiredWorkflowRuns(backend, nowMs);
     } catch (error) {
+      failed = true;
       logSweepFailure("reap store", error);
     } finally {
       await backend.destroy().catch(() => undefined);
     }
   }
-  return { stores: prefixes.length, deleted };
+  const result = { stores: prefixes.length, deleted };
+  if (!failed && deleted === 0) {
+    serverLogger.info("[workflow-run-retention] Sweep completed", result);
+  }
+  return result;
 }
 
+// Redis replies carry their code in the message. Never log the rest of the
+// reply, arbitrary error properties or connection details.
+const REDIS_FAILURE_CODES = new Set([
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "CERT_HAS_EXPIRED",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "NOPERM",
+  "NOAUTH",
+  "WRONGPASS",
+  "OOM",
+  "READONLY",
+  "LOADING",
+  "WRONGTYPE",
+]);
+
 function logSweepFailure(step: string, error: unknown): void {
-  serverLogger.warn("[workflow-run-retention] Sweep step failed", {
-    step,
-    errorName: error instanceof Error ? error.name : "unknown",
-  });
+  let errorName = "unknown";
+  let errorCode = "unknown";
+  try {
+    if (error instanceof Error) {
+      errorName = "Error";
+      const code = "code" in error ? error.code : undefined;
+      const message = error.message;
+      if (typeof code === "string" && REDIS_FAILURE_CODES.has(code)) {
+        errorCode = code;
+      } else if (message === "Connection timeout") {
+        // node-redis ConnectionTimeoutError inherits the name Error and has no code.
+        errorCode = "ETIMEDOUT";
+      } else if (typeof message === "string") {
+        const reply = message.split(" ", 1)[0];
+        if (reply && REDIS_FAILURE_CODES.has(reply)) errorCode = reply;
+      }
+    }
+  } catch {
+    // A provider error can expose throwing getters. Keep the sweep non-throwing.
+  }
+  serverLogger.warn("[workflow-run-retention] Sweep step failed", { step, errorName, errorCode });
 }
 
 /** Redis-backed stores under `within` on one Redis server. */
