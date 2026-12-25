@@ -87,6 +87,7 @@ export const RUN_EVENT_TYPES = [
   "RUNTIME_EVENT_RECORDED",
   "AGENT_RUN_DETACHED_ACCEPTED",
   "AGENT_RUN_INTEGRATION_CONNECTION_REFUSED",
+  "AGENT_RUN_DELEGATION_UNAVAILABLE",
   "AGENT_RUN_REPLAYED_UPLOADS_SEALED",
   "MODEL_CALL_COMPLETED",
   // legacy: removed in Phase F -- UNKNOWN exists only while unprojectable legacy rows can be read.
@@ -223,6 +224,7 @@ const RUN_EVENT_WIRE_NAMES = {
   RUNTIME_EVENT_RECORDED: "RuntimeEventRecorded",
   AGENT_RUN_DETACHED_ACCEPTED: "AgentRunDetachedAccepted",
   AGENT_RUN_INTEGRATION_CONNECTION_REFUSED: "AgentRunIntegrationConnectionRefused",
+  AGENT_RUN_DELEGATION_UNAVAILABLE: "AgentRunDelegationUnavailable",
   AGENT_RUN_REPLAYED_UPLOADS_SEALED: "AgentRunReplayedUploadsSealed",
   MODEL_CALL_COMPLETED: "ModelCallCompleted",
   UNKNOWN: "Unknown",
