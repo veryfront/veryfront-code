@@ -385,7 +385,7 @@ export default tool({
 audience's base URL, which the account sets on the audience. Only the `accept`,
 `content-type`, `if-match`, `if-none-match`, `idempotency-key` and
 `x-request-id` headers are sent. A string body is sent as text; any other JSON
-value is sent as JSON.
+value is sent as JSON. A `null` body, like no body, sends none, as the API does.
 
 It resolves with the audience's own `status`, its `content-type`,
 `retry-after` and `etag` `headers`, and its `body`: parsed JSON for a JSON

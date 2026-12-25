@@ -364,6 +364,7 @@ function readDelegatedRequest(
   const headers = readDelegatedHeaders(read("headers"));
   const body = read("body");
   let snapshot: JsonValue | undefined;
+  // The API sends no body for null as for none, so neither is sent to it.
   if (body !== undefined && body !== null) {
     try {
       snapshot = executorToolJson(body, maxBodyBytes);

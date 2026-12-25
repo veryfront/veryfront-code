@@ -70,7 +70,7 @@ export interface DelegatedRequest {
   headers?: Partial<Record<DelegatedRequestHeaderName, string>>;
   /**
    * The body. Only `POST`, `PUT` and `PATCH` take one. A string is sent as text; any other JSON
-   * value is sent as JSON. At most 1 MiB once encoded.
+   * value is sent as JSON. `null`, like no body, sends none, as the API does. At most 1 MiB once encoded.
    */
   body?: unknown;
 }

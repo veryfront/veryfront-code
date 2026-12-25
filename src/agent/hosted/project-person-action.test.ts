@@ -357,6 +357,24 @@ describe("project delegated requests", () => {
     f.call!.close();
   });
 
+  it("sends no body for a null one, as the API treats it", async () => {
+    const acted: Parameters<HostedPersonAction>[0][] = [];
+    const f = fixture({
+      declared,
+      act: (input) => {
+        acted.push(input);
+        return answered();
+      },
+    });
+    await f.call!.client.delegatedRequest({ ...read, method: "POST", body: null });
+    assertEquals(acted, [{
+      toolName: "find-projects",
+      toolCallId: "call-1",
+      delegatedRequest: { ...read, method: "POST" },
+    }]);
+    f.call!.close();
+  });
+
   it("matches the declaration in canonical form, as the API does", async () => {
     const acted: Parameters<HostedPersonAction>[0][] = [];
     const f = fixture({
