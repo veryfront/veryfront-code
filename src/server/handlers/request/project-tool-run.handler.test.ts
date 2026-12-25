@@ -8,6 +8,7 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
 import { createControlPlaneSignature, createCtx } from "./internal-agent-run.test-helpers.ts";
 import { ProjectToolRunHandler } from "./project-tool-run.handler.ts";
+import { deleteEnv, setEnv } from "#veryfront/platform/compat/process/env.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 
 const path = "/api/control-plane/tools/run";
@@ -145,6 +146,29 @@ describe("project tool single execution", () => {
     );
     assertEquals(ready.executions, 1);
     assertEquals(ready.body.isError, false);
+  });
+  it("refuses an empty required value before execution", async () => {
+    const result = await runWithProjectEnv(
+      { WEATHER_API_KEY: "" },
+      () => invoke({ requiresKey: true }),
+    );
+    assertEquals(result.executions, 0);
+    assertEquals(result.body.content[0].text, "WEATHER_API_KEY isn't set in Development");
+  });
+  it("checks the same scoped writes and deletions as getEnv", async () => {
+    await runWithProjectEnv({}, async () => {
+      setEnv("WEATHER_API_KEY", "fixture");
+      assertEquals((await invoke({ requiresKey: true })).executions, 1);
+    });
+    await runWithProjectEnv({ WEATHER_API_KEY: "fixture" }, async () => {
+      deleteEnv("WEATHER_API_KEY");
+      assertEquals((await invoke({ requiresKey: true })).executions, 0);
+    });
+  });
+  it("requires a project environment for hosted declarations", async () => {
+    const result = await invoke({ requiresKey: true });
+    assertEquals(result.executions, 0);
+    assertEquals(result.body.isError, true);
   });
   it("does not execute a registry tool absent from this discovery result", async () => {
     const stale = tool({

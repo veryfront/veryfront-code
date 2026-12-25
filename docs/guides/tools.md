@@ -345,7 +345,9 @@ Set values in the project environment. Keep values out of the declaration. Set `
 Use a static array so the tool catalog can show the names before you run the tool.
 
 Hosted tool tests and tool evals check the selected environment before calling the tool. A missing
-required variable stops the run and the error names the variable. Your implementation still reads
+or empty required variable stops the run. The error names the variable. Without an active project
+environment, the check treats required variables as missing and never reads the host environment.
+Only `tool()` supports these declarations. Your implementation still reads
 the value with `getEnv("WEATHER_API_KEY")` from `veryfront`. Handle optional variables and local calls
 in your implementation.
 
