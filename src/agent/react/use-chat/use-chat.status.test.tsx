@@ -371,6 +371,13 @@ describe("react/agent/useChat status lifecycle", () => {
       // The default agent model is openai/gpt-5.4-mini, so another provider's
       // key alone fails again unless the agent's model names that provider.
       assertStringIncludes(setup, 'also set your agent\'s model to "auto" or "<provider>/<model>"');
+      // `dev` reads .env once at startup, so following the own-key option and
+      // sending again hits the same refusal until the server restarts.
+      assertEquals(
+        guidance.at(-1),
+        "After you edit .env, restart veryfront dev.",
+        "the setup ends with the restart the own-key option needs",
+      );
     } finally {
       flushSync(() => root.unmount());
       await settle();

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createError, ensureError, toError } from "#veryfront/errors/veryfront-error.ts";
 import {
+  DEV_ENV_RESTART_LINE,
   inferenceSetupChatLines,
   NO_INFERENCE_HEADING,
   NO_MODEL_CREDENTIALS_CODE,
@@ -312,8 +313,12 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
           // reader is looking at, so the chat carries it (issue-inbox#5914). The
           // hook composes it because it knows the protocol; the notice only
           // draws the lines it is given.
+          //
+          // The restart line closes it: `dev` reads .env once at startup
+          // (`loadDevProjectEnv`), so a reader who follows the own-key option
+          // and sends again hits the same refusal until the server restarts.
           const guidance = code === NO_MODEL_CREDENTIALS_CODE
-            ? [NO_INFERENCE_HEADING, ...inferenceSetupChatLines()]
+            ? [NO_INFERENCE_HEADING, ...inferenceSetupChatLines(), DEV_ENV_RESTART_LINE]
             : undefined;
           if (!code) throw error;
           throw Object.assign(error, guidance ? { code, guidance } : { code });
