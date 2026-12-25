@@ -1,3 +1,5 @@
+import { readRunStopObserverExpiry } from "#veryfront/server/handlers/request/project-run-cancellation-observer.ts";
+import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import { decodeProjectRunOutput } from "./project-run-output-stream.ts";
@@ -28,11 +30,11 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 export async function executeInstalledProjectRun(options: {
   sessions: Pick<HostedExecutorSessionPool, "start">;
   session: Omit<HostedExecutorSessionOptions, "createOperations">;
-  installation: Omit<ExecutorProjectRunInstall, "binding">;
+  installation: Omit<ExecutorProjectRunInstall, "binding" | "hostStopExpiresAt">;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
-  /** Trusted host routes only. Does not switch the legacy executor bootstrap to credential-free mode. */
+  /** Trusted host routes only. A supplied stop capability stays in the host vault. */
   credentialEgress?: Omit<
     Parameters<typeof createRunCredentialEgressOperation>[0],
     "vault" | "signal"
@@ -66,11 +68,31 @@ export async function executeInstalledProjectRun(options: {
       generation: 1,
     },
   });
+  if (installation.hostStopExpiresAt !== undefined) {
+    throw new TypeError("Only the broker can bind host stop authority");
+  }
   const configuration = snapshotCapturedProjectConfiguration(
     options.configuration,
     installation.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
+  const { stopToken, ...withoutStop } = credentials;
+  const hostStop = credentialEgress && stopToken !== undefined;
+  let hostStopExpiresAt: number | null | undefined;
+  if (hostStop) {
+    requireInferenceProviderCredential(stopToken, "Run stop token header");
+    for (const id of ["run.cancellation-status", "run.cancellation-ack", "run.pause-ack"]) {
+      const expectedMethod = id === "run.cancellation-status" ? "GET" : "POST";
+      const route = credentialEgress.routes.find((candidate) => candidate.id === id);
+      if (route?.credential !== "stopToken" || (route.method ?? "POST") !== expectedMethod) {
+        throw new TypeError("Incomplete host stop routes");
+      }
+    }
+    hostStopExpiresAt = readRunStopObserverExpiry(stopToken) ?? null;
+  }
+  const admitted = hostStopExpiresAt === undefined
+    ? installation
+    : { ...installation, hostStopExpiresAt };
   if (await computeHash(rawBody) !== installation.requestSha256) {
     throw new TypeError("Installed run request digest mismatch");
   }
@@ -90,7 +112,7 @@ export async function executeInstalledProjectRun(options: {
     readMetricsProjectToken: () => credentials.invocationToken,
     createOperations(binding, signal) {
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
-        ...installation,
+        ...admitted,
         binding: {
           allocationId: binding.allocationId,
           invocationId: binding.invocationId,
@@ -100,7 +122,11 @@ export async function executeInstalledProjectRun(options: {
       const operations = new Map<string, ExecutorOperation>();
       operations.set(
         "project.run.context",
-        createExecutorProjectRunContextOperation(bound, configuration, credentials),
+        createExecutorProjectRunContextOperation(
+          bound,
+          configuration,
+          hostStop ? withoutStop : credentials,
+        ),
       );
       const vault = credentialEgress
         ? createRunCredentialVault({
@@ -140,7 +166,7 @@ export async function executeInstalledProjectRun(options: {
       const binding = started.binding;
       if (!binding) throw new Error("Project run allocation is not bound");
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
-        ...installation,
+        ...admitted,
         binding: {
           allocationId: binding.allocationId,
           invocationId: binding.invocationId,

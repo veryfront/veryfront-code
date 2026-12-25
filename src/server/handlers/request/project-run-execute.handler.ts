@@ -1,3 +1,9 @@
+import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
+import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
+import type {
+  RunStopReply,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
@@ -28,8 +34,10 @@ import {
   readProviderRequestRejectionMessage,
 } from "#veryfront/provider/runtime-loader/provider-error-diagnostic.ts";
 import {
+  createCancellationStatusReader,
   observeProjectRunCancellation,
   readRunStopObserverExpiry,
+  snapshotRunStopReply,
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -404,8 +412,6 @@ const ObjectHasOwn = Object.hasOwn;
 const ObjectFreeze = Object.freeze;
 const ResponseStatusGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const ResponseOkGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
-const ResponseBodyGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "body")!.get!;
-const ReadableStreamCancel = ReadableStream.prototype.cancel;
 const ObjectValues = Object.values;
 const ArraySome = Array.prototype.some;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
@@ -4315,17 +4321,65 @@ async function withProjectRunRuntimeObservations<T>(
 }
 
 /** Release acknowledgement bodies through operations captured before project code runs. */
-async function cancelAcknowledgementBody(response: Response): Promise<void> {
-  const body = ReflectApply(ResponseBodyGetter, response, []) as ReadableStream | null;
-  if (body) await ReflectApply(ReadableStreamCancel, body, []);
+async function cancelAcknowledgementBody({ body }: RunStopReply): Promise<void> {
+  if (body) await cancelPrivateStream(body);
+}
+
+async function readStopDecision({ body }: RunStopReply): Promise<unknown> {
+  if (!body) return undefined;
+  const reader = getPrivateStreamReader(body);
+  try {
+    const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    let text = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return privateJsonParse(text + decoder.decode());
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const RunStopObserverNow = Date.now;
+
+function createDirectRunStopTransport(req: Request, runId: string): RunStopTransport | undefined {
+  const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
+  if (rawToken === null) return undefined;
+  const token = requireInferenceProviderCredential(rawToken, "Run stop token header");
+  try {
+    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+    const base = `${apiUrl}/runs/${encodeURIComponent(runId)}`;
+    const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+    const post = (url: string) => async (signal: AbortSignal) =>
+      snapshotRunStopReply(
+        await transport(url, {
+          method: "POST",
+          redirect: "error",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: "{}",
+          signal,
+        }),
+      );
+    return {
+      expiresAt: readRunStopObserverExpiry(token),
+      readStatus: createCancellationStatusReader(transport, `${base}/cancellation-status`, token),
+      acknowledgeCancellation: post(`${base}/cancellation-ack`),
+      acknowledgePause: post(`${base}/pause-ack`),
+    };
+  } catch {
+    serverLogger.warn("[project-run-execute] Stop acknowledgement transport is unavailable", {
+      runId,
+    });
+    return undefined;
+  }
+}
 
 /** Independent evidence of a settled execution, never evidence from abort alone. */
 function createRunStopAcknowledger(
   req: Request,
   runId: string,
+  stop: RunStopTransport | undefined,
   executionSignal?: AbortSignal,
   afterAcknowledged?: () => Promise<void>,
   onCancellationRequested?: () => void,
@@ -4334,24 +4388,8 @@ function createRunStopAcknowledger(
   startObserver: () => boolean;
   disposeObserver: () => void;
 } | undefined {
-  const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
-  if (rawToken === null) return undefined;
-  const token = requireInferenceProviderCredential(rawToken, "Run stop token header");
-  let url: string;
-  let cancellationStatusUrl: string;
-  let transport: typeof fetch;
-  try {
-    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-    url = `${apiUrl}/runs/${encodeURIComponent(runId)}/cancellation-ack`;
-    cancellationStatusUrl = `${apiUrl}/runs/${encodeURIComponent(runId)}/cancellation-status`;
-    transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
-  } catch {
-    serverLogger.warn("[project-run-execute] Stop acknowledgement transport is unavailable", {
-      runId,
-    });
-    return undefined;
-  }
-  const expiresAt = readRunStopObserverExpiry(token);
+  if (!stop) return undefined;
+  const { expiresAt, readStatus, acknowledgeCancellation } = stop;
   let observerStarted = false;
   let observerDisposed = false;
   let stopObservation = () => {};
@@ -4364,9 +4402,7 @@ function createRunStopAcknowledger(
     observerStarted = true;
     if (onCancellationRequested && expiresAt !== undefined && expiresAt > RunStopObserverNow()) {
       stopObservation = observeProjectRunCancellation({
-        fetch: transport,
-        url: cancellationStatusUrl,
-        token,
+        readStatus,
         expiresAt,
         onStopRequested: () => {
           // Canonical cancellation survives completed HTTP transport. It is still not
@@ -4408,16 +4444,12 @@ function createRunStopAcknowledger(
   }
   async function sendAcknowledgement(): Promise<void> {
     try {
-      const response = await transport(url, {
-        method: "POST",
-        redirect: "error",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: "{}",
-        // Execution's signal is already aborted; this request owns its deadline.
-        signal: ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
-      });
+      // Execution's signal is already aborted; this request owns its deadline.
+      const response = await acknowledgeCancellation(
+        ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
+      );
       await cancelAcknowledgementBody(response);
-      if (!ReflectApply(ResponseOkGetter, response, [])) {
+      if (response.status < 200 || response.status >= 300) {
         throw new TaskError("Run stop acknowledgement rejected");
       }
       try {
@@ -4465,7 +4497,7 @@ function readSealedBearerToken(req: Request): string | undefined {
 }
 
 async function rejectRunPauseAcknowledgement(
-  response: Response,
+  response: RunStopReply,
   status: number,
   runId: string,
 ): Promise<boolean | undefined> {
@@ -4493,16 +4525,16 @@ function isRunPauseAcknowledgementBody(
 }
 
 async function readRunPauseAcknowledgement(
-  response: Response,
+  response: RunStopReply,
   runId: string,
   afterPauseAcknowledged: (() => Promise<void>) | undefined,
 ): Promise<boolean | undefined | "retry"> {
-  const status = ReflectApply(ResponseStatusGetter, response, []) as number;
+  const { status } = response;
   if (status < 500) {
-    if (!ReflectApply(ResponseOkGetter, response, [])) {
+    if (response.status < 200 || response.status >= 300) {
       return await rejectRunPauseAcknowledgement(response, status, runId);
     }
-    const body: unknown = await ReflectApply(ResponsePrototypeJson, response, []);
+    const body: unknown = await readStopDecision(response);
     if (isRunPauseAcknowledgementBody(status, body)) {
       // Only the actual successful server acknowledgement may trigger the probe.
       // Conservative stop decisions after rejection or cancellation are not pause evidence.
@@ -4531,24 +4563,12 @@ async function readRunPauseAcknowledgement(
 function createRunPauseAcknowledger(
   req: Request,
   runId: string,
+  stop: RunStopTransport | undefined,
   sleep: (ms: number) => Promise<void>,
   afterPauseAcknowledged?: () => Promise<void>,
 ): ((decisionStopped?: AbortSignal) => Promise<boolean | undefined>) | undefined {
-  const rawToken = readIngressCredential(req, INGRESS_RUN_STOP_TOKEN_HEADER);
-  if (rawToken === null) return undefined;
-  const token = requireInferenceProviderCredential(rawToken, "Run stop token header");
-  let url: string;
-  let transport: typeof fetch;
-  try {
-    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-    url = `${apiUrl}/runs/${encodeURIComponent(runId)}/pause-ack`;
-    transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
-  } catch {
-    serverLogger.warn("[project-run-execute] Pause acknowledgement transport is unavailable", {
-      runId,
-    });
-    return undefined;
-  }
+  if (!stop) return undefined;
+  const { acknowledgePause } = stop;
   // Captured before project code runs, so a replaced `Request.prototype.signal` getter cannot
   // throw from or forge the acknowledgement.
   const signal = readRequestSignal(req);
@@ -4559,17 +4579,11 @@ function createRunPauseAcknowledger(
     for (let attempt = 1;; attempt++) {
       if (isAbortSignalAborted(requestStopped)) return true;
       try {
-        const response = await transport(url, {
-          method: "POST",
-          redirect: "error",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: "{}",
-          // A cancelled request stops waiting for the answer at once.
-          signal: ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-            requestStopped,
-            ReflectApply(RunStopTimeout, AbortSignal, [WORKFLOW_PAUSE_ACK_TIMEOUT_MS]),
-          ]]),
-        });
+        // A cancelled request stops waiting for the answer at once.
+        const response = await acknowledgePause(ReflectApply(TaskAbortSignalAny, AbortSignal, [[
+          requestStopped,
+          ReflectApply(RunStopTimeout, AbortSignal, [WORKFLOW_PAUSE_ACK_TIMEOUT_MS]),
+        ]]));
         const decision = await readRunPauseAcknowledgement(response, runId, afterPauseAcknowledged);
         if (decision !== "retry") return decision;
       } catch {
@@ -7274,6 +7288,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
     taskDeadlineClock?: TaskDeadlineClock,
     private readonly stopRegistry: RunStopRegistry = agentRunSessionManager.stopRegistry,
     installedRun?: ExecutorProjectRunInstall,
+    private readonly installedRunStop?: RunStopTransport,
   ) {
     super();
     this.installedRun = installedRun === undefined
@@ -7545,9 +7560,13 @@ export class ProjectRunExecuteHandler extends BaseHandler {
             });
         };
         const runtimeOwnershipProbeSession = createOwnershipProbeSession();
+        const stop = request.runtimeConfiguration && this.installedRunStop
+          ? this.installedRunStop
+          : createDirectRunStopTransport(req, request.runId);
         const stopCallbacks = createRunStopAcknowledger(
           req,
           request.runId,
+          stop,
           executionSignal,
           () =>
             runtimeOwnershipProbeSession?.afterStopAcknowledged() ??
@@ -7558,6 +7577,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           ? createRunPauseAcknowledger(
             req,
             request.runId,
+            stop,
             this.deps.sleep,
             () =>
               runtimeOwnershipProbeSession?.afterPauseAcknowledged?.() ??

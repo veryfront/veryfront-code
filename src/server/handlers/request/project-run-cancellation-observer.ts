@@ -1,3 +1,4 @@
+import type { RunStopReply } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import {
   privateByteLength,
@@ -52,18 +53,43 @@ export function readRunStopObserverExpiry(token: string): number | undefined {
   }
 }
 
+/** Snapshot direct HTTP replies before sharing the stop protocol with executor streams. */
+export function snapshotRunStopReply(response: Response): RunStopReply {
+  return {
+    status: readResponseValue<number>(response, ResponseStatusGet),
+    body: readResponseValue<ReadableStream<Uint8Array> | null>(response, ResponseBodyGet),
+  };
+}
+
+export function createCancellationStatusReader(
+  transport: typeof fetch,
+  url: string,
+  token: string,
+) {
+  return async (signal: AbortSignal) =>
+    snapshotRunStopReply(
+      await transport(
+        url,
+        createNativeRequestInit(undefined, {
+          method: "GET",
+          redirect: "error",
+          headers: { Authorization: `Bearer ${token}` },
+          signal,
+        }),
+      ),
+    );
+}
+
 /** Observe one retained attempt capability; never publish stop-settlement evidence. */
 export function observeProjectRunCancellation(input: {
-  fetch: typeof fetch;
-  url: string;
-  token: string;
+  readStatus(signal: AbortSignal): Promise<RunStopReply>;
   expiresAt: number;
   onStopRequested: () => void;
   pollIntervalMs?: number;
   requestTimeoutMs?: number;
 }): () => void {
   // Retain every authority-bearing value before any project code can run.
-  const { fetch: transport, url, token, expiresAt, onStopRequested } = input;
+  const { readStatus, expiresAt, onStopRequested } = input;
   const intervalMs = input.pollIntervalMs ?? 1_000;
   const timeoutMs = input.requestTimeoutMs ?? 1_000;
   let active = safeInteger(expiresAt) && expiresAt > now();
@@ -97,17 +123,7 @@ export function observeProjectRunCancellation(input: {
       cancelRead?.();
     }, min(timeoutMs, expiresAt - now()));
     try {
-      const response = await transport(
-        url,
-        createNativeRequestInit(undefined, {
-          method: "GET",
-          redirect: "error",
-          headers: { Authorization: `Bearer ${token}` },
-          signal,
-        }),
-      );
-      const body = readResponseValue<ReadableStream<Uint8Array> | null>(response, ResponseBodyGet);
-      const status = readResponseValue<number>(response, ResponseStatusGet);
+      const { body, status } = await readStatus(signal);
       if (!live() || expired || status !== 200 || !body) {
         if (body) ignore(cancelPrivateStream(body));
         if (status === 404) dispose();

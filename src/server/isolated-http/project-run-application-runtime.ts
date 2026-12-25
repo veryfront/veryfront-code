@@ -1,3 +1,4 @@
+import type { RunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import {
   type ExecutorProjectRunCredentials,
   snapshotExecutorProjectRunCredentials,
@@ -32,6 +33,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   installation: ExecutorProjectRunInstall;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
+  hostStop?: RunStopTransport;
   projectDir: string;
   signal: AbortSignal;
 }): Promise<InstalledExecutorRuntime> {
@@ -44,6 +46,16 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
     input.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
+  const hostStop = options.hostStop;
+  if (
+    (input.hostStopExpiresAt !== undefined) !== (hostStop !== undefined) ||
+    hostStop?.expiresAt !== (input.hostStopExpiresAt ?? undefined)
+  ) {
+    throw new TypeError("Run stop transport does not match installation");
+  }
+  if (hostStop && credentials.stopToken !== undefined) {
+    throw new TypeError("Ambiguous run stop capability");
+  }
   const headers = new Headers({
     "content-type": "application/json",
     "x-veryfront-control-plane-jws": credentials.signature,
@@ -58,6 +70,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   const signal = options.signal;
   const application = await createInstalledProjectApplicationRuntime({
     installation: input,
+    hostStop,
     configuration,
     signal,
     projectDir: options.projectDir,

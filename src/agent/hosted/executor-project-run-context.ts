@@ -80,7 +80,14 @@ export function snapshotExecutorProjectRunContext(
     expected.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(input.credentials);
-  return Object.freeze({ installation: expected, configuration, credentials });
+  if (expected.hostStopExpiresAt !== undefined && credentials.stopToken !== undefined) {
+    throw new TypeError("Invalid host stop capability");
+  }
+  return Object.freeze({
+    installation: expected,
+    configuration,
+    credentials,
+  });
 }
 /** Broker-side reverse operation, authenticated to the allocation before any context bytes are sent. */
 export function createExecutorProjectRunContextOperation(

@@ -1,3 +1,6 @@
+import { createExecutorChannel } from "#veryfront/agent/executor/channel.ts";
+import { createExecutorRunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.ts";
 import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
@@ -23036,10 +23039,90 @@ describe("captured project runs never downgrade to ambient host execution", () =
   }
 });
 
+function pairedStopChannel(
+  binding: { allocationId: string; invocationId: string; generation: number },
+  expiry: number | null,
+  calls: string[],
+  entered: Promise<void>,
+) {
+  const forward = new TransformStream<Uint8Array, Uint8Array>();
+  const backward = new TransformStream<Uint8Array, Uint8Array>();
+  const executor = createExecutorChannel({
+    binding,
+    transport: { readable: backward.readable, writable: forward.writable },
+  });
+  const host = createExecutorChannel({
+    binding,
+    transport: { readable: forward.readable, writable: backward.writable },
+    operations: new Map([["vf.egress", {
+      mode: "stream",
+      async *handle(value: JsonValue): AsyncGenerator<JsonValue> {
+        const { routeId } = value as { routeId: string };
+        calls.push(routeId);
+        if (routeId === "run.cancellation-status") await entered;
+        yield { type: "head", status: 200, contentType: "application/json" };
+        const decision = routeId === "run.cancellation-status"
+          ? { stop_requested: true }
+          : { stop: true };
+        yield { type: "data", base64: btoa(JSON.stringify(decision)) };
+      },
+    }]]),
+  });
+  return {
+    transport: createExecutorRunStopTransport(executor, expiry),
+    async close() {
+      executor.close();
+      host.close();
+      await Promise.all([executor.settled, host.settled]);
+    },
+  };
+}
+
+function capturedPauseWorkflow(calls: string[]): Partial<ProjectRunExecuteHandlerDeps> {
+  const record = (id: string) =>
+    step(id, {
+      tool: tool({
+        id: id + "-tool",
+        description: "Record " + id,
+        inputSchema: defineSchema((v) => v.object({}).passthrough())(),
+        execute: async () => {
+          calls.push(id);
+          return { done: true };
+        },
+      }),
+    });
+  const definition = workflow({
+    id: "publish",
+    steps: [record("first"), dependsOn(record("second"), "first")],
+  }).definition as unknown as WorkflowDefinition;
+  return {
+    findWorkflowById: async () => ({
+      id: "publish",
+      filePath: "workflows/publish.ts",
+      exportName: "default",
+      definition,
+    }),
+    createWorkflowClient: (config) => {
+      const client = createWorkflowClient({ ...config, backend: new MemoryBackend() });
+      const start = client.start.bind(client);
+      return Object.assign(client, {
+        statePersistence: "durable" as const,
+        start: async (...args: Parameters<typeof start>) => {
+          const handle = await start(...args);
+          await handle.settled();
+          return handle;
+        },
+      });
+    },
+  };
+}
+
 describe("installed captured framework task execution", () => {
   for (
     const scenario of [
       "accepted",
+      "cancel-task",
+      "pause-workflow",
       "internal-task",
       "schema-refused",
       "missing-writer",
@@ -23051,7 +23134,10 @@ describe("installed captured framework task execution", () => {
   ) {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
-      const accepted = scenario === "accepted" || internal;
+      const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
+      const accepted = scenario === "accepted" || internal || cancel || pause;
+      const calls: string[] = [];
+      const entered = Promise.withResolvers<void>();
       const projectId = "10000000-1000-4000-8000-100000000001",
         environmentId = "20000000-2000-4000-8000-200000000002",
         releaseId = "30000000-3000-4000-8000-300000000003";
@@ -23075,13 +23161,14 @@ describe("installed captured framework task execution", () => {
         configurationId: reference.configurationId,
         variables: { SETTING: "A" },
       };
+      const taskTarget = internal ? "task:knowledge-ingest" : "task:captured-example";
       const runId = `run_captured_real_task_${scenario}`;
       const body = {
         runId,
         canonicalRunId,
         executionAttemptId: attemptId,
-        kind: "task",
-        target: internal ? "task:knowledge-ingest" : "task:captured-example",
+        kind: pause ? "workflow" : "task",
+        target: pause ? "workflow:publish" : taskTarget,
         projectId,
         runtimeTargetKind: "environment",
         runtimeTargetEnvironmentId: environmentId,
@@ -23090,6 +23177,7 @@ describe("installed captured framework task execution", () => {
       };
       const rawBody = JSON.stringify(body),
         binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+      const hostStopExpiresAt = cancel ? Date.now() + 60_000 : null;
       const installation = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
         version: 1,
         owner: { scopeKind: "project", projectId },
@@ -23100,14 +23188,19 @@ describe("installed captured framework task execution", () => {
         runId,
         canonicalRunId,
         attemptId,
-        kind: "task",
+        kind: body.kind,
+        ...(cancel || pause ? { hostStopExpiresAt } : {}),
         target: body.target,
         runtimeConfiguration: reference,
         requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
       });
       let executions = 0, schemaAcks = 0, cursor = 0;
+      const stop = cancel || pause
+        ? pairedStopChannel(binding, hostStopExpiresAt, calls, entered.promise)
+        : undefined;
       const handler = new ProjectRunExecuteHandler(
         createDeps({
+          ...(pause ? capturedPauseWorkflow(calls) : {}),
           executeKnowledgeIngest: async () => {
             executions++;
             assertEquals(schemaAcks, 0);
@@ -23117,13 +23210,30 @@ describe("installed captured framework task execution", () => {
             const discovery = createEmptyDiscoveryResult();
             discovery.tasks.set("captured-example", {
               name: "Captured example",
-              run: (context) => {
+              run: async (context) => {
                 executions++;
                 assertEquals(schemaAcks, 1);
                 assert(
                   cursor > 0,
                   "execution entry must be acknowledged before authored task code",
                 );
+                if (cancel) {
+                  assertExists(context.signal);
+                  const aborted = Promise.withResolvers<void>();
+                  context.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+                  entered.resolve();
+                  const deadline = setTimeout(
+                    () => aborted.reject(new Error("Missing host cancellation")),
+                    5000,
+                  );
+                  try {
+                    await aborted.promise;
+                  } finally {
+                    clearTimeout(deadline);
+                  }
+                  calls.push("settled");
+                  context.signal.throwIfAborted();
+                }
                 return { setting: context.env.SETTING, hostPathVisible: "PATH" in context.env };
               },
             });
@@ -23134,6 +23244,7 @@ describe("installed captured framework task execution", () => {
         undefined,
         undefined,
         installation,
+        stop?.transport,
       );
       const eventToken = createProjectRunEventToken({
         runId,
@@ -23225,6 +23336,17 @@ describe("installed captured framework task execution", () => {
               deadline: Date.now() + 10000,
             })),
         );
+        if (cancel) {
+          assertEquals(executions, 1);
+          assertEquals(calls, ["run.cancellation-status", "settled", "run.cancellation-ack"]);
+          assertEquals((response as { success: boolean }).success, false);
+          return;
+        }
+        if (pause) {
+          assertEquals(calls, ["first", "run.pause-ack"]);
+          assertEquals((response as { status: string }).status, "waiting");
+          return;
+        }
         assertEquals(executions, accepted ? 1 : 0);
         const output = response as { success: boolean; result?: unknown };
         assertEquals(output.success === true, accepted);
@@ -23235,6 +23357,7 @@ describe("installed captured framework task execution", () => {
           );
         }
       } finally {
+        await stop?.close();
         await runtime.close();
         await runtime.settled;
       }

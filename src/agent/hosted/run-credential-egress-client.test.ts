@@ -5,9 +5,71 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { createExecutorChannel } from "../executor/channel.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
-import { requestRunCredentialEgress } from "./run-credential-egress-client.ts";
+import {
+  createExecutorRunStopTransport,
+  requestRunCredentialEgress,
+} from "./run-credential-egress-client.ts";
 
 describe("executor run credential egress client", () => {
+  it("preserves host stop replies when project code replaces web and decoding globals", async () => {
+    const signal = new AbortController().signal;
+    const base64 = btoa('{"stop":true}');
+    const stop = createExecutorRunStopTransport({
+      async *stream(): AsyncGenerator<JsonValue> {
+        yield { type: "head", status: 200, contentType: "application/json" };
+        yield { type: "data", base64 };
+      },
+    }, null);
+    const unavailable = () => {
+      throw new Error("project replacement");
+    };
+    const replacements = [
+      [globalThis, "atob", () => '{"stop":false}'],
+      [Uint8Array, "from", unavailable],
+      [globalThis, "Response", unavailable],
+      [globalThis, "Headers", unavailable],
+      [globalThis, "AbortController", unavailable],
+      [globalThis, "ReadableStream", unavailable],
+      [AbortSignal, "any", unavailable],
+    ] as const;
+    for (const [target, key, value] of replacements) {
+      const original = Object.getOwnPropertyDescriptor(target, key);
+      const replies = [];
+      try {
+        Object.defineProperty(target, key, { configurable: true, value });
+        for (const call of [stop.acknowledgePause, stop.readStatus, stop.acknowledgeCancellation]) {
+          const { status, body } = await call(signal);
+          const reader = body!.getReader();
+          const chunk = await reader.read();
+          const end = await reader.read();
+          replies.push([status, new TextDecoder().decode(chunk.value), end.done]);
+        }
+      } finally {
+        if (original) Object.defineProperty(target, key, original);
+        else Reflect.deleteProperty(target, key);
+      }
+      assertEquals(replies, Array(3).fill([200, '{"stop":true}', true]), key);
+    }
+  });
+  it("requests only the three stop operations and never falls back on channel failure", async () => {
+    const calls: unknown[] = [];
+    const stop = createExecutorRunStopTransport({
+      stream(name, input) {
+        calls.push([name, input]);
+        throw new Error("disconnected");
+      },
+    }, null);
+    assertEquals(stop.expiresAt, undefined);
+    const signal = new AbortController().signal;
+    for (const call of [stop.readStatus, stop.acknowledgeCancellation, stop.acknowledgePause]) {
+      await assertRejects(() => call(signal), Error, "Run credential egress unavailable");
+    }
+    assertEquals(calls, [
+      ["vf.egress", { routeId: "run.cancellation-status" }],
+      ["vf.egress", { routeId: "run.cancellation-ack" }],
+      ["vf.egress", { routeId: "run.pause-ack" }],
+    ]);
+  });
   it("round trips through the channel with credentials held only by the host", async () => {
     const binding = {
       allocationId: "allocation-test",
