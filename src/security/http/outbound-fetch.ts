@@ -57,6 +57,8 @@ export interface GuardedOutboundFetchOptions {
   authorizeUrl?: (url: URL) => void | Promise<void>;
   /** Observe each redirect after its guarded destination request succeeds. */
   onRedirect?: (redirect: WorkerEgressRedirect) => void | Promise<void>;
+  /** Synchronously recheck the host admission after asynchronous request preparation. */
+  assertBeforeSend?: () => void;
   /** Host-only observer called once the transport dispatches a request. */
   onRequestDispatched?: () => void;
 }
@@ -355,10 +357,17 @@ function getTrustedHostTransport(): TrustedHostTransport {
   if (bunExtraCaFile) {
     return {
       fetch: capturedHostFetch,
-      async pinnedFetch(url, addresses, init, _tls, onRequestDispatched) {
-        return await fetchWithPinnedAddresses(url, addresses, init, {
-          trustedCaCertificates: await loadBunTrustedCaCertificates(),
-        }, onRequestDispatched);
+      async pinnedFetch(url, addresses, init, _tls, onRequestDispatched, assertBeforeSend) {
+        return await fetchWithPinnedAddresses(
+          url,
+          addresses,
+          init,
+          {
+            trustedCaCertificates: await loadBunTrustedCaCertificates(),
+          },
+          onRequestDispatched,
+          assertBeforeSend,
+        );
       },
     };
   }
@@ -431,6 +440,7 @@ async function fetchWithHostTransport(
     },
     onRedirect: options.onRedirect,
     onRequestDispatched: options.onRequestDispatched,
+    assertBeforeSend: options.assertBeforeSend,
     allowedResolvedAddressesForTests: transport.allowedResolvedAddressesForTests,
     options: {
       allowInternalEgress: allowInternalEgress ||
@@ -650,6 +660,7 @@ function createOriginBoundFetchWithTransport(
   allowOperatorVeryfrontApiOrigin = false,
   onRequestDispatched?: () => void,
   retainTransportSettlement = false,
+  assertBeforeSend?: () => void,
 ): typeof fetch {
   const base = new NativeURL(baseUrl);
   const baseProtocol = readNativeURLString(base, URLProtocolGet);
@@ -748,6 +759,7 @@ function createOriginBoundFetchWithTransport(
         createNativeRequestInit(init, { redirect: "error" }),
         {
           onRequestDispatched,
+          assertBeforeSend,
           authorizeUrl(url) {
             if (readNativeURLString(url, URLOriginGet) !== baseOrigin) {
               throw new OutboundRequestBlockedError(
@@ -909,6 +921,7 @@ export async function guardedExactHttpLoopbackOutboundFetch(
       },
       onRedirect: options.onRedirect,
       onRequestDispatched: options.onRequestDispatched,
+      assertBeforeSend: options.assertBeforeSend,
     },
     getTrustedHostTransport(),
     true,
@@ -962,6 +975,7 @@ function veryfrontApiTransport(baseUrl: string): TrustedHostTransport {
 export function createVeryfrontApiOriginBoundOutboundFetch(
   baseUrl: string,
   onRequestDispatched?: () => void,
+  assertBeforeSend?: () => void,
 ): typeof fetch {
   return createOriginBoundFetchWithTransport(
     baseUrl,
@@ -969,6 +983,8 @@ export function createVeryfrontApiOriginBoundOutboundFetch(
     false,
     true,
     onRequestDispatched,
+    false,
+    assertBeforeSend,
   );
 }
 

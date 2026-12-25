@@ -1131,6 +1131,7 @@ export async function fetchWithPinnedAddresses(
   init: RequestInit,
   tls: PinnedFetchTlsOptions = {},
   onRequestDispatched?: () => void,
+  assertBeforeSend?: () => void,
 ): Promise<Response> {
   if (addresses.length === 0) {
     throw new Error(`No validated addresses are available for ${url.host}`);
@@ -1278,6 +1279,8 @@ export async function fetchWithPinnedAddresses(
         // returning false. Honor that rejection before creating the native request.
         if (rejectedBeforeRequest) return;
         try {
+          // Body preparation and fallback address attempts can outlive an admission.
+          assertBeforeSend?.();
           // Same turn as the call and every request operation below: node:http
           // processes the headers synchronously, and nothing between here and
           // the body write runs project code. If a check refuses, reject through

@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
+import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { executeConfiguredTool } from "../runtime/tool-helpers.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
@@ -44,6 +46,7 @@ import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   bindHostedToolCallAdmissionWriter,
   createHostedRunEventWriterCapability,
+  dispatchHostedPayment,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
 import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
@@ -450,6 +453,74 @@ describe("private tool-call admission", () => {
     }, callback);
     assertEquals(steps, ["approval", "dispatch"]);
   });
+
+  for (const reason of ["DNS fails", "admission expires during DNS"]) {
+    it(`does not record a payment dispatch when ${reason}`, async () => {
+      let active = true;
+      const apiUrl = "https://api.example.test";
+      const toolName = "mollie__create_refund";
+      const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+      const admitted = { ...receipt, occurrenceId: crypto.randomUUID() };
+      const callback = async () => admitted;
+      const capability = createHostedRunEventWriterCapability({
+        apiUrl,
+        runId,
+        canonicalRunId: runId,
+        projectId,
+        runEventAppendToken: "synthetic-append-token",
+      });
+      bindHostedToolCallAdmissionWriter(callback, { capability, expectedRunId: runId, projectId });
+      recordApprovedToolCallArguments(
+        admitted.occurrenceId,
+        await toolCallRequestSha256(toolName, args),
+      );
+      const steps: string[] = [];
+      await __runWithOutboundFetchTransportForTests(
+        {
+          fetch: () => {
+            steps.push("sent");
+            return Promise.resolve(Response.json({}));
+          },
+          pinnedFetch: () => {
+            steps.push("sent");
+            return Promise.resolve(Response.json({}));
+          },
+          resolveHost: () => {
+            steps.push("lookup");
+            if (reason === "DNS fails") return Promise.reject(new Error("DNS failed"));
+            active = false;
+            return Promise.resolve(["192.0.2.1"]);
+          },
+        },
+        () =>
+          runWithToolCallAdmissionReceipt(
+            admitted,
+            () => {
+              if (!active) {
+                steps.push("revoked");
+                throw new Error("revoked");
+              }
+            },
+            () =>
+              assertRejects(() =>
+                dispatchHostedPayment(toolName, {
+                  requestUrl: apiUrl + "/integration-tools/" + toolName + "/run",
+                  token: "synthetic-parent",
+                  serializedBody: JSON.stringify({ arguments: args }),
+                  projectSlug: undefined,
+                  signal: new AbortController().signal,
+                  onRequestDispatched: () => {
+                    steps.push("dispatch");
+                  },
+                })
+              ),
+            callback,
+          ),
+        { allowedResolvedAddresses: ["192.0.2.1"] },
+      );
+      assertEquals(steps, reason === "DNS fails" ? ["lookup"] : ["lookup", "revoked"]);
+    });
+  }
 
   it("correlates an approved call at the private writer endpoint outside the environment API", async () => {
     const apiUrl = "https://api.example.test/prefix";
