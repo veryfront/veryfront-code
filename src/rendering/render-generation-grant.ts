@@ -1,6 +1,8 @@
 import type { AuthProvider } from "#veryfront/extensions/auth/index.ts";
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
+import { TimeoutError } from "./utils/stream-utils.ts";
 import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import {
   type RenderGenerationBinding,
@@ -131,6 +133,8 @@ interface PreparedExecutor extends RenderGenerationExecutor {
 interface PreparedDispatch {
   maxConcurrentRenders: number;
   drainTimeoutMs: number;
+  /** Shared executor launch budget, independent of individual grants. */
+  launchTimeoutMs: number;
   /** Construct a fresh, unpublished owner synchronously, without starting I/O. */
   createArtifacts(): Pick<RenderArtifacts, "prepare" | "release">;
   /** Return a lazy executor. Its stop must cover pending launch and confirm exit. */
@@ -155,6 +159,14 @@ function preparedOwner(
   identity: Readonly<WorkerGenerationIdentity>,
   artifactId: string,
 ): RenderGeneration {
+  const { launchTimeoutMs } = dispatch;
+  if (
+    !Number.isInteger(launchTimeoutMs) || launchTimeoutMs < 1 ||
+    launchTimeoutMs > MAX_TIMER_DELAY_MS
+  ) {
+    throw new RangeError("Prepared executor launch timeout is outside the supported range");
+  }
+  const launch = new AbortController();
   const artifacts = dispatch.createArtifacts();
   const createExecutor = dispatch.createExecutor.bind(dispatch);
   let published: Promise<PreparedExecutor> | undefined;
@@ -187,12 +199,19 @@ function preparedOwner(
     }
   };
   const start = async (executor: PreparedExecutor) => {
+    const deadline = performance.now() + launchTimeoutMs;
+    const timeout = () => new TimeoutError("Prepared executor launch", launchTimeoutMs);
+    const timer = setTimeout(() => launch.abort(timeout()), launchTimeoutMs);
     try {
-      await executor.start(onExit);
+      await waitForSharedPromise(executor.start(onExit), launch.signal);
+      // Synchronous work can delay the timer past readiness.
+      if (performance.now() >= deadline) throw timeout();
     } catch (error) {
       // A late launch failure must not retire a replacement with the same identity.
       if (stopped) throw error;
       throw startupFailure(error);
+    } finally {
+      clearTimeout(timer);
     }
   };
   return new RenderGeneration({
@@ -215,6 +234,7 @@ function preparedOwner(
       },
       async stop() {
         stopped = true;
+        launch.abort(new Error("Render generation shutdown interrupted launch"));
         // Stop must be able to interrupt a launch still waiting for readiness.
         const executor = await published?.catch(() => undefined);
         await executor?.stop();

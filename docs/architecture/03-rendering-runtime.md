@@ -65,10 +65,16 @@ It compares the publication ID with the artifact ID captured during grant
 verification before handing any entrypoint to the executor factory. Concurrent
 requests share that startup. Every prepared executor implements
 `start(onExit)`, finishes all startup there and resolves it only when the
-process can receive requests; `render()` must not wait for a launch. A request
-whose grant expires during shared publication or readiness is released at
-expiry and frees its slot, while startup continues for other waiters. A
-startup that never settles still holds its owner; the supervisor must bound it.
+process can receive requests. The executor must be ready before `render()`.
+A request whose grant expires during shared publication or readiness frees
+its slot at expiry. The launch continues for other waiters.
+
+The supervisor supplies `launchTimeoutMs` as a positive integer within the
+portable timer range. One deadline covers the shared call to `start()` even
+if all waiters leave. Later requests cannot extend it. A timeout retires the
+owner and triggers confirmed shutdown before the pool admits a replacement.
+The supervisor still needs to bound artifact publication separately.
+
 The supervisor reports unexpected process exit through that launch's
 `onExit()` callback. This retires the failed owner even when idle. A delayed
 report cannot retire a replacement for the same generation. Observe the
