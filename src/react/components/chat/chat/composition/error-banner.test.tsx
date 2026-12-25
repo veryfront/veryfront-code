@@ -106,4 +106,92 @@ describe("ErrorBanner", () => {
     );
     assertStringIncludes(html, "vf-custom-banner");
   });
+
+  describe("a failure the hook answered with setup", () => {
+    /**
+     * What `useChat` builds for a run the AG-UI route refused with
+     * NO_MODEL_CREDENTIALS: the heading leads, the two ways to get a model
+     * follow, and `message` keeps the runtime's own sentence for a log.
+     */
+    const noCredentials = (): Error =>
+      Object.assign(
+        new Error(
+          "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
+        ),
+        {
+          code: "NO_MODEL_CREDENTIALS",
+          guidance: [
+            "No provider key or linked Cloud project found. To use hosted models, choose one:",
+            "Veryfront Cloud AI Gateway: run veryfront login, then run veryfront dev.",
+            "Your own key, on this machine: set OPENAI_API_KEY in .env.",
+          ],
+        },
+      );
+
+    it("leads with the guidance instead of the runtime's sentence", () => {
+      const html = renderToString(<ErrorBanner error={noCredentials()} onRetry={() => {}} />);
+
+      assertStringIncludes(
+        html,
+        "No provider key or linked Cloud project found. To use hosted models, choose one:",
+      );
+      assert(
+        !html.includes("Run veryfront login or set VERYFRONT_API_KEY"),
+        "the runtime's own sentence gives way to the setup the reader can act on",
+      );
+    });
+
+    it("draws each further line on its own, as block spans inside the paragraph", () => {
+      const html = renderToString(<ErrorBanner error={noCredentials()} />);
+
+      // AlertContent is a paragraph, so each line is a block span rather than a
+      // list item, which a <p> may not hold.
+      assert(
+        !/<(ul|ol|li)[\s>]/.test(html),
+        `the lines are not list markup: ${html.slice(0, 200)}`,
+      );
+      assertStringIncludes(html, '<span class="mt-1 block">Veryfront Cloud AI Gateway');
+      assertStringIncludes(
+        html,
+        '<span class="mt-1 block">Your own key, on this machine: set OPENAI_API_KEY in .env.',
+      );
+    });
+
+    it("offers no retry: the next send reaches the same environment", () => {
+      const html = renderToString(<ErrorBanner error={noCredentials()} onRetry={() => {}} />);
+
+      assert(
+        !html.includes("Try again"),
+        "a retry would fail identically until a key or project exists",
+      );
+    });
+
+    it("leaves a failure with no guidance on its own message and retry", () => {
+      // A local engine that failed to load answers NO_AI_AVAILABLE, which a
+      // provider key would not fix, so the hook attaches no setup and the
+      // notice reads exactly as it did before.
+      const html = renderToString(
+        <ErrorBanner
+          error={Object.assign(new Error("Local model unavailable"), { code: "NO_AI_AVAILABLE" })}
+          onRetry={() => {}}
+        />,
+      );
+
+      assertStringIncludes(html, "Local model unavailable");
+      assertStringIncludes(html, "Try again");
+      assert(!html.includes("mt-1 block"), "no guidance lines are drawn");
+    });
+
+    it("ignores an empty guidance list", () => {
+      const html = renderToString(
+        <ErrorBanner
+          error={Object.assign(new Error("boom"), { guidance: [] })}
+          onRetry={() => {}}
+        />,
+      );
+
+      assertStringIncludes(html, "boom");
+      assertStringIncludes(html, "Try again");
+    });
+  });
 });

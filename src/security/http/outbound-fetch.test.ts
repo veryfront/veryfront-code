@@ -728,6 +728,118 @@ describe("createVeryfrontApiOriginBoundOutboundFetch", () => {
     });
   });
 
+  const gateway = "veryfront-gateway.staging.svc.cluster.local";
+  const gatewayEnv = {
+    VERYFRONT_API_BASE_URL: STAGING_API,
+    VERYFRONT_API_GATEWAY_DNS_NAME: gateway,
+    VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS: "api.staging.example",
+  };
+
+  // Deno's BDD harness installs the boot environment overlay. Node and Bun
+  // otherwise write to process.env after the host snapshot was already taken.
+  async function withGatewayEnv(vars: Record<string, string>, fn: () => Promise<void>) {
+    if (isDeno) return await withEnv(vars, fn);
+    const globals = globalThis as Record<string, unknown>;
+    const previous = globals.__vfTestEnvOverlay;
+    const store = new Map(Object.entries(vars));
+    globals.__vfTestEnvOverlay = { storage: { getStore: () => store } };
+    try {
+      await fn();
+    } finally {
+      if (previous === undefined) delete globals.__vfTestEnvOverlay;
+      else globals.__vfTestEnvOverlay = previous;
+    }
+  }
+
+  it("pins the gateway address only for the host HTTPS API while keeping the TLS hostname", async () => {
+    const lookups: string[] = [];
+    const sent: [string, readonly string[]][] = [];
+    await withGatewayEnv(
+      { ...gatewayEnv, VERYFRONT_API_GATEWAY_DNS_NAME: ` ${gateway} ` },
+      () =>
+        __runWithOutboundFetchTransportForTests({
+          fetch: () => Promise.reject(new Error("expected pinned transport")),
+          resolveHost: (host) => {
+            lookups.push(host);
+            return Promise.resolve([host === gateway ? "10.1.2.3" : "1.1.1.1"]);
+          },
+          pinnedFetch: (url, addresses) => {
+            sent.push([url.toString(), addresses]);
+            return Promise.resolve(new Response("ok"));
+          },
+        }, async () => {
+          for (const base of [STAGING_API, STAGING_API + ":8443", "https://other.example"]) {
+            await createVeryfrontApiOriginBoundOutboundFetch(base)(base + "/ai/v1/messages");
+          }
+          await createVeryfrontApiDownloadOutboundFetch(STAGING_API)(STAGING_API + "/files/1");
+          await createOriginBoundOutboundFetch(STAGING_API)(STAGING_API + "/health");
+        }),
+    );
+    assertEquals(lookups, [
+      gateway,
+      "api.staging.example",
+      "other.example",
+      gateway,
+      "api.staging.example",
+    ]);
+    assertEquals(sent[0], [STAGING_API + "/ai/v1/messages", ["10.1.2.3"]]);
+    assertEquals(sent[3], [STAGING_API + "/files/1", ["10.1.2.3"]]);
+  });
+
+  it("ignores project gateway settings and excludes HTTP even for a configured API", async () => {
+    const lookups: string[] = [];
+    await __runWithOutboundFetchTransportForTests({
+      fetch: () => Promise.reject(new Error("expected pinned transport")),
+      resolveHost: (host) => {
+        lookups.push(host);
+        return Promise.resolve(["1.1.1.1"]);
+      },
+      pinnedFetch: () => Promise.resolve(new Response("ok")),
+    }, async () => {
+      await withGatewayEnv(gatewayEnv, async () => {
+        markEnvFileValue("VERYFRONT_API_GATEWAY_DNS_NAME");
+        try {
+          await createVeryfrontApiOriginBoundOutboundFetch(STAGING_API)(STAGING_API);
+        } finally {
+          clearEnvFileValueSource("VERYFRONT_API_GATEWAY_DNS_NAME");
+        }
+      });
+      await withGatewayEnv({ ...gatewayEnv, VERYFRONT_API_GATEWAY_DNS_NAME: " " }, async () => {
+        await createVeryfrontApiOriginBoundOutboundFetch(STAGING_API)(STAGING_API);
+      });
+      const http = "http://api.staging.example";
+      await withGatewayEnv({ ...gatewayEnv, VERYFRONT_API_BASE_URL: http }, async () => {
+        await createVeryfrontApiOriginBoundOutboundFetch(http)(http);
+      });
+    });
+    assertEquals(lookups, ["api.staging.example", "api.staging.example", "api.staging.example"]);
+  });
+
+  it("checks gateway answers against the original host allow-list and never falls back to public DNS", async () => {
+    const lookups: string[] = [];
+    await withGatewayEnv(
+      { ...gatewayEnv, VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS: gateway },
+      () =>
+        __runWithOutboundFetchTransportForTests({
+          fetch: () => Promise.reject(new Error("blocked before dispatch")),
+          resolveHost: (host) => {
+            lookups.push(host);
+            return Promise.resolve(lookups.length === 1 ? ["10.1.2.3"] : []);
+          },
+        }, async () => {
+          const send = createVeryfrontApiOriginBoundOutboundFetch(STAGING_API);
+          for (const reason of ["private network address", "unable to resolve"]) {
+            await assertRejects(
+              () => send(STAGING_API + "/ai/v1/messages"),
+              OutboundRequestBlockedError,
+              reason,
+            );
+          }
+        }),
+    );
+    assertEquals(lookups, [gateway, gateway]);
+  });
+
   it("allows the exact operator-exported API origin to resolve to a private address", async () => {
     await withSealedOrigins({ VERYFRONT_API_URL: `${STAGING_API}/api` }, async () => {
       await withPrivateDns(async (seen) => {

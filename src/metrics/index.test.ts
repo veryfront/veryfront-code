@@ -1,3 +1,4 @@
+import { resetHostApiOriginSnapshot } from "#veryfront/platform/compat/process/env.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -488,6 +489,36 @@ describe("metrics public SDK", () => {
       (requests[0]?.init?.headers as Record<string, string>).authorization,
       "Basic aW50ZXJuYWwtdXNlcjppbnRlcm5hbC1wYXNz",
     );
+  });
+
+  it("prefers the host's internal API origin over the public one", async () => {
+    const env = {
+      OTEL_METRICS_ENABLED: "true",
+      VERYFRONT_API_BASE_URL: "https://public-api.example",
+      VERYFRONT_API_INTERNAL_URL: "http://veryfront-api:80/",
+      VERYFRONT_API_INTERNAL_USER: "internal-user",
+      VERYFRONT_API_INTERNAL_PASS: "internal-pass",
+    };
+    const urls: string[] = [];
+    resetHostApiOriginSnapshot();
+    for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
+    try {
+      await withMockFetch(
+        ((url: string | URL | Request) => {
+          urls.push(String(url));
+          return Promise.resolve(new Response("{}", { status: 200 }));
+        }) as typeof fetch,
+        async () => {
+          metrics.counter("vf_eval_result_total", 1, { project_id: "project-123" });
+          await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
+        },
+      );
+    } finally {
+      for (const name of Object.keys(env)) Deno.env.delete(name);
+      resetHostApiOriginSnapshot();
+    }
+
+    assertEquals(urls, ["http://veryfront-api:80/internal/metrics/otlp/v1/metrics"]);
   });
 
   describe("project token on the internal proxy", () => {

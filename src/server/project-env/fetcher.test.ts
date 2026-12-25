@@ -336,6 +336,45 @@ describe("project-env/fetcher", () => {
     }
   });
 
+  it("authorizes the visitor and names the project's own token on the internal read", async () => {
+    const sent: Array<[string, string | null, string | null]> = [];
+    const { server, port } = createMockServer((req: Request) => {
+      const { pathname } = new URL(req.url);
+      sent.push([pathname, req.headers.get("authorization"), req.headers.get("x-token")]);
+      return Response.json({ data: [{ key: "API_KEY", value: "value" }] });
+    });
+
+    try {
+      await withInternalCredentials(
+        "runtime-user",
+        "runtime-pass",
+        () =>
+          fetchProjectEnvVars(
+            `http://127.0.0.1:${port}`,
+            "my-project",
+            "env-123",
+            "visitor-session",
+            undefined,
+            "project-service-token",
+          ),
+      );
+      assertEquals(sent, [
+        [
+          "/projects/my-project/environments/env-123/variables",
+          "Bearer visitor-session",
+          null,
+        ],
+        [
+          "/internal/project-environment-variables",
+          `Basic ${btoa("runtime-user:runtime-pass")}`,
+          "project-service-token",
+        ],
+      ]);
+    } finally {
+      await server.shutdown();
+    }
+  });
+
   it("authorizes the canonical project before using host-level internal credentials", async () => {
     const paths: string[] = [];
     const { server, port } = createMockServer((req: Request) => {
@@ -351,6 +390,7 @@ describe("project-env/fetcher", () => {
       assertEquals(url.searchParams.get("environment_id"), "env-123");
       assertEquals(url.searchParams.get("project_slug"), "my-project");
       assertEquals(req.headers.get("x-project-slug"), "my-project");
+      assertEquals(req.headers.get("x-token"), "test-token");
       assertEquals(req.headers.get("authorization"), `Basic ${btoa("runtime-user:runtime-pass")}`);
 
       return Response.json({ data: [{ key: "API_KEY", value: "plaintext-value" }] });
