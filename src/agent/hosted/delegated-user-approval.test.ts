@@ -172,6 +172,82 @@ describe("agent/hosted/delegated-user-approval callWithApproval", () => {
   });
 });
 
+describe("agent/hosted/delegated-user-approval park on the card", () => {
+  function parkRequired(): Response {
+    return Response.json({
+      slug: "approval-required",
+      detail: "This change needs the person's approval.",
+      approval_id: APPROVAL_ID,
+      expires_at: EXPIRES_AT,
+      wait: "park",
+    }, { status: 403 });
+  }
+
+  it("names the call and the approval for the control plane to park the run on", async () => {
+    const published: unknown[] = [];
+    const { api } = fakeApi(parkRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(
+      api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: (event) => void published.push(event) }),
+    );
+    const value = { approval_id: APPROVAL_ID, tool_call_id: "call_rename_1" };
+    assertEquals(published, [{
+      type: "veryfront.delegated_approval_park",
+      name: "veryfront.delegated_approval_park",
+      data: value,
+      value,
+    }]);
+  });
+
+  it("stops when the control plane parks the run, having read the card no more than it must", async () => {
+    const controller = new AbortController();
+    const parked = new Error("delegated_approval_park");
+    const { api, read } = fakeApi(parkRequired, [() => approvalStatus("pending")]);
+    const error = await assertRejects(() =>
+      callWithApproval(
+        api,
+        REQUEST,
+        describeRename,
+        call({
+          abortSignal: controller.signal,
+          publishDataEvent: () => controller.abort(parked),
+        }),
+      )
+    );
+    assertEquals(error, parked);
+    assertEquals(read, []);
+  });
+
+  it("follows the card as an attended call does when the run is not parked", async () => {
+    const { api } = fakeApi(parkRequired, [
+      () => approvalStatus("executed", { http_status: 200, body: { name: "Blue" } }),
+    ]);
+    const result = await callWithApproval(
+      api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: () => {} }),
+    );
+    assertEquals(result, { renamed: { name: "Blue" }, approved: true });
+  });
+
+  it("announces no park without a run event channel, or for an attended card", async () => {
+    const withoutChannel = fakeApi(parkRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(withoutChannel.api, REQUEST, describeRename, call());
+    const published: unknown[] = [];
+    const attended = fakeApi(approvalRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(
+      attended.api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: (event) => void published.push(event) }),
+    );
+    assertEquals(published, []);
+  });
+});
+
 describe("agent/hosted/delegated-user-approval long-running tools", () => {
   it("caps each name an approval tool is offered under", () => {
     for (const name of HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES) {

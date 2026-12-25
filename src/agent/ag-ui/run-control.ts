@@ -191,6 +191,13 @@ export function createAgUiResumeHandler(
  */
 const INTEGRATION_AUTH_PARK_CANCEL_REASON = "integration_auth_park";
 
+/**
+ * Cancel reason sent by the control plane when it parks an unattended run on
+ * the person's delegated approval card. Like a form park, the run resumes
+ * later from the tool result the control plane delivers once the card settles.
+ */
+const DELEGATED_APPROVAL_PARK_CANCEL_REASON = "delegated_approval_park";
+
 function parsePositiveEventId(value: string | null): number | undefined {
   if (value === null || !/^[1-9][0-9]*$/.test(value)) return undefined;
   const parsed = Number(value);
@@ -234,7 +241,11 @@ export function createAgUiCancelHandler<T = unknown>(
     // start as a delayed start of a cancelled run, so a park cancellation only
     // refuses delayed starts dispatched from before the parked event.
     // The authority check above already limits this to a verified caller.
-    const parkCancellation = [INTEGRATION_AUTH_PARK_CANCEL_REASON, "form_input_park"].includes(
+    const parkCancellation = [
+      INTEGRATION_AUTH_PARK_CANCEL_REASON,
+      "form_input_park",
+      DELEGATED_APPROVAL_PARK_CANCEL_REASON,
+    ].includes(
       new URL(request.url).searchParams.get("reason") ?? "",
     );
     const parkedAfterEventId = parkCancellation
