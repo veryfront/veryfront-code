@@ -141,7 +141,7 @@ import {
 } from "#veryfront/observability/application-errors.ts";
 import { initializeSentryFromEnv } from "#veryfront/observability/sentry.ts";
 import { getTraceContext } from "./tracing.ts";
-import { createSplitForwardRequestInit } from "./split-forward-request.ts";
+import { closeRunDispatchClient, fetchSplitForwardRequest } from "./split-forward-request.ts";
 import { startProxyHttpIsolation } from "./isolated-http.ts";
 import { createHostedHttpUnavailableResponse } from "#veryfront/server/isolated-http/hosted-http-ingress.ts";
 
@@ -662,14 +662,12 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
                   withSpan(
                     ProxySpanNames.HTTP_CLIENT_FETCH,
                     () =>
-                      fetch(
-                        serverUrl.toString(),
-                        createSplitForwardRequestInit(
-                          req,
-                          ctx,
-                          upstreamBodies[attempt] ?? null,
-                          abortController.signal,
-                        ),
+                      fetchSplitForwardRequest(
+                        serverUrl,
+                        req,
+                        ctx,
+                        upstreamBodies[attempt] ?? null,
+                        abortController.signal,
                       ),
                     {
                       "http.method": req.method,
@@ -1115,6 +1113,7 @@ async function shutdown(signal: "SIGINT" | "SIGTERM"): Promise<void> {
         },
       },
       { name: "isolated_http", run: () => proxyHttpIsolation?.shutdown() },
+      { name: "run_dispatch_client", run: closeRunDispatchClient },
       { name: "renderer_router", run: () => rendererRouter?.close() },
       { name: "server_resolver", run: () => serverResolver.close() },
       { name: "proxy_handler", run: () => proxyHandler.close() },

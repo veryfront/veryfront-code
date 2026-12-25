@@ -544,6 +544,21 @@ describe("isRefusedRunDispatch", () => {
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, refused()), false);
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, reset), false);
   });
+
+  it("does not replay a delivered body or report it as refused after a lost response", () => {
+    const closed = new TypeError("fetch failed", {
+      cause: new Error("client error (SendRequest): connection closed before message completed"),
+    });
+    for (const path of [EXECUTE_PATH, RUN_STREAM_PATH]) {
+      const request = new Request(`http://proxy.test${path}`, {
+        method: "POST",
+        headers: { "content-length": "2" },
+        body: "{}",
+      });
+      assertEquals(shouldRetryUpstreamRequest(request, path, closed), false);
+      assertEquals(isRefusedRunDispatch(request, path, [closed]), false);
+    }
+  });
 });
 
 describe("describeUpstreamErrorCause", () => {
