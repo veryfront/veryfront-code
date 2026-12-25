@@ -336,6 +336,134 @@ describe("renderer generation grant consumption", () => {
     assertEquals(events, ["prepare", "start", "stop", "stop", "release"]);
   });
 
+  for (const reason of ["abort", "expiry"]) {
+    it(`detaches on ${reason} while a timed-out launch is stopping`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      const longer = await fixture.sign({ exp: fixture.now + 120 });
+      using time = new FakeTime(fixture.now * 1000);
+      const abort = new AbortController();
+      const request = new Request(input.request, { signal: abort.signal });
+      const launching = Promise.withResolvers<void>();
+      const ready = Promise.withResolvers<void>();
+      const stopped = Promise.withResolvers<void>();
+      const dispatch = {
+        ...input.dispatch,
+        launchTimeoutMs: 1000,
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          start() {
+            launching.resolve();
+            return ready.promise;
+          },
+          stop() {
+            events.push("stop");
+            return stopped.promise;
+          },
+        }),
+      };
+      try {
+        const pending = renderPreparedGenerationWithGrant({ ...input, request, dispatch });
+        const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+        await launching.promise;
+        await time.tickAsync(1000);
+        await time.runMicrotasks();
+        assertEquals(events, ["prepare", "start", "stop"]);
+        if (reason === "abort") abort.abort(new Error("disconnected"));
+        else await time.tickAsync(59_000);
+        await time.runMicrotasks();
+        assertEquals(
+          await Promise.race([outcome, Promise.resolve("still pending")]),
+          reason === "abort" ? "disconnected" : "Invalid render generation grant",
+        );
+        await assertRejects(
+          () => renderPreparedGenerationWithGrant({ ...input, token: longer }),
+          Error,
+          "draining",
+        );
+        assertEquals(events, ["prepare", "start", "stop"]);
+      } finally {
+        stopped.resolve();
+        ready.resolve();
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+    });
+  }
+
+  it("retries a failed stop on exit without retiring a replacement", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const launching = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      launchTimeoutMs: 1000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+          launching.resolve();
+          return ready.promise;
+        },
+        async stop() {
+          events.push("stop");
+          if (!confirmed) throw new Error("unconfirmed stop");
+        },
+      }),
+    };
+    try {
+      await disconnectDuringStartup({ ...input, dispatch }, launching.promise);
+      await time.tickAsync(1000);
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "stop"]);
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      confirmed = true;
+      await Promise.all([reportExit(), reportExit()]);
+      assertEquals(events, ["prepare", "start", "stop", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      await reportExit();
+      assertEquals(events.slice(5), ["prepare", "start", "render"]);
+    } finally {
+      confirmed = true;
+      ready.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("preserves the launch failure when retirement also fails", async () => {
+    const { input, events } = await preparedFixture(1);
+    const launchError = new Error("failed launch");
+    const stopError = new Error("unconfirmed stop");
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start() {
+          throw launchError;
+        },
+        async stop() {
+          if (!confirmed) throw stopError;
+        },
+      }),
+    };
+    try {
+      const error = await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+      );
+      if (!(error instanceof AggregateError)) throw new Error("Expected both failures");
+      assertEquals(error.cause, launchError);
+      assertEquals(error.errors, [launchError, stopError]);
+      assertEquals(events, ["prepare", "start"]);
+    } finally {
+      confirmed = true;
+      await input.pool.close();
+    }
+  });
+
   it("rejects readiness at the launch deadline even before the timer runs", async () => {
     const { input, events } = await preparedFixture();
     let now = 0;

@@ -2,6 +2,7 @@ import type { AuthProvider } from "#veryfront/extensions/auth/index.ts";
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
+import { rendererLogger as logger } from "#veryfront/utils";
 import { TimeoutError } from "./utils/stream-utils.ts";
 import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import {
@@ -97,11 +98,18 @@ export async function renderWithGenerationGrant(
     if (Date.now() >= expiresAt * 1000) throw new Error("Invalid render generation grant");
   };
   grantExpiry.set(assertAuthorized, expiresAt * 1000);
-  return await pool.render(request, identity, create, assertAuthorized);
+  try {
+    return await pool.render(request, identity, create, assertAuthorized);
+  } catch (error) {
+    if (!(error instanceof StartupFailure)) throw error;
+    // Wait outside the pool so this request cannot block the owner's drain.
+    await waitWithinGrant(error.retirement, request, expiresAt * 1000);
+    throw error.cause;
+  }
 }
 
 /**
- * Wait for shared startup, but detach this request when it disconnects or its
+ * Wait for shared work, but detach this request when it disconnects or its
  * grant expires. The shared work keeps running for other authorized waiters.
  */
 async function waitWithinGrant<T>(shared: Promise<T>, request: Request, expiresAt: number) {
@@ -172,20 +180,23 @@ function preparedOwner(
   let published: Promise<PreparedExecutor> | undefined;
   let readiness: Promise<void> | undefined;
   let stopped = false;
-  let exitRetirement: Promise<void> | undefined;
+  let exited = false;
+  let released = false;
   const onExit = () => {
-    // This identity may already belong to a replacement after stop.
-    if (exitRetirement) return exitRetirement;
-    if (stopped) return Promise.resolve();
-    exitRetirement = pool.retire(identity);
-    return exitRetirement;
+    exited = true;
+    // The pool shares in-flight retirement and retries failed cleanup. Only
+    // after release can this identity belong to a replacement.
+    return released ? Promise.resolve() : pool.retire(identity);
   };
   const startupFailure = (cause: unknown) => {
     // Retire immediately. Awaiting here would deadlock with the request drain.
-    const retirement = pool.retire(identity);
-    // All waiters may have disconnected. Observe rejection without masking it
-    // for remaining callers. The pool retains failed owners for explicit cleanup.
-    void retirement.catch(() => {});
+    const retirement = pool.retire(identity).catch((error) => {
+      throw new AggregateError([cause, error], "Prepared render startup and cleanup failed", {
+        cause,
+      });
+    });
+    // Report once even when all waiters have left. Never log executor errors.
+    void retirement.catch(() => logger.error("Failed to retire prepared render generation"));
     return new StartupFailure(cause, retirement);
   };
   const publish = async () => {
@@ -200,7 +211,10 @@ function preparedOwner(
   };
   const start = async (executor: PreparedExecutor) => {
     const deadline = performance.now() + launchTimeoutMs;
-    const timeout = () => new TimeoutError("Prepared executor launch", launchTimeoutMs);
+    const timeout = () => {
+      logger.error("Prepared executor launch timed out", { launchTimeoutMs });
+      return new TimeoutError("Prepared executor launch", launchTimeoutMs);
+    };
     const timer = setTimeout(() => launch.abort(timeout()), launchTimeoutMs);
     try {
       await waitForSharedPromise(executor.start(onExit), launch.signal);
@@ -228,7 +242,7 @@ function preparedOwner(
         assertAuthorized();
         readiness ??= start(executor);
         await waitWithinGrant(readiness, request, expiresAt);
-        if (stopped || exitRetirement) throw new Error("Render generation stopped before dispatch");
+        if (stopped || exited) throw new Error("Render generation stopped before dispatch");
         assertAuthorized();
         return await executor.render(request);
       },
@@ -240,7 +254,10 @@ function preparedOwner(
         await executor?.stop();
       },
     },
-    releaseArtifacts: () => artifacts.release(),
+    async releaseArtifacts() {
+      await artifacts.release();
+      released = true;
+    },
   });
 }
 
@@ -255,19 +272,13 @@ export async function renderPreparedGenerationWithGrant(
   const { request, pool, binding, token, publicKey, auth, dispatch } = input;
   const artifactId = readOwnDataProperty(binding, "artifactId", "Render binding");
   if (typeof artifactId !== "string") throw new Error("Invalid render generation grant");
-  try {
-    return await renderWithGenerationGrant({
-      request,
-      pool,
-      binding,
-      token,
-      publicKey,
-      auth,
-      create: (identity) => preparedOwner(dispatch, pool, identity, artifactId),
-    });
-  } catch (error) {
-    if (!(error instanceof StartupFailure)) throw error;
-    await error.retirement;
-    throw error.cause;
-  }
+  return await renderWithGenerationGrant({
+    request,
+    pool,
+    binding,
+    token,
+    publicKey,
+    auth,
+    create: (identity) => preparedOwner(dispatch, pool, identity, artifactId),
+  });
 }
