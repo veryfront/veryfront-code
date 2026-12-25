@@ -1,3 +1,4 @@
+import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, getEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
@@ -1002,6 +1003,49 @@ function inProject<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
     fn,
   );
 }
+
+it("ApiCacheBackend reports deadline timing for a stalled entry body without request data", async () => {
+  const { ApiCacheBackend } = await importBackend();
+  const records: Record<string, unknown>[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+    if (entry.message === "Cache entry deadline reached" && entry.context) {
+      records.push(entry.context);
+    }
+  });
+  installMockFetch(() =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"value":"private-payload'));
+          },
+        }),
+      ),
+    )
+  );
+  try {
+    const cache = new ApiCacheBackend({
+      apiBaseUrl: "https://93.184.216.34",
+      apiToken: "private-token",
+      timeoutMs: 50,
+      circuitBreakerName: "api-cache-deadline-timing",
+    });
+    assertEquals(await inProject("project-123", () => cache.get("private-key")), null);
+    assertEquals(records.length, 1);
+    const record = records[0]!;
+    assertEquals(record.phase, "body");
+    assertEquals(record.method, "GET");
+    assertEquals(record.timeoutMs, 50);
+    assertEquals(typeof record.dispatchMs, "number");
+    assertEquals(typeof record.headersMs, "number");
+    assertEquals(typeof record.bodyMs, "number");
+    assertEquals(typeof record.deadlineLagMs, "number");
+    assertEquals(JSON.stringify(records).includes("private-"), false);
+  } finally {
+    restoreMockFetch();
+    unsubscribe();
+  }
+});
 
 it("ApiCacheBackend del-pattern timeouts do not open the read breaker", async () => {
   const { ApiCacheBackend } = await importBackend();

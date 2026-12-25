@@ -92,6 +92,7 @@ import {
   recordRequestTransportLifetime,
 } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import {
@@ -12633,6 +12634,68 @@ describe("project run inference credential header", () => {
       }
     });
   }
+
+  it("reports deadline timing and refuses execution when the mandatory receipt body stalls", async () => {
+    const canonicalRunId = "12121212-1212-4121-8121-121212121212";
+    const projectId = "23232323-2323-4232-8232-232323232323";
+    const body = { ...taskBody, canonicalRunId, projectId };
+    const token = createProjectRunEventToken(body);
+    const signed = await signedRequest(taskPath, body, {
+      "X-Veryfront-Inference-Token": INFERENCE_TOKEN,
+      "x-veryfront-run-event-token": token,
+    });
+    const ctx = createCtx(signed.publicKeyPem);
+    ctx.projectId = projectId;
+    let executions = 0;
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: async () => {
+        executions++;
+        return { success: true, result: "done", durationMs: 0 };
+      },
+    }));
+    // The emitter is process-wide. Other executions can reach their own deadlines here.
+    const scope = new AsyncLocalStorage<boolean>();
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (
+        scope.getStore() && entry.message === "Observation append deadline reached" && entry.context
+      ) {
+        records.push(entry.context);
+      }
+    });
+    try {
+      const result = await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch(() =>
+            Promise.resolve(
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode('{"run_id":"private-receipt'));
+                  },
+                }),
+              ),
+            ), () => scope.run(true, () => handler.handle(signed.request, ctx))),
+      );
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, "Project run observation append timed out");
+      assertEquals(executions, 0);
+      assertEquals(records.length, 1);
+      const record = records[0]!;
+      assertEquals(record.phase, "body");
+      assertEquals(record.attempt, 1);
+      assertEquals(typeof record.deadlineLagMs, "number");
+      for (const secret of [token, INFERENCE_TOKEN, "private-receipt", canonicalRunId]) {
+        assertEquals(JSON.stringify(records).includes(secret), false);
+      }
+    } finally {
+      unsubscribe();
+      scope.disable();
+    }
+  });
 
   it("replays the full execution entry after a lost receipt without duplicating the attempt", async () => {
     const runId = "run_entry_receipt_redelivery";

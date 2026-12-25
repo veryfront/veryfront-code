@@ -21,6 +21,7 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import {
   assertCacheReadMaximumBytes,
@@ -336,7 +337,14 @@ export class ApiCacheBackend implements CacheBackend {
         // braces stay readable.
         const spanUrl = `${sanitizeUrlForSpan(cacheBaseUrl)}${operation}`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+        const timing = operation === ENTRY_OPERATION || operation === READ_ENTRIES_OPERATION
+          ? startRequestTiming(controller.signal, this.timeoutMs)
+          : undefined;
+        const timeoutId = setTimeout(() => {
+          const snapshot = timing?.snapshot();
+          controller.abort();
+          if (snapshot) logger.warn("Cache entry deadline reached", { method, ...snapshot });
+        }, this.timeoutMs);
 
         try {
           const response = await withSpan(

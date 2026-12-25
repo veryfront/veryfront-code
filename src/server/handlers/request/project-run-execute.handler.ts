@@ -21,6 +21,7 @@ import {
   type RuntimeConfigurationReference,
   snapshotRuntimeConfigurationReference,
 } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
@@ -3370,7 +3371,7 @@ function getProjectRunObservationAbortReason(signal: AbortSignal): unknown {
 async function withProjectRunObservationDeadline<T>(input: {
   abortSignal: AbortSignal;
   timeoutMs: number;
-  operation: (signal: AbortSignal) => Promise<T>;
+  operation: (signal: AbortSignal, timing: ReturnType<typeof startRequestTiming>) => Promise<T>;
 }): Promise<T> {
   if (isAbortSignalAborted(input.abortSignal)) {
     throw getProjectRunObservationAbortReason(input.abortSignal);
@@ -3381,13 +3382,14 @@ async function withProjectRunObservationDeadline<T>(input: {
     controller,
     [],
   ) as AbortSignal;
-  const timeout = TaskSetTimeout(
-    () =>
-      IntrinsicReflectApply(TaskAbort, controller, [
-        new DurableRunEventPersistenceError("Project run observation append timed out"),
-      ]),
-    input.timeoutMs,
-  );
+  const timing = startRequestTiming(signal, input.timeoutMs);
+  const timeout = TaskSetTimeout(() => {
+    const snapshot = timing.snapshot();
+    IntrinsicReflectApply(TaskAbort, controller, [
+      new DurableRunEventPersistenceError("Project run observation append timed out"),
+    ]);
+    executeLogger.warn("Observation append deadline reached", snapshot);
+  }, input.timeoutMs);
   const forwardAbort = () =>
     IntrinsicReflectApply(TaskAbort, controller, [
       getProjectRunObservationAbortReason(input.abortSignal),
@@ -3403,7 +3405,7 @@ async function withProjectRunObservationDeadline<T>(input: {
     return await new IntrinsicPromise<T>((resolve, reject) => {
       // Observe cancellation before starting work; project code may replace Promise.race.
       void primordialPromiseThen(aborted, resolve, reject);
-      void primordialPromiseThen(input.operation(signal), resolve, reject);
+      void primordialPromiseThen(input.operation(signal, timing), resolve, reject);
     });
   } finally {
     TaskClearTimeout(timeout);
@@ -3699,7 +3701,7 @@ function createProjectRunObservationMirror(input: {
           ]]) as AbortSignal
           : input.abortSignal,
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
-        operation: async (signal) => {
+        operation: async (signal, timing) => {
           let response: Response | undefined;
           for (let attempt = 1;; attempt++) {
             const last = attempt >= PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS;
@@ -3721,6 +3723,7 @@ function createProjectRunObservationMirror(input: {
             } catch (error) {
               // A network error may be retried; an abort or the deadline never is.
               if (last || isAbortSignalAborted(signal)) throw error;
+              timing.retryWait();
               await waitForProjectRunObservationRetry(attempt, signal);
               continue;
             }
@@ -3730,6 +3733,7 @@ function createProjectRunObservationMirror(input: {
                 IntrinsicReflectApply(ResponseStatusGetter, response, []) as number,
               )
             ) break;
+            timing.retryWait();
             await waitForProjectRunObservationRetry(attempt, signal);
           }
           if (response === undefined) {

@@ -42,6 +42,10 @@ import {
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { DnsPermissionError, resolveHostAddresses } from "#veryfront/platform/compat/dns.ts";
 import { getDenoRuntime, isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
+import {
+  beginRequestAttempt,
+  type RequestAttempt,
+} from "#veryfront/platform/compat/http/request-timing.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import {
   assertNativeRequestProcessing,
@@ -1180,6 +1184,7 @@ function startPinnedSocksTunnel(
   addresses: readonly string[],
   port: number,
   runtime: PinnedEgressRuntime,
+  timing?: RequestAttempt,
 ): PinnedSocksTunnel {
   const listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
   const listenerAddress = listener.addr;
@@ -1246,12 +1251,14 @@ function startPinnedSocksTunnel(
       }
       clearTimeout(handshakeTimeout);
       if (handshakeExpired) return;
+      timing?.connecting();
       upstream = await connectFirstAddress(
         addresses,
         port,
         runtime.connect,
         AbortSignal.any([controller.signal, handshakeController.signal]),
       );
+      timing?.connected();
       connections.add(upstream);
       responseStarted = true;
       await writeAll(
@@ -1766,6 +1773,7 @@ export async function guardedEgressFetch(
       duplex: body instanceof ReadableStream ? "half" : readOwnInitField(init, "duplex"),
     });
 
+    const timing = beginRequestAttempt(requestInit.signal);
     if (options.httpBroker && isNetworkRequest) {
       response = await fetchThroughHttpBroker(
         doFetch,
@@ -1804,7 +1812,12 @@ export async function guardedEgressFetch(
                     addresses,
                     requestInit,
                     undefined,
-                    deps.onRequestDispatched,
+                    timing
+                      ? () => {
+                        timing.dispatched();
+                        deps.onRequestDispatched?.();
+                      }
+                      : deps.onRequestDispatched,
                   ),
                   sealHostResponse,
                 );
@@ -1812,7 +1825,7 @@ export async function guardedEgressFetch(
             );
           } else {
             assertProxyRoutingNotBypassed(hostname, getRuntime());
-            tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime());
+            tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime(), timing);
             client = tunnel.client;
           }
         }
@@ -1829,11 +1842,13 @@ export async function guardedEgressFetch(
             client ? createNativeRequestInit(requestInit, { client }) : requestInit,
           );
           const response = doFetch(fetchArguments[0], fetchArguments[1]);
+          timing?.dispatched(tunnel !== undefined);
           deps.onRequestDispatched?.();
           return chainPrivatePromise(response, sealHostResponse);
         });
       try {
         response = await waitForOperation(pendingResponse, requestInit.signal ?? undefined);
+        timing?.headers();
         // The SOCKS handshake precedes any response bytes, so a response from
         // an unclaimed tunnel came from somewhere else. The catch below
         // cancels its body.
