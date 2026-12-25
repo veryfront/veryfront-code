@@ -33,11 +33,12 @@ interface HostRoute {
   id: string;
   url: string;
   credential: Credential;
+  method?: "GET" | "POST";
 }
 const unavailable = () => new Error("Run credential egress unavailable");
 
 /**
- * Host-only reverse operation for fixed JSON POST destinations. The authenticated
+ * Host-only reverse operation for fixed GET and JSON POST destinations. The authenticated
  * executor chooses a logical route, never a URL, method or header. Route admission
  * belongs to the project-free broker, not to project configuration or channel data.
  * This component does not activate the hop or remove legacy context credentials.
@@ -62,12 +63,14 @@ export function createRunCredentialEgressOperation(options: {
   if (!origins.size || options.routes.length > 64) throw unavailable();
   for (const route of options.routes) {
     const url = new URL(route.url);
+    const { method = "POST" } = route;
     if (
       !/^[a-z][a-z0-9.-]{0,127}$/.test(route.id) || routes.has(route.id) ||
+      (method !== "POST" && method !== "GET") ||
       !origins.has(url.origin) || url.username || url.password || url.hash ||
       !["invocationToken", "eventToken", "inferenceToken", "stopToken"].includes(route.credential)
     ) throw unavailable();
-    routes.set(route.id, Object.freeze({ ...route, url: url.href }));
+    routes.set(route.id, Object.freeze({ ...route, url: url.href, method }));
   }
   return Object.freeze({
     mode: "stream" as const,
@@ -75,6 +78,7 @@ export function createRunCredentialEgressOperation(options: {
       const request = requestSchema().safeParse(value);
       const route = request.success ? routes.get(request.data.routeId) : undefined;
       if (!request.success || !route || exceedsFrameBudget(request.data)) throw unavailable();
+      if (route.method === "GET" && request.data.body !== undefined) throw unavailable();
       const remaining = context.deadline - Date.now();
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 86_400_000) {
         throw unavailable();
@@ -96,19 +100,23 @@ export function createRunCredentialEgressOperation(options: {
         signal.addEventListener("abort", cancelRead, { once: true });
         detachAbort = () => signal.removeEventListener("abort", cancelRead);
         signal.throwIfAborted();
+        // Some runtimes lose the credential mode on Request. Set it at the fetch boundary too.
+        const policy = { credentials: "omit" } as const;
         const outbound = vault.withCredentials(context, (credentials) => {
           const token = credentials[route.credential];
           if (!token) throw unavailable();
+          const headers = new Headers({ authorization: `Bearer ${token}` });
+          if (route.method === "POST") headers.set("content-type", "application/json");
           return new Request(route.url, {
-            method: "POST",
-            headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-            body: request.data.body ?? "{}",
+            method: route.method,
+            headers,
+            body: route.method === "POST" ? request.data.body ?? "{}" : undefined,
             redirect: "error",
-            credentials: "omit",
+            ...policy,
             signal,
           });
         });
-        const response = await transport(outbound);
+        const response = await transport(outbound, policy);
         // Enforce redirect refusal even for a host-supplied transport adapter.
         if (response.status >= 300 && response.status < 400 || response.redirected) {
           await response.body?.cancel();

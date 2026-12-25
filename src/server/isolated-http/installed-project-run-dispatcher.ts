@@ -6,6 +6,7 @@ import {
 } from "./installed-configuration-registry.ts";
 import type { CapturedProjectConfiguration } from "../project-env/captured-configuration.ts";
 import { dispatchAdmittedProjectRun } from "#veryfront/agent/service/admitted-project-run-dispatch.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { executeInstalledProjectRun } from "#veryfront/agent/hosted/installed-project-run-session.ts";
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
 import type { HostedExecutorSessionPool } from "#veryfront/agent/hosted/executor-session-pool.ts";
@@ -84,6 +85,13 @@ export function createInstalledProjectRunDispatcher(options: {
       fetch: transport,
       resolveSource(selection) {
         ownerSignal.throwIfAborted();
+        // Match the API admission receipt's PublicRunIdSchema before building stop routes.
+        if (
+          api.protocol === "https:" && stopToken !== null &&
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(selection.runId)
+        ) {
+          throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+        }
         const source = registry.select(selection.runtimeConfiguration);
         if (source.configuration.projectSlug !== selection.projectSlug) {
           throw new TypeError("Installed source slug mismatch");
@@ -145,15 +153,19 @@ export function createInstalledProjectRunDispatcher(options: {
                   credential: "eventToken",
                 },
                 {
+                  id: "run.cancellation-status",
+                  method: "GET",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-status`,
+                  credential: "stopToken",
+                },
+                {
                   id: "run.cancellation-ack",
-                  url: `${apiUrl}/runs/${
-                    encodeURIComponent(selection.canonicalRunId)
-                  }/cancellation-ack`,
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-ack`,
                   credential: "stopToken",
                 },
                 {
                   id: "run.pause-ack",
-                  url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/pause-ack`,
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/pause-ack`,
                   credential: "stopToken",
                 },
               ],

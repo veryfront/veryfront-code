@@ -1,12 +1,13 @@
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createInstalledProjectRunDispatcher } from "./installed-project-run-dispatcher.ts";
 import { fixture, projectId } from "./installed-project-run-dispatcher.test-helpers.ts";
 import { createControlPlaneSignature } from "../handlers/request/internal-agent-run.test-helpers.ts";
 
 describe("installed project-run dispatcher", () => {
-  it("admits only fixed canonical-run egress routes with their scoped credentials", async () => {
+  it("uses the canonical ID for events and the signed public ID for stop operations", async () => {
     const f = await fixture("ok", { result: "done" }, true);
     await f.call();
     assertEquals(
@@ -20,20 +21,37 @@ describe("installed project-run dispatcher", () => {
           "Bearer private-writer",
         ],
         [
-          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/cancellation-ack",
+          "https://api.example.test/runs/run-installed/cancellation-ack",
           "POST",
           "Bearer private-stop",
         ],
         [
-          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/pause-ack",
+          "https://api.example.test/runs/run-installed/pause-ack",
           "POST",
           "Bearer private-stop",
         ],
       ],
     );
   });
-  it("keeps events working without a stop token and rejects acknowledgement egress", async () => {
-    const f = await fixture("ok", { result: "done" }, true, { stopToken: false });
+  it("reads cancellation status with a bodyless GET bound to the public run", async () => {
+    const f = await fixture("ok", { result: "done" }, true, { probeStatus: true });
+    await f.call();
+    const status = f.outbound.at(-1)!;
+    assertEquals(status.url, "https://api.example.test/runs/run-installed/cancellation-status");
+    assertEquals(status.method, "GET");
+    assertEquals(status.headers.get("authorization"), "Bearer private-stop");
+    assertEquals(status.headers.has("content-type"), false);
+    assertEquals(status.body, null);
+    assertEquals(status.redirect, "error");
+    // Bun reports "include" even on a Request constructed with "omit". Check fetch itself.
+    assertEquals(f.outboundCredentials, ["omit", "omit", "omit", "omit"]);
+    assertEquals(status.headers.has("cookie"), false);
+  });
+  it("keeps events working without a stop token and rejects all stop operations", async () => {
+    const f = await fixture("ok", { result: "done" }, true, {
+      stopToken: false,
+      probeStatus: true,
+    });
     const result = await f.call();
     assertEquals(result, {
       status: 200,
@@ -46,6 +64,28 @@ describe("installed project-run dispatcher", () => {
         "Bearer private-writer",
       ],
     ]);
+  });
+  it("rejects invalid public stop IDs before admission", async () => {
+    for (const runId of ["run%2Fother", "x".repeat(129)]) {
+      const f = await fixture("ok", { result: "done" }, true, { runId });
+      const error = await assertRejects(f.call, BrokerIngressError);
+      assert(error instanceof BrokerIngressError);
+      assertEquals(error.status, 400);
+      assertEquals(error.errorCode, "BROKER_INGRESS_INVALID_BODY");
+      assertEquals(f.order, []);
+      assertEquals(f.outbound, []);
+    }
+  });
+  it("rejects normalized dot segments at ingress before admission", async () => {
+    for (const runId of [".", ".."]) {
+      const f = await fixture("ok", { result: "done" }, true, { runId });
+      const error = await assertRejects(f.call, BrokerIngressError);
+      assert(error instanceof BrokerIngressError);
+      assertEquals(error.status, 403);
+      assertEquals(error.errorCode, "BROKER_INGRESS_SCOPE_DENIED");
+      assertEquals(f.order, []);
+      assertEquals(f.outbound, []);
+    }
   });
   it("refuses ambiguous credential egress bases before admission or allocation", async () => {
     const f = await fixture();
