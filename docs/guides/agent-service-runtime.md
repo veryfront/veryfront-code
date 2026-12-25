@@ -379,8 +379,8 @@ denies the call.
 
 `approvalPolicy` names who approves, and is required whenever `approval`
 gates calls: there is no default approver. It takes `approvers`,
-`stepUpSeconds`, and `expiresInSeconds` with the same rules as a local tool's
-`approval`. Build approvers with `user()`, `role()`, or `list()` from
+`stepUpSeconds`, `quorum`, `expiresInSeconds`, and `escalation` with the same
+rules as a local tool's `approval`. Build approvers with `user()`, `role()`, or `list()` from
 `veryfront/tool`, or write the same objects in markdown frontmatter. A gating
 `approval` without `approvalPolicy.approvers` fails when the server is
 configured, naming the server and the fix. The checker sees

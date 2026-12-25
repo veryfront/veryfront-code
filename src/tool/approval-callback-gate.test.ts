@@ -9,7 +9,7 @@ import {
   type CallbackApprovalAnswer,
   type CallbackApprovalTicket,
   createCallbackApprovalGate,
-} from "./approval-callback-gate.ts";
+} from "./index.ts";
 
 const ALICE = "6f1c1d0e-6d3e-4a43-9b7e-6f5d0d1c2b3a";
 const BOB = "0b7a8a2e-3c1f-4f5e-8d2a-1e9c7b6a5d4c";
@@ -314,7 +314,18 @@ describe("createCallbackApprovalGate", () => {
     const fresh = store(() =>
       Promise.resolve({ approved: true, responder: BOB, signedInAt: new Date() })
     );
+    const future = store(() =>
+      Promise.resolve({
+        approved: true,
+        responder: BOB,
+        signedInAt: new Date(Date.now() + 600_000),
+      })
+    );
     const policy = { approvers: [user(BOB)], stepUpSeconds: 300 };
+    const futureDecision = await createCallbackApprovalGate({ requester: ALICE, ...future })(
+      call(policy),
+    );
+    assertEquals(futureDecision.approved, false);
 
     const staleDecision = await createCallbackApprovalGate({ requester: ALICE, ...stale })(
       call(policy),

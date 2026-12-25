@@ -367,7 +367,13 @@ mcp-servers:
           - kind: role
             role: admin
         stepUpSeconds: 300
+        quorum: 2
         expiresInSeconds: 3600
+        escalation:
+          afterSeconds: 1800
+          approvers:
+            - kind: list
+              name: on-call
   - kind: veryfront-studio
     toolPolicy:
       approval: always
@@ -383,7 +389,9 @@ Edit project files.
       approvalPolicy: {
         approvers: [{ kind: "role", role: "admin" }],
         stepUpSeconds: 300,
+        quorum: 2,
         expiresInSeconds: 3600,
+        escalation: { afterSeconds: 1800, approvers: [{ kind: "list", name: "on-call" }] },
       },
     },
   }, { kind: "veryfront-studio", toolPolicy: { approval: "always" } }]);
@@ -400,6 +408,17 @@ it("runtime agent definitions reject invalid MCP tool approval settings", () => 
       { approval: "always", approvalPolicy: { approvers: [] } },
       { approval: "always", approvalPolicy: { approvers: [{ kind: "team", name: "x" }] } },
       { approval: "always", approvalPolicy: { summary: "Delete {path}" } },
+      { approval: "always", approvalPolicy: { quorum: 11 } },
+      {
+        approval: "always",
+        approvalPolicy: {
+          escalation: { afterSeconds: 30, approvers: [{ kind: "role", name: "admin" }] },
+        },
+      },
+      {
+        approval: "always",
+        approvalPolicy: { escalation: { afterSeconds: 60, approvers: [] } },
+      },
     ]
   ) {
     assertEquals(

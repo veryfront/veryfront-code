@@ -4,7 +4,7 @@
  *
  * A gated call is refused, and nobody is asked, when the policy names nobody, when every named
  * approver is the person who started the run or a maker of the change, or when the policy asks for
- * something the channel cannot check (a quorum above 1). The decision is accepted only from a
+ * something the channel cannot check (a quorum above 1). An approval is accepted only from a
  * named approver who is neither the requester nor a maker. Anything else, including an adapter
  * that throws or never answers, refuses the call.
  */
@@ -80,9 +80,12 @@ export function passesFourEyes(parties: FourEyesParties): boolean {
 export interface CallbackApprovalTicket {
   /** The call as the runtime asked for it. */
   request: Omit<ToolApprovalRequest, "publishDataEvent">;
-  /** The identities allowed to answer, requester and makers already left out. */
+  /**
+   * The identities allowed to approve, requester and makers already left out. Trimmed and in lower
+   * case, so look them up case-insensitively.
+   */
   approvers: readonly string[];
-  /** The person who started the run. */
+  /** The person who started the run, trimmed and in lower case. */
   requester: string;
   /** People who may not approve the call besides the requester. */
   makers: readonly string[];
@@ -94,11 +97,11 @@ export interface CallbackApprovalTicket {
 export interface CallbackApprovalAnswer {
   /** Whether the responder approved the call. Anything but `true` refuses it. */
   approved: boolean;
-  /** Who answered. Must be one of the ticket's `approvers`. */
+  /** Who answered. An approval counts only from one of the ticket's `approvers`; anyone may deny. */
   responder: string;
   /** A note the model may read when the call is refused. */
   comment?: string;
-  /** When the responder last signed in; needed when the policy sets `stepUpSeconds`. */
+  /** When the responder last signed in; needed when the policy sets `stepUpSeconds`. A future time is refused. */
   signedInAt?: Date;
 }
 
@@ -118,7 +121,10 @@ export interface CallbackApprovalGateOptions {
   ) => readonly string[] | Promise<readonly string[]>;
   /** Record the call and ask its approvers. Returns the id `wait` reads it back by. */
   open: (ticket: CallbackApprovalTicket, signal: AbortSignal) => Promise<string> | string;
-  /** Resolve once someone answers the call `open` recorded. */
+  /**
+   * Resolve once someone answers the call `open` recorded. The first answer is final: an approval
+   * from anyone but one of the ticket's `approvers` refuses the call, so keep those out of the store.
+   */
   wait: (id: string, signal: AbortSignal) => Promise<CallbackApprovalAnswer>;
   /** Told when a call stops waiting without an answer, so the store can close it. Errors are ignored. */
   close?: (id: string, outcome: "expired" | "withdrawn") => Promise<void> | void;
@@ -134,6 +140,9 @@ export interface CallbackApprovalGateOptions {
 const DEFAULT_EXPIRES_IN_SECONDS = 30 * 60;
 /** Never wait past what the platform allows (7 days). */
 const MAX_EXPIRES_IN_SECONDS = 7 * 24 * 60 * 60;
+
+/** How far ahead of this server's clock a sign-in may be before it counts as a future time. */
+const MAX_CLOCK_SKEW_MS = 60_000;
 
 const EXPIRED: unique symbol = Symbol("expired");
 const WITHDRAWN: unique symbol = Symbol("withdrawn");
@@ -174,10 +183,10 @@ function eligibleApprovers(
 }
 
 /**
- * @internal An approval channel backed by the app's own store. `open` records a gated call and asks
+ * Create an approval channel backed by the app's own store. `open` records a gated call and asks
  * its approvers; `wait` resolves with the answer. The gate refuses the call unless a named approver
- * other than the requester and the makers approved it in time. Apps use it through
- * `createWorkflowApprovalGate` from `veryfront/workflow`; it is not a public export yet.
+ * other than the requester and the makers approved it in time. To keep the calls on a workflow store
+ * instead, use `createWorkflowApprovalGate` from `veryfront/workflow`.
  */
 export function createCallbackApprovalGate(options: CallbackApprovalGateOptions): ToolApprovalGate {
   const { open, wait, close, resolveApprovers } = options;
@@ -337,7 +346,8 @@ function judgeAnswer(
   const stepUp = context.policy.stepUpSeconds;
   if (stepUp !== undefined) {
     const at = signedInAt instanceof Date ? signedInAt.getTime() : Number.NaN;
-    if (!Number.isFinite(at) || Date.now() - at > stepUp * 1000) {
+    const age = Date.now() - at;
+    if (!Number.isFinite(age) || age > stepUp * 1000 || age < -MAX_CLOCK_SKEW_MS) {
       return refuse("the approver did not sign in recently enough.");
     }
   }
