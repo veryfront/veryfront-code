@@ -351,6 +351,7 @@ describe("project-env/fetcher", () => {
       assertEquals(url.searchParams.get("environment_id"), "env-123");
       assertEquals(url.searchParams.get("project_slug"), "my-project");
       assertEquals(req.headers.get("x-project-slug"), "my-project");
+      assertEquals(req.headers.get("x-token"), "test-token");
       assertEquals(req.headers.get("authorization"), `Basic ${btoa("runtime-user:runtime-pass")}`);
 
       return Response.json({ data: [{ key: "API_KEY", value: "plaintext-value" }] });
