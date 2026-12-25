@@ -11,6 +11,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createError, ensureError, toError } from "#veryfront/errors/veryfront-error.ts";
+import {
+  inferenceSetupChatLines,
+  NO_INFERENCE_HEADING,
+  NO_MODEL_CREDENTIALS_CODE,
+} from "../../inference-setup.ts";
 
 import { handleAgUiStreamingResponse } from "#veryfront/agent/react/use-chat/streaming/index.ts";
 import type {
@@ -275,23 +280,43 @@ function useChatState(options: UseChatOptions): ResettableUseChatResult {
 
         if (!response.ok) {
           let message = `API error: ${response.status}`;
+          let code: string | undefined;
           try {
             const body = await response.clone().json();
-            if (body && typeof body === "object" && "error" in body) {
+            if (body && typeof body === "object") {
               const errorMessage = (body as { error?: unknown }).error;
               if (typeof errorMessage === "string" && errorMessage.trim()) {
                 message = errorMessage;
+              }
+              const errorCode = (body as { code?: unknown }).code;
+              if (typeof errorCode === "string" && errorCode.trim()) {
+                code = errorCode.trim();
               }
             }
           } catch {
             // Ignore non-JSON error responses.
           }
-          throw toError(
+          const error = toError(
             createError({
               type: "agent",
               message,
             }),
           );
+          // Keep the refusal's own code, as a mid-stream terminal error already
+          // does (`createChatStreamError`). A route that refuses before the
+          // stream opens is where the actionable failures live, and without the
+          // code the UI cannot tell one from a provider outage.
+          //
+          // A run that found no model credentials is answered with the setup
+          // itself: the terminal banner that names it is behind the browser the
+          // reader is looking at, so the chat carries it (issue-inbox#5914). The
+          // hook composes it because it knows the protocol; the notice only
+          // draws the lines it is given.
+          const guidance = code === NO_MODEL_CREDENTIALS_CODE
+            ? [NO_INFERENCE_HEADING, ...inferenceSetupChatLines()]
+            : undefined;
+          if (!code) throw error;
+          throw Object.assign(error, guidance ? { code, guidance } : { code });
         }
 
         if (!isLatestRequest(requestIdRef.current, requestId)) return;

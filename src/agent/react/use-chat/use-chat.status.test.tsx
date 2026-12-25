@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
@@ -291,6 +291,11 @@ describe("react/agent/useChat status lifecycle", () => {
           "hook state must retain the terminal provider error code",
         );
         assertEquals(
+          latest!.error?.guidance,
+          undefined,
+          "only a failure the hook can answer with setup carries guidance",
+        );
+        assertEquals(
           callbackError?.code,
           code,
           "onError must receive the terminal provider error code",
@@ -302,6 +307,106 @@ describe("react/agent/useChat status lifecycle", () => {
         restoreMockFetch();
         restoreDom();
       }
+    }
+  });
+
+  it("keeps the code of a refusal that answered before the stream opened", async () => {
+    // The route that refuses a run with no provider credential answers 503 with
+    // NO_MODEL_CREDENTIALS (`createAgUiRequestErrorResponse`). The code used to
+    // be dropped here, so the chat could not tell a setup gap from a provider
+    // outage and offered "Try again" for a run that re-fails identically
+    // (issue-inbox#5914).
+    const restoreDom = installDom();
+    installMockFetch(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            code: "NO_MODEL_CREDENTIALS",
+            error: "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY.",
+          }),
+          { status: 503 },
+        ),
+      )
+    );
+    let latest: UseChatResult | null = null;
+    let callbackError: UseChatError | undefined;
+    const Capture = (): null => {
+      latest = useChat({
+        api: "/api/ag-ui",
+        onError: (error) => {
+          callbackError = error;
+        },
+      });
+      return null;
+    };
+
+    const root = createRoot(document.getElementById("root")!);
+    try {
+      flushSync(() => root.render(<Capture />));
+      await latest!.sendMessage({ text: "Hello" });
+      await settle();
+
+      assertEquals(latest!.status, "error");
+      assertEquals(
+        latest!.error?.code,
+        "NO_MODEL_CREDENTIALS",
+        "hook state must retain the refusal's code",
+      );
+      assertEquals(callbackError?.code, "NO_MODEL_CREDENTIALS");
+      // The runtime's own sentence survives for a log or an onError handler.
+      assertStringIncludes(latest!.error?.message ?? "", "No model credentials configured.");
+
+      const guidance = latest!.error?.guidance ?? [];
+      assertEquals(
+        guidance[0],
+        "No provider key or linked Cloud project found. To use hosted models, choose one:",
+        "the setup leads with what was checked",
+      );
+      const setup = guidance.join("\n");
+      assertStringIncludes(setup, "Veryfront Cloud AI Gateway");
+      assertStringIncludes(setup, "set OPENAI_API_KEY in .env, which works with the default model");
+      for (const name of ["ANTHROPIC_API_KEY", "GOOGLE_API_KEY", "MISTRAL_API_KEY"]) {
+        assertStringIncludes(setup, name);
+      }
+      // The default agent model is openai/gpt-5.4-mini, so another provider's
+      // key alone fails again unless the agent's model names that provider.
+      assertStringIncludes(setup, 'also set your agent\'s model to "auto" or "<provider>/<model>"');
+    } finally {
+      flushSync(() => root.unmount());
+      await settle();
+      restoreMockFetch();
+      restoreDom();
+    }
+  });
+
+  it("leaves a code-free refusal code-free", async () => {
+    // Only a body that names a code gets one: a plain `{"error":...}` refusal
+    // must not grow an own `code` property the UI would read as a class.
+    const restoreDom = installDom();
+    installMockFetch(() => Promise.resolve(new Response('{"error":"boom"}', { status: 500 })));
+    let latest: UseChatResult | null = null;
+    function Capture(): null {
+      latest = useChat({ api: "/api/ag-ui" });
+      return null;
+    }
+
+    const root = createRoot(document.getElementById("root")!);
+    try {
+      flushSync(() => root.render(<Capture />));
+      await latest!.sendMessage({ text: "Hello" });
+      await settle();
+
+      assertEquals(latest!.error?.message, "boom");
+      assertEquals(
+        Object.hasOwn(latest!.error as object, "code"),
+        false,
+        "code-free refusals stay code-free",
+      );
+    } finally {
+      flushSync(() => root.unmount());
+      await settle();
+      restoreMockFetch();
+      restoreDom();
     }
   });
 
