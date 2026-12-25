@@ -18,6 +18,7 @@ import {
   type HostedInferenceAuthorityOwner,
   inheritHostedChildInferenceAuthority,
   readHostedChildModelStreamTimeouts,
+  readHostedChildStreamIdleTimeoutMs,
 } from "../hosted/inference-credential.ts";
 import {
   createToolsFromHostDefinitions,
@@ -484,14 +485,17 @@ export async function runAgentRuntimeForkStep(input: RunAgentRuntimeForkStepInpu
     const dependencyContext = hostedPlatformDependencyRuntimeContext(input, input.projectId);
     // Host-owned model stream budgets apply to delegated child model calls too.
     const modelStreamTimeouts = readHostedChildModelStreamTimeouts(input);
+    const streamIdleTimeoutMs = readHostedChildStreamIdleTimeoutMs(input);
     const runtime = new AgentRuntime(
       dependencyContext?.agentId ?? "invoke-agent-child-runtime",
       runtimeConfig,
-      resolveModelRuntime || modelStreamTimeouts || input.permanentToolFailures ||
+      resolveModelRuntime || modelStreamTimeouts || streamIdleTimeoutMs !== undefined ||
+        input.permanentToolFailures ||
         input.finalAnswerStep === true
         ? {
           ...(resolveModelRuntime ? { resolveModelRuntime } : {}),
           ...(modelStreamTimeouts ? { modelStreamTimeouts } : {}),
+          ...(streamIdleTimeoutMs === undefined ? {} : { streamIdleTimeoutMs }),
           ...(input.permanentToolFailures
             ? { permanentToolFailures: input.permanentToolFailures }
             : {}),

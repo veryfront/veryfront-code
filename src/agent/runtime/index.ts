@@ -6,6 +6,7 @@ import {
   MAX_RUNTIME_PROVIDER_STREAM_RETRIES,
   resolveRuntimeProviderStreamRetryDelayMs,
 } from "./provider-stream-retry-policy.ts";
+import { performanceMonotonicClock } from "../streaming/lifecycle/clock.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import {
   MAX_STEPS_REACHED_METADATA_KEY,
@@ -1287,16 +1288,23 @@ interface ProviderStreamAttemptOutput {
   sawNonReasoningEvent: boolean;
   /** Open reasoning blocks by id, with the observation their start carried. */
   openReasoningBlocks: Map<string, unknown>;
+  /** When the client last received output, or when the call started. */
+  lastOutputAtMs: number;
 }
 
 function createProviderStreamAttemptOutput(): ProviderStreamAttemptOutput {
-  return { sawNonReasoningEvent: false, openReasoningBlocks: createPrivateMap() };
+  return {
+    sawNonReasoningEvent: false,
+    openReasoningBlocks: createPrivateMap(),
+    lastOutputAtMs: performanceMonotonicClock.nowMs(),
+  };
 }
 
 function noteProviderStreamAttemptChunk(
   output: ProviderStreamAttemptOutput,
   chunk: Uint8Array,
 ): void {
+  output.lastOutputAtMs = performanceMonotonicClock.nowMs();
   const payload = createPrivateTextDecoder().decode(chunk);
   let event: { type?: unknown; id?: unknown; privateRuntimeObservation?: unknown } | undefined;
   if (privateTextStartsWith(payload, "data: ")) {
@@ -1342,6 +1350,36 @@ function closeProviderStreamAttemptReasoning(
       ...(observation === undefined ? {} : { privateRuntimeObservation: observation }),
     });
   }
+}
+
+/**
+ * Give a replay's reasoning blocks their own ids. Providers restart block ids on
+ * every request, and stream consumers treat a repeated id as a replay of the
+ * closed block: they drop its content and the signature on its end event.
+ */
+function rewriteReplayReasoningSseChunkId(
+  chunk: Uint8Array,
+  retryAttempt: number,
+  encoder: TextEncoder,
+): Uint8Array {
+  if (retryAttempt === 0) return chunk;
+  const payload = createPrivateTextDecoder().decode(chunk);
+  if (!privateTextStartsWith(payload, "data: ")) return chunk;
+  let event: unknown;
+  try {
+    event = privateJsonParse(privateTextSlice(payload, "data: ".length));
+  } catch {
+    return chunk;
+  }
+  if (
+    !isRecord(event) || typeof event.id !== "string" ||
+    (event.type !== "reasoning-start" && event.type !== "reasoning-delta" &&
+      event.type !== "reasoning-end")
+  ) {
+    return chunk;
+  }
+  const id = `${event.id}:retry:${retryAttempt}`;
+  return encodePrivateText(`data: ${privateJsonStringify({ ...event, id })}\n\n`, encoder);
 }
 
 function shouldRetryRuntimeProviderStreamFailure(input: {
@@ -3597,6 +3635,11 @@ export type AgentRuntimeInternalOptions = {
   modelCallThinking?: RuntimeReasoningOption & { enabled: boolean };
   /** Host-owned per-model stream deadlines. Omitted fields keep framework defaults. */
   modelStreamTimeouts?: ModelStreamTimeouts;
+  /**
+   * Idle timeout of the host watchdog that observes this runtime's stream. The
+   * wait before a provider stream replay stays inside it.
+   */
+  streamIdleTimeoutMs?: number;
   /** Observe original producer settlement before it starts, including its full cleanup. */
   onStreamCompletion?: (completion: Promise<void>) => void;
   /** Exact pending tool invocation trusted by the hosted control plane. */
@@ -3735,6 +3778,7 @@ export class AgentRuntime {
   #modelResolverState: AgentRuntimeModelResolverState;
   #modelCallThinking: AgentRuntimeInternalOptions["modelCallThinking"];
   #modelStreamTimeouts: AgentRuntimeInternalOptions["modelStreamTimeouts"];
+  #streamIdleTimeoutMs: AgentRuntimeInternalOptions["streamIdleTimeoutMs"];
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
@@ -3769,6 +3813,7 @@ export class AgentRuntime {
     }
     this.#modelCallThinking = internalOptions.modelCallThinking;
     this.#modelStreamTimeouts = internalOptions.modelStreamTimeouts;
+    this.#streamIdleTimeoutMs = internalOptions.streamIdleTimeoutMs;
     this.#manualPause = internalOptions.manualPause;
     this.#onStreamCompletion = internalOptions.onStreamCompletion;
     this.#persistRecoveryBoundary = internalOptions.persistRecoveryBoundary;
@@ -7073,7 +7118,13 @@ export class AgentRuntime {
         deferredRecoveryCallbackText = "";
       };
       const providerStreamAttemptOutput = createProviderStreamAttemptOutput();
-      const enqueueStepChunk = (chunk: Uint8Array): void => {
+      let providerStreamRetryAttempts = 0;
+      const enqueueStepChunk = (attemptChunk: Uint8Array): void => {
+        const chunk = rewriteReplayReasoningSseChunkId(
+          attemptChunk,
+          providerStreamRetryAttempts,
+          encoder,
+        );
         noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
         enqueuePrivateStream(controller, chunk);
       };
@@ -7082,7 +7133,12 @@ export class AgentRuntime {
           enqueue: enqueueStepChunk,
         } as ReadableStreamDefaultController
         : {
-          enqueue(chunk: Uint8Array) {
+          enqueue(attemptChunk: Uint8Array) {
+            const chunk = rewriteReplayReasoningSseChunkId(
+              attemptChunk,
+              providerStreamRetryAttempts,
+              encoder,
+            );
             noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
             if (releasedDeferredRecoveryOutput) {
               enqueuePrivateStream(
@@ -7111,7 +7167,6 @@ export class AgentRuntime {
           },
         } as ReadableStreamDefaultController;
       bindRuntimeStreamForwardingController(stepController, controller);
-      let providerStreamRetryAttempts = 0;
       let sawProviderStreamUsage = false;
       while (true) {
         try {
@@ -7183,9 +7238,15 @@ export class AgentRuntime {
             throw error;
           }
 
+          // Measured before the close below: a closing delimiter is not progress.
+          const silentMs = performanceMonotonicClock.nowMs() -
+            providerStreamAttemptOutput.lastOutputAtMs;
           closeProviderStreamAttemptReasoning(providerStreamAttemptOutput, stepController, encoder);
           const retryDelayMs = resolveRuntimeProviderStreamRetryDelayMs(
             readProviderStreamRetryAfterMs(error),
+            this.#streamIdleTimeoutMs === undefined
+              ? undefined
+              : this.#streamIdleTimeoutMs - silentMs,
           );
           if (retryDelayMs > 0) await sleep(retryDelayMs, abortSignal);
           providerStreamRetryAttempts += 1;

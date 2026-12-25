@@ -291,7 +291,7 @@ export async function createAgentRuntime(
     (message, metadata) => context.infrastructure.logger.warn(message, metadata),
   );
   // Delegated child runtimes inherit the same budgets through private authority.
-  bindHostedChildModelStreamTimeouts(options, hostedRuntimeOptions?.modelStreamTimeouts);
+  bindHostedChildModelStreamTimeouts(options, hostedRuntimeOptions.modelStreamTimeouts);
   // The delegated user grant of this run, if the control plane sent one. The
   // client is the grant's only reader and stops with the run: cleanup aborts
   // it, and each tool call also follows the run's own abort signal.

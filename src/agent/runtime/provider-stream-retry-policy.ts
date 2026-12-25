@@ -12,24 +12,36 @@ export const RUNTIME_PROVIDER_STREAM_ATTEMPTS = MAX_RUNTIME_PROVIDER_STREAM_RETR
  * Longest wait the runtime honors from a provider retry hint before it opens
  * the replay. A rate limit usually clears within a few seconds, and a longer
  * hint cannot be honored without approaching the outer chat stream watchdog.
- * The cap stays well inside the watchdog headroom the hosted budgets leave
- * (at least one second, and 15 seconds at the default 150 second watchdog),
- * so the hosted first-progress window does not count it.
+ * A known outer watchdog can shorten the wait further, see
+ * {@link resolveRuntimeProviderStreamRetryDelayMs}, so the hosted
+ * first-progress window does not count it.
  */
 export const MAX_RUNTIME_PROVIDER_STREAM_RETRY_DELAY_MS = 5_000;
 
 const NumberIsFinite = Number.isFinite;
 const MathCeil = Math.ceil;
+const MathFloor = Math.floor;
+const MathMax = Math.max;
 const MathMin = Math.min;
 
 /**
  * Resolve how long to wait before replaying a failed provider stream. Only a
  * finite, non-negative provider hint delays the replay, capped at
  * {@link MAX_RUNTIME_PROVIDER_STREAM_RETRY_DELAY_MS}.
+ *
+ * `remainingIdleMs` is the silence an outer stream watchdog still allows. The
+ * wait takes at most half of it, so the replay keeps at least as long to start
+ * producing output. Omit it when no outer watchdog is known.
  */
-export function resolveRuntimeProviderStreamRetryDelayMs(retryAfterMs: unknown): number {
+export function resolveRuntimeProviderStreamRetryDelayMs(
+  retryAfterMs: unknown,
+  remainingIdleMs?: number,
+): number {
   if (typeof retryAfterMs !== "number" || !NumberIsFinite(retryAfterMs) || retryAfterMs < 0) {
     return 0;
   }
-  return MathMin(MathCeil(retryAfterMs), MAX_RUNTIME_PROVIDER_STREAM_RETRY_DELAY_MS);
+  const delayMs = MathMin(MathCeil(retryAfterMs), MAX_RUNTIME_PROVIDER_STREAM_RETRY_DELAY_MS);
+  return remainingIdleMs === undefined
+    ? delayMs
+    : MathMin(delayMs, MathMax(0, MathFloor(remainingIdleMs / 2)));
 }

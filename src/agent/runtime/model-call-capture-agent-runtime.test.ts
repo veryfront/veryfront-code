@@ -26,7 +26,9 @@ import {
   bindRuntimeObservationWriterCapability,
   createRuntimeObservationWriterCapability,
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
-import { AgentRuntime } from "./index.ts";
+import type { ChatUiMessage } from "../../chat/types.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
+import { AgentRuntime, type AgentRuntimeInternalOptions } from "./index.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const runId = "22222222-2222-4222-8222-222222222222";
@@ -110,12 +112,14 @@ async function streamSyntheticTurn(
   name: string,
   model: ModelRuntime,
   sink: AgentRunEventSink,
+  internalOptions: AgentRuntimeInternalOptions = {},
 ): Promise<string> {
   const runtime = new AgentRuntime(name, {
     model: model.modelId,
     system: "Synthetic instructions",
     maxSteps: 1,
   }, {
+    ...internalOptions,
     resolveModelRuntime: () => model,
   });
   const stream = await runWithMandatoryRunEventSink(
@@ -648,8 +652,8 @@ describe("agent runtime model-call capture", () => {
       assertEquals(reasoningLifecycle, [
         "reasoning-start:reasoning-1",
         "reasoning-end:reasoning-1",
-        "reasoning-start:reasoning-2",
-        "reasoning-end:reasoning-2",
+        "reasoning-start:reasoning-2:retry:1",
+        "reasoning-end:reasoning-2:retry:1",
       ]);
       assertEquals(body.includes("You have 5 projects."), true);
       assertEquals(events.some((event) => event.type === "error"), false);
@@ -690,6 +694,114 @@ describe("agent runtime model-call capture", () => {
     assertEquals(dispatchedAt.length, 2);
     assertEquals(dispatchedAt[1]! - dispatchedAt[0]! >= 75, true);
     assertEquals(body.includes("ok"), true);
+  });
+
+  it("keeps the retry wait inside the outer stream watchdog", async () => {
+    const dispatchedAt: number[] = [];
+    const model = registerVeryfrontCloudTestModel(
+      {
+        provider: "veryfront-cloud",
+        modelId: "veryfront-cloud/openai/gpt-rate-limit-short-watchdog",
+        specificationVersion: "v3",
+        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+        doStream: () => {
+          dispatchedAt.push(performance.now());
+          return Promise.resolve({
+            stream: dispatchedAt.length === 1
+              ? erroringRuntimeStream([], inStreamRateLimitError(5_000))
+              : providerStream([
+                { type: "text-delta", text: "ok" },
+                { type: "finish", finishReason: "stop", totalUsage: {} },
+              ]),
+          });
+        },
+      } satisfies ModelRuntime,
+    );
+
+    const body = await streamSyntheticTurn(
+      "model-call-capture-rate-limit-short-watchdog",
+      model,
+      bindSyntheticRunEventSink(),
+      { streamIdleTimeoutMs: 2_000 },
+    );
+
+    assertEquals(dispatchedAt.length, 2);
+    // Without the watchdog bound the replay would wait the full 5 seconds.
+    assertEquals(dispatchedAt[1]! - dispatchedAt[0]! < 2_000, true);
+    assertEquals(body.includes("ok"), true);
+  });
+
+  it("keeps the replay's reasoning metadata when it reuses the failed block's id and text", async () => {
+    let attempts = 0;
+    const model = registerVeryfrontCloudTestModel(
+      {
+        provider: "veryfront-cloud",
+        modelId: "veryfront-cloud/openai/gpt-rate-limit-same-reasoning",
+        specificationVersion: "v3",
+        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+        doStream: () => {
+          attempts += 1;
+          const reasoning = [
+            { type: "reasoning-start", id: "thinking-0" },
+            { type: "reasoning-delta", id: "thinking-0", delta: "Counting projects" },
+          ];
+          return Promise.resolve({
+            stream: attempts === 1
+              ? erroringRuntimeStream(reasoning, inStreamRateLimitError())
+              : providerStream([
+                ...reasoning,
+                {
+                  type: "reasoning-end",
+                  id: "thinking-0",
+                  signature: "synthetic-signature",
+                  redactedData: "synthetic-redacted-data",
+                },
+                { type: "text-delta", text: "You have 5 projects." },
+                { type: "finish", finishReason: "stop", totalUsage: {} },
+              ]),
+          });
+        },
+      } satisfies ModelRuntime,
+    );
+
+    const body = await streamSyntheticTurn(
+      "model-call-capture-rate-limit-same-reasoning",
+      model,
+      bindSyntheticRunEventSink(),
+    );
+    let responseMessage: ChatUiMessage | undefined;
+    for await (
+      const _chunk of createChatUiMessageStreamFromDataStream({
+        stream: new Blob([body]).stream(),
+      }, {
+        sendReasoning: true,
+        onFinish: (finish) => {
+          responseMessage = finish.responseMessage;
+        },
+      })
+    ) {
+      // Drain the stream so the response message is finalized.
+    }
+
+    assertEquals(attempts, 2);
+    const reasoningParts = (responseMessage?.parts ?? []).filter((part) =>
+      part.type === "reasoning"
+    ) as Array<{ text?: string; signature?: string; redactedData?: string }>;
+    assertEquals(
+      reasoningParts.map(({ text, signature, redactedData }) => ({
+        text,
+        signature,
+        redactedData,
+      })),
+      [
+        { text: "Counting projects", signature: undefined, redactedData: undefined },
+        {
+          text: "Counting projects",
+          signature: "synthetic-signature",
+          redactedData: "synthetic-redacted-data",
+        },
+      ],
+    );
   });
 
   it("does not retry a rate limit after reasoning followed by visible text", async () => {

@@ -24,4 +24,12 @@ describe("runtime provider stream retry delay", () => {
       MAX_RUNTIME_PROVIDER_STREAM_RETRY_DELAY_MS,
     );
   });
+
+  it("takes at most half of the silence the outer watchdog still allows", () => {
+    assertEquals(resolveRuntimeProviderStreamRetryDelayMs(5_000, 3_000), 1_500);
+    assertEquals(resolveRuntimeProviderStreamRetryDelayMs(5_000, 150_000), 5_000);
+    assertEquals(resolveRuntimeProviderStreamRetryDelayMs(100, 3_000), 100);
+    assertEquals(resolveRuntimeProviderStreamRetryDelayMs(5_000, 0), 0);
+    assertEquals(resolveRuntimeProviderStreamRetryDelayMs(5_000, -10), 0);
+  });
 });

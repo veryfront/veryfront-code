@@ -15,6 +15,7 @@ import {
   readHostedChildModelStreamTimeouts,
 } from "./inference-credential.ts";
 import type { ModelRuntime } from "#veryfront/provider";
+import { ProviderRateLimitError } from "#veryfront/provider/runtime-loader.ts";
 import type { RunAgentRuntimeForkStepInput } from "../streaming/fork-runtime-stream.ts";
 import { createHostedDurableChildForkRunContext } from "./child-fork-run-context.ts";
 import type { AgentResponse, Message } from "../schemas/index.ts";
@@ -1282,4 +1283,49 @@ Deno.test("runHostedChildForkRuntimeStep counts the first-progress replay agains
   await result.responsePromise.catch(() => {});
   await result.stream.cancel().catch(() => {});
   assertEquals(readHostedChildModelStreamTimeouts(stepInput), { semanticIdleTimeoutMs: 10_000 });
+});
+
+Deno.test("runHostedChildForkRuntimeStep keeps a provider retry wait inside the child watchdog", async () => {
+  const dispatchedAt: number[] = [];
+  const model = {
+    provider: "test",
+    modelId: "rate-limited",
+    doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+    doStream: () => {
+      dispatchedAt.push(performance.now());
+      const failed = dispatchedAt.length === 1;
+      return Promise.resolve({
+        stream: new ReadableStream({
+          start(controller) {
+            if (failed) {
+              controller.error(
+                new ProviderRateLimitError({
+                  provider: "openai",
+                  status: 200,
+                  message: "Provider declared a response stream failure",
+                  retryable: true,
+                  retryAfterMs: 5_000,
+                }),
+              );
+              return;
+            }
+            controller.enqueue({ type: "text-delta", text: "Done." });
+            controller.enqueue({ type: "finish", finishReason: "stop", totalUsage: {} });
+            controller.close();
+          },
+        }),
+      });
+    },
+  } as unknown as ModelRuntime;
+  const result = await runHostedChildForkRuntimeStep(
+    { ...createSilentChildStepInput(), resolveModelRuntime: () => model },
+    undefined,
+    2_000,
+  );
+  result.responsePromise.catch(() => {});
+  const body = await new Response(result.stream).text();
+  assertEquals(body.includes("Done."), true);
+  assertEquals(dispatchedAt.length, 2);
+  // Without the child watchdog bound the replay would wait the full 5 seconds.
+  assertEquals(dispatchedAt[1]! - dispatchedAt[0]! < 2_000, true);
 });
