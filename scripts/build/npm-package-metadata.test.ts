@@ -7,6 +7,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import {
   findDntDenoShimUses,
   NPM_REAL_DENO_PATH_MODULES,
@@ -32,8 +33,7 @@ const repoRoot = new URL("../../", import.meta.url);
 
 describe("root npm declarations", () => {
   it("fails before pruning when a public declaration is missing", async () => {
-    const root = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (root) => {
       await Deno.mkdir(`${root}/esm`);
       await Deno.writeTextFile(`${root}/esm/index.d.ts`, "export {};");
       const file = `${root}/esm/worker.d.ts`;
@@ -48,14 +48,11 @@ describe("root npm declarations", () => {
         "Missing npm declaration for ./esm/client.js",
       );
       assertEquals(await Deno.readTextFile(file), "export {};");
-    } finally {
-      await Deno.remove(root, { recursive: true });
-    }
+    });
   });
 
   it("keeps the public type graph and runtime files, omitting private declarations", async () => {
-    const root = await Deno.makeTempDir();
-    try {
+    await withTempDir(async (root) => {
       await Deno.mkdir(`${root}/esm`);
       const files = {
         "index.d.ts": 'export * from "./public.js";',
@@ -85,9 +82,7 @@ describe("root npm declarations", () => {
           await assertRejects(read, Deno.errors.NotFound);
         } else assertEquals(await read(), text);
       }
-    } finally {
-      await Deno.remove(root, { recursive: true });
-    }
+    });
   });
 });
 
