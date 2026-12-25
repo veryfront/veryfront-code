@@ -149,6 +149,55 @@ describe("renderer generation grant consumption", () => {
       assertEquals(events, ["prepare", "start", "launch", "render", "stop", "release"]);
     });
 
+    it(`releases an expired request while shared ${phase} is still blocked`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      const longer = await fixture.sign({ exp: fixture.now + 120 });
+      using time = new FakeTime(fixture.now * 1000);
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async (step: string) => {
+        if (phase !== step) return;
+        waiting.resolve();
+        await resume.promise;
+      };
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              await pause("publication");
+              return await owner.prepare();
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          start: () => pause("readiness"),
+        }),
+      };
+      try {
+        const expiring = renderPreparedGenerationWithGrant({ ...input, dispatch });
+        const outcome = expiring.then(() => "rendered", (error: Error) => error.message);
+        await waiting.promise;
+        await time.tickAsync(60_000);
+        await time.runMicrotasks();
+        assertEquals(
+          await Promise.race([outcome, Promise.resolve("still pending")]),
+          "Invalid render generation grant",
+        );
+        // The only pool slot is free while the shared startup keeps running.
+        const pending = renderPreparedGenerationWithGrant({ ...input, dispatch, token: longer });
+        resume.resolve();
+        assertEquals(await (await pending).text(), "rendered");
+      } finally {
+        resume.resolve();
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+    });
+
     it(`frees a cancelled request slot during shared ${phase}`, async () => {
       const { input, events } = await preparedFixture(1);
       const waiting = Promise.withResolvers<void>();
@@ -580,6 +629,7 @@ async function preparedFixture(maxConcurrentRenders = 2) {
       createExecutor: () => {
         events.push("start");
         return {
+          start: async () => {},
           render: async () => {
             events.push("render");
             return new Response("rendered");

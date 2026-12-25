@@ -76,6 +76,9 @@ async function authorizeRenderGeneration(input: GrantInput) {
   }
 }
 
+/** Expiry, in milliseconds, of each authorization check this module issued. */
+const grantExpiry = new WeakMap<() => void, number>();
+
 /** Verify authority before the existing pool can reserve or construct an owner. */
 export async function renderWithGenerationGrant(
   input: GrantInput & {
@@ -88,18 +91,41 @@ export async function renderWithGenerationGrant(
   request.signal.throwIfAborted();
   const { identity, expiresAt } = await authorizeRenderGeneration(input);
   request.signal.throwIfAborted();
-  return await pool.render(request, identity, create, () => {
+  const assertAuthorized = () => {
     if (Date.now() >= expiresAt * 1000) throw new Error("Invalid render generation grant");
-  });
+  };
+  grantExpiry.set(assertAuthorized, expiresAt * 1000);
+  return await pool.render(request, identity, create, assertAuthorized);
+}
+
+/**
+ * Wait for shared startup, but detach this request when it disconnects or its
+ * grant expires. The shared work keeps running for other authorized waiters.
+ */
+async function waitWithinGrant<T>(shared: Promise<T>, request: Request, expiresAt: number) {
+  const expiry = new AbortController();
+  const timer = setTimeout(
+    () => expiry.abort(new Error("Invalid render generation grant")),
+    Math.max(0, expiresAt - Date.now()),
+  );
+  try {
+    const signal = AbortSignal.any([request.signal, expiry.signal]);
+    const value = await waitForSharedPromise(shared, signal);
+    signal.throwIfAborted();
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 interface PreparedExecutor extends RenderGenerationExecutor {
   /**
    * Launch once and resolve on readiness. A rejection retires this owner.
-   * Report process exit independently of start and stop. The returned promise
-   * covers retirement, so neither method may wait for it.
+   * Finish all startup here: render runs after the last grant check and must
+   * not wait for a launch. Report process exit independently of start and stop.
+   * The returned promise covers retirement, so neither method may wait for it.
    */
-  start?(onExit: () => Promise<void>): Promise<void>;
+  start(onExit: () => Promise<void>): Promise<void>;
 }
 
 interface PreparedDispatch {
@@ -162,7 +188,7 @@ function preparedOwner(
   };
   const start = async (executor: PreparedExecutor) => {
     try {
-      await executor.start?.(onExit);
+      await executor.start(onExit);
     } catch (error) {
       // A late launch failure must not retire a replacement with the same identity.
       if (stopped) throw error;
@@ -174,16 +200,15 @@ function preparedOwner(
     drainTimeoutMs: dispatch.drainTimeoutMs,
     executor: {
       async render(request, assertAuthorized) {
-        if (!assertAuthorized) throw new Error("Invalid render generation grant");
+        const expiresAt = assertAuthorized && grantExpiry.get(assertAuthorized);
+        if (!assertAuthorized || !expiresAt) throw new Error("Invalid render generation grant");
         published ??= publish();
-        const executor = await waitForSharedPromise(published, request.signal);
-        request.signal.throwIfAborted();
+        const executor = await waitWithinGrant(published, request, expiresAt);
         if (stopped) throw new Error("Render generation stopped before launch");
         // Startup is shared, but each waiter brings its own grant lifetime.
         assertAuthorized();
         readiness ??= start(executor);
-        await waitForSharedPromise(readiness, request.signal);
-        request.signal.throwIfAborted();
+        await waitWithinGrant(readiness, request, expiresAt);
         if (stopped || exitRetirement) throw new Error("Render generation stopped before dispatch");
         assertAuthorized();
         return await executor.render(request);
