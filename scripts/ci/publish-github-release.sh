@@ -132,6 +132,31 @@ run_with_retry() {
   done
 }
 
+# gh uses the same exit code for client and server errors. Only a reported
+# HTTP 5xx can send a draft write back through the retry loop.
+write_draft() {
+  local output
+  if output="$(gh "$@" 2>&1)"; then
+    if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  if [[ "$output" =~ (^|[[:space:]])HTTP[[:space:]]+([0-9]{3})([^0-9]|$) ]]; then
+    if [[ "${BASH_REMATCH[2]}" == 5?? ]]; then
+      return 1
+    fi
+  elif [[ "$2" == create ]]; then
+    # A lost response can hide a completed create. Confirm it without another POST.
+    local is_draft
+    if is_draft="$(gh release view "$tag" --repo "$repo" --json isDraft --jq '.isDraft' 2>/dev/null)" &&
+      [[ "$is_draft" == true ]]; then
+      echo "::warning::Reusing existing GitHub release draft ${tag}." >&2
+      return 0
+    fi
+  fi
+  return "$retry_fatal_status"
+}
+
 delete_release() {
   gh release delete "$tag" --repo "$repo" --yes --cleanup-tag >/dev/null 2>&1 || true
 }
@@ -203,7 +228,7 @@ create_draft_release() {
     create_args+=(--prerelease)
   fi
 
-  gh "${create_args[@]}"
+  write_draft "${create_args[@]}"
 }
 
 incomplete_draft_created=false
@@ -250,7 +275,8 @@ done
 # GitHub CLI uploads the complete asset batch with five concurrent workers.
 run_with_retry \
   "GitHub release assets upload" \
-  gh release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
+  --fatal-status "$retry_fatal_status" \
+  write_draft release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
 incomplete_draft_created=false
 
 publish_args=(release edit "$tag" --repo "$repo" --draft=false)

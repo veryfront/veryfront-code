@@ -264,7 +264,9 @@ async function runReleaseScript({
   extraAssets = [],
   initialReleaseState = "missing",
   createFailure = "none",
+  failedCreateAttempts = 0,
   failedUploadAttempts = 0,
+  failureMessage = "HTTP 500 (https://api.github.com/repos/veryfront/veryfront/releases)",
   uploadFailureStatus = 1,
   failedPublishAttempts = 0,
   publishedAssetsDir = "",
@@ -277,7 +279,9 @@ async function runReleaseScript({
   extraAssets?: string[];
   initialReleaseState?: ReleaseState;
   createFailure?: CreateFailure;
+  failedCreateAttempts?: number;
   failedUploadAttempts?: number;
+  failureMessage?: string;
   uploadFailureStatus?: UploadFailureStatus;
   failedPublishAttempts?: number;
   publishedAssetsDir?: string;
@@ -347,6 +351,10 @@ async function runReleaseScript({
         '    if [ "$(cat "$RELEASE_STATE")" != "missing" ]; then',
         "      return 1",
         "    fi",
+        '    if [ "$(grep -c "^release create " "$GH_LOG")" -le "$FAILED_CREATE_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
+        "      return 1",
+        "    fi",
         '    printf "draft" > "$RELEASE_STATE"',
         '    if [ "$CREATE_FAILURE" = "after-creation" ]; then',
         "      return 1",
@@ -362,6 +370,7 @@ async function runReleaseScript({
         "    count=$((count + 1))",
         '    printf "%s" "$count" > "$UPLOAD_COUNT"',
         '    if [ "$count" -le "$FAILED_UPLOAD_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
         '      return "$UPLOAD_FAILURE_STATUS"',
         "    fi",
         "  fi",
@@ -378,7 +387,7 @@ async function runReleaseScript({
         '    printf "missing" > "$RELEASE_STATE"',
         "  fi",
         "}",
-        "sleep() { :; }",
+        'sleep() { echo "sleep $1" >> "$GH_LOG"; }',
         "export -f gh sleep",
         'exec bash "$release_script" \\',
         '  --repo "veryfront/veryfront" \\',
@@ -400,7 +409,9 @@ async function runReleaseScript({
       PUBLISH_COUNT: publishCount,
       RELEASE_STATE: releaseState,
       CREATE_FAILURE: createFailure,
+      FAILED_CREATE_ATTEMPTS: String(failedCreateAttempts),
       FAILED_UPLOAD_ATTEMPTS: String(failedUploadAttempts),
+      FAILURE_MESSAGE: failureMessage,
       UPLOAD_FAILURE_STATUS: String(uploadFailureStatus),
       FAILED_PUBLISH_ATTEMPTS: String(failedPublishAttempts),
       PUBLISHED_ASSETS_DIR: publishedAssetsDir,
@@ -571,6 +582,60 @@ printf '%064d  %s\n' 0 "$1"
         }
       });
     });
+  }
+
+  for (const operation of ["create", "upload"]) {
+    it(`recognizes a GitHub HTTP 5xx during release ${operation}`, async () => {
+      await withTempDir(async (stateDir) => {
+        const asset = `${stateDir}/veryfront-linux-x64`;
+        await Deno.writeTextFile(asset, "binary");
+        const output = await runReleaseScript({
+          stateDir,
+          asset,
+          failedCreateAttempts: operation === "create" ? 1 : 0,
+          failedUploadAttempts: operation === "upload" ? 1 : 0,
+          failureMessage: "HTTP 503 (https://api.github.com/repos/veryfront/veryfront/releases)",
+        });
+        const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
+        assertStringIncludes(decoder.decode(output.stderr), "HTTP 503");
+        assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 2);
+        assertEquals(calls.filter((call) => call.startsWith("sleep ")), ["sleep 10"]);
+        assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "published");
+      });
+    });
+
+    for (
+      const failureMessage of [
+        "HTTP 403: Forbidden",
+        "gh: HTTP 422 (Unprocessable Entity)",
+        "connection closed",
+      ]
+    ) {
+      it(`stops release ${operation} immediately on ${failureMessage}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const asset = `${stateDir}/veryfront-linux-x64`;
+          await Deno.writeTextFile(asset, "binary");
+          const output = await runReleaseScript({
+            stateDir,
+            asset,
+            failedCreateAttempts: operation === "create" ? 1 : 0,
+            failedUploadAttempts: operation === "upload" ? 1 : 0,
+            failureMessage,
+          });
+          const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+          assertEquals(output.code, 1);
+          assertStringIncludes(decoder.decode(output.stderr), failureMessage);
+          assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 1);
+          assertEquals(calls.filter((call) => /^(sleep |release edit )/.test(call)), []);
+          assertEquals(
+            calls.some((call) => call.startsWith("release delete ")),
+            operation === "upload",
+          );
+          assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "missing");
+        });
+      });
+    }
   }
 
   it("publishes after retrying a transient release asset upload failure", async () => {
