@@ -1667,10 +1667,12 @@ Deno.test("createNodeVeryfrontCloudAgentServiceRuntime accepts entrypointUrl for
 /** Starts and stops a registering service, and returns the control-plane requests it made. */
 async function controlPlaneCallsOfRegisteredService(
   identity: Record<string, string>,
+  builtin = false,
 ): Promise<Array<{ url: string; init: RequestInit | undefined }>> {
   const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
   await withTempDir(async (rootDir) => {
-    writeMarkdownAgentDefinition(rootDir, "support");
+    const agentId = builtin ? "veryfront" : "support";
+    writeMarkdownAgentDefinition(rootDir, agentId);
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (input, init) => {
       calls.push({ url: input.toString(), init });
@@ -1705,8 +1707,8 @@ async function controlPlaneCallsOfRegisteredService(
 
     try {
       const bundle = await startNodeVeryfrontCloudAgentService({
-        serviceName: "registered-service-test",
-        agentId: "support",
+        serviceName: builtin ? "veryfront-agent" : "registered-service-test",
+        agentId,
         runtimeSource: { type: "release", releaseId: "release-42" },
         entrypointUrl: pathToFileURL(resolve(rootDir, "main.ts")),
         signals: [],
@@ -1714,7 +1716,7 @@ async function controlPlaneCallsOfRegisteredService(
           NODE_ENV: "test",
           VERYFRONT_API_URL: "https://api.example.com",
           VERYFRONT_API_TOKEN: "token-1",
-          VERYFRONT_PROJECT_ID: "11111111-1111-4111-a111-111111111111",
+          ...(builtin ? {} : { VERYFRONT_PROJECT_ID: "11111111-1111-4111-a111-111111111111" }),
           VERYFRONT_AGENT_SERVICE_URL: "https://agent.example.com",
           ...identity,
           VERYFRONT_AGENT_SERVICE_REGISTRATION: "enabled",
@@ -1745,6 +1747,14 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
   assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
   assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
   assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
+  assertEquals(JSON.parse(String(calls[0]?.init?.body)).metadata, undefined);
+});
+
+Deno.test("the built-in service registers the model from its loaded definition", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({}, true);
+  const body = JSON.parse(String(calls[0]?.init?.body));
+  assertEquals(body.scope_kind, "global");
+  assertEquals(body.metadata, { agent_model: "openai/gpt-5.4" });
 });
 
 Deno.test("startNodeVeryfrontCloudAgentService removes an instance-scoped registration when it stops", async () => {
