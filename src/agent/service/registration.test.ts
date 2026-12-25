@@ -596,6 +596,7 @@ describe("agent/agent-service-registration", () => {
         "delegated_user_token": true,
         "delegated_user_approvals": true,
         "delegated_user_dpop": true,
+        "delegated_user_approval_park": true,
       },
     });
   });

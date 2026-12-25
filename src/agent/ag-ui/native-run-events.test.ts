@@ -90,6 +90,29 @@ describe("agent/ag-ui-native-run-events", () => {
     }
   });
 
+  it("records a delegated approval park as the run event the control plane parks the run on", () => {
+    const value = { approval_id: "70000000-7000-4000-8000-700000000002", tool_call_id: "call-1" };
+    assertEquals(
+      buildNativeRunEventFrame({
+        name: "veryfront.delegated_approval_park",
+        value: { ...value, extra: "dropped" },
+      })?.durable,
+      {
+        type: "RUNTIME_EVENT_RECORDED",
+        runtime: "veryfront",
+        kind: "delegated_approval_park",
+        value,
+      },
+    );
+    assertEquals(
+      buildNativeRunEventFrame({
+        name: "veryfront.delegated_approval_park",
+        value: { approval_id: value.approval_id },
+      }),
+      null,
+    );
+  });
+
   it("builds both emission shapes for a tool call status change", () => {
     // The API projector produces {...value, toolCallId, status, toolCallName}
     // for the same legacy value, so a value with no name yields a null name

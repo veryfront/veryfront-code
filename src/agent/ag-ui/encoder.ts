@@ -29,7 +29,11 @@ import {
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentResponse } from "../types.ts";
-import { buildNativeRunEventFrame, buildRuntimeEventRecordedEvent } from "./native-run-events.ts";
+import {
+  buildNativeRunEventFrame,
+  buildRuntimeEventRecordedEvent,
+  DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+} from "./native-run-events.ts";
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
 import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { getStepIdentity } from "../streaming/step-identity.ts";
@@ -1982,7 +1986,9 @@ function mapRuntimeStreamEventToAgUiEventsUnstamped(
       return [];
     }
 
-    if (name !== "veryfront.runtime_context") state.sawVisibleOutput = true;
+    if (name !== "veryfront.runtime_context" && name !== DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME) {
+      state.sawVisibleOutput = true;
+    }
     const value = "data" in event ? event.data : null;
     const native = buildNativeRunEventFrame({
       name,
