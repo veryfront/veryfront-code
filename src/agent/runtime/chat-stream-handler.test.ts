@@ -82,6 +82,94 @@ afterEach(() => {
   _resetShimForTests();
 });
 
+describe("platform tool name resolution", () => {
+  it("preserves exact names, unavailable tools, integration namespaces and provider execution", async () => {
+    const parts = [
+      { type: "data-custom", toolName: "web_search", data: {} },
+      { type: "tool-call", toolCallId: "exact", toolName: "list_files", input: {} },
+      { type: "tool-call", toolCallId: "missing", toolName: "delete_file", input: {} },
+      { type: "tool-call", toolCallId: "integration", toolName: "other__list_files", input: {} },
+      {
+        type: "tool-call",
+        toolCallId: "provider",
+        toolName: "web_search",
+        input: {},
+        providerExecuted: true,
+      },
+    ];
+    const source = createRuntimeStreamSource(() => createMockResult(parts), [
+      "list_files",
+      "veryfront__list_files",
+      "veryfront__web_search",
+    ]);
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, parts);
+  });
+
+  it("canonicalizes call and result names while preserving provider metadata and reasoning", async () => {
+    const parts = [
+      { type: "reasoning-end", id: "reason", signature: "fixture-signature" },
+      {
+        type: "tool-call",
+        toolCallId: "alias",
+        toolName: "tool_search",
+        input: { query: "files" },
+        providerMetadata: { google: { thoughtSignature: "fixture-signature" } },
+      },
+      { type: "tool-result", toolCallId: "alias", toolName: "tool_search", output: { tools: [] } },
+    ];
+    const source = createRuntimeStreamSource(() => createMockResult(parts), [
+      "veryfront__tool_search",
+    ]);
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, [parts[0], { ...parts[1], toolName: "veryfront__tool_search" }, {
+      ...parts[2],
+      toolName: "veryfront__tool_search",
+    }]);
+  });
+
+  for (const mode of ["legacy", "shadow", "active"] as const) {
+    it(`executes an exposed platform tool emitted with a bare name in ${mode} mode`, async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-alias", toolName: "list_files" },
+        { type: "tool-input-delta", id: "tc-alias", delta: "{}" },
+        {
+          type: "tool-call",
+          toolCallId: "tc-alias",
+          toolName: "list_files",
+          input: {},
+        },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+      await processStream(
+        createRuntimeStreamSource(() => result, ["veryfront__list_files"]),
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          availableToolNames: ["veryfront__list_files"],
+          streamLifecycleMode: mode,
+        },
+      );
+      assertEquals(state.suppressedToolCalls, []);
+      assertEquals(state.toolCalls.get("tc-alias")?.name, "veryfront__list_files");
+      assert(events.some((event) =>
+        event.type === "tool-input-available" &&
+        event.toolName === "veryfront__list_files"
+      ));
+    });
+  }
+});
+
 function emptyAsyncIterable() {
   return {
     [Symbol.asyncIterator]() {

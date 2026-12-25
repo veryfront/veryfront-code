@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
@@ -853,4 +854,47 @@ it("the provider sees catalog resource groups in a hosted deferred inventory", a
   });
   await assistant.generate({ input: "Which groups are available?" });
   assert((model.systemPrompts()[0] ?? "").includes('query: "veryfront__projects__members__"'));
+});
+
+it("stream executes a bare platform call once and replays its canonical identity", async () => {
+  const model = scriptedModel([
+    { toolCalls: [{ id: "files-1", name: "list_files", input: {} }] },
+    { text: "Listed files." },
+  ], { modelId: "hosted/bare-platform-tool", only: "stream" });
+  let executionCount = 0;
+  const assistant = agent(
+    {
+      id: "bare-platform-tool-test",
+      model: "hosted/bare-platform-tool",
+      system: "List files.",
+      skills: false,
+      tools: { veryfront__list_files: true },
+      __vfAllowedRemoteTools: ["veryfront__list_files"],
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve([{
+            name: "veryfront__list_files",
+            description: "List files",
+            parameters: { type: "object", properties: {} },
+          }]),
+        executeTool: (name: string) => {
+          assertEquals(name, "veryfront__list_files");
+          executionCount++;
+          return Promise.resolve({ files: ["README.md"] });
+        },
+      })],
+      maxSteps: 2,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const output = await (await assistant.stream({ input: "List files" })).toDataStreamResponse()
+    .text();
+  assertEquals(executionCount, 1);
+  assertEquals(model.callCount, 2);
+  assert(output.includes("veryfront__list_files"));
+  assert(output.includes("Listed files."));
+  const replay = JSON.stringify(model.calls[1]);
+  assert(replay.includes('"toolName":"veryfront__list_files"'));
+  assertEquals(replay.includes('"toolName":"list_files"'), false);
 });
