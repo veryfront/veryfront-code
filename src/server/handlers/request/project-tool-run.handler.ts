@@ -20,6 +20,11 @@ import {
   snapshotJsonSchemaObject,
 } from "#veryfront/schemas/schema-input.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import {
+  checkRunOutputBytes,
+  measureSerializedRunOutputBytes,
+  serializeRunOutput,
+} from "#veryfront/task/run-output-limit.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 
 const requestSchema = defineSchema((v) =>
@@ -47,7 +52,7 @@ function formatToolOutput(output: unknown): Record<string, unknown> {
     : undefined;
   if (result && Array.isArray(result.content)) return { ...result, isError };
   return {
-    content: [{ type: "text", text: JSON.stringify(output) ?? "null" }],
+    content: [{ type: "text", text: serializeRunOutput(output) ?? "null" }],
     ...(result ? { structuredContent: result } : {}),
     isError,
   };
@@ -86,13 +91,29 @@ export class ProjectToolRunHandler extends BaseHandler {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
         try {
+          const sendResult = (result: Record<string, unknown>) => {
+            // Count the entire response, including structuredContent. Send the measured
+            // bytes so a second call to a project's toJSON cannot change the result.
+            const json = serializeRunOutput(result);
+            if (json === undefined) throw new TypeError("Invalid tool result");
+            const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(json));
+            if (tooLarge) {
+              return this.respond(builder.json({
+                content: [{ type: "text", text: tooLarge.message }],
+                isError: true,
+              }, 200));
+            }
+            return this.respond(
+              builder.withContentType("application/json; charset=utf-8", json, 200),
+            );
+          };
           await validateToolArguments(selected, payload.arguments);
           const missing = missingToolEnvironmentVariable(selected, ctx.environmentName);
           if (missing) {
-            return this.respond(builder.json({
+            return sendResult({
               content: [{ type: "text", text: missing }],
               isError: true,
-            }, 200));
+            });
           }
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
@@ -102,7 +123,7 @@ export class ProjectToolRunHandler extends BaseHandler {
             branch: ctx.requestContext?.branch,
             abortSignal: req.signal,
           });
-          return this.respond(builder.json(formatToolOutput(output), 200));
+          return sendResult(formatToolOutput(output));
         } catch {
           return this.respond(
             builder.json({

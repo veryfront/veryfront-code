@@ -10,6 +10,7 @@ import { createControlPlaneSignature, createCtx } from "./internal-agent-run.tes
 import { ProjectToolRunHandler } from "./project-tool-run.handler.ts";
 import { deleteEnv, setEnv } from "#veryfront/platform/compat/process/env.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { RUN_OUTPUT_LIMIT_BYTES } from "#veryfront/task/run-output-limit.ts";
 
 const path = "/api/control-plane/tools/run";
 const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
@@ -18,6 +19,7 @@ describe("project tool single execution", () => {
   async function invoke(
     options: {
       requiresKey?: boolean;
+      keyName?: string;
       absent?: boolean;
       throws?: boolean;
       approval?: boolean;
@@ -46,7 +48,7 @@ describe("project tool single execution", () => {
       ...(options.requiresKey
         ? {
           env: [
-            { name: "WEATHER_API_KEY", required: true, secret: true },
+            { name: options.keyName ?? "WEATHER_API_KEY", required: true, secret: true },
             { name: "REGION", required: false, secret: false },
           ],
         }
@@ -132,6 +134,47 @@ describe("project tool single execution", () => {
       branch: "feature/tool",
     });
     assertEquals(result.body.isError, false);
+  });
+  it("allows exactly the run output limit and fails one UTF-8 byte over it", async () => {
+    const native = (text: string) => ({ content: [{ type: "text", text }], isError: false });
+    const overhead = JSON.stringify(native("")).length;
+    const text = "é" + "x".repeat(RUN_OUTPUT_LIMIT_BYTES - overhead - 2);
+    const allowed = await invoke({ output: native(text) });
+    assertEquals(allowed.body, native(text));
+
+    const over = await invoke({ output: native(text + "x") });
+    assertEquals(over.executions, 1);
+    assertEquals(over.status, 200);
+    assertEquals(over.body.isError, true);
+    assertEquals(over.body, {
+      content: [{
+        type: "text",
+        text: "Run output is 1048577 bytes, over the limit of 1048576 bytes",
+      }],
+      isError: true,
+    });
+  });
+  it("counts both the text and structured representations of an object", async () => {
+    const result = await invoke({ output: { value: "x".repeat(RUN_OUTPUT_LIMIT_BYTES / 2) } });
+    assertEquals(result.body.isError, true);
+    assertEquals(result.body.structuredContent, undefined);
+  });
+  it("bounds diagnostics derived from project declarations before execution", async () => {
+    const result = await invoke({ requiresKey: true, keyName: "X".repeat(RUN_OUTPUT_LIMIT_BYTES) });
+    assertEquals(result.executions, 0);
+    assertEquals(result.body.isError, true);
+    assertEquals(result.body.content[0].text.includes("over the limit"), true);
+  });
+  it("sends the measured JSON without serializing native content again", async () => {
+    let reads = 0;
+    const part = {
+      toJSON() {
+        return { type: "text", text: ++reads === 1 ? "once" : "twice" };
+      },
+    };
+    const result = await invoke({ output: { content: [part] } });
+    assertEquals(reads, 1);
+    assertEquals(result.body.content, [{ type: "text", text: "once" }]);
   });
   it("names the missing variable before calling the tool and uses only the selected environment", async () => {
     const missing = await runWithProjectEnv({}, () => invoke({ requiresKey: true }));
