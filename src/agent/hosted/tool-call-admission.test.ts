@@ -530,6 +530,8 @@ describe("private tool-call admission", () => {
   for (
     const scenario of [
       "approved",
+      "mixed-case project",
+      "other writer project",
       "missing writer",
       "other run",
       "other project",
@@ -540,6 +542,8 @@ describe("private tool-call admission", () => {
     ] as const
   ) {
     it(`restricts the hosted REST payment fallback: ${scenario}`, async () => {
+      const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+      const accepted = scenario === "approved" || scenario === "mixed-case project";
       const apiUrl = "https://api.example.test/prefix";
       const name = "mollie__create_refund";
       const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
@@ -550,11 +554,16 @@ describe("private tool-call admission", () => {
         apiUrl,
         runId: "external-run",
         canonicalRunId: runId,
-        projectId,
+        projectId: scenario === "mixed-case project"
+          ? projectId.toUpperCase()
+          : scenario === "other writer project"
+          ? runId
+          : projectId,
         runEventAppendToken: "synthetic-append-token",
       });
       const admitted = {
         ...receipt,
+        projectId,
         occurrenceId,
         ...(scenario === "other run" ? { runId: projectId } : {}),
         ...(scenario === "other project" ? { projectId: runId } : {}),
@@ -666,7 +675,7 @@ describe("private tool-call admission", () => {
                 },
                 [name],
               ), callback);
-          if (scenario === "approved") assertEquals(await invoke(), { ok: true });
+          if (accepted) assertEquals(await invoke(), { ok: true });
           else if (scenario === "redirect") {
             await assertRejects(invoke, Error, "unexpected redirect with redirect mode 'error'");
           } else if (scenario === "missing location") {
@@ -681,7 +690,7 @@ describe("private tool-call admission", () => {
         steps,
         scenario === "missing location"
           ? ["approval", "dispatch", "cancelled"]
-          : scenario === "approved" || scenario === "redirect"
+          : accepted || scenario === "redirect"
           ? ["approval", "dispatch"]
           : ["approval"],
       );

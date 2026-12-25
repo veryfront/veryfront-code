@@ -335,7 +335,9 @@ export async function dispatchHostedPayment(toolName: string, request: {
   const call = privateJsonParse(request.serializedBody);
   const approved = getApprovedToolCallArguments(receipt.occurrenceId);
   if (
-    request.requestUrl !== endpoint || (state.projectId && state.projectId !== projectId) ||
+    request.requestUrl !== endpoint ||
+    (state.projectId !== undefined &&
+      apply(stringToLowerCase, state.projectId, []) !== apply(stringToLowerCase, projectId, [])) ||
     (call.run_id !== undefined && call.run_id !== state.runId) ||
     !approved || approved !== await toolCallRequestSha256(toolName, call.arguments)
   ) {
