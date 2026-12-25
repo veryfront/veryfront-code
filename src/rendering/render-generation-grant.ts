@@ -87,8 +87,12 @@ export async function renderWithGenerationGrant(
 }
 
 interface PreparedExecutor extends RenderGenerationExecutor {
-  /** Launch once and resolve on readiness. A rejection retires this owner. */
-  start?(): Promise<void>;
+  /**
+   * Launch once and resolve on readiness. A rejection retires this owner.
+   * Report process exit independently of start and stop. The returned promise
+   * covers retirement, so neither method may wait for it.
+   */
+  start?(onExit: () => Promise<void>): Promise<void>;
 }
 
 interface PreparedDispatch {
@@ -123,6 +127,14 @@ function preparedOwner(
   let published: Promise<PreparedExecutor> | undefined;
   let readiness: Promise<void> | undefined;
   let stopped = false;
+  let exitRetirement: Promise<void> | undefined;
+  const onExit = () => {
+    // This identity may already belong to a replacement after stop.
+    if (exitRetirement) return exitRetirement;
+    if (stopped) return Promise.resolve();
+    exitRetirement = pool.retire(identity);
+    return exitRetirement;
+  };
   const publish = async () => {
     try {
       const publication = await artifacts.prepare();
@@ -137,7 +149,7 @@ function preparedOwner(
   };
   const start = async (executor: PreparedExecutor) => {
     try {
-      await executor.start?.();
+      await executor.start?.(onExit);
     } catch (error) {
       // A late launch failure must not retire a replacement with the same identity.
       if (stopped) throw error;
@@ -156,7 +168,7 @@ function preparedOwner(
         readiness ??= start(executor);
         await readiness;
         request.signal.throwIfAborted();
-        if (stopped) throw new Error("Render generation stopped before dispatch");
+        if (stopped || exitRetirement) throw new Error("Render generation stopped before dispatch");
         return await executor.render(request);
       },
       async stop() {
