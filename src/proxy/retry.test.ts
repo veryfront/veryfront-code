@@ -543,6 +543,11 @@ describe("isRefusedRunDispatch", () => {
     }
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, refused()), false);
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, reset), false);
+    const closed = new TypeError("fetch failed", {
+      cause: new Error("client error (SendRequest): connection closed before message completed"),
+    });
+    assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, closed), false);
+    assertEquals(isRefusedRunDispatch(signed(), EXECUTE_PATH, [closed]), false);
   });
 });
 
