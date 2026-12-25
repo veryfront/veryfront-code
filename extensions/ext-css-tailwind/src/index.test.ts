@@ -1,6 +1,7 @@
 import vendorSources from "../vendor-sources.json" with { type: "json" };
 import { assertEquals, assertRejects, assertStringIncludes, assertThrows } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
+import { assertCSSProcessor } from "veryfront/extensions/css";
 import { createHash } from "node:crypto";
 import tailwindPackage from "tailwindcss/package.json" with { type: "json" };
 import extensionPackage from "../deno.json" with { type: "json" };
@@ -22,8 +23,9 @@ describe("ext-css-tailwind", () => {
     assertEquals(extension.capabilities, [{ type: "fs:read" }]);
   });
 
-  it("binds cache identity to extension, compiler, base CSS, and plugin policy", () => {
+  it("binds cache identity to extension, compiler, parser, base CSS, and plugin policy", () => {
     const processor = new TailwindCSSProcessor();
+    assertCSSProcessor(processor);
     const identity = processor.cacheIdentity;
     assertEquals(processor.defaultStylesheet, TAILWIND_DEFAULT_STYLESHEET);
     assertEquals(Object.isFrozen(processor), true);
@@ -35,6 +37,7 @@ describe("ext-css-tailwind", () => {
       tailwindPackage.version,
     );
     assertStringIncludes(identity, `tailwindcss@${tailwindPackage.version}`);
+    assertStringIncludes(identity, extensionPackage.imports["postcss-selector-parser"]);
     assertStringIncludes(identity, "base=");
     assertStringIncludes(
       identity,

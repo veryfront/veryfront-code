@@ -30,8 +30,8 @@ Deno.test("the PurgeCSS provider pins a selector parser above the advisory floor
   const minor = Number(match[2]);
   const patch = Number(match[3]);
   assert(
-    major > 7 || (major === 7 && (minor > 1 || (minor === 1 && patch >= 6))),
-    `The runtime parser uses affected ${version}; patched minimum is 7.1.6`,
+    major > 7 || (major === 7 && (minor > 1 || (minor === 1 && patch >= 8))),
+    `The runtime parser uses affected ${version}; patched minimum is 7.1.8`,
   );
   assertEquals(manifest.imports.purgecss, "./vendor/purgecss-memory.js");
 });
@@ -118,7 +118,7 @@ Deno.test("all shipped selector parsers meet the security floor, including Typog
   );
   assertEquals(
     manifest.imports["postcss-selector-parser"],
-    "npm:postcss-selector-parser@7.1.6",
+    "npm:postcss-selector-parser@7.1.8",
   );
   assertEquals(
     manifest.imports["@tailwindcss/typography"],
@@ -134,7 +134,7 @@ Deno.test("all shipped selector parsers meet the security floor, including Typog
     const minor = Number(match[2]);
     const patch = Number(match[3]);
     assert(
-      major > 7 || (major === 7 && (minor > 1 || (minor === 1 && patch >= 6))),
+      major > 7 || (major === 7 && (minor > 1 || (minor === 1 && patch >= 8))),
       key,
     );
   }
@@ -169,7 +169,7 @@ Deno.test("Typography retains all original module digests, license and patched p
   );
   assertEquals(
     manifest.imports["postcss-selector-parser"],
-    "npm:postcss-selector-parser@7.1.6",
+    "npm:postcss-selector-parser@7.1.8",
   );
   assertEquals(
     Array.from(

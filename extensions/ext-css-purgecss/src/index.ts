@@ -235,8 +235,9 @@ class PurgeCSSPurgingEngine implements CSSPurgingEngine {
   readonly cacheIdentity: string;
 
   constructor() {
+    const parser = extensionPackage.imports["postcss-selector-parser"];
     this.cacheIdentity =
-      `${ENGINE_SEMANTICS_VERSION};ext-css-purgecss@${extensionPackage.version};${providerSourceIdentity()}`;
+      `${ENGINE_SEMANTICS_VERSION};ext-css-purgecss@${extensionPackage.version};${parser};${providerSourceIdentity()}`;
     freeze(this);
   }
 

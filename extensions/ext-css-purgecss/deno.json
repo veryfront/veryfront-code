@@ -29,7 +29,7 @@
     "veryfront/extensions": "../../src/extensions/types.ts",
     "veryfront/extensions/css": "../../src/extensions/css/index.ts",
     "postcss": "npm:postcss@8.5.29",
-    "postcss-selector-parser": "npm:postcss-selector-parser@7.1.6"
+    "postcss-selector-parser": "npm:postcss-selector-parser@7.1.8"
   },
   "tasks": {
     "test": "deno test --frozen --no-check --allow-env=NO_COLOR,FORCE_COLOR,TERM,CI src/"
