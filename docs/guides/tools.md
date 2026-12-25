@@ -315,6 +315,42 @@ its route. Its `code` is one of:
 runtime, project runs, connected local runtimes and workers, and for a tool
 that declares no `actsForPerson`. Check for it before you use it.
 
+## Declare environment variables for hosted tests
+
+List the project variables your tool reads in the `env` array of `tool()`. For example, a weather
+tool can require a key and use a default region.
+
+```ts
+import { getEnv } from "veryfront";
+import { defineSchema } from "veryfront/schemas";
+import { tool } from "veryfront/tool";
+
+export default tool({
+  id: "weather-ready",
+  description: "Check the weather configuration",
+  inputSchema: defineSchema((v) => v.object({}))(),
+  env: [
+    { name: "WEATHER_API_KEY", required: true, secret: true },
+    { name: "REGION", required: false, secret: false },
+  ],
+  execute: () => ({
+    configured: Boolean(getEnv("WEATHER_API_KEY")),
+    region: getEnv("REGION") ?? "EU",
+  }),
+});
+```
+
+Set values in the project environment. Keep values out of the declaration. Set `secret` to
+`true` for sensitive inputs. The declaration describes the inputs and grants no access.
+Use a static array so the tool catalog can show the names before you run the tool.
+
+Hosted tool tests and tool evals check the selected environment before calling the tool. A missing
+or empty required variable stops the run. The error names the variable. Without an active project
+environment, the check treats required variables as missing and never reads the host environment.
+Only `tool()` supports these declarations. Your implementation still reads
+the value with `getEnv("WEATHER_API_KEY")` from `veryfront`. Handle optional variables and local calls
+in your implementation.
+
 ## Try a tool directly
 
 Agents usually invoke tools, but direct execution is useful for testing and for API routes that expose a specific action:

@@ -10,7 +10,7 @@ import {
   readInternalAgentRequestBody,
 } from "#veryfront/internal-agents/request-body.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
-import { toolRegistry } from "#veryfront/tool/registry.ts";
+import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { isToolResultErrorOutput, readToolResultOwnDataProperty } from "#veryfront/tool/result.ts";
@@ -63,8 +63,7 @@ export class ProjectToolRunHandler extends BaseHandler {
   constructor(
     private readonly deps: {
       ensureProjectDiscovery: typeof ensureProjectDiscovery;
-      getTool: (id: string) => Tool | undefined;
-    } = { ensureProjectDiscovery, getTool: (id) => toolRegistry.get(id) },
+    } = { ensureProjectDiscovery },
   ) {
     super();
   }
@@ -81,13 +80,20 @@ export class ProjectToolRunHandler extends BaseHandler {
         );
         await authenticateControlPlaneProjectMetadataRequest(req, ctx, rawBody);
         const payload = requestSchema().parse(JSON.parse(rawBody));
-        await this.deps.ensureProjectDiscovery(ctx);
-        const selected = this.deps.getTool(payload.toolId);
+        const discovery = await this.deps.ensureProjectDiscovery(ctx);
+        const selected = discovery.tools.get(payload.toolId);
         if (!selected || !isToolVisibleTo(selected)) {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
         try {
           await validateToolArguments(selected, payload.arguments);
+          const missing = missingToolEnvironmentVariable(selected, ctx.environmentName);
+          if (missing) {
+            return this.respond(builder.json({
+              content: [{ type: "text", text: missing }],
+              isError: true,
+            }, 200));
+          }
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
             projectId: ctx.projectId,

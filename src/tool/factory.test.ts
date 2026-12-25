@@ -25,6 +25,23 @@ describe("tool factory", () => {
       assertEquals(t.description, "A test tool");
     });
 
+    it("snapshots environment declarations without accepting values or invalid names", () => {
+      const env = [{ name: "WEATHER_API_KEY", required: true, secret: true }];
+      const config = {
+        id: "weather",
+        description: "Get the weather",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => "ok",
+        env,
+      };
+      const weather = tool(config);
+      env[0]!.name = "OTHER";
+      assertEquals(weather.env, [{ name: "WEATHER_API_KEY", required: true, secret: true }]);
+      assertThrows(() => tool({ ...config, env: [{ ...env[0]!, name: "invalid key" }] }));
+      const withValue = [{ ...env[0]!, value: "private" }];
+      assertThrows(() => tool({ ...config, env: withValue }));
+    });
+
     it("should preserve delegated integration tool dependencies", () => {
       const t = tool({
         id: "github-list-issues",
