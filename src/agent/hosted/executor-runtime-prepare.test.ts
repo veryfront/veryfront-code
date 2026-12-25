@@ -1327,7 +1327,7 @@ describe("executor runtime preparation", () => {
     }
   });
 
-  it("publishes and executes trusted Studio broker tools only under canonical names", async () => {
+  it("publishes canonical Studio broker names and resolves bare calls to the same broker", async () => {
     const visible: string[][] = [];
     const executions: string[] = [];
     let modelCalls = 0;
@@ -1382,7 +1382,7 @@ describe("executor runtime preparation", () => {
           "veryfront__studio_suggestions",
         ]),
       );
-      assertEquals(executions, ["studio_suggestions"]);
+      assertEquals(executions, ["studio_suggestions", "studio_suggestions"]);
     } finally {
       await f.owner.close();
     }

@@ -1,4 +1,5 @@
 import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
+import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { isPersistedReasoningPart } from "./streamed-assistant-message.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { isTerminalRunControlError } from "./terminal-run-control.ts";
@@ -871,8 +872,54 @@ export interface RuntimeStreamSource {
 
 export function createRuntimeStreamSource(
   open: (signal: AbortSignal) => RuntimeStreamResult,
+  exposedToolNames: readonly string[] = [],
+  authorizedToolNames: readonly string[] = exposedToolNames,
 ): RuntimeStreamSource {
-  return { open };
+  const exposed = createPrivateSet(exposedToolNames);
+  const authorized = createPrivateSet(authorizedToolNames);
+  const aliases = createPrivateMap<string, string>();
+  for (const name of exposed) {
+    const bareName = platformMcpLegacyName(name);
+    if (bareName !== name && !exposed.has(bareName) && !authorized.has(bareName)) {
+      aliases.set(bareName, name);
+    }
+  }
+  if (aliases.size === 0) return { open };
+
+  const toolPartTypes = createPrivateSet([
+    "tool-input-start",
+    "tool-input-available",
+    "tool-call",
+    "tool-result",
+    "tool-error",
+  ]);
+  // Resolve before status tracking and lifecycle admission so every mode sees
+  // the same executable identity. Never expose a tool absent from this step.
+  return {
+    open(signal) {
+      const result = open(signal);
+      return {
+        ...result,
+        fullStream: (async function* () {
+          for await (const part of getPrivateAsyncIterator(result.fullStream)) {
+            if (
+              part !== null && typeof part === "object" && "type" in part &&
+              typeof part.type === "string" && toolPartTypes.has(part.type) && "toolName" in part &&
+              typeof part.toolName === "string" &&
+              !("providerExecuted" in part && part.providerExecuted === true)
+            ) {
+              const canonicalName = aliases.get(part.toolName);
+              if (canonicalName !== undefined) {
+                yield { ...part, toolName: canonicalName };
+                continue;
+              }
+            }
+            yield part;
+          }
+        })(),
+      };
+    },
+  };
 }
 
 export function isRuntimeStreamSource(

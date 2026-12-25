@@ -6788,34 +6788,37 @@ export class AgentRuntime {
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
       const firstCallOfUserTurn = searchFirstPending;
       searchFirstPending = false;
-      const streamSource = createRuntimeStreamSource((streamSignal) =>
-        streamTextForObservedAgentRuntime({
-          model: streamModel,
-          system: providerSystemPrompt,
-          messages: providerMessages,
-          tools: runtimeTools,
-          experimental_repairToolCall: repairToolCall,
-          maxOutputTokens,
-          ...(temperature === undefined ? {} : { temperature }),
-          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-            firstCallOfUserTurn,
-            hasNextStep: step + 1 < maxSteps,
-            finalAnswerStep: isFinalAnswerStep({
-              runMaxSteps,
-              step,
-              maxSteps,
-              lastStepOfRun: this.#finalAnswerStep,
+      const streamSource = createRuntimeStreamSource(
+        (streamSignal) =>
+          streamTextForObservedAgentRuntime({
+            model: streamModel,
+            system: providerSystemPrompt,
+            messages: providerMessages,
+            tools: runtimeTools,
+            experimental_repairToolCall: repairToolCall,
+            maxOutputTokens,
+            ...(temperature === undefined ? {} : { temperature }),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+              firstCallOfUserTurn,
+              hasNextStep: step + 1 < maxSteps,
+              finalAnswerStep: isFinalAnswerStep({
+                runMaxSteps,
+                step,
+                maxSteps,
+                lastStepOfRun: this.#finalAnswerStep,
+              }),
             }),
+            ...(this.config.parallelToolCalls === undefined
+              ? {}
+              : { parallelToolCalls: this.config.parallelToolCalls }),
+            ...(headers ? { headers } : {}),
+            ...(providerOptions ? { providerOptions } : {}),
+            ...(reasoning ? { reasoning } : {}),
+            ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
+            abortSignal: streamSignal,
           }),
-          ...(this.config.parallelToolCalls === undefined
-            ? {}
-            : { parallelToolCalls: this.config.parallelToolCalls }),
-          ...(headers ? { headers } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-          ...(reasoning ? { reasoning } : {}),
-          ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-          abortSignal: streamSignal,
-        })
+        runtimeToolNames,
+        mapPrivateArray(effectiveToolExposurePlan.authorized, (tool) => tool.name),
       );
 
       let state = createStreamState();
