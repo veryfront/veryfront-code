@@ -451,10 +451,14 @@ An exact canonical integration query such as `gmail__list_emails` never loads a
 sibling action when that action is unavailable. It can return an authorized
 catalog reader with integration guidance, or report a miss.
 
-Equal-rank matches use ASCII tool-name order. Each search returns at most five
-matches. Results contain the tool name, description, and loading status, but no
-input or output schema. The search tool has no page or pagination parameter.
-Refine the query when the required tool is not in the first five matches.
+Equal-rank matches use ASCII tool-name order. A phrase query returns up to five
+matches. A group query returns up to ten and reports how many remain.
+The `query` and `names` modes return the tool name, description, loading status
+and, when available, a `signature` such as `(id: string, limit?: integer)`.
+The signature lists required inputs first and marks optional inputs with `?`.
+A field with no single declared type appears as `unknown`. Use the loaded
+definition for nested fields and validation rules. The `search` and `inventory`
+modes return metadata only.
 For multi-term queries, search suppresses filler that only matches a query's
 least selective term unless the candidate also matches a more selective term or
 every query term.

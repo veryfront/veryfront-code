@@ -242,11 +242,13 @@ export type ToolExposureCheckpointEvent = ToolExposureCheckpoint & {
   type: typeof AGENT_RUN_TOOL_EXPOSURE_CHECKPOINT_EVENT_TYPE;
 };
 
-/** Schema-free model-visible search result. */
+/** Model-visible search match with an optional input hint and no full schema. */
 export type ToolSearchMatch = {
   name: string;
   description: string;
   status: "available" | "loaded";
+  /** Compact input hint for query and names results. */
+  signature?: string;
   discovery?: ToolDiscoveryMetadata;
 };
 

@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
-import { tool } from "#veryfront/tool";
+import { tool, type ToolDefinition } from "#veryfront/tool";
 import {
   __registerLogRecordEmitter,
   __resetLogRecordEmitterForTests,
@@ -597,6 +597,7 @@ for (const mode of ["generate", "stream"] as const) {
 
     assertEquals(model.toolNames(1), ["get_run", "list_run_events", "veryfront__tool_search"]);
     const resultContext = JSON.stringify(model.calls[1]);
+    assert(resultContext.includes('"signature":"()"'));
     assert(resultContext.includes('"notFound":["get_run_log"]'), resultContext);
     assert(
       resultContext.includes(
@@ -780,11 +781,22 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
       __vfRemoteToolSources: [{
         id: "outlook",
         listTools: () =>
-          Promise.resolve(["outlook__a", "outlook__b"].map((name) => ({
-            name,
-            description: "Read mail",
-            parameters: { type: "object", properties: {} },
-          }))),
+          Promise.resolve<ToolDefinition[]>([
+            {
+              name: "outlook__a",
+              description: "Read mail",
+              parameters: {
+                type: "object",
+                properties: { cursor: { type: "string" }, id: { type: "string" } },
+                required: ["id"],
+              },
+            },
+            {
+              name: "outlook__b",
+              description: "Read mail",
+              parameters: { type: "object", properties: { limit: { type: "integer" } } },
+            },
+          ]),
         executeTool: (name: string) => {
           executed.push(name);
           return Promise.resolve({ ok: true });
@@ -803,6 +815,13 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
   assertEquals(
     (response.toolCalls[1]!.result as { nextStep: string }).nextStep,
     'Loaded tools: "outlook__b". Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.',
+  );
+  const group = response.toolCalls[1]!.result as {
+    matches: { name: string; signature?: string }[];
+  };
+  assertEquals(
+    Object.fromEntries(group.matches.map((match) => [match.name, match.signature])),
+    { outlook__a: "(id: string, cursor?: string)", outlook__b: "(limit?: integer)" },
   );
   assertEquals(model.toolNames(2).includes("outlook__b"), true);
   assertEquals(executed, ["outlook__b"]);
