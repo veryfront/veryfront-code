@@ -1,4 +1,7 @@
-import { getCatalogToolDefinition } from "#veryfront/integrations/catalog-tool-definition.ts";
+import {
+  getCatalogToolDefinition,
+  isCatalogPaymentTool,
+} from "#veryfront/integrations/catalog-tool-definition.ts";
 import {
   applyRecoveryToolExecutionPolicy,
   assertExecutionOwnership,
@@ -1061,7 +1064,11 @@ async function executeConfiguredToolImplementation(
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
-    if (rules === undefined && !parseRegisteredMcpServerToolName(toolName)) return undefined;
+    const payment = isCatalogPaymentTool(toolName) &&
+      (source === undefined || hasTrustedPlatformSource(source));
+    if (rules === undefined && !payment && !parseRegisteredMcpServerToolName(toolName)) {
+      return undefined;
+    }
     let definition: ToolDefinition | undefined;
     const findDefinition = async () => {
       if (definition) return;
@@ -1090,9 +1097,11 @@ async function executeConfiguredToolImplementation(
           ? definitionNamed(otherToolName)
           : undefined);
     };
-    // Registration policy applies even when the agent declares no approval rules, so a registered
-    // server's tool reads its definition here; any other tool keeps the rules' own lookup condition.
-    if (agentToolApprovalReadsDestructive(rules) || parseRegisteredMcpServerToolName(toolName)) {
+    // A project registration or a payment policy can require approval independently of agent rules.
+    if (
+      payment || agentToolApprovalReadsDestructive(rules) ||
+      parseRegisteredMcpServerToolName(toolName)
+    ) {
       await findDefinition();
     }
     const rulePolicy = rulePolicyFor(
@@ -1100,7 +1109,9 @@ async function executeConfiguredToolImplementation(
       source !== undefined && hasTrustedPlatformSource(source),
     );
     const registration = definition?.registeredMcpServer;
-    const effectiveRulePolicy = registration?.approvalRequired
+    const paymentRequired = payment &&
+      definition?.parameters?.["x-veryfront-payment-approval"] === true;
+    const effectiveRulePolicy = registration?.approvalRequired || paymentRequired
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
     if (effectiveRulePolicy === undefined) return undefined;

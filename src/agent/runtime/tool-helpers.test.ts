@@ -645,6 +645,61 @@ describe("tool-helpers", () => {
       assertEquals(executed, false);
     });
 
+    for (const decision of ["approve", "deny", "off"] as const) {
+      it(`holds a payment for the exact call when required: ${decision}`, async () => {
+        const name = "mollie__create_refund";
+        const input = { amount: { currency: "EUR", value: "5.00" }, paymentId: "test" };
+        const steps: string[] = [];
+        const source = markTrustedPlatformSource(bindRemoteToolSourceToProject({
+          id: "veryfront-api",
+          listTools: () =>
+            Promise.resolve([{
+              name,
+              description: "Refund",
+              parameters: {
+                type: "object" as const,
+                properties: {},
+                ...(decision === "off" ? {} : { "x-veryfront-payment-approval": true }),
+              },
+            }]),
+          executeTool: (_name, args) => {
+            steps.push("dispatch");
+            assertEquals(args.amount, { currency: "EUR", value: "5.00" });
+            return Promise.resolve({ ok: true });
+          },
+        }, "project-1"));
+        await executeConfiguredTool(
+          name,
+          input,
+          { [name]: true },
+          {
+            toolCallId: "payment-1",
+            requestToolApproval: async (request: ToolApprovalRequest) => {
+              steps.push("ask");
+              assertEquals(request.toolName, name);
+              assertEquals(request.input, input);
+              input.amount.value = "99.00";
+              await Promise.resolve();
+              steps.push("decide");
+              return decision === "approve"
+                ? { approved: true, outcome: "approved" }
+                : { approved: false, outcome: "denied" };
+            },
+          },
+          [name],
+          [source],
+        );
+        assertEquals(
+          steps,
+          decision === "off"
+            ? ["dispatch"]
+            : decision === "approve"
+            ? ["ask", "decide", "dispatch"]
+            : ["ask", "decide"],
+        );
+      });
+    }
+
     for (
       const scenario of [
         { name: "denied", required: true, channel: true, approved: false, dispatch: false },
