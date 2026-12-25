@@ -132,6 +132,7 @@ const expectedRuntimeExports = [
   "mapHostedStreamPartToChatUiChunks",
   "extractSourcesFromParts",
   "getTextContent",
+  "getToolApproval",
   "groupPartsInOrder",
   "isReasoningPart",
   "isSkillToolPart",

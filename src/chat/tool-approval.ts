@@ -24,6 +24,10 @@ export interface ChatToolApproval {
   status: "open" | "submitted" | "cancelled" | "expired";
   expiresAt?: string;
   decision?: "approved" | "denied";
+}
+
+/** @internal What the built-in chat also reads. */
+export interface BuiltInToolApproval extends ChatToolApproval {
   /**
    * Where the local chat posts this call's decision, set only under `veryfront dev`, where the developer
    * approves their own calls. Cloud approvals are decided in the Inbox.
@@ -34,7 +38,7 @@ export interface ChatToolApproval {
 /** The only place a dev decision may go: the dev server's own approval route on this origin. */
 const DEV_DECISION_URL = /^\/_veryfront\/dev\/tool-approvals\/[0-9a-f-]{36}$/i;
 
-type ApprovalToolPart = ToolPart & { approvalRequest?: ChatToolApproval };
+type ApprovalToolPart = ToolPart & { approvalRequest?: BuiltInToolApproval };
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -43,7 +47,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Read only approval decision forms; ordinary input forms keep their own UI. */
-function readApproval(data: unknown): ChatToolApproval | undefined {
+function readApproval(data: unknown): BuiltInToolApproval | undefined {
   const request = record(record(data)?.inputRequest);
   if (
     !request || typeof request.id !== "string" || typeof request.toolCallId !== "string" ||
@@ -78,6 +82,20 @@ function readApproval(data: unknown): ChatToolApproval | undefined {
   };
 }
 
+/** @internal The latest approval for a call, with what only the built-in chat may use. */
+export function readToolApproval(
+  tool: ToolPart,
+  parts: readonly ChatMessagePart[] = [],
+): BuiltInToolApproval | undefined {
+  let approval = (tool as ApprovalToolPart).approvalRequest;
+  for (const part of parts) {
+    if (part.type !== LIFECYCLE_PART || !("data" in part)) continue;
+    const next = readApproval(part.data);
+    if (next?.toolCallId === tool.toolCallId) approval = next;
+  }
+  return approval;
+}
+
 /**
  * The approval a tool call waits for, or how it settled, from the parts of the message that carries
  * the call. Undefined for a call that asked nobody. It never says who decided.
@@ -86,13 +104,10 @@ export function getToolApproval(
   tool: ToolPart,
   parts: readonly ChatMessagePart[] = [],
 ): ChatToolApproval | undefined {
-  let approval = (tool as ApprovalToolPart).approvalRequest;
-  for (const part of parts) {
-    if (part.type !== LIFECYCLE_PART || !("data" in part)) continue;
-    const next = readApproval(part.data);
-    if (next?.toolCallId === tool.toolCallId) approval = next;
-  }
-  return approval;
+  const approval = readToolApproval(tool, parts);
+  if (!approval) return undefined;
+  const { devDecisionUrl: _devDecisionUrl, ...publicApproval } = approval;
+  return publicApproval;
 }
 
 /**

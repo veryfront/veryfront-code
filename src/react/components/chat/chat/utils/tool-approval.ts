@@ -1,10 +1,13 @@
 import type { ChatDynamicToolPart, ChatMessagePart, ChatToolPart } from "#veryfront/agent/react";
-import { type ChatToolApproval, getToolApproval } from "#veryfront/chat/tool-approval.ts";
+import {
+  type BuiltInToolApproval,
+  readToolApproval as getToolApproval,
+} from "#veryfront/chat/tool-approval.ts";
 
 export { getToolApproval };
 
 type ToolPart = ChatToolPart | ChatDynamicToolPart;
-type ApprovalToolPart = ToolPart & { approvalRequest?: ChatToolApproval };
+type ApprovalToolPart = ToolPart & { approvalRequest?: BuiltInToolApproval };
 
 /** Carry lifecycle details with tool groups so approval cards never collapse into a run. */
 export function withToolApprovals(parts: ChatMessagePart[]): ChatMessagePart[] {
