@@ -15,6 +15,7 @@ import {
   getExecutorProjectRunInstallSchema,
   parseExecutorInstallation,
 } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
+import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import { parseProjectRunConfiguration } from "./project-run-configuration.ts";
 import {
   type RuntimeConfigurationReference,
@@ -6308,6 +6309,15 @@ async function executeEvalRun(
       return {
         success: false,
         error: `Tool "${toolId}" not found for eval target.`,
+        logs: null,
+        duration_ms: Math.max(0, deps.now() - startedAt),
+      };
+    }
+    const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
+    if (missing) {
+      return {
+        success: false,
+        error: missing,
         logs: null,
         duration_ms: Math.max(0, deps.now() - startedAt),
       };

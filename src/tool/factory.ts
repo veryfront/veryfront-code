@@ -325,6 +325,22 @@ function markGeneratedToolId<TInput, TOutput>(tool: Tool<TInput, TOutput>): Tool
   };
 }
 
+function snapshotToolEnv(env: ToolConfig["env"], id: string): ToolConfig["env"] {
+  if (env === undefined) return undefined;
+  if (!Array.isArray(env)) schemaError(id, "env must be an array");
+  return Object.freeze(env.map((entry) => {
+    const { name, required, secret } = entry ?? {};
+    if (
+      typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+      typeof required !== "boolean" || typeof secret !== "boolean" ||
+      Object.keys(entry).some((key) => key !== "name" && key !== "required" && key !== "secret")
+    ) {
+      schemaError(id, "env entries must contain only a variable name, required and secret flags");
+    }
+    return Object.freeze({ name, required, secret });
+  }));
+}
+
 /** Create a typed tool definition. A tool declared with `approval` may return a refusal instead. */
 export function tool<TInput = unknown, TOutput = unknown>(
   config: ToolConfig<TInput, TOutput> & { approval: NamedToolApprovalPolicy },
@@ -369,6 +385,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const delegatedIntegrationTools = config.delegatedIntegrationTools
     ? [...config.delegatedIntegrationTools]
     : undefined;
+  const env = snapshotToolEnv(config.env, id);
   const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
   const mcp = snapshotMcpConfig(config.mcp, id);
   const discovery = readToolDiscoveryMetadata(config);
@@ -401,6 +418,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     description: config.description,
     ...(discovery ? { discovery } : {}),
     ...(display ? { display } : {}),
+    ...(env ? { env } : {}),
     ...(delegatedIntegrationTools ? { delegatedIntegrationTools } : {}),
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
     ...(actsForPerson ? { actsForPerson } : {}),

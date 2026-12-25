@@ -1,12 +1,14 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { toolRegistry } from "#veryfront/tool/registry.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { role } from "#veryfront/tool/approval.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { createEmptyDiscoveryResult } from "#veryfront/discovery";
 import { createControlPlaneSignature, createCtx } from "./internal-agent-run.test-helpers.ts";
 import { ProjectToolRunHandler } from "./project-tool-run.handler.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 
 const path = "/api/control-plane/tools/run";
 const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
@@ -14,6 +16,8 @@ const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
 describe("project tool single execution", () => {
   async function invoke(
     options: {
+      requiresKey?: boolean;
+      absent?: boolean;
       throws?: boolean;
       approval?: boolean;
       denied?: boolean;
@@ -38,6 +42,14 @@ describe("project tool single execution", () => {
     const contractSchema = options.transform ? transformedSchema : inputSchema;
     const selected = tool({
       id: "echo",
+      ...(options.requiresKey
+        ? {
+          env: [
+            { name: "WEATHER_API_KEY", required: true, secret: true },
+            { name: "REGION", required: false, secret: false },
+          ],
+        }
+        : {}),
       description: "Echo the fixture input",
       inputSchema: options.rawSchema
         ? {
@@ -65,9 +77,10 @@ describe("project tool single execution", () => {
     const handler = new ProjectToolRunHandler({
       ensureProjectDiscovery: async () => {
         discoveries++;
-        return createEmptyDiscoveryResult();
+        const discovery = createEmptyDiscoveryResult();
+        if (!options.absent) discovery.tools.set("echo", selected);
+        return discovery;
       },
-      getTool: (id) => id === "echo" ? selected : undefined,
     });
     const body = JSON.stringify({
       requestId: "tool-1",
@@ -84,6 +97,7 @@ describe("project tool single execution", () => {
       requestPath: path,
     });
     const ctx = createCtx(publicKeyPem);
+    ctx.environmentName = "Development";
     ctx.requestContext = { branch: "feature/tool" } as typeof ctx.requestContext;
     const result = await handler.handle(
       new Request(`https://example.com${path}`, {
@@ -117,6 +131,36 @@ describe("project tool single execution", () => {
       branch: "feature/tool",
     });
     assertEquals(result.body.isError, false);
+  });
+  it("names the missing variable before calling the tool and uses only the selected environment", async () => {
+    const missing = await runWithProjectEnv({}, () => invoke({ requiresKey: true }));
+    assertEquals(missing.executions, 0);
+    assertEquals(missing.body, {
+      isError: true,
+      content: [{ type: "text", text: "WEATHER_API_KEY isn't set in Development" }],
+    });
+    const ready = await runWithProjectEnv(
+      { WEATHER_API_KEY: "fixture" },
+      () => invoke({ requiresKey: true }),
+    );
+    assertEquals(ready.executions, 1);
+    assertEquals(ready.body.isError, false);
+  });
+  it("does not execute a registry tool absent from this discovery result", async () => {
+    const stale = tool({
+      id: "echo",
+      description: "Old revision",
+      inputSchema,
+      execute: () => "stale",
+    });
+    toolRegistry.register("echo", stale);
+    try {
+      const result = await invoke({ absent: true });
+      assertEquals(result.status, 404);
+      assertEquals(result.executions, 0);
+    } finally {
+      toolRegistry.delete("echo");
+    }
   });
   it("refuses unsigned calls before discovery or execution", async () => {
     const result = await invoke({ unsigned: true });

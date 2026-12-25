@@ -6544,7 +6544,12 @@ describe("server/handlers/request/project-run-execute.handler", () => {
   }
 
   describe("task:eval tool targets", () => {
-    async function runToolEval(target: string, mapped = false, oversized = false) {
+    async function runToolEval(
+      target: string,
+      mapped = false,
+      oversized = false,
+      requiresKey = false,
+    ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: unknown[] = [];
       const runId = "run_eval_shout";
@@ -6552,6 +6557,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         "shout",
         tool({
           id: "shout",
+          ...(requiresKey
+            ? { env: [{ name: "WEATHER_API_KEY", required: true, secret: true }] }
+            : {}),
           description: "Uppercase text",
           inputSchema: defineSchema((v) => v.object({ text: v.string() }))(),
           execute: ({ text }, context) => {
@@ -6650,6 +6658,16 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         }
       });
     }
+
+    it("refuses a missing required project variable before running any example", async () => {
+      const { payload, calls } = await runWithProjectEnv(
+        {},
+        () => runToolEval("shout", false, false, true),
+      );
+      assertEquals(calls, []);
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, "WEATHER_API_KEY isn't set in");
+    });
 
     it("fails oversized tool results before grading and report upload", async () => {
       const { payload, reports } = await runToolEval("shout", false, true);
