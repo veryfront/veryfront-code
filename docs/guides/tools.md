@@ -374,6 +374,11 @@ curl "http://localhost:3000/api/weather?city=Tokyo"
 
 Use this pattern to verify the tool contract before giving the tool to an agent.
 
+When you test a single tool through the hosted project API, the JSON result can be up to
+1 MiB (1,048,576 UTF-8 bytes). Both the text and structured copies of an object count toward
+the limit. If the result exceeds the limit, the test returns `isError: true` with the size
+and limit. The response omits the oversized output.
+
 ## Ask with choices and show approval details
 
 The hosted `form_input` tool asks each question as a separate field. Prefer `radio`
