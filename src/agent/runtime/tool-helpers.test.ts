@@ -689,14 +689,12 @@ describe("tool-helpers", () => {
           [name],
           [source],
         );
-        assertEquals(
-          steps,
-          decision === "off"
-            ? ["dispatch"]
-            : decision === "approve"
-            ? ["ask", "decide", "dispatch"]
-            : ["ask", "decide"],
-        );
+        const expected = {
+          off: ["dispatch"],
+          deny: ["ask", "decide"],
+          approve: ["ask", "decide", "dispatch"],
+        };
+        assertEquals(steps, expected[decision]);
       });
     }
 
