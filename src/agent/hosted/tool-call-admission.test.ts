@@ -1,4 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
+import {
+  getHostedToolApprovalCapability,
+  registerHostedToolApprovalCapability,
+} from "./tool-approval-capability.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { executeConfiguredTool } from "../runtime/tool-helpers.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
@@ -450,6 +456,151 @@ describe("private tool-call admission", () => {
     }, callback);
     assertEquals(steps, ["approval", "dispatch"]);
   });
+
+  for (
+    const scenario of [
+      "approved",
+      "missing writer",
+      "other run",
+      "other project",
+      "custom endpoint",
+      "redirect",
+      "changed amount",
+    ] as const
+  ) {
+    it(`restricts the hosted REST payment fallback: ${scenario}`, async () => {
+      const apiUrl = "https://api.example.test/prefix";
+      const name = "mollie__create_refund";
+      const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+      const occurrenceId = crypto.randomUUID();
+      const approved = await toolCallRequestSha256(name, args);
+      const steps: string[] = [];
+      const capability = createHostedRunEventWriterCapability({
+        apiUrl,
+        runId: "external-run",
+        canonicalRunId: runId,
+        projectId,
+        runEventAppendToken: "synthetic-append-token",
+        fetch: (url, init) => {
+          steps.push("dispatch");
+          assertEquals(url, apiUrl + "/integration-tools/" + name + "/run");
+          assertEquals(init?.method, "POST");
+          assertEquals(init?.redirect, "error");
+          const headers = new Headers(init?.headers);
+          assert(headers.get("X-Veryfront-Run-Event-Token") === "synthetic-append-token");
+          assert(headers.get("Authorization") === "Bearer synthetic-parent");
+          assertEquals(JSON.parse(String(init?.body)), {
+            arguments: args,
+            run_id: "external-run",
+            tool_call_arguments_sha256: approved,
+            tool_call_admission: {
+              occurrence_id: occurrenceId,
+              admission_event_id: receipt.admissionEventId,
+              start_event_id: receipt.startEventId,
+              tool_call_id: receipt.toolCallId,
+              public_tool_call_id: receipt.publicToolCallId,
+              run_id: runId,
+              project_id: projectId,
+            },
+          });
+          return Promise.resolve(
+            scenario === "redirect"
+              ? Response.redirect("https://elsewhere.test", 307)
+              : Response.json({ content: [], structuredContent: { ok: true } }),
+          );
+        },
+      });
+      const admitted = {
+        ...receipt,
+        occurrenceId,
+        ...(scenario === "other run" ? { runId: projectId } : {}),
+        ...(scenario === "other project" ? { projectId: runId } : {}),
+      };
+      const callback = async () => admitted;
+      if (scenario !== "missing writer") {
+        bindHostedToolCallAdmissionWriter(callback, {
+          capability,
+          expectedRunId: "external-run",
+          projectId,
+        });
+      }
+      const carrier = { runId: "external-run" };
+      registerHostedToolApprovalCapability(carrier, {
+        ...carrier,
+        apiUrl,
+        authToken: "synthetic-approval-parent",
+        fetch: (_url, init) => {
+          steps.push("approval");
+          const body = JSON.parse(String(init?.body));
+          assertEquals(body.metadata.tool_call_occurrence, occurrenceId);
+          assertEquals(body.tool_call.arguments, args);
+          return Promise.resolve(Response.json({
+            ...body,
+            input_request_id: crypto.randomUUID(),
+            status: "submitted",
+            response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
+          }, { status: 201 }));
+        },
+      });
+      const gate = getHostedToolApprovalCapability(carrier, carrier.runId)!;
+      const previous = Deno.env.get("VERYFRONT_API_BASE_URL");
+      try {
+        Deno.env.set(
+          "VERYFRONT_API_BASE_URL",
+          scenario === "custom endpoint" ? "https://elsewhere.test" : apiUrl,
+        );
+        await withMockFetch((input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          if (request.method !== "GET") steps.push("unexpected POST");
+          assert(!request.headers.has("X-Veryfront-Run-Event-Token"));
+          return Promise.resolve(
+            Response.json({
+              tools: [{
+                name,
+                description: "Refund",
+                inputSchema: {
+                  type: "object",
+                  properties: {},
+                  "x-veryfront-payment-approval": true,
+                },
+              }],
+            }),
+          );
+        }, async () => {
+          const invoke = () =>
+            runWithToolCallAdmissionReceipt(admitted, () => {}, () =>
+              executeConfiguredTool(
+                name,
+                scenario === "changed amount"
+                  ? { ...args, amount: { ...args.amount, value: "25.00" } }
+                  : args,
+                { [name]: true },
+                {
+                  authToken: "synthetic-parent",
+                  runId: "external-run",
+                  toolCallId: receipt.toolCallId,
+                  requestToolApproval: scenario === "changed amount"
+                    ? (request, signal) => gate({ ...request, input: args }, signal)
+                    : gate,
+                },
+                [name],
+              ), callback);
+          if (scenario === "approved") assertEquals(await invoke(), { ok: true });
+          else if (scenario === "redirect") await assertRejects(invoke, Error, "redirect");
+          else await assertRejects(invoke);
+        });
+      } finally {
+        if (previous === undefined) Deno.env.delete("VERYFRONT_API_BASE_URL");
+        else Deno.env.set("VERYFRONT_API_BASE_URL", previous);
+      }
+      assertEquals(
+        steps,
+        scenario === "approved" || scenario === "redirect"
+          ? ["approval", "dispatch"]
+          : ["approval"],
+      );
+    });
+  }
 
   it("correlates an approved call at the private writer endpoint outside the environment API", async () => {
     const apiUrl = "https://api.example.test/prefix";

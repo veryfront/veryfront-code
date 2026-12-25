@@ -1089,6 +1089,7 @@ async function callRemoteTool(
   context: RemoteIntegrationExecutionContext,
   credentialKind: IntegrationRequestCredentialKind | undefined,
   onArguments?: (argumentsJson: string) => void,
+  paymentRequired = false,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
@@ -1112,20 +1113,24 @@ async function callRemoteTool(
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
-    const response = await dispatchIntegrationApiRequest({
+    const request = {
       requestUrl,
       token,
       serializedBody,
-      ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
       projectSlug,
       signal: requestScope.signal,
-      // Set only once the transport sends: an origin, DNS or other pre-send
-      // failure never ran the tool, so the step may retry it.
       onRequestDispatched: () => {
         dispatched = true;
         credentialReceipt?.markDispatched();
       },
-    });
+    };
+    const response = paymentRequired
+      ? await (await import("#veryfront/agent/hosted/child-run-event-writer-token.ts"))
+        .dispatchHostedPayment(remoteToolName, request)
+      : await dispatchIntegrationApiRequest({
+        ...request,
+        ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
+      });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;
     credentialReceipt?.markDispatched();
@@ -1377,6 +1382,7 @@ export async function runRemoteIntegrationToolForAgent(
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
   onArguments?: (argumentsJson: string) => void,
+  paymentRequired = false,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
@@ -1431,6 +1437,7 @@ export async function runRemoteIntegrationToolForAgent(
     requestContext,
     credentialKind,
     onArguments,
+    paymentRequired,
   );
 }
 

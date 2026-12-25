@@ -300,6 +300,7 @@ async function executeLocalWrapper(
 }
 
 type RuleApproval = { refusal: unknown } | {
+  paymentRequired: boolean;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
 };
@@ -1180,7 +1181,7 @@ async function executeConfiguredToolImplementation(
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
-    return { input: args, policy };
+    return { input: args, policy, paymentRequired };
   };
 
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {
@@ -1254,7 +1255,14 @@ async function executeConfiguredToolImplementation(
     const integrationInput = approval ? approval.input : input;
     return await dispatchWithTerminalRunControl(
       context,
-      () => runRemoteIntegrationToolForAgent(toolName, integrationInput, context),
+      () =>
+        runRemoteIntegrationToolForAgent(
+          toolName,
+          integrationInput,
+          context,
+          undefined,
+          approval?.paymentRequired,
+        ),
     );
   }
 

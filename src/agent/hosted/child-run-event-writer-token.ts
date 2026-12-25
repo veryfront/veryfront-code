@@ -1,3 +1,6 @@
+import { isCatalogPaymentTool } from "#veryfront/integrations/catalog-tool-definition.ts";
+import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "#veryfront/integrations/limits.ts";
+import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import { hash } from "node:crypto";
 import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
@@ -285,11 +288,7 @@ export function bindHostedToolCallAdmissionWriter(
   setWeakMapValue(admissionWriterState, callback, { state, projectId: input.projectId });
 }
 
-/**
- * Dispatch proof only to the exact owning MCP endpoint with captured host transport.
- * Neither credentials nor credential-bearing headers leave this module.
- */
-export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch | undefined {
+function currentHostedAdmission() {
   const source = getCurrentToolCallAdmissionSource();
   const currentReceipt = getCurrentToolCallAdmissionReceipt();
   const writer = source && getWeakMapValue(admissionWriterState, source);
@@ -303,6 +302,94 @@ export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch 
   ) {
     throw new TypeError("Tool-call admission does not match its hosted writer");
   }
+  const admissionMetadata = {
+    tool_call_admission: {
+      occurrence_id: receipt.occurrenceId,
+      admission_event_id: receipt.admissionEventId,
+      start_event_id: receipt.startEventId,
+      tool_call_id: receipt.toolCallId,
+      public_tool_call_id: receipt.publicToolCallId,
+      run_id: receipt.runId,
+      project_id: receipt.projectId,
+    },
+  };
+  return { source, currentReceipt, receipt, state, projectId, admissionMetadata };
+}
+
+/** A gated REST call uses the same private writer and receipt as MCP, only at the owning payment route. */
+export async function dispatchHostedPayment(toolName: string, request: {
+  requestUrl: string;
+  token: string;
+  serializedBody: string;
+  projectSlug: string | undefined;
+  signal: AbortSignal;
+  onRequestDispatched: () => void;
+}): Promise<Response> {
+  const admission = currentHostedAdmission();
+  if (!admission || !isCatalogPaymentTool(toolName)) {
+    throw PERMISSION_DENIED.create({ detail: "A payment requires its hosted admission" });
+  }
+  const { state, projectId, receipt, admissionMetadata } = admission;
+  const endpoint = state.resolveApiUrl(`/integration-tools/${toolName}/run`);
+  const call = privateJsonParse(request.serializedBody);
+  const approved = getApprovedToolCallArguments(receipt.occurrenceId);
+  if (
+    request.requestUrl !== endpoint || (state.projectId && state.projectId !== projectId) ||
+    (call.run_id !== undefined && call.run_id !== state.runId) ||
+    !approved || approved !== await toolCallRequestSha256(toolName, call.arguments)
+  ) {
+    throw PERMISSION_DENIED.create({ detail: "The payment does not match the hosted approval" });
+  }
+  const body = privateJsonStringify({
+    arguments: call.arguments,
+    ...(call.agent_id !== undefined ? { agent_id: call.agent_id } : {}),
+    run_id: state.runId,
+    ...admissionMetadata,
+    tool_call_arguments_sha256: approved,
+  });
+  const encoded = apply(textEncoderEncode, utf8Encoder, [body]) as Uint8Array;
+  if (apply(typedArrayByteLengthGetter, encoded, []) > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+    throw new RangeError("Payment exceeds the integration request limit");
+  }
+  const headers = copyNativeHeaders(undefined);
+  apply(headersSet, headers, ["Content-Type", "application/json"]);
+  if (request.projectSlug) {
+    apply(headersSet, headers, ["x-veryfront-project-slug", request.projectSlug]);
+  }
+  apply(headersSet, headers, ["Authorization", `Bearer ${request.token}`]);
+  apply(headersSet, headers, ["X-Veryfront-Run-Event-Token", state.runEventAppendToken]);
+  const init = createNativeRequestInit(undefined, {
+    method: "POST",
+    headers,
+    body,
+    signal: request.signal,
+    redirect: "error",
+  });
+  request.signal.throwIfAborted();
+  if (
+    getCurrentToolCallAdmissionSource() !== admission.source ||
+    getCurrentToolCallAdmissionReceipt() !== admission.currentReceipt
+  ) {
+    throw new TypeError("Tool-call admission dispatch scope is no longer current");
+  }
+  request.onRequestDispatched();
+  assertNativeRequestProcessing();
+  const response = await state.fetch(endpoint, init);
+  const status = apply(responseStatus, response, []);
+  if (status >= 300 && status < 400) {
+    throw PERMISSION_DENIED.create({ detail: "A payment cannot follow a redirect" });
+  }
+  return response;
+}
+
+/**
+ * Dispatch proof only to the exact owning MCP endpoint with captured host transport.
+ * Neither credentials nor credential-bearing headers leave this module.
+ */
+export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch | undefined {
+  const admission = currentHostedAdmission();
+  if (!admission) return undefined;
+  const { source, currentReceipt, receipt, state, projectId, admissionMetadata } = admission;
   let resolvedEndpoint: string;
   try {
     resolvedEndpoint = state.resolveApiUrl(endpoint);
@@ -341,15 +428,7 @@ export function getHostedToolCallAdmissionRequestFetch(endpoint: string): Fetch 
         _meta: {
           ...request.params._meta,
           run_id: state.runId,
-          tool_call_admission: {
-            occurrence_id: receipt.occurrenceId,
-            admission_event_id: receipt.admissionEventId,
-            start_event_id: receipt.startEventId,
-            tool_call_id: receipt.toolCallId,
-            public_tool_call_id: receipt.publicToolCallId,
-            run_id: receipt.runId,
-            project_id: receipt.projectId,
-          },
+          ...admissionMetadata,
           // The approved request of a gated call, which the platform matches against the call's approval. Always
           // set here, so a value the caller put in `_meta` never reaches the platform (undefined is dropped).
           tool_call_arguments_sha256: approvedArguments,
