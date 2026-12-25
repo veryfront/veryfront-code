@@ -58,6 +58,7 @@ describe("render generation process lifetime", () => {
       ["project-ssr", "drain"],
       ["project-ssr", "cancel"],
       ["project-pipeline", "drain"],
+      ["project-pipeline", "both responses"],
     ] as const
   ) {
     it(`retains a ${preparation} lazy graph until process exit after ${completion}`, async () => {
@@ -380,12 +381,14 @@ export async function createPage() {
             }),
           ]);
         };
+        let reportExit!: () => Promise<void>;
         const createExecutor = (publication: PreparedRenderArtifacts, bindingData?: string) => {
           prepared = publication;
           let port: Promise<number> | undefined;
           return {
-            start: async () => {
+            start: async (onExit: () => Promise<void>) => {
               if (port) throw new Error("Duplicate executor launch");
+              reportExit = onExit;
               port = launch(publication, bindingData);
               await port;
             },
@@ -529,8 +532,10 @@ export async function createPage() {
         await peerArtifacts.release();
         assertEquals(await fs.exists(peer.directory), false);
         assertEquals(await fs.exists(fromFileUrl(prepared.entrypointUrls[0]!)), true);
-        const closing = generation.close();
-        await assertRejects(() => generation!.render(request()), Error, "draining");
+        const closing = completion === "both responses" ? undefined : generation.close();
+        if (closing) {
+          await assertRejects(() => generation!.render(request()), Error, "draining");
+        }
         if (pipeline) continueImport.resolve();
         const [first, second] = await responses;
         if (pipeline) {
@@ -543,7 +548,7 @@ export async function createPage() {
             );
           }
         }
-        if (completion === "drain") {
+        if (completion !== "cancel") {
           continueImport.resolve();
           const verifyHtml = (html: string, nonce: string) => {
             if (pipeline) {
@@ -576,7 +581,15 @@ export async function createPage() {
         } else {
           await Promise.all([first.body!.cancel(), second.body!.cancel()]);
         }
-        await closing;
+        if (completion === "both responses") {
+          // Terminate a ready child independently of pool retirement.
+          stop.abort();
+          await processResult;
+          assertEquals(artifactsReleased, false);
+          await reportExit();
+        } else {
+          await closing;
+        }
         assertEquals(processExited, true);
         assertEquals(await fs.exists(prepared.directory), false);
       } catch (error) {

@@ -138,13 +138,15 @@ describe("renderer generation grant consumption", () => {
   it("interrupts pending startup without letting a late failure retire its replacement", async () => {
     const { input, events } = await preparedFixture();
     const identity = await resolveRenderGenerationIdentity(input.binding);
+    let reportExit!: () => Promise<void>;
     const launching = Promise.withResolvers<void>();
     const ready = Promise.withResolvers<void>();
     const dispatch = {
       ...input.dispatch,
       createExecutor: () => ({
         ...input.dispatch.createExecutor(),
-        start() {
+        start(onExit: () => Promise<void>) {
+          reportExit = onExit;
           launching.resolve();
           return ready.promise;
         },
@@ -159,11 +161,84 @@ describe("renderer generation grant consumption", () => {
       assertEquals(await replacement.text(), "rendered");
       ready.reject(new Error("interrupted launch"));
       await assertRejects(() => pending, Error, "interrupted launch");
+      await reportExit();
       const next = await renderPreparedGenerationWithGrant(input);
       assertEquals(await next.text(), "rendered");
       assertEquals(events.slice(4), ["prepare", "start", "render", "render"]);
     } finally {
       ready.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("replaces a ready executor on exit and ignores its late exit reports", async () => {
+    const { input, events } = await preparedFixture();
+    let reportExit!: () => Promise<void>;
+    let exited = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        return {
+          ...executor,
+          async start(onExit: () => Promise<void>) {
+            reportExit = onExit;
+          },
+          async render() {
+            if (exited) throw new Error("dispatch to exited process");
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      const first = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      assertEquals(await first.text(), "rendered");
+      exited = true;
+      await reportExit();
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      await reportExit();
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(5), ["prepare", "start", "render", "render"]);
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("shares exit cleanup and retains the graph until stop succeeds", async () => {
+    const { input, events } = await preparedFixture();
+    const identity = await resolveRenderGenerationIdentity(input.binding);
+    let reportExit!: () => Promise<void>;
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        async stop() {
+          if (!confirmed) throw new Error("unconfirmed stop");
+        },
+      }),
+    };
+    try {
+      const first = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await first.text();
+      const exit = reportExit();
+      const duplicate = reportExit();
+      await assertRejects(() => exit, Error, "unconfirmed stop");
+      await assertRejects(() => duplicate, Error, "unconfirmed stop");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      assertEquals(events, ["prepare", "start", "render"]);
+      confirmed = true;
+      await input.pool.retire(identity);
+      assertEquals(events, ["prepare", "start", "render", "release"]);
+    } finally {
+      confirmed = true;
       await input.pool.close();
     }
   });
