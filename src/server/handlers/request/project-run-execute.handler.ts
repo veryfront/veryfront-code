@@ -21,6 +21,7 @@ import {
   type RuntimeConfigurationReference,
   snapshotRuntimeConfigurationReference,
 } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
@@ -3370,7 +3371,8 @@ function getProjectRunObservationAbortReason(signal: AbortSignal): unknown {
 async function withProjectRunObservationDeadline<T>(input: {
   abortSignal: AbortSignal;
   timeoutMs: number;
-  operation: (signal: AbortSignal) => Promise<T>;
+  operationName: "events" | "embedding-contexts" | "schema_snapshot";
+  operation: (signal: AbortSignal, timing: ReturnType<typeof startRequestTiming>) => Promise<T>;
 }): Promise<T> {
   if (isAbortSignalAborted(input.abortSignal)) {
     throw getProjectRunObservationAbortReason(input.abortSignal);
@@ -3381,13 +3383,17 @@ async function withProjectRunObservationDeadline<T>(input: {
     controller,
     [],
   ) as AbortSignal;
-  const timeout = TaskSetTimeout(
-    () =>
-      IntrinsicReflectApply(TaskAbort, controller, [
-        new DurableRunEventPersistenceError("Project run observation append timed out"),
-      ]),
-    input.timeoutMs,
-  );
+  const timing = startRequestTiming(signal, input.timeoutMs);
+  const timeout = TaskSetTimeout(() => {
+    const snapshot = timing.snapshot();
+    IntrinsicReflectApply(TaskAbort, controller, [
+      new DurableRunEventPersistenceError("Project run observation append timed out"),
+    ]);
+    executeLogger.warn("Project run observation deadline reached", {
+      operation: input.operationName,
+      ...snapshot,
+    });
+  }, input.timeoutMs);
   const forwardAbort = () =>
     IntrinsicReflectApply(TaskAbort, controller, [
       getProjectRunObservationAbortReason(input.abortSignal),
@@ -3403,7 +3409,7 @@ async function withProjectRunObservationDeadline<T>(input: {
     return await new IntrinsicPromise<T>((resolve, reject) => {
       // Observe cancellation before starting work; project code may replace Promise.race.
       void primordialPromiseThen(aborted, resolve, reject);
-      void primordialPromiseThen(input.operation(signal), resolve, reject);
+      void primordialPromiseThen(input.operation(signal, timing), resolve, reject);
     });
   } finally {
     TaskClearTimeout(timeout);
@@ -3430,6 +3436,7 @@ function createHostSchemaCapture(
     const pair = await snapshotRunSchemaPair(definition);
     if (pair.state !== "captured") throw new Error("Run schema snapshot is unavailable");
     await withProjectRunObservationDeadline({
+      operationName: "schema_snapshot",
       abortSignal: signal,
       timeoutMs: PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
       operation: async (signal) => {
@@ -3631,6 +3638,15 @@ function createProjectRunObservationMirror(input: {
     // An advisory batch may be lost without losing the lane, unless the rejection
     // says this writer no longer holds authority over the run.
     let fatal = advisory === undefined;
+    function rejectAppend(status: number): never {
+      if (advisory) advisory.rejectedStatus = status;
+      if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
+      if (fatal) disabled = true;
+      throw new DurableRunEventPersistenceError(
+        `Project run observation append failed (${status})`,
+      );
+    }
+
     const ordinal = ++appendOrdinal;
     const requiresCursor = projectRunObservationBatchRequiresCursor(events);
     if (requiresCursor && latestEventId <= 0) {
@@ -3692,6 +3708,7 @@ function createProjectRunObservationMirror(input: {
         `${scopeHash}:${payloadHash}`,
       )}`;
       ({ body } = await withProjectRunObservationDeadline({
+        operationName: endpoint,
         abortSignal: callerSignal
           ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
             input.abortSignal,
@@ -3699,7 +3716,7 @@ function createProjectRunObservationMirror(input: {
           ]]) as AbortSignal
           : input.abortSignal,
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
-        operation: async (signal) => {
+        operation: async (signal, timing) => {
           let response: Response | undefined;
           for (let attempt = 1;; attempt++) {
             const last = attempt >= PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS;
@@ -3721,6 +3738,7 @@ function createProjectRunObservationMirror(input: {
             } catch (error) {
               // A network error may be retried; an abort or the deadline never is.
               if (last || isAbortSignalAborted(signal)) throw error;
+              timing.retryWait();
               await waitForProjectRunObservationRetry(attempt, signal);
               continue;
             }
@@ -3730,6 +3748,7 @@ function createProjectRunObservationMirror(input: {
                 IntrinsicReflectApply(ResponseStatusGetter, response, []) as number,
               )
             ) break;
+            timing.retryWait();
             await waitForProjectRunObservationRetry(attempt, signal);
           }
           if (response === undefined) {
@@ -3737,12 +3756,7 @@ function createProjectRunObservationMirror(input: {
           }
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
             const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
-            if (advisory) advisory.rejectedStatus = status;
-            if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
-            if (fatal) disabled = true;
-            throw new DurableRunEventPersistenceError(
-              `Project run observation append failed (${status})`,
-            );
+            rejectAppend(status);
           }
           // An accepted append must still describe this run, advisory or not.
           fatal = true;
