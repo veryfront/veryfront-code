@@ -1,3 +1,4 @@
+import { toolApprovalStreamEvent } from "./tool-approval.ts";
 import {
   mergeToolInputDelta,
   parseToolInputObject,
@@ -981,6 +982,15 @@ function stripAgUiTimingStamps(payload: Record<string, unknown>): Record<string,
   return rest;
 }
 
+/** The lifecycle data, then the typed approval event it stands for, whichever frame carried it. */
+function inputRequestLifecycleEvents(data: unknown): ChatStreamEvent[] {
+  const approval = toolApprovalStreamEvent(data);
+  return [
+    { type: "data-veryfront.input_request.lifecycle", data },
+    ...(approval ? [approval] : []),
+  ];
+}
+
 function mapWireEventToChatEvents(
   state: AgUiChatEventDecoderState,
   wireEvent: AgUiWireEvent,
@@ -1141,6 +1151,10 @@ function mapWireEventToChatEvents(
         return [renderableChunk];
       }
 
+      if (wireEvent.payload.name === "veryfront.input_request.lifecycle") {
+        return inputRequestLifecycleEvents(wireEvent.payload.value);
+      }
+
       return [{
         type: `data-${wireEvent.payload.name}`,
         data: wireEvent.payload.value,
@@ -1155,13 +1169,10 @@ function mapWireEventToChatEvents(
 
     case "InputRequestCreated":
     case "InputRequestUpdated":
-      return [{
-        type: "data-veryfront.input_request.lifecycle",
-        data: {
-          action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
-          inputRequest: wireEvent.payload.inputRequest,
-        },
-      }];
+      return inputRequestLifecycleEvents({
+        action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
+        inputRequest: wireEvent.payload.inputRequest,
+      });
 
     case "ChildRunStatusChanged":
       return [{

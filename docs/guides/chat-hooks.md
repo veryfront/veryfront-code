@@ -43,6 +43,27 @@ export default function ChatState() {
 
 `useChat` exposes messages, input state, submit handlers, stop/reload handlers, model state, branch helpers, and inference status. It uses AG-UI for Veryfront AG-UI routes created with `createAgUiHandler`.
 
+### Show a call that waits for approval
+
+A tool call that [needs approval](./tools.md) keeps its place in the message while it waits. The built-in chat shows its approval card. In your own UI, read it with `getToolApproval(tool, message.parts)`:
+
+```tsx
+import { type ChatDynamicToolPart, type ChatMessage, getToolApproval } from "veryfront/chat";
+
+export function ApprovalNote(
+  { tool, message }: { tool: ChatDynamicToolPart; message: ChatMessage },
+) {
+  const approval = getToolApproval(tool, message.parts);
+  if (!approval) return null;
+  if (approval.status === "open") return <p>Waiting for approval: {approval.title}</p>;
+  return <p>{approval.decision ?? approval.status}</p>;
+}
+```
+
+`status` is `open`, `submitted`, `cancelled` or `expired`. Once someone decided, `decision` is `approved` or `denied`. It never says who decided.
+
+If you decode the stream yourself with `veryfront/chat/ag-ui`, the same moments arrive as chat events: `tool-approval-request` when the call starts to wait, and `tool-approval-response` with an `outcome` of `approved`, `denied`, `expired` or `cancelled` when it settles. Match them by `approvalId`; a resumed stream can repeat one.
+
 ## useAgent
 
 Use `useAgent` for direct agent invocation without the chat protocol:
