@@ -1,7 +1,8 @@
 import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
-import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { appToolGroups, isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -99,7 +100,7 @@ function countToolGroup(
 
 function renderToolGroups(
   groups: readonly ToolGroupSummary[],
-  kind: "namespace" | "resource",
+  kind: "namespace" | "resource" | "app",
 ): string {
   if (groups.length === 0) return "";
   let entries = "";
@@ -112,7 +113,7 @@ function renderToolGroups(
     const line = kind === "namespace"
       ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".\n`
       : `- query: "${group.prefix}" (${count}${label})\n`;
-    if (kind === "resource" && entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
+    if (kind !== "namespace" && entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
     group.displayed = true;
     entries += line;
   }
@@ -127,12 +128,18 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
   const toolGroups: (ToolGroupSummary | undefined)[] = [];
   const namespaces: ToolGroupSummary[] = [];
   const resources: ToolGroupSummary[] = [];
+  const apps = createPrivateMap<string, string[]>();
   for (let index = 0; index < deferredTools.length; index++) {
     const tool = deferredTools[index]!;
     const identity = parseIntegrationToolIdentity(tool.name);
     toolGroups[index] = identity
       ? countToolGroup(namespaces, `${identity.integration}__`)
       : undefined;
+    if (identity && identity.integration !== "veryfront") {
+      const ids = apps.get(identity.integration) ?? [];
+      ids[ids.length] = identity.toolId;
+      apps.set(identity.integration, ids);
+    }
     const prefix = toolGroupPrefix(tool);
     if (prefix && isPlatformResourceGroup(prefix)) {
       const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
@@ -143,7 +150,15 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
       toolGroups[index] = countToolGroup(resources, prefix, label);
     }
   }
-  const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource");
+  const subgroups: ToolGroupSummary[] = [];
+  for (const [namespace, ids] of apps) {
+    const groups = appToolGroups(namespace, ids);
+    for (let i = 0; i < groups.length; i++) {
+      subgroups[subgroups.length] = { ...groups[i]!, subgroup: undefined, displayed: false };
+    }
+  }
+  const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource") +
+    renderToolGroups(subgroups, "app");
   // For broad catalogs, reserve descriptions for tools without a displayed
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES

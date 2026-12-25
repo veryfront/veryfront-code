@@ -2732,3 +2732,55 @@ it("directs the model to the listed group instead of inventing a staging resourc
   assertEquals(search.description.includes("veryfront__projects__members__"), false);
   assert(search.description.includes("listed group prefix"));
 });
+
+it("loads an advertised app resource without sibling apps, hidden tools or local aliases", () => {
+  const names = ["outlook__get_calendar", "outlook__list_calendars"];
+  const authorized = [...names, "outlook__get_event", "gmail__get_calendar", "outlook_calendar"]
+    .map((name) => definition(name, "Calendar"));
+  authorized.push(hiddenDefinition("outlook__delete_calendar", "Hidden"));
+  const query = "outlook__#calendar";
+  const metadata = searchToolExposureMetadata({ query, authorized });
+  assertEquals(metadata.matches.map((m) => m.name), names);
+  assertEquals(metadata.loadedCount, 0);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state, maxLoadedTools: 1 });
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], names.slice(0, 1));
+  assertEquals(result.remaining, 1);
+  assertEquals(searchToolExposureMetadata({ query: "outlook__#missing", authorized }).miss, true);
+});
+
+it("loads the requested app slice in both modes and preserves exact names", () => {
+  const names = Array.from(
+    { length: 11 },
+    (_, i) => `outlook__op${String(i).padStart(2, "0")}_email`,
+  );
+  const authorized = [...names, "outlook__op04_draft"].map((name) => definition(name, "Mail"));
+  const query = "outlook__#email:op01_email..op09_email";
+  const state = createToolExposureState();
+  const expected = names.slice(1, 10);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+    expected,
+  );
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals(result.matches.map((m) => m.name), expected);
+  assertEquals(result.remaining, 0);
+  assertEquals(
+    searchToolExposureMetadata({ query: names[0]!, authorized }).matches.map((m) => m.name),
+    names.slice(0, 1),
+  );
+});
+
+it("keeps deferred app tools in the first batch when earlier names are already loaded", () => {
+  const available = Array.from({ length: 10 }, (_, i) => definition(`gmail__a${i}_draft`, "Draft"));
+  const deferred = definition("gmail__send_draft", "Send");
+  const input = { query: "gmail__#draft", available, authorized: [...available, deferred] };
+  const metadata = searchToolExposureMetadata(input);
+  assertEquals(metadata.matches[0]?.name, deferred.name);
+  assertEquals(metadata.remaining, 1);
+  const loaded = searchToolExposure({ ...input, state: createToolExposureState() });
+  assertEquals(loaded.matches[0]?.name, deferred.name);
+  assertEquals(loaded.loadedCount, 1);
+  assertEquals(loaded.remaining, 0);
+});
