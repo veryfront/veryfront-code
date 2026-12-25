@@ -1611,6 +1611,7 @@ export type WorkerEgressPinnedFetch = (
   init: RequestInit,
   tls?: import("#veryfront/platform/compat/http/pinned-fetch.ts").PinnedFetchTlsOptions,
   onRequestDispatched?: () => void,
+  assertBeforeSend?: () => void,
 ) => Promise<Response>;
 
 /** Redirect hop whose guarded destination request returned a response. */
@@ -1638,6 +1639,8 @@ export interface GuardedEgressFetchDeps {
   authorizeUrl?: (url: URL) => void | Promise<void>;
   /** Observe each redirect after its guarded destination request succeeds. */
   onRedirect?: (redirect: WorkerEgressRedirect) => void | Promise<void>;
+  /** Host check after DNS and before handing this request to the transport. */
+  assertBeforeSend?: () => void;
   /** Host-only observer; never sourced from request init or project payloads. */
   onRequestDispatched?: () => void;
   /** Captured runtime primitives used to establish the DNS-pinned tunnel. */
@@ -1804,6 +1807,7 @@ export async function guardedEgressFetch(
             pinnedResponse = chainPrivatePromise(
               resolvePrivatePromise(),
               () => {
+                deps.assertBeforeSend?.();
                 // Checked in the same turn as the call, after the last await.
                 assertNativeRequestProcessing();
                 return chainPrivatePromise(
@@ -1818,6 +1822,7 @@ export async function guardedEgressFetch(
                         deps.onRequestDispatched?.();
                       }
                       : deps.onRequestDispatched,
+                    deps.assertBeforeSend,
                   ),
                   sealHostResponse,
                 );
@@ -1833,6 +1838,7 @@ export async function guardedEgressFetch(
 
       const pendingResponse = pinnedResponse ??
         chainPrivatePromise(resolvePrivatePromise(), () => {
+          deps.assertBeforeSend?.();
           assertNativeRequestProcessing();
           // Indexed, not destructured: destructuring runs Array.prototype's
           // iterator over a tuple that holds the credential-bearing init.

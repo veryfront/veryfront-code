@@ -366,15 +366,22 @@ export async function dispatchHostedPayment(toolName: string, request: {
     signal: request.signal,
     redirect: "error",
   });
-  request.signal.throwIfAborted();
-  if (
-    getCurrentToolCallAdmissionSource() !== admission.source ||
-    getCurrentToolCallAdmissionReceipt() !== admission.currentReceipt
-  ) {
-    throw new TypeError("Tool-call admission dispatch scope is no longer current");
-  }
+  const assertCurrent = () => {
+    request.signal.throwIfAborted();
+    if (
+      getCurrentToolCallAdmissionSource() !== admission.source ||
+      getCurrentToolCallAdmissionReceipt() !== admission.currentReceipt
+    ) {
+      throw new TypeError("Tool-call admission dispatch scope is no longer current");
+    }
+  };
+  assertCurrent();
   // Only the guarded transport knows when DNS and the other pre-send checks have passed.
-  const send = createVeryfrontApiOriginBoundOutboundFetch(endpoint, request.onRequestDispatched);
+  const send = createVeryfrontApiOriginBoundOutboundFetch(
+    endpoint,
+    request.onRequestDispatched,
+    assertCurrent,
+  );
   assertNativeRequestProcessing();
   const response = await send(endpoint, init);
   const status = apply(responseStatus, response, []);
