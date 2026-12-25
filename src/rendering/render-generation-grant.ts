@@ -1,6 +1,7 @@
 import type { AuthProvider } from "#veryfront/extensions/auth/index.ts";
 import { readOwnDataProperty } from "#veryfront/agent/runtime/data-property-descriptor.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
 import {
   type RenderGenerationBinding,
   resolveRenderGenerationIdentity,
@@ -135,6 +136,14 @@ function preparedOwner(
     exitRetirement = pool.retire(identity);
     return exitRetirement;
   };
+  const startupFailure = (cause: unknown) => {
+    // Retire immediately. Awaiting here would deadlock with the request drain.
+    const retirement = pool.retire(identity);
+    // All waiters may have disconnected. Observe rejection without masking it
+    // for remaining callers. The pool retains failed owners for explicit cleanup.
+    void retirement.catch(() => {});
+    return new StartupFailure(cause, retirement);
+  };
   const publish = async () => {
     try {
       const publication = await artifacts.prepare();
@@ -142,9 +151,7 @@ function preparedOwner(
       if (publication.id !== artifactId) throw new Error("Render artifact identity mismatch");
       return createExecutor(publication, identity);
     } catch (error) {
-      // Mark this exact owner as retiring before another request can use it.
-      // Waiting here would deadlock with the owner's drain of this request.
-      throw new StartupFailure(error, pool.retire(identity));
+      throw startupFailure(error);
     }
   };
   const start = async (executor: PreparedExecutor) => {
@@ -153,7 +160,7 @@ function preparedOwner(
     } catch (error) {
       // A late launch failure must not retire a replacement with the same identity.
       if (stopped) throw error;
-      throw new StartupFailure(error, pool.retire(identity));
+      throw startupFailure(error);
     }
   };
   return new RenderGeneration({
@@ -162,11 +169,11 @@ function preparedOwner(
     executor: {
       async render(request) {
         published ??= publish();
-        const executor = await published;
+        const executor = await waitForSharedPromise(published, request.signal);
         request.signal.throwIfAborted();
         if (stopped) throw new Error("Render generation stopped before launch");
         readiness ??= start(executor);
-        await readiness;
+        await waitForSharedPromise(readiness, request.signal);
         request.signal.throwIfAborted();
         if (stopped || exitRetirement) throw new Error("Render generation stopped before dispatch");
         return await executor.render(request);

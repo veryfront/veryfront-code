@@ -11,6 +11,7 @@ import {
 } from "./render-generation-grant.ts";
 import { RenderGenerationPool } from "./render-generation-pool.ts";
 import { RenderGeneration } from "./render-generation.ts";
+import { withTimeoutThrow } from "./utils/stream-utils.ts";
 
 const binding = Object.freeze({
   projectId: "00000000-0000-4000-8000-000000000001",
@@ -101,6 +102,80 @@ describe("renderer generation grant consumption", () => {
       "stop",
       "release",
     ]);
+  });
+
+  for (const phase of ["publication", "readiness"]) {
+    it(`frees a cancelled request slot during shared ${phase}`, async () => {
+      const { input, events } = await preparedFixture(1);
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async (step: string) => {
+        if (phase !== step) return;
+        waiting.resolve();
+        await resume.promise;
+      };
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              await pause("publication");
+              return await owner.prepare();
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          start: () => pause("readiness"),
+        }),
+      };
+      try {
+        await disconnectDuringStartup({ ...input, dispatch }, waiting.promise);
+        resume.resolve();
+        const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+        assertEquals(await response.text(), "rendered");
+      } finally {
+        resume.resolve();
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+    });
+  }
+
+  it("retains a failed launch when the last waiter left and stop fails", async () => {
+    const { input, events } = await preparedFixture();
+    const launching = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const stopping = Promise.withResolvers<void>();
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start() {
+          launching.resolve();
+          return ready.promise;
+        },
+        async stop() {
+          stopping.resolve();
+          if (!confirmed) throw new Error("unconfirmed stop");
+        },
+      }),
+    };
+    try {
+      await disconnectDuringStartup({ ...input, dispatch }, launching.promise);
+      ready.reject(new Error("failed after disconnect"));
+      await withTimeoutThrow(stopping.promise, 1000, "stop after disconnect");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      assertEquals(events, ["prepare", "start"]);
+    } finally {
+      confirmed = true;
+      ready.resolve();
+      await input.pool.close();
+    }
+    assertEquals(events, ["prepare", "start", "release"]);
   });
 
   it("retires a failed launch before admitting a fresh executor for the same grant", async () => {
@@ -417,7 +492,19 @@ async function setup() {
   };
 }
 
-async function preparedFixture() {
+async function disconnectDuringStartup(
+  input: Parameters<typeof renderPreparedGenerationWithGrant>[0],
+  waiting: Promise<void>,
+) {
+  const abort = new AbortController();
+  const request = new Request(input.request, { signal: abort.signal });
+  const pending = renderPreparedGenerationWithGrant({ ...input, request });
+  await withTimeoutThrow(Promise.race([waiting, pending]), 5000, "reach startup");
+  abort.abort(new Error("disconnected"));
+  await assertRejects(() => withTimeoutThrow(pending, 1000, "disconnect"), Error, "disconnected");
+}
+
+async function preparedFixture(maxConcurrentRenders = 2) {
   const fixture = await setup();
   const events: string[] = [];
   const captured: Record<keyof typeof binding, string> = { ...binding };
@@ -426,7 +513,7 @@ async function preparedFixture() {
     binding: captured,
     request: new Request("https://example.test/"),
     token: await fixture.sign(),
-    pool: new RenderGenerationPool({ maxGenerations: 1, maxConcurrentRenders: 2 }),
+    pool: new RenderGenerationPool({ maxGenerations: 1, maxConcurrentRenders }),
     dispatch: {
       maxConcurrentRenders: 2,
       drainTimeoutMs: 0,
