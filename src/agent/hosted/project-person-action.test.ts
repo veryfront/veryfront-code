@@ -8,6 +8,7 @@ import {
   createProjectPersonActionReceiver,
   handleProjectPersonAction,
   type HostedPersonAction,
+  type PersonActionOutcome,
   PROJECT_PERSON_ACTION_REQUEST,
   PROJECT_PERSON_ACTION_RESULT,
 } from "./project-person-action.ts";
@@ -185,7 +186,10 @@ describe("project person actions", () => {
       f.call!.client.request({ ...create, body: { name: "Other" } })
     );
     assertEquals(error.code, "PERSON_ACTION_INVALID");
-    assertEquals(f.acted.map(({ action }) => action.method), ["GET", "GET", "POST"]);
+    assertEquals(
+      f.acted.map((input) => "action" in input ? input.action.method : undefined),
+      ["GET", "GET", "POST"],
+    );
   });
 
   it("reports a busy API as unavailable with its status", async () => {
@@ -291,5 +295,196 @@ describe("project person actions", () => {
       () => call.client.request({ capability: "projects.search", method: "GET", path: "/p" }),
     );
     assertEquals(ended.code, "PERSON_ACTION_UNAVAILABLE");
+  });
+});
+
+describe("project delegated requests", () => {
+  const audience = "https://orders.example.com";
+  const declared = [`${audience}#orders:read`, `${audience}#orders:write`];
+  const read = {
+    audience,
+    scope: "orders:read",
+    method: "GET",
+    url: "https://orders.example.com/v1/orders?status=open",
+  } as const;
+  const write = {
+    audience,
+    scope: "orders:write",
+    method: "POST",
+    url: "https://orders.example.com/v1/orders",
+    body: { sku: "A-1" },
+  } as const;
+  const answered = (): Promise<PersonActionOutcome> =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { "content-type": "application/json", etag: '"v1"' },
+      body: { orders: [] },
+    });
+
+  it("sends a declared request to the host and returns the audience's status, headers and body", async () => {
+    const acted: Parameters<HostedPersonAction>[0][] = [];
+    const f = fixture({
+      declared,
+      act: (input) => {
+        acted.push(input);
+        return answered();
+      },
+    });
+    const response = await f.call!.client.delegatedRequest({
+      ...read,
+      headers: { Accept: "application/json" } as never,
+    });
+    assertEquals(response, {
+      status: 200,
+      headers: { "content-type": "application/json", etag: '"v1"' },
+      body: { orders: [] },
+    });
+    assertEquals(Object.isFrozen(response) && Object.isFrozen(response.headers), true);
+    assertEquals(acted, [{
+      toolName: "find-projects",
+      toolCallId: "call-1",
+      delegatedRequest: { ...read, headers: { accept: "application/json" } },
+    }]);
+    assertEquals<readonly string[]>(f.call!.client.capabilities, declared);
+    // The stream notice carries identifiers only, never the request itself.
+    assertEquals(Object.keys(f.published[0]!).toSorted(), [
+      "personActionRequestId",
+      "toolCallId",
+      "toolName",
+      "type",
+    ]);
+    f.call!.close();
+  });
+
+  it("matches the declaration in canonical form, as the API does", async () => {
+    const acted: Parameters<HostedPersonAction>[0][] = [];
+    const f = fixture({
+      declared,
+      act: (input) => {
+        acted.push(input);
+        return answered();
+      },
+    });
+    await f.call!.client.delegatedRequest({ ...read, audience: "HTTPS://Orders.Example.com/" });
+    assertEquals(acted.length, 1);
+  });
+
+  it("refuses an undeclared scope in the project before anything is sent", async () => {
+    const f = fixture({ declared: [`${audience}#orders:read`] });
+    for (
+      const request of [
+        { ...read, scope: "orders:admin" },
+        { ...read, audience: "https://billing.example.com" },
+      ]
+    ) {
+      const error = await failure(() => f.call!.client.delegatedRequest(request));
+      assertEquals(error.code, "PERSON_ACTION_NOT_DECLARED");
+    }
+    assertEquals(f.published, []);
+    assertEquals(f.acted, []);
+  });
+
+  it("refuses a scope the host did not record for the tool, without calling the API", async () => {
+    const f = fixture({ declared, hostDeclared: ["projects.search"] });
+    const error = await failure(() => f.call!.client.delegatedRequest(read));
+    assertEquals(error.code, "PERSON_ACTION_NOT_DECLARED");
+    assertEquals(f.acted, []);
+  });
+
+  for (
+    const [name, request] of [
+      ["an http URL", { ...read, url: "http://orders.example.com/v1/orders" }],
+      ["a relative URL", { ...read, url: "/v1/orders" }],
+      ["a URL with credentials", { ...read, url: "https://a:b@orders.example.com/v1" }],
+      ["a URL with a fragment", { ...read, url: "https://orders.example.com/v1#x" }],
+      ["an Authorization header", { ...read, headers: { Authorization: "Bearer x" } }],
+      ["a header outside the allowlist", { ...read, headers: { cookie: "a=b" } }],
+      ["a header sent twice", { ...read, headers: { accept: "a", Accept: "b" } }],
+      ["a header with a line break", { ...read, headers: { accept: "a\r\nx: y" } }],
+      ["a body on GET", { ...read, body: { a: 1 } }],
+      ["an unknown method", { ...read, method: "TRACE" }],
+      ["a non-JSON body", { ...write, body: () => 1 }],
+      ["an audience that is not https", { ...read, audience: "http://orders.example.com" }],
+      ["a scope with a space", { ...read, scope: "orders read" }],
+    ] as const
+  ) {
+    it(`refuses ${name} in the project`, async () => {
+      const f = fixture({ declared });
+      const error = await failure(() => f.call!.client.delegatedRequest(request as never));
+      assertEquals(error.code, "PERSON_ACTION_INVALID");
+      assertEquals(f.published, []);
+    });
+  }
+
+  it("refuses an audience scope passed to request, which calls Veryfront API routes only", async () => {
+    const f = fixture({ declared });
+    const error = await failure(() =>
+      f.call!.client.request({ capability: declared[0], method: "GET", path: "/v1" } as never)
+    );
+    assertEquals(error.code, "PERSON_ACTION_INVALID");
+    assertEquals(f.published, []);
+  });
+
+  it("names the refused Authorization header clearly", async () => {
+    const f = fixture({ declared });
+    const error = await failure(() =>
+      f.call!.client.delegatedRequest({ ...read, headers: { authorization: "x" } as never })
+    );
+    assertEquals(error.message.includes("cannot send Authorization"), true);
+  });
+
+  it("sends each change once per tool call, unless each names its own idempotency key", async () => {
+    const acted: Parameters<HostedPersonAction>[0][] = [];
+    const f = fixture({
+      declared,
+      act: (input) => {
+        acted.push(input);
+        return answered();
+      },
+    });
+    await f.call!.client.delegatedRequest(read);
+    await f.call!.client.delegatedRequest(read);
+    await f.call!.client.delegatedRequest(write);
+    const error = await failure(() => f.call!.client.delegatedRequest(write));
+    assertEquals(error.code, "PERSON_ACTION_INVALID");
+    await f.call!.client.delegatedRequest({ ...write, headers: { "idempotency-key": "k-1" } });
+    await f.call!.client.delegatedRequest({ ...write, headers: { "idempotency-key": "k-2" } });
+    assertEquals(acted.length, 5);
+  });
+
+  it("reports delegated requests that are not enabled with their own code", async () => {
+    const f = fixture({
+      declared,
+      act: () =>
+        Promise.resolve({
+          ok: false,
+          code: "not_enabled",
+          status: 404,
+          reason: "Downstream requests are not enabled.",
+        }),
+    });
+    const error = await failure(() => f.call!.client.delegatedRequest(read));
+    assertEquals([error.code, error.status, error.message], [
+      "PERSON_ACTION_NOT_ENABLED",
+      404,
+      "Downstream requests are not enabled.",
+    ]);
+  });
+
+  it("reports a refusal and an unreachable audience with their API status", async () => {
+    const refused = fixture({
+      declared,
+      act: () =>
+        Promise.resolve({ ok: false, code: "refused", status: 403, reason: "not consented" }),
+    });
+    const refusal = await failure(() => refused.call!.client.delegatedRequest(read));
+    assertEquals([refusal.code, refusal.status], ["PERSON_ACTION_REFUSED", 403]);
+    const unreachable = fixture({
+      declared,
+      act: () => Promise.resolve({ ok: false, code: "unavailable", status: 504 }),
+    });
+    const timeout = await failure(() => unreachable.call!.client.delegatedRequest(read));
+    assertEquals([timeout.code, timeout.status], ["PERSON_ACTION_UNAVAILABLE", 504]);
   });
 });

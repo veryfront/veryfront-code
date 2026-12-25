@@ -561,6 +561,132 @@ describe("executor project tools", () => {
     }
   });
 
+  it("sends a delegated request inside the admitted tool call, from the broker's tool stream to the API", async () => {
+    const canonicalRunId = "30000000-3000-4000-8000-300000000001";
+    const receiptProjectId = "00000000-0000-4000-8000-000000000001";
+    const occurrenceId = "40000000-4000-4000-8000-400000000001";
+    const admitted: { occurrenceId: string; toolCallId: string }[] = [];
+    const writer: AdmitExecutorToolCall = (call) => {
+      admitted.push(call);
+      return Promise.resolve({
+        occurrenceId: call.occurrenceId,
+        admissionEventId: "41",
+        startEventId: "40",
+        toolCallId: call.toolCallId,
+        publicToolCallId: "public-call-1",
+        projectId: receiptProjectId,
+        runId: canonicalRunId,
+      });
+    };
+    bindToolCallAdmissionOwner(writer, {
+      runId: fixed.runId,
+      canonicalRunId,
+      projectId: receiptProjectId,
+    });
+    const requests: { url: string; init: RequestInit }[] = [];
+    const lifetime = new AbortController();
+    registerHostedPersonActionCapability(writer, {
+      apiUrl: "https://api.example.test",
+      writerToken: "synthetic-writer-token",
+      readBrokerCredential: () => Promise.resolve("broker.synthetic.credential"),
+      signal: lifetime.signal,
+      fetch: (url, init) => {
+        requests.push({ url: String(url), init: init ?? {} });
+        return Promise.resolve(
+          Response.json({
+            status: 200,
+            headers: { "content-type": "application/json" },
+            body: { orders: [{ id: "o-1" }] },
+          }),
+        );
+      },
+    });
+    const audience = "https://orders.example.com";
+    const personTool = tool({
+      id: "list-orders",
+      description: "List the person's orders",
+      inputSchema,
+      actsForPerson: [`${audience}#orders:read`],
+      execute: (_args, context) =>
+        context!.asPerson!.delegatedRequest({
+          audience,
+          scope: "orders:read",
+          method: "GET",
+          url: `${audience}/v1/orders?status=open`,
+          headers: { accept: "application/json" },
+        }),
+    });
+    const names = new Set(["list-orders"]);
+    const f = fixture(undefined, {
+      tools: new Map<string, Tool>([["list-orders", personTool]]),
+      allowedToolNames: names,
+    });
+    try {
+      const projectTools = await f.source({
+        allowedToolNames: names,
+        personActions: getHostedPersonActionCapability(writer),
+      });
+      // The broker's own tool gate: it admits the call and runs it under the receipt.
+      const gate = createExecutorToolBroker({
+        scope: { binding, signal: lifetime.signal, assertActive() {} },
+        sources: new Map([["project", {
+          source: projectTools,
+          allowedToolNames: names,
+          context: { ...fixed },
+        }]]),
+        maxCalls: 4,
+        maxConcurrent: 2,
+        admitToolCall: writer,
+      });
+      const execute = gate.get("tool.execute");
+      if (execute?.mode !== "stream") throw new Error("Expected the tool stream");
+      const frames = await Array.fromAsync(execute.handle({
+        sourceId: "project",
+        toolName: "list-orders",
+        args: { query: "open" },
+        toolCallId: "call-1",
+        occurrenceId,
+      }, { binding, signal: lifetime.signal, deadline: Date.now() + 30_000 }));
+      assertEquals(frames.at(-1), {
+        type: "result",
+        result: {
+          status: 200,
+          headers: { "content-type": "application/json" },
+          body: { orders: [{ id: "o-1" }] },
+        },
+      });
+      assertEquals(admitted, [{ occurrenceId, toolCallId: "call-1" }]);
+      assertEquals(requests.length, 1);
+      assertEquals(
+        requests[0]!.url,
+        `https://api.example.test/runs/${canonicalRunId}/delegated-requests`,
+      );
+      const sent = JSON.parse(String(requests[0]!.init.body));
+      assertEquals(
+        [sent.audience, sent.scope, sent.method, sent.url, sent.headers],
+        [audience, "orders:read", "GET", `${audience}/v1/orders?status=open`, {
+          accept: "application/json",
+        }],
+      );
+      assertEquals(sent.tool_call_admission, {
+        occurrence_id: occurrenceId,
+        admission_event_id: "41",
+        start_event_id: "40",
+        tool_call_id: "call-1",
+        public_tool_call_id: "public-call-1",
+        run_id: canonicalRunId,
+        project_id: receiptProjectId,
+      });
+      // Nothing the broker sends the API crosses the project channel.
+      for (const secret of ["synthetic-writer-token", "broker.synthetic.credential"]) {
+        assertEquals(f.wire.join("").includes(secret), false, secret);
+      }
+    } finally {
+      lifetime.abort();
+      await f.close();
+    }
+  });
+
   it("leaves asPerson absent on a channel without room for it, or an executor without person actions", async () => {
     const personTool = tool({
       id: "find-projects",

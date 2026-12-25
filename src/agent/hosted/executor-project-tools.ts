@@ -22,10 +22,7 @@ import {
   PROJECT_PERSON_ACTION_RESULT,
   warmProjectPersonActionSchemas,
 } from "./project-person-action.ts";
-import {
-  type ActsForPersonCapability,
-  snapshotActsForPerson,
-} from "#veryfront/tool/acts-for-person.ts";
+import { type ActsForPersonName, snapshotActsForPerson } from "#veryfront/tool/acts-for-person.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -145,7 +142,7 @@ const getAliasesSchema = defineSchema((v) =>
 function readActsForPerson(
   registered: Tool,
   name: string,
-): readonly ActsForPersonCapability[] | undefined {
+): readonly ActsForPersonName[] | undefined {
   if (!objectHasOwn(registered, "actsForPerson")) return undefined;
   try {
     const declared = snapshotActsForPerson(registered.actsForPerson, name);
@@ -245,7 +242,7 @@ function recordActsForPerson(
   declarations: { name: string; capabilities: string[] }[],
   registered: Tool,
   name: string,
-): { actsForPerson?: readonly ActsForPersonCapability[] } {
+): { actsForPerson?: readonly ActsForPersonName[] } {
   const actsForPerson = readActsForPerson(registered, name);
   if (!actsForPerson) return {};
   pushPrivateArray(declarations, { name, capabilities: slicePrivateArray(actsForPerson) });
@@ -290,7 +287,7 @@ export function createExecutorProjectToolOperations(
   const catalog = createPrivateMap<string, {
     definition: ReturnType<typeof toolToProviderDefinition>;
     execute: Tool["execute"];
-    actsForPerson?: readonly ActsForPersonCapability[];
+    actsForPerson?: readonly ActsForPersonName[];
   }>();
   const aliases: { name: string; shortName: string }[] = [];
   const declarations: { name: string; capabilities: string[] }[] = [];

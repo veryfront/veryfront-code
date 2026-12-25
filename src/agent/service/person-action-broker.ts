@@ -1,6 +1,9 @@
 /**
  * The managed executor broker's half of `context.asPerson`: it asks the Veryfront API to act for
- * the person, with credentials only the broker holds.
+ * the person, with credentials only the broker holds. A Veryfront action goes to
+ * `POST /runs/{run_id}/delegated-actions`; a delegated request, a call to one of the account's
+ * delegated audiences, goes to `POST /runs/{run_id}/delegated-requests`, where the API attaches the
+ * person's token for the audience. Neither the token nor the broker credential reaches the tool.
  *
  * Registered only for an account-agent publication run the API bound to its person, on a broker
  * that holds its workload credential and records tool-call admissions. The capability is keyed by
@@ -24,6 +27,7 @@ import {
   getToolCallAdmissionOwner,
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import {
+  type DelegatedRequestWireRequest,
   type HostedPersonAction,
   PERSON_ACTION_MAX_REASON_LENGTH,
   PERSON_ACTION_MAX_RESULT_BYTES,
@@ -59,33 +63,70 @@ const getAnswerSchema = defineSchema((v) =>
   }).strict()
 );
 const getProblemSchema = defineSchema((v) => v.object({ detail: v.string() }).passthrough());
+/** What `POST /runs/{run_id}/delegated-requests` answers once the audience answered. */
+const getDelegatedAnswerSchema = defineSchema((v) =>
+  v.object({
+    status: v.number().int().min(100).max(599),
+    headers: v.object({
+      "content-type": v.string().optional(),
+      "retry-after": v.string().optional(),
+      etag: v.string().optional(),
+    }).strict(),
+    body: getJsonValueSchema(),
+  }).strict()
+);
+
+/** The detail of the API's 404 for a run it does not know, unlike an absent route. */
+const RUN_NOT_FOUND_DETAIL = "Run not found";
+
+/** What the tool sees when the API does not serve delegated requests (its flag is off). */
+export const DELEGATED_REQUESTS_NOT_ENABLED_REASON =
+  "Downstream requests are not enabled: Veryfront does not serve delegated requests for this " +
+  "account yet.";
 
 function unavailable(reason: string): PersonActionOutcome {
   return { ok: false, code: "unavailable", reason };
 }
 
-function refusalReason(status: number, value: unknown): string {
-  const problem = getProblemSchema().safeParse(value);
-  const detail = problem.success ? problem.data.detail : undefined;
-  const reason = detail
-    ? `Veryfront refused to act for the person (${status}): ${detail}`
-    : `Veryfront refused to act for the person (${status}).`;
+function boundedReason(reason: string): string {
   return reason.length > PERSON_ACTION_MAX_REASON_LENGTH
     ? reason.slice(0, PERSON_ACTION_MAX_REASON_LENGTH)
     : reason;
 }
 
-/** The endpoint's answer as the tool may see it: the route's status and body, or why not. */
-async function readOutcome(response: Response, signal: AbortSignal): Promise<PersonActionOutcome> {
+function problemDetail(value: unknown): string | undefined {
+  const problem = getProblemSchema().safeParse(value);
+  return problem.success ? problem.data.detail : undefined;
+}
+
+function refusalReason(status: number, value: unknown): string {
+  const detail = problemDetail(value);
+  return boundedReason(
+    detail
+      ? `Veryfront refused to act for the person (${status}): ${detail}`
+      : `Veryfront refused to act for the person (${status}).`,
+  );
+}
+
+/** The answer's JSON body, or null when it has none or it is not JSON; undefined when too large. */
+async function readAnswer(response: Response, signal: AbortSignal): Promise<unknown> {
   const content = await readResponseBytesPrefix(response, PERSON_ACTION_MAX_RESULT_BYTES, signal);
-  if (content.truncated) return unavailable("The Veryfront API answer is too large for the tool.");
-  let value: unknown = null;
+  if (content.truncated) return undefined;
   try {
     if (content.bytes.length > 0) {
-      value = privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes));
+      return privateJsonParse(new TextDecoder("utf-8", { fatal: true }).decode(content.bytes));
     }
   } catch {
-    value = null;
+    // Not JSON: no detail to read.
+  }
+  return null;
+}
+
+/** The endpoint's answer as the tool may see it: the route's status and body, or why not. */
+async function readOutcome(response: Response, signal: AbortSignal): Promise<PersonActionOutcome> {
+  const value = await readAnswer(response, signal);
+  if (value === undefined) {
+    return unavailable("The Veryfront API answer is too large for the tool.");
   }
   const status = response.status;
   // Busy or failing: worth another try later, unlike a refusal.
@@ -103,6 +144,80 @@ async function readOutcome(response: Response, signal: AbortSignal): Promise<Per
   const answer = getAnswerSchema().safeParse(value);
   if (!answer.success) return unavailable("The Veryfront API answer was malformed.");
   return { ok: true, status: answer.data.status, body: answer.data.body };
+}
+
+/**
+ * The delegated-requests endpoint's answer as the tool may see it: the audience's status, allowed
+ * headers and body, or why not. A refusal carries the API's detail and never the audience's own
+ * answer, which the API does not return.
+ */
+async function readDelegatedOutcome(
+  response: Response,
+  signal: AbortSignal,
+): Promise<PersonActionOutcome> {
+  const value = await readAnswer(response, signal);
+  if (value === undefined) {
+    return unavailable("The Veryfront API answer is too large for the tool.");
+  }
+  const status = response.status;
+  const detail = problemDetail(value);
+  const withDetail = (text: string) => boundedReason(detail ? `${text}: ${detail}` : `${text}.`);
+  // Absent route: the API serves it only with downstream requests enabled. The one 404 the
+  // served route answers itself is a run it does not know, which is a refusal.
+  if (status === 404 && detail !== RUN_NOT_FOUND_DETAIL) {
+    return {
+      ok: false,
+      code: "not_enabled",
+      status,
+      reason: DELEGATED_REQUESTS_NOT_ENABLED_REASON,
+    };
+  }
+  // The audience or its authorization server failed or did not answer.
+  if (status === 502 || status === 504) {
+    return {
+      ok: false,
+      code: "unavailable",
+      status,
+      reason: withDetail(`Veryfront could not complete the delegated request (${status})`),
+    };
+  }
+  // Busy or failing: worth another try later, unlike a refusal.
+  if (status === 429 || status >= 500) {
+    return {
+      ok: false,
+      code: "unavailable",
+      status,
+      reason: withDetail(`Veryfront could not send the delegated request right now (${status})`),
+    };
+  }
+  if (status !== 200) {
+    return {
+      ok: false,
+      code: "refused",
+      status,
+      reason: withDetail(`Veryfront refused the delegated request (${status})`),
+    };
+  }
+  const answer = getDelegatedAnswerSchema().safeParse(value);
+  if (!answer.success) return unavailable("The Veryfront API answer was malformed.");
+  return {
+    ok: true,
+    status: answer.data.status,
+    headers: answer.data.headers,
+    body: answer.data.body,
+  };
+}
+
+/** The body `POST /runs/{run_id}/delegated-requests` takes, less the admission. */
+function delegatedRequestBody(request: DelegatedRequestWireRequest) {
+  return {
+    audience: request.audience,
+    scope: request.scope,
+    method: request.method,
+    url: request.url,
+    ...(request.headers === undefined ? {} : { headers: request.headers }),
+    ...(request.body === undefined ? {} : { body: request.body }),
+  };
 }
 
 /**
@@ -322,6 +437,9 @@ export function registerHostedPersonActionCapability(
     throw new TypeError("Person actions require an HTTPS API endpoint");
   }
   const endpoint = url.href;
+  const delegatedEndpoint = new URL(
+    `${base}/runs/${encode(owner.canonicalRunId)}/delegated-requests`,
+  ).href;
   const writerToken = input.writerToken;
   const read = input.readBrokerCredential;
   const lifetime = input.signal;
@@ -330,7 +448,9 @@ export function registerHostedPersonActionCapability(
   const clock: DelegatedApprovalClock = input.clock ?? DEFAULT_APPROVAL_CLOCK;
   const approvals: ApprovalReadScope = { endpoint, writerToken, read, transport, lifetime, clock };
 
-  const act: HostedPersonAction = async ({ toolCallId, action }, callSignal) => {
+  const act: HostedPersonAction = async (input, callSignal) => {
+    const { toolCallId } = input;
+    const delegated = "delegatedRequest" in input ? input.delegatedRequest : undefined;
     // The receipt of the tool call asking, as this run's own admission writer recorded it.
     const receipt = getCurrentToolCallAdmissionReceipt();
     if (
@@ -357,32 +477,49 @@ export function registerHostedPersonActionCapability(
         signal.throwIfAborted();
         return unavailable("The managed executor broker has no workload credential.");
       }
+      const tool_call_admission = {
+        occurrence_id: receipt.occurrenceId,
+        admission_event_id: receipt.admissionEventId,
+        start_event_id: receipt.startEventId,
+        tool_call_id: receipt.toolCallId,
+        public_tool_call_id: receipt.publicToolCallId,
+        run_id: receipt.runId,
+        project_id: receipt.projectId,
+      };
+      const headers = {
+        accept: "application/json",
+        authorization: `Bearer ${writerToken}`,
+        "content-type": "application/json",
+        [MANAGED_EXECUTOR_BROKER_CREDENTIAL_HEADER]: credential,
+      };
+      if (delegated) {
+        // The API derives the idempotency key from the admitted tool call and the request; none
+        // is sent. It attaches the audience's token itself: none passes through here.
+        response = await transport(delegatedEndpoint, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers,
+          body: privateJsonStringify({ ...delegatedRequestBody(delegated), tool_call_admission }),
+        });
+        const outcome = await readDelegatedOutcome(response, signal);
+        clearTimeout(timer);
+        return outcome;
+      }
+      const action = (input as Extract<typeof input, { action: unknown }>).action;
       // The API derives the idempotency key from the admitted tool call; none is sent.
       response = await transport(endpoint, {
         method: "POST",
         redirect: "error",
         signal,
-        headers: {
-          accept: "application/json",
-          authorization: `Bearer ${writerToken}`,
-          "content-type": "application/json",
-          [MANAGED_EXECUTOR_BROKER_CREDENTIAL_HEADER]: credential,
-        },
+        headers,
         body: privateJsonStringify({
           capability: action.capability,
           method: action.method,
           path: action.path,
           ...(action.query === undefined ? {} : { query: action.query }),
           ...(action.body === undefined ? {} : { body: action.body }),
-          tool_call_admission: {
-            occurrence_id: receipt.occurrenceId,
-            admission_event_id: receipt.admissionEventId,
-            start_event_id: receipt.startEventId,
-            tool_call_id: receipt.toolCallId,
-            public_tool_call_id: receipt.publicToolCallId,
-            run_id: receipt.runId,
-            project_id: receipt.projectId,
-          },
+          tool_call_admission,
         }),
       });
       const outcome = await readOutcome(response, signal);

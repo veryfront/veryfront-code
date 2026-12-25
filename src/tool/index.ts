@@ -117,14 +117,26 @@ export type {
 } from "./approval-callback-gate.ts";
 export type { DynamicToolConfig } from "./factory.ts";
 export type {
+  ActsForPeopleAudienceDeclaration,
   ActsForPeopleDeclaration,
   ActsForPeopleReadCapability,
   ActsForPeopleSensitiveCapability,
   ActsForPeopleWriteCapability,
   ActsForPersonCapability,
+  ActsForPersonName,
+  AudienceScopeReference,
 } from "./acts-for-person.ts";
-export { PERSON_ACTION_METHODS, PersonActionError } from "./as-person.ts";
+export {
+  DELEGATED_REQUEST_HEADERS,
+  DELEGATED_REQUEST_METHODS,
+  PERSON_ACTION_METHODS,
+  PersonActionError,
+} from "./as-person.ts";
 export type {
+  DelegatedRequest,
+  DelegatedRequestHeaderName,
+  DelegatedRequestMethod,
+  DelegatedRequestResponse,
   PersonActionErrorCode,
   PersonActionMethod,
   PersonActionRequest,
