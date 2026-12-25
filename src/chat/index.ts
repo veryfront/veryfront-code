@@ -401,6 +401,7 @@ export {
   type UseChatResult,
 } from "#veryfront/agent/react/use-chat/index.ts";
 
+export { type ChatToolApproval, getToolApproval } from "./tool-approval.ts";
 export type {
   ChatMessageMetadata,
   ChatMessageMetadataUsage,
@@ -408,6 +409,7 @@ export type {
   ChildRunAudit,
   ChildRunAuditToolCall,
   ChildRunAuditToolResult,
+  ToolApprovalOutcome,
 } from "./protocol.ts";
 
 export {

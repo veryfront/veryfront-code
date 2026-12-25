@@ -63,6 +63,9 @@ export interface ChatSourceDocumentPart {
   passage?: string;
 }
 
+/** How a tool call's approval settled. */
+export type ToolApprovalOutcome = "approved" | "denied" | "expired" | "cancelled";
+
 /** State for chat tool. */
 export type ChatToolState =
   | "input-streaming"
@@ -303,6 +306,13 @@ export type ChatStreamEvent =
     approvalId: string;
     toolCallId: string;
   }
+  | {
+    type: "tool-approval-response";
+    approvalId: string;
+    toolCallId: string;
+    /** How the approval settled. Only `approved` lets the call run. */
+    outcome: ToolApprovalOutcome;
+  }
   | ({
     type: "tool-output-available";
     toolCallId: string;
@@ -488,6 +498,10 @@ export type ChatUiMessageChunk<TMessageMetadata = ChatMessageMetadata> =
   | ToolCallChunk<"tool-output-denied">
   | (ToolCallChunk<"tool-approval-request"> & {
     approvalId: string;
+  })
+  | (ToolCallChunk<"tool-approval-response"> & {
+    approvalId: string;
+    outcome: ToolApprovalOutcome;
   })
   | {
     type: "error";

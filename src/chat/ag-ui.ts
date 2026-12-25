@@ -1,3 +1,4 @@
+import { toolApprovalStreamEvent } from "./tool-approval.ts";
 import {
   mergeToolInputDelta,
   parseToolInputObject,
@@ -1154,14 +1155,17 @@ function mapWireEventToChatEvents(
       }];
 
     case "InputRequestCreated":
-    case "InputRequestUpdated":
-      return [{
-        type: "data-veryfront.input_request.lifecycle",
-        data: {
-          action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
-          inputRequest: wireEvent.payload.inputRequest,
-        },
-      }];
+    case "InputRequestUpdated": {
+      const data = {
+        action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
+        inputRequest: wireEvent.payload.inputRequest,
+      };
+      const approval = toolApprovalStreamEvent(data);
+      return [
+        { type: "data-veryfront.input_request.lifecycle", data },
+        ...(approval ? [approval] : []),
+      ];
+    }
 
     case "ChildRunStatusChanged":
       return [{

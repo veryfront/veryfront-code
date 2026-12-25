@@ -534,6 +534,7 @@ export class ConversationRunEventEncoder {
       case "abort":
       case "message-metadata":
       case "tool-approval-request":
+      case "tool-approval-response":
         return [];
 
       default:
