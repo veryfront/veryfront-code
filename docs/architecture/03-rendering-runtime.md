@@ -63,8 +63,12 @@ For prepared pages, the trusted supervisor calls
 On the first admitted render, the owner publishes its replica-local graph.
 It compares the publication ID with the artifact ID captured during grant
 verification before handing any entrypoint to the executor factory. Concurrent
-requests share that startup. Executors that launch a process implement
-`start(onExit)` and resolve it only when the process can receive requests.
+requests share that startup. Every prepared executor implements
+`start(onExit)`, finishes all startup there and resolves it only when the
+process can receive requests; `render()` must not wait for a launch. A request
+whose grant expires during shared publication or readiness is released at
+expiry and frees its slot, while startup continues for other waiters. A
+startup that never settles still holds its owner; the supervisor must bound it.
 The supervisor reports unexpected process exit through that launch's
 `onExit()` callback. This retires the failed owner even when idle. A delayed
 report cannot retire a replacement for the same generation. Observe the
