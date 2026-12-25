@@ -43,7 +43,9 @@ describe("installed project-run dispatcher", () => {
     assertEquals(status.headers.has("content-type"), false);
     assertEquals(status.body, null);
     assertEquals(status.redirect, "error");
-    assertEquals(status.credentials, "omit");
+    // Bun reports "include" even on a Request constructed with "omit". Check fetch itself.
+    assertEquals(f.outboundCredentials, ["omit", "omit", "omit", "omit"]);
+    assertEquals(status.headers.has("cookie"), false);
   });
   it("keeps events working without a stop token and rejects all stop operations", async () => {
     const f = await fixture("ok", { result: "done" }, true, {

@@ -100,6 +100,8 @@ export function createRunCredentialEgressOperation(options: {
         signal.addEventListener("abort", cancelRead, { once: true });
         detachAbort = () => signal.removeEventListener("abort", cancelRead);
         signal.throwIfAborted();
+        // Some runtimes lose the credential mode on Request. Set it at the fetch boundary too.
+        const policy = { credentials: "omit" } as const;
         const outbound = vault.withCredentials(context, (credentials) => {
           const token = credentials[route.credential];
           if (!token) throw unavailable();
@@ -110,11 +112,11 @@ export function createRunCredentialEgressOperation(options: {
             headers,
             body: route.method === "POST" ? request.data.body ?? "{}" : undefined,
             redirect: "error",
-            credentials: "omit",
+            ...policy,
             signal,
           });
         });
-        const response = await transport(outbound);
+        const response = await transport(outbound, policy);
         // Enforce redirect refusal even for a host-supplied transport adapter.
         if (response.status >= 300 && response.status < 400 || response.redirected) {
           await response.body?.cancel();

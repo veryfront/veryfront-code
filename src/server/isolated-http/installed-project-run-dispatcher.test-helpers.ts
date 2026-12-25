@@ -69,6 +69,7 @@ export async function fixture(
     }),
   );
   const outbound: Request[] = [];
+  const outboundCredentials: RequestInit["credentials"][] = [];
   const sessions: Pick<HostedExecutorSessionPool, "start"> = {
     start(options) {
       order.push("allocate");
@@ -186,6 +187,7 @@ export async function fixture(
     fetch(_url, init) {
       if (_url instanceof Request) {
         outbound.push(_url);
+        outboundCredentials.push(init?.credentials);
         return Promise.resolve(Response.json({ accepted: true }));
       }
       order.push("admission");
@@ -214,6 +216,7 @@ export async function fixture(
   return {
     options,
     outbound,
+    outboundCredentials,
     request,
     context: { ...createCtx(signed.publicKeyPem), projectId, projectSlug: "project" },
     order,
