@@ -7538,7 +7538,10 @@
             "format": "uuid"
           },
           "requested_by_user_id": {
-            "type": "string",
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "uuid"
           },
           "trigger_principal_type": {
