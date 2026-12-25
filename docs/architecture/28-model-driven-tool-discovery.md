@@ -121,10 +121,15 @@ integer, or list of strings:
   pagination to browse the rest. Exact-name and phrase queries
   retain their five-result limit.
 
-The startup inventory also lists up to twenty namespace groups from the complete
-run-authorized deferred catalog, including namespaces whose tools fall beyond the
-first twenty tool summaries. Platform resource entries have a separate 2,560-character
-budget. Each entry gives the exact query once, the deferred count and a short plain
+The startup inventory lists up to twenty namespace groups from the complete
+run-authorized deferred catalog. For up to twenty deferred tools it also lists each
+tool individually. For larger catalogs it reserves up to twenty summaries for
+ungrouped tools and tools whose group entry was omitted. A platform tool with a
+resource group uses that entry to determine coverage, even when its broad namespace
+appears. The omitted tool count covers only tools left out of this summary list.
+
+Platform resource entries have a separate 2,560-character budget. Each entry
+gives the exact query once, the deferred count and a short plain
 subgroup label if all deferred members share one. For example, the `Users` resource
 can show `Project members` next to its query. The map reports how many entries it
 omitted. Resource entries cannot crowd connected apps out of the namespace map.

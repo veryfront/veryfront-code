@@ -397,6 +397,8 @@ it("lists namespace groups beyond the first twenty deferred tools", () => {
   const content = messages[0]!.content;
   assertStringIncludes(content, "- outlook__: 1 tool");
   assertStringIncludes(content, 'query: "outlook__"');
+  assertEquals(content.includes("alpha__tool_"), false);
+  assertEquals(content.includes("additional authorized deferred tools"), false);
   assertEquals(content.includes("- outlook__list_mail"), false);
   assertEquals(
     flattenSystemInstructions(withRuntimeToolInventory(messages, ["veryfront__tool_search"], []))
@@ -474,6 +476,9 @@ it("keeps app namespaces visible when platform resources exceed the resource cap
   assertStringIncludes(content, 'query: "veryfront__projects__resource_45__" (1 tool)');
   assertEquals(content.includes("resource_46__"), false);
   assertStringIncludes(content, "2 additional resource groups are omitted.");
+  assertEquals(content.includes("- veryfront__tool_45"), false);
+  assertStringIncludes(content, "- veryfront__tool_46");
+  assertStringIncludes(content, "- veryfront__tool_47");
 });
 
 it("counts the complete deferred namespace advertised by a broad group query", () => {
@@ -540,4 +545,54 @@ it("omits conflicting or multiline subgroup labels without losing their queries"
   assertStringIncludes(content, 'query: "veryfront__projects__users__" (2 tools)');
   assertStringIncludes(content, 'query: "veryfront__projects__files__" (1 tool)');
   assertEquals(content.includes("extra line"), false);
+});
+
+it("reserves broad catalog summaries for tools outside the displayed groups", () => {
+  const members = Array.from({ length: 19 }, (_, index) => ({
+    name: `veryfront__member_${index}`,
+    description: "Repeated member description.",
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "identity-access",
+      resource: "Users",
+      subgroup: "Project members",
+    },
+  }));
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], [
+    { name: "outlook__list_mail", description: "Read messages." },
+    ...members,
+    { name: "calculator", description: "Perform arithmetic." },
+  ])[0]!.content;
+
+  assertStringIncludes(content, 'query: "outlook__"');
+  assertStringIncludes(
+    content,
+    'query: "veryfront__identity-access__users__" (19 tools, Project members)',
+  );
+  assertEquals(content.includes("outlook__list_mail"), false);
+  assertEquals(content.includes("Repeated member description."), false);
+  assertStringIncludes(content, "- calculator: Perform arithmetic.");
+  assertEquals(content.includes("additional authorized deferred tools"), false);
+});
+
+it("keeps small catalogs intact and summarizes namespaces beyond the map limit", () => {
+  const apps = Array.from({ length: 20 }, (_, index) => ({
+    name: `app${index}__read`,
+    description: "Read a record.",
+  }));
+  const search = ["veryfront__tool_search"];
+  const first = flattenSystemInstructions(withRuntimeToolInventory("", search, apps));
+  assertStringIncludes(first, "- app19__read: Read a record.");
+
+  const next = flattenSystemInstructions(withRuntimeToolInventory(first, search, [
+    ...apps,
+    { name: "extra__send", description: "Send a message." },
+    { name: "another__receive", description: "Receive a message." },
+  ]));
+  assertEquals(next.includes("Read a record."), false);
+  assertStringIncludes(next, 'query: "app19__"');
+  assertStringIncludes(next, "2 additional namespace groups are omitted.");
+  assertStringIncludes(next, "- extra__send: Send a message.");
+  assertEquals(next.includes("additional authorized deferred tools"), false);
 });
