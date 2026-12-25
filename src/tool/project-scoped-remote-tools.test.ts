@@ -323,6 +323,11 @@ it("createProjectScopedRemoteToolCatalog filters, revalidates, and hydrates proj
   });
 
   assertEquals(prepared.activeProjectId, "project-1");
+  assertEquals(prepared.toolDefinitions.map(({ name }) => name), [
+    "list_projects",
+    "list_files",
+    "delete_file",
+  ]);
   assertEquals(prepared.toolInput, {
     pattern: "src",
     project_reference: "project-1",

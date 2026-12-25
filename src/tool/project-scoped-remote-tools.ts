@@ -472,7 +472,7 @@ export function createScopedCatalogWithVisibility(
     return trace ? trace("chat.normalizeRemoteCatalog", operation) : operation();
   }
 
-  function readCatalog(definitions: readonly ToolDefinition[]) {
+  function readCatalog(definitions: readonly ToolDefinition[], executionToolName?: string) {
     if (!snapshots) return normalize(definitions);
     if (!snapshots.get(definitions)) {
       // A host trace runner can retain its operation's result. Keep the
@@ -483,12 +483,21 @@ export function createScopedCatalogWithVisibility(
       if (trace) trace("chat.normalizeRemoteCatalog", capture);
       else capture();
     }
-    const copy = () => copyNormalizedCatalog(snapshots.get(definitions)!);
+    const copy = () => {
+      const snapshot = snapshots.get(definitions)!;
+      // Hosted API execution consumes one schema. Select it only after the
+      // entire catalog has passed validation, and never expose the snapshot.
+      const selected = executionToolName === undefined
+        ? snapshot
+        : filterPrivateArray(snapshot, ({ name }) => name === executionToolName);
+      return copyNormalizedCatalog(selected);
+    };
     return trace ? trace("chat.copyRemoteCatalog", copy) : copy();
   }
 
   async function listActiveToolDefinitions(
     context?: ToolExecutionContext,
+    executionToolName?: string,
   ): Promise<ProjectScopedRemoteToolDefinitions> {
     const activeProjectId = resolveProjectScopedRemoteToolProjectId(
       context,
@@ -497,7 +506,7 @@ export function createScopedCatalogWithVisibility(
 
     const sourceContext = withActiveProjectContext(context, activeProjectId);
     let toolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      readCatalog(await input.source.listTools(sourceContext)),
+      readCatalog(await input.source.listTools(sourceContext), executionToolName),
       activeProjectId,
       input.projectScopedRemoteToolOptions,
     );
@@ -537,16 +546,18 @@ export function createScopedCatalogWithVisibility(
         });
       }
 
-      let { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
-        executionInput.context,
-      );
+      // Public catalogs and custom filters need the full set of definitions.
+      const load = () =>
+        listActiveToolDefinitions(
+          executionInput.context,
+          snapshots && !input.filterToolDefinitions ? executionInput.toolName : undefined,
+        );
+      let { activeProjectId, toolDefinitions } = await load();
       const findToolDefinition = () =>
         toolDefinitions.find((definition) => definition.name === executionInput.toolName);
       let toolDefinition = findToolDefinition();
       if (!toolDefinition && input.refreshToolDefinitions?.() === true) {
-        ({ activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
-          executionInput.context,
-        ));
+        ({ activeProjectId, toolDefinitions } = await load());
         toolDefinition = findToolDefinition();
       }
       if (!toolDefinition) {
