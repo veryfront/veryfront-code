@@ -2196,7 +2196,7 @@ describe("Guide: approvals-self-hosted.md", () => {
   it("runs the guide's channel and refuses the requester while another approver decides", async () => {
     const guide = await readGuide("approvals-self-hosted.md");
     const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
-    assertEquals(fences.length, 5);
+    assertEquals(fences.length, 7);
     const source = fences[0]![1]!
       .replaceAll(
         '"veryfront/schemas"',
@@ -2230,5 +2230,41 @@ describe("Guide: approvals-self-hosted.md", () => {
     );
     await approvals.decide({ ...pending, responder: "bob@example.com", approved: true });
     assertEquals(await call, { sent: 120 });
+  });
+
+  it("runs the guide's own-store gate: only an approver other than the requester is accepted", async () => {
+    const guide = await readGuide("approvals-self-hosted.md");
+    const fence = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)]
+      .map((match) => match[1]!)
+      .find((code) => code.includes("createCallbackApprovalGate({"));
+    assertExists(fence);
+    // The app's store, answering every call as the person the call's input names.
+    const store = `const approvalStore = {
+      tickets: [],
+      create(ticket) { return "apr-" + this.tickets.push(ticket); },
+      waitForAnswer(id) {
+        const ticket = this.tickets[Number(id.slice(4)) - 1];
+        return Promise.resolve({ approved: true, responder: ticket.request.input.answeredBy });
+      },
+      close() {},
+    };`;
+    const source = fence
+      .replace('import { approvalStore } from "./approval-store.ts";', store)
+      .replaceAll(
+        '"veryfront/tool"',
+        JSON.stringify(new URL("../../src/tool/index.ts", import.meta.url).href),
+      );
+    const { approvalGateFor } = await import(
+      `data:application/typescript;base64,${btoa(source)}`
+    );
+    const ask = (answeredBy: string) =>
+      approvalGateFor("alice@example.com")({
+        toolName: "transfer_funds",
+        input: { answeredBy },
+        policy: { approvers: [{ kind: "list", name: "treasury" }] },
+      });
+    assertEquals((await ask("bob@example.com")).approved, true);
+    assertEquals((await ask("alice@example.com")).approved, false);
+    assertEquals((await ask("mallory@example.com")).approved, false);
   });
 });
