@@ -143,6 +143,15 @@ const inheritedModelStreamTimeouts = createPrivateWeakStore<
   Readonly<ModelStreamTimeouts>
 >();
 
+const childStreamIdleTimeouts = createPrivateWeakStore<HostedInferenceAuthorityOwner, number>();
+
+/** @internal Read the idle timeout of the watchdog that observes a child runtime's stream. */
+export function readHostedChildStreamIdleTimeoutMs(
+  target: HostedInferenceAuthorityOwner,
+): number | undefined {
+  return childStreamIdleTimeouts.get(target);
+}
+
 /** @internal Bind host-owned model stream budgets so delegated child runtimes inherit them. */
 export function bindHostedChildModelStreamTimeouts(
   target: HostedInferenceAuthorityOwner,
@@ -168,11 +177,14 @@ export function readHostedChildModelStreamTimeouts(
  * @internal Keep only inherited budgets that expire before a child's own stream
  * watchdog, counting the replay of a first-progress timeout. A longer budget
  * would never surface there, so the child keeps its framework default instead.
+ * The watchdog timeout itself is bound too, so the child can keep its provider
+ * retry wait inside it.
  */
 export function restrictHostedChildModelStreamTimeouts(
   target: HostedInferenceAuthorityOwner,
   watchdogIdleTimeoutMs: number,
 ): void {
+  childStreamIdleTimeouts.set(target, watchdogIdleTimeoutMs);
   const timeouts = inheritedModelStreamTimeouts.get(target);
   if (!timeouts) return;
   const first = timeouts.firstProgressTimeoutMs;
@@ -196,6 +208,8 @@ function inheritHostedChildModelStreamTimeouts(
 ): void {
   const timeouts = inheritedModelStreamTimeouts.get(source);
   if (timeouts) inheritedModelStreamTimeouts.set(target, timeouts);
+  const streamIdleTimeoutMs = childStreamIdleTimeouts.get(source);
+  if (streamIdleTimeoutMs !== undefined) childStreamIdleTimeouts.set(target, streamIdleTimeoutMs);
 }
 
 /** @internal Preserve private inference authority across owned context copies. */

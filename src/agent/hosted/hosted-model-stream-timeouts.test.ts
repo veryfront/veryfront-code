@@ -183,6 +183,7 @@ describe("host-owned model stream timeouts", () => {
       resolveHostedModelRuntimeOptions(config, { resolveModelRuntime: resolver }, 120_000),
       {
         resolveModelRuntime: resolver,
+        streamIdleTimeoutMs: 120_000,
         modelStreamTimeouts: { firstProgressTimeoutMs: 50_000 },
       },
     );
@@ -190,7 +191,10 @@ describe("host-owned model stream timeouts", () => {
       resolveHostedModelRuntimeOptions(parseAgentServiceConfig({}), {
         resolveModelRuntime: resolver,
       }, DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS),
-      { resolveModelRuntime: resolver },
+      {
+        resolveModelRuntime: resolver,
+        streamIdleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
+      },
     );
     assertEquals(
       resolveHostedModelRuntimeOptions(
@@ -198,7 +202,7 @@ describe("host-owned model stream timeouts", () => {
         undefined,
         DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS,
       ),
-      undefined,
+      { streamIdleTimeoutMs: DEFAULT_CHAT_STREAM_IDLE_TIMEOUT_MS },
     );
   });
 });

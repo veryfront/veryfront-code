@@ -40,9 +40,9 @@ export function readRuntimeProviderStreamFailureCause(
 const streamFailureDiagnosticCauses = new WeakMap<object, unknown>();
 
 /**
- * Record what a stream failure wraps, for diagnostics only. Unlike
- * {@link createRuntimeProviderStreamFailure}, this does not mark the error as
- * provider-owned, so its classification and public message do not change.
+ * Record what a stream failure wraps, for diagnostics and the provider retry
+ * hint. Unlike {@link createRuntimeProviderStreamFailure}, this does not mark the
+ * error as provider-owned, so its classification and public message do not change.
  */
 export function recordStreamFailureDiagnosticCause(error: Error, cause: unknown): void {
   reflectApply(weakMapSet, streamFailureDiagnosticCauses, [error, cause]);
