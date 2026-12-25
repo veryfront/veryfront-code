@@ -919,6 +919,24 @@
       "title": "com.veryfront.tool-call.refused (diagnostic)",
       "$ref": "urn:veryfront:events:1:control-payloads#/$defs/ToolCallRefused"
     },
+    "urn:veryfront:events:1:data:delegation.unavailable:typed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:veryfront:events:1:data:delegation.unavailable:typed",
+      "title": "com.veryfront.delegation.unavailable (typed)",
+      "$ref": "urn:veryfront:events:1:control-payloads#/$defs/DelegationUnavailable"
+    },
+    "urn:veryfront:events:1:data:delegation.unavailable:public": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:veryfront:events:1:data:delegation.unavailable:public",
+      "title": "com.veryfront.delegation.unavailable (public)",
+      "$ref": "urn:veryfront:events:1:control-payloads#/$defs/DelegationUnavailablePublicData"
+    },
+    "urn:veryfront:events:1:data:delegation.unavailable:diagnostic": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "urn:veryfront:events:1:data:delegation.unavailable:diagnostic",
+      "title": "com.veryfront.delegation.unavailable (diagnostic)",
+      "$ref": "urn:veryfront:events:1:control-payloads#/$defs/DelegationUnavailable"
+    },
     "urn:veryfront:events:1:data:run.input.uploads.sealed:typed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "urn:veryfront:events:1:data:run.input.uploads.sealed:typed",

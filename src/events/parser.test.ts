@@ -56,9 +56,9 @@ function eventFor(example: TargetExample): Record<string, unknown> {
 }
 
 describe("events/parser", () => {
-  it("exports the 36 target types from the pinned catalog in order", () => {
+  it("exports the 37 target types from the pinned catalog in order", () => {
     const catalogTypes = EVENT_TARGET_CATALOG.events.map((event) => event.type);
-    assertEquals(EVENT_TYPES.length, 36);
+    assertEquals(EVENT_TYPES.length, 37);
     assertEquals([...EVENT_TYPES], catalogTypes);
     assertEquals(
       Object.keys(EVENT_SCHEMA_BY_TYPE),
@@ -67,7 +67,7 @@ describe("events/parser", () => {
   });
 
   it("parses every positive target fixture as an EventRecord", () => {
-    assertEquals(targetExamples().length, 99);
+    assertEquals(targetExamples().length, 103);
     for (const example of targetExamples()) {
       const event = parseEvent(eventFor(example));
       assertEquals(event.type, example.eventType);
@@ -106,7 +106,7 @@ describe("events/parser", () => {
   }
 
   it("rejects every negative target fixture", () => {
-    assertEquals(targetNegativeCases().length, 271);
+    assertEquals(targetNegativeCases().length, 280);
     for (const example of targetNegativeCases()) {
       const result = safeParseEvent(eventFor(example));
       assert(!result.success, `${example.id} unexpectedly parsed`);

@@ -4,7 +4,7 @@
   "title": "Agent Events Protocol target payloads",
   "description": "Working draft portable payload contracts. com.veryfront is a publisher namespace. Select exactly one root definition using envelope.type; data has no duplicate type. Existing source schemas remain migration evidence, not this target.",
   "x-profile": "portable-public-core",
-  "x-event-count": 36,
+  "x-event-count": 37,
   "x-payload-selection": "Envelope type selects the x-event-type definition. The bundle itself is not a payload union.",
   "x-excluded-private-events": [
     "com.veryfront.run.authorization.sealed",
@@ -568,6 +568,45 @@
         "runid"
       ],
       "x-semantics": "Captured log string. No line splitting, severity or timestamp is invented.",
+      "x-data-omission": "Only declared optional fields may be omitted. Unknown required evidence is not defaulted; redaction alternatives, where present, are explicit. This is not a type-only fallback for malformed source data."
+    },
+    "DelegationUnavailable": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_covering_consent"
+              ]
+            },
+            {
+              "type": "string",
+              "minLength": 1,
+              "format": "uri"
+            }
+          ],
+          "description": "Classified reason acting as the person was unavailable. A common code or an absolute URI identifying a producer-defined code; arbitrary error text is not a code."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable explanation for the person or the run's viewer."
+        },
+        "extensions": {
+          "$ref": "#/$defs/Extensions"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "additionalProperties": false,
+      "title": "com.veryfront.delegation.unavailable",
+      "x-event-type": "com.veryfront.delegation.unavailable",
+      "x-envelope-required": [
+        "runid"
+      ],
+      "x-semantics": "A run that was to act as a person could not, because no standing consent of theirs covers it. It records why delegation was unavailable; it does not prove the run failed or that any call was attempted.",
       "x-data-omission": "Only declared optional fields may be omitted. Unknown required evidence is not defaulted; redaction alternatives, where present, are explicit. This is not a type-only fallback for malformed source data."
     },
     "ChildRunReported": {
