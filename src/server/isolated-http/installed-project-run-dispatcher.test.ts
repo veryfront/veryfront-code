@@ -13,7 +13,8 @@ describe("installed project-run dispatcher", () => {
     assertEquals(f.contextText.includes("private-stop"), false);
     const context = JSON.parse(f.contextText);
     assertEquals(Object.hasOwn(context.credentials, "stopToken"), false);
-    assertEquals(context.hostStopExpiresAt, null);
+    assertEquals(Object.hasOwn(context, "hostStopExpiresAt"), false);
+    assertEquals(context.installation.hostStopExpiresAt, null);
     assertEquals(f.outbound.slice(1).map((r) => r.headers.get("authorization")), [
       "Bearer private-stop",
       "Bearer private-stop",
@@ -25,7 +26,7 @@ describe("installed project-run dispatcher", () => {
     const f = await fixture("ok", { result: "done" }, false, { stopToken });
     await f.call();
     assertEquals(f.contextText.includes(stopToken), false);
-    assertEquals(JSON.parse(f.contextText).hostStopExpiresAt, 1900000000000);
+    assertEquals(JSON.parse(f.contextText).installation.hostStopExpiresAt, 1900000000000);
   });
   it("uses the canonical ID for events and the signed public ID for stop operations", async () => {
     const f = await fixture("ok", { result: "done" }, true);
@@ -73,7 +74,7 @@ describe("installed project-run dispatcher", () => {
       probeStatus: true,
     });
     const result = await f.call();
-    assertEquals(Object.hasOwn(JSON.parse(f.contextText), "hostStopExpiresAt"), false);
+    assertEquals(Object.hasOwn(JSON.parse(f.contextText).installation, "hostStopExpiresAt"), false);
     assertEquals(result, {
       status: 200,
       headers: [["x-veryfront-runtime-name", "captured-runtime"]],

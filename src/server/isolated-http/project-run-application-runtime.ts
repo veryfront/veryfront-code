@@ -47,6 +47,12 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
   const hostStop = options.hostStop;
+  if (
+    (input.hostStopExpiresAt !== undefined) !== (hostStop !== undefined) ||
+    hostStop?.expiresAt !== (input.hostStopExpiresAt ?? undefined)
+  ) {
+    throw new TypeError("Run stop transport does not match installation");
+  }
   if (hostStop && credentials.stopToken !== undefined) {
     throw new TypeError("Ambiguous run stop capability");
   }

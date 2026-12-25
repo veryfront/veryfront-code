@@ -99,22 +99,28 @@ describe("allocation-bound project run context", () => {
       credentials: credentials(),
     };
     for (const hostStopExpiresAt of [null, 123000]) {
-      const admitted = snapshotExecutorProjectRunContext(
-        { ...context, hostStopExpiresAt },
-        expected,
+      const installed = { ...expected, hostStopExpiresAt };
+      const bound = { ...context, installation: installed };
+      const admitted = snapshotExecutorProjectRunContext(bound, installed);
+      assertEquals(admitted.installation.hostStopExpiresAt, hostStopExpiresAt);
+      assertThrows(() => snapshotExecutorProjectRunContext(bound, expected));
+      assertThrows(() => snapshotExecutorProjectRunContext(context, installed));
+      assertThrows(() =>
+        snapshotExecutorProjectRunContext({ ...context, hostStopExpiresAt }, expected)
       );
-      assertEquals(admitted.hostStopExpiresAt, hostStopExpiresAt);
       assertThrows(() =>
         snapshotExecutorProjectRunContext({
-          ...context,
-          hostStopExpiresAt,
+          ...bound,
           credentials: { ...credentials(), stopToken: "ambiguous" },
-        }, expected)
+        }, installed)
       );
     }
     for (const hostStopExpiresAt of ["123", false, {}, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       assertThrows(() =>
-        snapshotExecutorProjectRunContext({ ...context, hostStopExpiresAt }, expected)
+        parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
+          ...expected,
+          hostStopExpiresAt,
+        })
       );
     }
   });

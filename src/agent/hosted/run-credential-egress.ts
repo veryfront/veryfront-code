@@ -41,7 +41,7 @@ const unavailable = () => new Error("Run credential egress unavailable");
  * Host-only reverse operation for fixed GET and JSON POST destinations. The authenticated
  * executor chooses a logical route, never a URL, method or header. Route admission
  * belongs to the project-free broker, not to project configuration or channel data.
- * This component does not activate the hop or remove legacy context credentials.
+ * Installed HTTPS runs use this operation for stop polling and acknowledgements.
  */
 export function createRunCredentialEgressOperation(options: {
   vault: RunCredentialVault;

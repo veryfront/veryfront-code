@@ -30,7 +30,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 export async function executeInstalledProjectRun(options: {
   sessions: Pick<HostedExecutorSessionPool, "start">;
   session: Omit<HostedExecutorSessionOptions, "createOperations">;
-  installation: Omit<ExecutorProjectRunInstall, "binding">;
+  installation: Omit<ExecutorProjectRunInstall, "binding" | "hostStopExpiresAt">;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
@@ -68,6 +68,9 @@ export async function executeInstalledProjectRun(options: {
       generation: 1,
     },
   });
+  if (installation.hostStopExpiresAt !== undefined) {
+    throw new TypeError("Only the broker can bind host stop authority");
+  }
   const configuration = snapshotCapturedProjectConfiguration(
     options.configuration,
     installation.runtimeConfiguration,
@@ -87,6 +90,9 @@ export async function executeInstalledProjectRun(options: {
     }
     hostStopExpiresAt = readRunStopObserverExpiry(stopToken) ?? null;
   }
+  const admitted = hostStopExpiresAt === undefined
+    ? installation
+    : { ...installation, hostStopExpiresAt };
   if (await computeHash(rawBody) !== installation.requestSha256) {
     throw new TypeError("Installed run request digest mismatch");
   }
@@ -106,7 +112,7 @@ export async function executeInstalledProjectRun(options: {
     readMetricsProjectToken: () => credentials.invocationToken,
     createOperations(binding, signal) {
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
-        ...installation,
+        ...admitted,
         binding: {
           allocationId: binding.allocationId,
           invocationId: binding.invocationId,
@@ -120,7 +126,6 @@ export async function executeInstalledProjectRun(options: {
           bound,
           configuration,
           hostStop ? withoutStop : credentials,
-          hostStopExpiresAt,
         ),
       );
       const vault = credentialEgress
@@ -161,7 +166,7 @@ export async function executeInstalledProjectRun(options: {
       const binding = started.binding;
       if (!binding) throw new Error("Project run allocation is not bound");
       const bound = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
-        ...installation,
+        ...admitted,
         binding: {
           allocationId: binding.allocationId,
           invocationId: binding.invocationId,

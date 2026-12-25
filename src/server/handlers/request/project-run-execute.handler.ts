@@ -1,4 +1,9 @@
-import type { RunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
+import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
+import type {
+  RunStopReply,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { selectRunEventAppendEndpoint } from "#veryfront/runtime/embedding-model-call-context.ts";
@@ -32,6 +37,7 @@ import {
   createCancellationStatusReader,
   observeProjectRunCancellation,
   readRunStopObserverExpiry,
+  snapshotRunStopReply,
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -406,8 +412,6 @@ const ObjectHasOwn = Object.hasOwn;
 const ObjectFreeze = Object.freeze;
 const ResponseStatusGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "status")!.get!;
 const ResponseOkGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "ok")!.get!;
-const ResponseBodyGetter = ObjectGetOwnPropertyDescriptor(Response.prototype, "body")!.get!;
-const ReadableStreamCancel = ReadableStream.prototype.cancel;
 const ObjectValues = Object.values;
 const ArraySome = Array.prototype.some;
 const ObjectSetPrototypeOf = Object.setPrototypeOf;
@@ -4317,9 +4321,24 @@ async function withProjectRunRuntimeObservations<T>(
 }
 
 /** Release acknowledgement bodies through operations captured before project code runs. */
-async function cancelAcknowledgementBody(response: Response): Promise<void> {
-  const body = ReflectApply(ResponseBodyGetter, response, []) as ReadableStream | null;
-  if (body) await ReflectApply(ReadableStreamCancel, body, []);
+async function cancelAcknowledgementBody({ body }: RunStopReply): Promise<void> {
+  if (body) await cancelPrivateStream(body);
+}
+
+async function readStopDecision({ body }: RunStopReply): Promise<unknown> {
+  if (!body) return undefined;
+  const reader = getPrivateStreamReader(body);
+  try {
+    const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
+    let text = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) return privateJsonParse(text + decoder.decode());
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const RunStopObserverNow = Date.now;
@@ -4332,14 +4351,16 @@ function createDirectRunStopTransport(req: Request, runId: string): RunStopTrans
     const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
     const base = `${apiUrl}/runs/${encodeURIComponent(runId)}`;
     const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
-    const post = (url: string) => (signal: AbortSignal) =>
-      transport(url, {
-        method: "POST",
-        redirect: "error",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: "{}",
-        signal,
-      });
+    const post = (url: string) => async (signal: AbortSignal) =>
+      snapshotRunStopReply(
+        await transport(url, {
+          method: "POST",
+          redirect: "error",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: "{}",
+          signal,
+        }),
+      );
     return {
       expiresAt: readRunStopObserverExpiry(token),
       readStatus: createCancellationStatusReader(transport, `${base}/cancellation-status`, token),
@@ -4428,7 +4449,7 @@ function createRunStopAcknowledger(
         ReflectApply(RunStopTimeout, AbortSignal, [10_000]),
       );
       await cancelAcknowledgementBody(response);
-      if (!ReflectApply(ResponseOkGetter, response, [])) {
+      if (response.status < 200 || response.status >= 300) {
         throw new TaskError("Run stop acknowledgement rejected");
       }
       try {
@@ -4476,7 +4497,7 @@ function readSealedBearerToken(req: Request): string | undefined {
 }
 
 async function rejectRunPauseAcknowledgement(
-  response: Response,
+  response: RunStopReply,
   status: number,
   runId: string,
 ): Promise<boolean | undefined> {
@@ -4504,16 +4525,16 @@ function isRunPauseAcknowledgementBody(
 }
 
 async function readRunPauseAcknowledgement(
-  response: Response,
+  response: RunStopReply,
   runId: string,
   afterPauseAcknowledged: (() => Promise<void>) | undefined,
 ): Promise<boolean | undefined | "retry"> {
-  const status = ReflectApply(ResponseStatusGetter, response, []) as number;
+  const { status } = response;
   if (status < 500) {
-    if (!ReflectApply(ResponseOkGetter, response, [])) {
+    if (response.status < 200 || response.status >= 300) {
       return await rejectRunPauseAcknowledgement(response, status, runId);
     }
-    const body: unknown = await ReflectApply(ResponsePrototypeJson, response, []);
+    const body: unknown = await readStopDecision(response);
     if (isRunPauseAcknowledgementBody(status, body)) {
       // Only the actual successful server acknowledgement may trigger the probe.
       // Conservative stop decisions after rejection or cancellation are not pause evidence.

@@ -11,6 +11,46 @@ import {
 } from "./run-credential-egress-client.ts";
 
 describe("executor run credential egress client", () => {
+  it("preserves host stop replies when project code replaces web and decoding globals", async () => {
+    const signal = new AbortController().signal;
+    const base64 = btoa('{"stop":true}');
+    const stop = createExecutorRunStopTransport({
+      async *stream(): AsyncGenerator<JsonValue> {
+        yield { type: "head", status: 200, contentType: "application/json" };
+        yield { type: "data", base64 };
+      },
+    }, null);
+    const unavailable = () => {
+      throw new Error("project replacement");
+    };
+    const replacements = [
+      [globalThis, "atob", () => '{"stop":false}'],
+      [Uint8Array, "from", unavailable],
+      [globalThis, "Response", unavailable],
+      [globalThis, "Headers", unavailable],
+      [globalThis, "AbortController", unavailable],
+      [globalThis, "ReadableStream", unavailable],
+      [AbortSignal, "any", unavailable],
+    ] as const;
+    for (const [target, key, value] of replacements) {
+      const original = Object.getOwnPropertyDescriptor(target, key);
+      const replies = [];
+      try {
+        Object.defineProperty(target, key, { configurable: true, value });
+        for (const call of [stop.acknowledgePause, stop.readStatus, stop.acknowledgeCancellation]) {
+          const { status, body } = await call(signal);
+          const reader = body!.getReader();
+          const chunk = await reader.read();
+          const end = await reader.read();
+          replies.push([status, new TextDecoder().decode(chunk.value), end.done]);
+        }
+      } finally {
+        if (original) Object.defineProperty(target, key, original);
+        else Reflect.deleteProperty(target, key);
+      }
+      assertEquals(replies, Array(3).fill([200, '{"stop":true}', true]), key);
+    }
+  });
   it("requests only the three stop operations and never falls back on channel failure", async () => {
     const calls: unknown[] = [];
     const stop = createExecutorRunStopTransport({

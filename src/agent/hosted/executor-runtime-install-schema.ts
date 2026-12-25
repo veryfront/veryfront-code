@@ -134,6 +134,9 @@ export const getExecutorProjectRunInstallSchema = defineSchema((v) =>
     runId: v.string().min(1).max(256),
     canonicalRunId: v.string().uuid(),
     attemptId: v.string().uuid(),
+    // A strict legacy executor rejects this install before requesting context.
+    // Opaque stop capabilities allow acknowledgements without a polling expiry.
+    hostStopExpiresAt: v.number().int().refine(Number.isSafeInteger).nullable().optional(),
     requestSha256: v.string().regex(/^[a-f0-9]{64}$/),
     kind: v.enum(["task", "workflow", "tool"] as const),
     target: v.string().min(1).max(512),

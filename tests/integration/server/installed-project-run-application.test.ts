@@ -74,6 +74,22 @@ const credentials = {
   eventToken: "synthetic-events",
 };
 describe("installed captured project application admission", () => {
+  it("refuses a host-managed stop without its transport before loading project code", async () => {
+    await assertRejects(
+      () =>
+        createExecutorProjectRunApplicationRuntime({
+          installation: { ...installation, hostStopExpiresAt: null },
+          configuration,
+          credentials,
+          signal: new AbortController().signal,
+          get projectDir(): string {
+            throw new Error("Source must not load");
+          },
+        }),
+      TypeError,
+      "Run stop transport does not match installation",
+    );
+  });
   it("refuses source credentials before inspecting the source root", async () => {
     let reads = 0;
     await assertRejects(
@@ -167,9 +183,10 @@ Deno.test("installed captured project executes its source-file task with exact c
       { PROXY_MODE: "0", CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: signature.publicKeyPem },
       async () => {
         const stopCalls: string[] = [];
+        const hostStopExpiresAt = Date.now() + 60_000;
         runtime = await createExecutorProjectRunApplicationRuntime({
           hostStop: {
-            expiresAt: Date.now() + 60_000,
+            expiresAt: hostStopExpiresAt,
             readStatus: async () => {
               stopCalls.push("status");
               return Response.json({ stop_requested: false });
@@ -183,7 +200,7 @@ Deno.test("installed captured project executes its source-file task with exact c
               return Response.json({ paused: false });
             },
           },
-          installation,
+          installation: { ...installation, hostStopExpiresAt },
           configuration,
           credentials: { ...credentials, signature: signature.jws, eventToken },
           projectDir,

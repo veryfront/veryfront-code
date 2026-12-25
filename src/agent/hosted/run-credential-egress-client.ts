@@ -1,11 +1,38 @@
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { PrivateUint8Array } from "#veryfront/security/private-bytes.ts";
+import { privateTextCharCodeAt } from "#veryfront/security/private-text.ts";
+import {
+  cancelPrivateStream,
+  createPrivateReadableStream,
+} from "#veryfront/security/private-stream.ts";
+import {
+  addAbortSignalListenerOnce,
+  isAbortSignalAborted,
+  removeAbortSignalListener,
+  throwIfAbortSignalAborted,
+} from "#veryfront/platform/compat/abort-signal.ts";
+
+const decode = atob;
+const NativeAbortController = AbortController;
+const NativeHeaders = Headers;
+const NativeResponse = Response;
+const apply = Reflect.apply;
+const setHeader = Headers.prototype.set;
+const signalGetter = Object.getOwnPropertyDescriptor(AbortController.prototype, "signal")!.get!;
+const abortController = AbortController.prototype.abort;
+
+export interface RunStopReply {
+  readonly status: number;
+  readonly body: ReadableStream<Uint8Array> | null;
+}
 
 export interface RunStopTransport {
   readonly expiresAt: number | undefined;
-  readStatus(signal: AbortSignal): Promise<Response>;
-  acknowledgeCancellation(signal: AbortSignal): Promise<Response>;
-  acknowledgePause(signal: AbortSignal): Promise<Response>;
+  readStatus(signal: AbortSignal): Promise<RunStopReply>;
+  acknowledgeCancellation(signal: AbortSignal): Promise<RunStopReply>;
+  acknowledgePause(signal: AbortSignal): Promise<RunStopReply>;
 }
 
 /** Only fixed operations cross the installed application boundary. */
@@ -16,11 +43,11 @@ export function createExecutorRunStopTransport(
   return Object.freeze({
     expiresAt: expiresAt ?? undefined,
     readStatus: (signal: AbortSignal) =>
-      requestRunCredentialEgress(channel, "run.cancellation-status", { signal }),
+      readEgressReply(channel, "run.cancellation-status", { signal }),
     acknowledgeCancellation: (signal: AbortSignal) =>
-      requestRunCredentialEgress(channel, "run.cancellation-ack", { signal }),
+      readEgressReply(channel, "run.cancellation-ack", { signal }),
     acknowledgePause: (signal: AbortSignal) =>
-      requestRunCredentialEgress(channel, "run.pause-ack", { signal }),
+      readEgressReply(channel, "run.pause-ack", { signal }),
   });
 }
 
@@ -44,63 +71,80 @@ const unavailable = () => new Error("Run credential egress unavailable");
 /**
  * Internal executor transport for a host-admitted route. No URL, headers or credential
  * enters this interface. The broker must explicitly register vf.egress; there is no
- * direct-fetch fallback. This adapter does not activate credential-free run contexts.
+ * direct-fetch fallback. Installed stop operations consume the private stream directly.
  */
 export async function requestRunCredentialEgress(
   channel: Pick<ExecutorChannel, "stream">,
   routeId: string,
   options: ExecutorCallOptions & { body?: string } = {},
 ): Promise<Response> {
-  const cancellation = new AbortController();
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, cancellation.signal])
-    : cancellation.signal;
+  const { status, headers, body } = await readEgressReply(channel, routeId, options);
+  try {
+    return new NativeResponse(body, { status, headers });
+  } catch {
+    if (body) await cancelPrivateStream(body);
+    throw unavailable();
+  }
+}
+
+// Even the original Node Response constructor consults the current global
+// ReadableStream. Keep authoritative stop decisions off that construction path.
+async function readEgressReply(
+  channel: Pick<ExecutorChannel, "stream">,
+  routeId: string,
+  options: ExecutorCallOptions & { body?: string },
+) {
+  const cancellation = new NativeAbortController();
+  const local: AbortSignal = apply(signalGetter, cancellation, []);
+  const signal = options.signal ? joinPrivateAbortSignals(options.signal, local) : local;
   let iterator: ReturnType<ExecutorChannel["stream"]> | undefined;
   let onAbort = () => {};
   let finished = false;
   const finish = async (abort: boolean) => {
     if (finished) return;
     finished = true;
-    signal.removeEventListener("abort", onAbort);
-    if (abort) cancellation.abort();
+    removeAbortSignalListener(signal, onAbort);
+    if (abort) apply(abortController, cancellation, []);
     try {
       await iterator?.return?.();
     } catch { /* Channel errors cannot escape cleanup. */ }
   };
   try {
-    signal.throwIfAborted();
+    throwIfAbortSignalAborted(signal);
     iterator = channel.stream("vf.egress", {
       routeId,
       ...(options.body === undefined ? {} : { body: options.body }),
     }, { signal, timeoutMs: options.timeoutMs });
     const first = await iterator.next();
-    signal.throwIfAborted();
+    throwIfAbortSignalAborted(signal);
     const head = headSchema().safeParse(first.value);
     if (first.done || !head.success) throw unavailable();
-    const headers = new Headers();
-    if (head.data.contentType !== null) headers.set("content-type", head.data.contentType);
+    const headers = new NativeHeaders();
+    if (head.data.contentType !== null) {
+      apply(setHeader, headers, ["content-type", head.data.contentType]);
+    }
     const init = { status: head.data.status, headers };
     if (head.data.status === 204 || head.data.status === 205) {
       if (!(await iterator.next()).done) throw unavailable();
-      signal.throwIfAborted();
+      throwIfAbortSignalAborted(signal);
       await finish(false);
-      return new Response(null, init);
+      return { ...init, body: null };
     }
     let bytes = 0;
-    const body = new ReadableStream<Uint8Array>({
+    const body = createPrivateReadableStream<Uint8Array>({
       start(controller) {
         onAbort = () => {
           controller.error(unavailable());
           void finish(true);
         };
-        signal.addEventListener("abort", onAbort, { once: true });
-        if (signal.aborted) onAbort();
+        addAbortSignalListenerOnce(signal, onAbort);
+        if (isAbortSignalAborted(signal)) onAbort();
       },
       async pull(controller) {
         try {
-          signal.throwIfAborted();
+          throwIfAbortSignalAborted(signal);
           const next = await iterator!.next();
-          signal.throwIfAborted();
+          throwIfAbortSignalAborted(signal);
           if (next.done) {
             await finish(false);
             controller.close();
@@ -108,10 +152,12 @@ export async function requestRunCredentialEgress(
           }
           const data = dataSchema().safeParse(next.value);
           if (!data.success) throw unavailable();
-          const binary = atob(data.data.base64);
+          const binary = decode(data.data.base64);
           bytes += binary.length;
           if (binary.length > 16 * 1024 || bytes > 32 * 1024 * 1024) throw unavailable();
-          controller.enqueue(Uint8Array.from(binary, (character) => character.charCodeAt(0)));
+          const chunk = new PrivateUint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) chunk[i] = privateTextCharCodeAt(binary, i);
+          controller.enqueue(chunk);
         } catch {
           controller.error(unavailable());
           await finish(true);
@@ -121,7 +167,7 @@ export async function requestRunCredentialEgress(
         await finish(true);
       },
     }, { highWaterMark: 0 });
-    return new Response(body, init);
+    return { ...init, body };
   } catch {
     await finish(true);
     throw unavailable();

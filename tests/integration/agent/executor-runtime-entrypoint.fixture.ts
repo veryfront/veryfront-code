@@ -607,6 +607,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
         const input = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
           version: 1,
           mode: "project-runs",
+          hostStopExpiresAt: Date.now() + 60_000,
           root: "project",
           binding,
           owner: { scopeKind: "project", projectId: reference.projectId },
@@ -632,7 +633,6 @@ export function registerExecutorRuntimeEntrypointTests(): void {
             variables: { CAPTURED_SETTING: "A" },
           },
           { signature: signature.jws, invocationToken: "synthetic", eventToken },
-          Date.now() + 60_000,
         );
         const child = spawn(process.execPath, [
           "--enable-source-maps",

@@ -114,6 +114,7 @@ export async function fixture(
               ) {
                 contextText += (chunk as { text: string }).text;
               }
+              assertEquals(JSON.parse(contextText).installation, body);
               if (probeEgress) {
                 const operation = operations.operations.get("vf.egress")!;
                 if (operation.mode !== "stream") throw new Error("Expected stream operation");

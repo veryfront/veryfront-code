@@ -1,3 +1,4 @@
+import { createExecutorRunStopTransport } from "./run-credential-egress-client.ts";
 import { constants } from "node:fs";
 import { installExecutorMetricsExporter } from "./executor-metrics-exporter.ts";
 import { open } from "node:fs/promises";
@@ -201,11 +202,11 @@ export async function startExecutorRuntimeEntrypoint(
         const { createExecutorProjectRunApplicationRuntime } = await import(
           "#veryfront/server/isolated-http/project-run-application-runtime.ts"
         );
-        const hostStop = admitted.hostStopExpiresAt === undefined
+        const hostStop = input.hostStopExpiresAt === undefined
           ? undefined
-          : (await import("./run-credential-egress-client.ts")).createExecutorRunStopTransport(
+          : createExecutorRunStopTransport(
             connected,
-            admitted.hostStopExpiresAt,
+            input.hostStopExpiresAt,
           );
         runtimeSignal.throwIfAborted();
         return createExecutorProjectRunApplicationRuntime({
