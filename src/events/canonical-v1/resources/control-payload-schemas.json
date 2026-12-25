@@ -3762,6 +3762,61 @@
       "x-target-call-identity": "Required toolCallId and reason are an explicit target extension. Pinned legacy refusal payloads declare neither field. Historical records need trusted context tied to the exact stored event and tool call; do not manufacture identity from toolName, integration, adjacent events or run ID.",
       "x-target-lifecycle": "Records the owning executor refusing one specific call. It does not establish run failure, generic tool-call completion, or a later execution/result outcome."
     },
+    "DelegationUnavailable": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "com.veryfront.delegation.unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "no_covering_consent"
+          ],
+          "description": "Why acting as the person was unavailable: no standing consent of theirs covers this run."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "x-source-profile": "api-owning-producer",
+      "x-access": "full-authorized-producer-data",
+      "x-target-lifecycle": "A run that was to act as a person could not, because no standing consent of theirs covers it. It records why delegation was unavailable; it does not prove the run failed or that any call was attempted."
+    },
+    "DelegationUnavailablePublicData": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "com.veryfront.delegation.unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "enum": [
+            "no_covering_consent"
+          ],
+          "description": "Why acting as the person was unavailable: no standing consent of theirs covers this run."
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "x-source-profile": "viewer-sanitized-read",
+      "x-access": "full-authorized-producer-data",
+      "x-target-lifecycle": "A run that was to act as a person could not, because no standing consent of theirs covers it. It records why delegation was unavailable; it does not prove the run failed or that any call was attempted.",
+      "x-output-profile": "The reason and the person-facing message are public; nothing else is recorded."
+    },
     "RunRequestedPublicData": {
       "type": "object",
       "properties": {
@@ -4015,6 +4070,9 @@
     },
     {
       "$ref": "#/$defs/ToolCallRefused"
+    },
+    {
+      "$ref": "#/$defs/DelegationUnavailable"
     },
     {
       "$ref": "#/$defs/RunInputUploadsSealed"
@@ -4427,6 +4485,16 @@
       ],
       "publicDataRef": "#/$defs/ToolCallRefusedPublicData",
       "sourceCompatibility": "The pinned legacy source has integration, toolName and message, but no declared toolCallId or reason. Canonical projection requires trusted exact call context and missing-integration classification; otherwise preserve an explicit legacy member."
+    },
+    "com.veryfront.delegation.unavailable": {
+      "$ref": "#/$defs/DelegationUnavailable",
+      "legacyOrigin": "AGENT_RUN_DELEGATION_UNAVAILABLE",
+      "sourceProfile": "api-owning-producer",
+      "visibility": "public",
+      "applicability": "The control plane could not act as the person for a run that was to act for them, because no standing consent of theirs covers it.",
+      "sourceRefs": [],
+      "publicDataRef": "#/$defs/DelegationUnavailablePublicData",
+      "sourceCompatibility": "New producer: the API records reason and message as declared; there are no legacy rows to project."
     },
     "com.veryfront.run.input.uploads.sealed": {
       "$ref": "#/$defs/RunInputUploadsSealed",

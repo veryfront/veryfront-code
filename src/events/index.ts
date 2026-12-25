@@ -69,6 +69,7 @@ export {
 export type {
   ChildRun,
   ChildRunReported,
+  DelegationUnavailable,
   ErrorInfo,
   EventJsonObject,
   EventJsonValue,

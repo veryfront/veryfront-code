@@ -1383,6 +1383,34 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "com.veryfront.delegation.unavailable"
+            },
+            "dataschema": {
+              "const": "urn:veryfront:events:1:data:delegation.unavailable:public"
+            },
+            "data": {
+              "$ref": "urn:veryfront:events:1:data:delegation.unavailable:public"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "com.veryfront.delegation.unavailable"
+            },
+            "dataschema": {
+              "const": "urn:veryfront:events:1:data:delegation.unavailable:diagnostic"
+            },
+            "data": {
+              "$ref": "urn:veryfront:events:1:data:delegation.unavailable:diagnostic"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "com.veryfront.run.input.uploads.sealed"
             },
             "dataschema": {

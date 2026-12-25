@@ -3,9 +3,9 @@
   "revision": "0.1-draft.1",
   "status": "synthetic-cross-repository-contract-fixture",
   "artifacts": {
-    "target-catalog.json": "6e614abd88b0bbb81dd919503b18c062697aeda1cacd4390a81b3231a6874393",
-    "target-payload-schemas.json": "ef4d9d752d96802ddf5543cbea2b6ad2390fdb8258a3577c64d50810867acd88",
-    "target-envelope.schema.json": "ff017c5bb244ddcc7f663bd8084cae1071264d1cde287ea5654210050463b318"
+    "target-catalog.json": "79650f328c2f61eec890d6204728b0fce8d7394fbdf3f6cb3bc8ce8b59391313",
+    "target-payload-schemas.json": "8e8375b6953deff33ac422f74e1af2087567799e5f7e61d5ed619dd309a654a8",
+    "target-envelope.schema.json": "1bb1fa563d509f888b56a4822a92bf0024a43715a8db2b8aed29b9453e6f3ec3"
   },
   "purpose": "Validate the same target records and reducer outcomes in Code, API and Studio. Positions are opaque fixture labels, not a production cursor format. This fixture proves no real producer authority or deployment.",
   "frames": [

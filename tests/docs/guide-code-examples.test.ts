@@ -257,7 +257,7 @@ describe("Guide: agent-events.md", () => {
 
     assertEquals(event.type, "com.veryfront.run.started");
     assertEquals(event.runid, "run-docs");
-    assertEquals(EVENT_TYPES.length, 36);
+    assertEquals(EVENT_TYPES.length, 37);
     assertEquals(EVENT_SCHEMA_BY_TYPE[event.type], event.dataschema);
   });
 

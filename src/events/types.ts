@@ -31,6 +31,7 @@ export const EVENT_TYPES = [
   "com.veryfront.run.failed",
   "com.veryfront.run.cancelled",
   "com.veryfront.run.log.captured",
+  "com.veryfront.delegation.unavailable",
   "com.veryfront.child-run.reported",
   "com.veryfront.step.started",
   "com.veryfront.step.succeeded",
@@ -73,6 +74,8 @@ export const EVENT_SCHEMA_BY_TYPE = {
   "com.veryfront.run.cancelled": "urn:veryfront:run-events:target:payloads:1#/$defs/RunCancelled",
   "com.veryfront.run.log.captured":
     "urn:veryfront:run-events:target:payloads:1#/$defs/RunLogCaptured",
+  "com.veryfront.delegation.unavailable":
+    "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
   "com.veryfront.child-run.reported":
     "urn:veryfront:run-events:target:payloads:1#/$defs/ChildRunReported",
   "com.veryfront.step.started": "urn:veryfront:run-events:target:payloads:1#/$defs/StepStarted",
