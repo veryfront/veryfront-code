@@ -123,6 +123,11 @@ const getActionSchema = defineSchema((v) =>
 /** The request the host sends on: the shape `POST /runs/{run_id}/delegated-actions` takes. */
 export type PersonActionWireRequest = InferSchema<ReturnType<typeof getActionSchema>>;
 
+/** Whether a header value has no line break and no NUL, which would split or end it. */
+function isOneLine(value: string): boolean {
+  return !value.includes("\r") && !value.includes("\n") && !value.includes("\u0000");
+}
+
 /** A plain `https` URL with no credentials or fragment. The API's broker checks the rest. */
 function plainHttpsUrl(value: string): boolean {
   try {
@@ -144,7 +149,7 @@ const getDelegatedRequestSchema = defineSchema((v) =>
     ),
     headers: v.record(
       v.string(),
-      v.string().max(DELEGATED_REQUEST_MAX_HEADER_VALUE_LENGTH).regex(/^[^\r\n\0]*$/),
+      v.string().max(DELEGATED_REQUEST_MAX_HEADER_VALUE_LENGTH).refine(isOneLine),
     ).refine((headers) => Object.keys(headers).every((name) => delegatedHeaderNames.has(name)))
       .optional(),
     body: getJsonValueSchema().optional(),
@@ -414,7 +419,7 @@ function readDelegatedHeaders(value: unknown): Record<string, string> | undefine
     }
     const header = property.value;
     if (
-      typeof header !== "string" || /[\r\n\0]/.test(header) ||
+      typeof header !== "string" || !isOneLine(header) ||
       header.length > DELEGATED_REQUEST_MAX_HEADER_VALUE_LENGTH
     ) {
       invalid(`asPerson.delegatedRequest header "${name}" must be one line of text.`);
@@ -694,19 +699,18 @@ function delegateOnce(request: DelegatedRequestWireRequest, input: {
 }): Promise<PersonActionOutcome> {
   const reference = formatAudienceScopeReference(request.audience, request.scope);
   if (!reference || !input.declared?.has(reference)) {
+    const named = reference ?? request.audience + "#" + request.scope;
     return Promise.resolve({
       ok: false,
       code: "not_declared",
-      reason: `Tool "${input.toolName}" did not declare "${
-        reference ?? `${request.audience}#${request.scope}`
-      }" in actsForPerson.`,
+      reason: `Tool "${input.toolName}" did not declare "${named}" in actsForPerson.`,
     });
   }
   if (request.method !== "GET") {
     // The API derives one idempotency key per tool call, method and URL unless the tool sends one.
     const key = request.headers?.["idempotency-key"];
     const change = `${request.method} ${request.url}`;
-    const sent = `delegated ${change}${key === undefined ? "" : ` ${key}`}`;
+    const sent = key === undefined ? `delegated ${change}` : `delegated ${change} ${key}`;
     if (input.sentChanges.has(sent)) {
       return Promise.resolve({
         ok: false,

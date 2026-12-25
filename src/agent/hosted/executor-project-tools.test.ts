@@ -128,6 +128,26 @@ function fixture(
   };
 }
 
+/** An admission writer that records each call it admits and answers its receipt. */
+function recordingAdmissionWriter(
+  admitted: { occurrenceId: string; toolCallId: string }[],
+  runId: string,
+  projectId: string,
+): AdmitExecutorToolCall {
+  return (call) => {
+    admitted.push(call);
+    return Promise.resolve({
+      occurrenceId: call.occurrenceId,
+      admissionEventId: "41",
+      startEventId: "40",
+      toolCallId: call.toolCallId,
+      publicToolCallId: "public-call-1",
+      projectId,
+      runId,
+    });
+  };
+}
+
 describe("executor project tools", () => {
   it("shares host admission while project work is active and after cancellation until retirement", async () => {
     const entered = Promise.withResolvers<void>();
@@ -460,18 +480,7 @@ describe("executor project tools", () => {
     const receiptProjectId = "00000000-0000-4000-8000-000000000001";
     const occurrenceId = "40000000-4000-4000-8000-400000000001";
     const admitted: { occurrenceId: string; toolCallId: string }[] = [];
-    const writer: AdmitExecutorToolCall = (call) => {
-      admitted.push(call);
-      return Promise.resolve({
-        occurrenceId: call.occurrenceId,
-        admissionEventId: "41",
-        startEventId: "40",
-        toolCallId: call.toolCallId,
-        publicToolCallId: "public-call-1",
-        projectId: receiptProjectId,
-        runId: canonicalRunId,
-      });
-    };
+    const writer = recordingAdmissionWriter(admitted, canonicalRunId, receiptProjectId);
     bindToolCallAdmissionOwner(writer, {
       runId: fixed.runId,
       canonicalRunId,
@@ -566,18 +575,7 @@ describe("executor project tools", () => {
     const receiptProjectId = "00000000-0000-4000-8000-000000000001";
     const occurrenceId = "40000000-4000-4000-8000-400000000001";
     const admitted: { occurrenceId: string; toolCallId: string }[] = [];
-    const writer: AdmitExecutorToolCall = (call) => {
-      admitted.push(call);
-      return Promise.resolve({
-        occurrenceId: call.occurrenceId,
-        admissionEventId: "41",
-        startEventId: "40",
-        toolCallId: call.toolCallId,
-        publicToolCallId: "public-call-1",
-        projectId: receiptProjectId,
-        runId: canonicalRunId,
-      });
-    };
+    const writer = recordingAdmissionWriter(admitted, canonicalRunId, receiptProjectId);
     bindToolCallAdmissionOwner(writer, {
       runId: fixed.runId,
       canonicalRunId,

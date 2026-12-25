@@ -320,6 +320,48 @@ function readAudienceScopeList(owner: string, field: string, value: unknown): st
   return scopes;
 }
 
+/** Validate and freeze the groups one `actsForPeople.audiences` entry declares. */
+function snapshotAudienceGroups(
+  owner: string,
+  uri: string,
+  groups: unknown,
+): Readonly<ActsForPeopleAudienceDeclaration> {
+  if (groups === null || typeof groups !== "object" || isArray(groups)) {
+    invalid(
+      owner,
+      `"actsForPeople.audiences" entry "${uri}" must have "read", "write" or "sensitive" lists.`,
+    );
+  }
+  const groupRecord = groups as Record<string, unknown>;
+  for (const key of objectKeys(groupRecord)) {
+    if (!objectHasOwn(GROUPS, key)) {
+      invalid(
+        owner,
+        `"actsForPeople.audiences" entry "${uri}" has an unknown group "${key}"; use "read", "write" or "sensitive".`,
+      );
+    }
+  }
+  const declaration: ActsForPeopleAudienceDeclaration = {};
+  const groupOf = new Map<string, ActsForPeopleGroup>();
+  for (const group of GROUP_NAMES) {
+    if (!objectHasOwn(groupRecord, group) || groupRecord[group] === undefined) continue;
+    const field = `actsForPeople.audiences["${uri}"].${group}`;
+    const scopes = readAudienceScopeList(owner, field, groupRecord[group]);
+    for (const scope of scopes) {
+      const other = groupOf.get(scope);
+      if (other !== undefined) {
+        invalid(
+          owner,
+          `"actsForPeople.audiences" entry "${uri}" names "${scope}" in both "${other}" and "${group}".`,
+        );
+      }
+      groupOf.set(scope, group);
+    }
+    declaration[group] = objectFreeze(scopes);
+  }
+  return objectFreeze(declaration);
+}
+
 /** Validate and freeze `actsForPeople.audiences`, keyed by canonical audience URI. */
 function snapshotAudiences(
   owner: string,
@@ -351,41 +393,7 @@ function snapshotAudiences(
       );
     }
     spelled.set(audience, uri);
-    const groups = record[uri];
-    if (groups === null || typeof groups !== "object" || isArray(groups)) {
-      invalid(
-        owner,
-        `"actsForPeople.audiences" entry "${uri}" must have "read", "write" or "sensitive" lists.`,
-      );
-    }
-    const groupRecord = groups as Record<string, unknown>;
-    for (const key of objectKeys(groupRecord)) {
-      if (!objectHasOwn(GROUPS, key)) {
-        invalid(
-          owner,
-          `"actsForPeople.audiences" entry "${uri}" has an unknown group "${key}"; use "read", "write" or "sensitive".`,
-        );
-      }
-    }
-    const declaration: ActsForPeopleAudienceDeclaration = {};
-    const groupOf = new Map<string, ActsForPeopleGroup>();
-    for (const group of GROUP_NAMES) {
-      if (!objectHasOwn(groupRecord, group) || groupRecord[group] === undefined) continue;
-      const field = `actsForPeople.audiences["${uri}"].${group}`;
-      const scopes = readAudienceScopeList(owner, field, groupRecord[group]);
-      for (const scope of scopes) {
-        const other = groupOf.get(scope);
-        if (other !== undefined) {
-          invalid(
-            owner,
-            `"actsForPeople.audiences" entry "${uri}" names "${scope}" in both "${other}" and "${group}".`,
-          );
-        }
-        groupOf.set(scope, group);
-      }
-      declaration[group] = objectFreeze(scopes);
-    }
-    audiences[audience] = objectFreeze(declaration);
+    audiences[audience] = snapshotAudienceGroups(owner, uri, record[uri]);
   }
   return objectFreeze(audiences);
 }
