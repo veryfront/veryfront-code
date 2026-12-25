@@ -11,6 +11,7 @@ import { ProjectToolRunHandler } from "./project-tool-run.handler.ts";
 import { deleteEnv, setEnv } from "#veryfront/platform/compat/process/env.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { RUN_OUTPUT_LIMIT_BYTES } from "#veryfront/task/run-output-limit.ts";
+import { withRequestTimeout } from "#veryfront/server/runtime-handler/timeout-manager.ts";
 
 const path = "/api/control-plane/tools/run";
 const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
@@ -18,6 +19,9 @@ const inputSchema = defineSchema((v) => v.object({ value: v.string() }))();
 describe("project tool single execution", () => {
   async function invoke(
     options: {
+      signal?: AbortSignal;
+      onDiscovery?: () => void;
+      onExecute?: () => void;
       requiresKey?: boolean;
       keyName?: string;
       absent?: boolean;
@@ -67,6 +71,7 @@ describe("project tool single execution", () => {
         : {}),
       execute: (input, context) => {
         executions++;
+        options.onExecute?.();
         if ("output" in options) return Promise.resolve(options.output);
         if (options.throws) throw new Error("fixture failed");
         return Promise.resolve({
@@ -80,6 +85,7 @@ describe("project tool single execution", () => {
     const handler = new ProjectToolRunHandler({
       ensureProjectDiscovery: async () => {
         discoveries++;
+        options.onDiscovery?.();
         const discovery = createEmptyDiscoveryResult();
         if (!options.absent) discovery.tools.set("echo", selected);
         return discovery;
@@ -105,6 +111,7 @@ describe("project tool single execution", () => {
     const result = await handler.handle(
       new Request(`https://example.com${path}`, {
         method: "POST",
+        signal: options.signal,
         headers: {
           "content-type": "application/json",
           ...(options.unsigned ? {} : { "x-veryfront-control-plane-jws": jws }),
@@ -122,6 +129,48 @@ describe("project tool single execution", () => {
       parses,
     };
   }
+  it("never invokes a tool after the caller cancelled during discovery", async () => {
+    const caller = new AbortController();
+    const result = await invoke({
+      signal: caller.signal,
+      onDiscovery: () => caller.abort(),
+    });
+    assertEquals(result.discoveries, 1);
+    assertEquals(result.executions, 0);
+    assertEquals(result.body.isError, true);
+  });
+  it("discards a tool result after cancellation", async () => {
+    const caller = new AbortController();
+    const result = await invoke({
+      signal: caller.signal,
+      onExecute: () => caller.abort(),
+    });
+    assertEquals(result.executions, 1);
+    assertEquals(result.body.isError, true);
+    assertEquals(result.body.structuredContent, undefined);
+  });
+  it("does not start execution when discovery consumes the deadline before the timer runs", async () => {
+    let now = 100;
+    let executions: number | undefined;
+    const { response, settled } = await withRequestTimeout(
+      async (signal) => {
+        const result = await invoke({
+          signal,
+          onDiscovery: () => {
+            now += 25_000;
+          },
+        });
+        executions = result.executions;
+        return Response.json(result.body);
+      },
+      path,
+      "POST",
+      { now: () => now, timeoutMs: 900_000 },
+    );
+    await settled;
+    assertEquals(executions, 0);
+    assertEquals(response.status, 504);
+  });
   it("executes once with the signed viewer and selected branch", async () => {
     const result = await invoke();
     assertEquals(result.status, 200);

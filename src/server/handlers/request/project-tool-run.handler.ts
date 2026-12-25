@@ -9,6 +9,11 @@ import {
   InternalAgentRequestBodyTooLargeError,
   readInternalAgentRequestBody,
 } from "#veryfront/internal-agents/request-body.ts";
+import { isAbortSignalAborted } from "#veryfront/platform/compat/abort-signal.ts";
+import {
+  DIRECT_TOOL_RUN_PATH,
+  isDirectToolDeadlineExpired,
+} from "#veryfront/server/runtime-handler/timeout-manager.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
@@ -62,7 +67,7 @@ export class ProjectToolRunHandler extends BaseHandler {
   metadata: HandlerMetadata = {
     name: "ProjectToolRunHandler",
     priority: PRIORITY_MEDIUM_API as HandlerPriority,
-    patterns: [{ pattern: "/api/control-plane/tools/run", exact: true, method: "POST" }],
+    patterns: [{ pattern: DIRECT_TOOL_RUN_PATH, exact: true, method: "POST" }],
   };
 
   constructor(
@@ -85,7 +90,18 @@ export class ProjectToolRunHandler extends BaseHandler {
         );
         await authenticateControlPlaneProjectMetadataRequest(req, ctx, rawBody);
         const payload = requestSchema().parse(JSON.parse(rawBody));
+        const signal = req.signal;
+        const stopped = () => isAbortSignalAborted(signal) || isDirectToolDeadlineExpired();
+        const failed = () =>
+          this.respond(
+            builder.json({
+              content: [{ type: "text", text: "Tool execution failed or was refused" }],
+              isError: true,
+            }, 200),
+          );
+        if (stopped()) return failed();
         const discovery = await this.deps.ensureProjectDiscovery(ctx);
+        if (stopped()) return failed();
         const selected = discovery.tools.get(payload.toolId);
         if (!selected || !isToolVisibleTo(selected)) {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
@@ -115,22 +131,19 @@ export class ProjectToolRunHandler extends BaseHandler {
               isError: true,
             });
           }
+          if (stopped()) return failed();
           // No approval channel is granted to a one-shot call. The tool's own gate refuses it.
           const output = await selected.execute(payload.arguments, {
             projectId: ctx.projectId,
             projectSlug: ctx.projectSlug,
             userId: payload.userId,
             branch: ctx.requestContext?.branch,
-            abortSignal: req.signal,
+            abortSignal: signal,
           });
+          if (stopped()) return failed();
           return sendResult(formatToolOutput(output));
         } catch {
-          return this.respond(
-            builder.json({
-              content: [{ type: "text", text: "Tool execution failed or was refused" }],
-              isError: true,
-            }, 200),
-          );
+          return failed();
         }
       } catch (error) {
         if (
