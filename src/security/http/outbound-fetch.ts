@@ -930,7 +930,9 @@ export function createOriginBoundOutboundFetch(baseUrl: string): typeof fetch {
 // connection still uses that host for TLS and HTTP.
 function veryfrontApiTransport(baseUrl: string): TrustedHostTransport {
   const transport = getTrustedHostTransport();
-  const gateway = getHostBootEnv("VERYFRONT_API_GATEWAY_DNS_NAME");
+  const configuredGateway = getHostBootEnv("VERYFRONT_API_GATEWAY_DNS_NAME");
+  if (!configuredGateway) return transport;
+  const gateway = IntrinsicReflectApply(StringPrototypeTrim, configuredGateway, []) as string;
   if (!gateway) return transport;
   const base = new NativeURL(baseUrl);
   if (
@@ -974,7 +976,7 @@ export function createVeryfrontApiOriginBoundOutboundFetch(
 export function createVeryfrontApiDownloadOutboundFetch(baseUrl: string): typeof fetch {
   return createOriginBoundFetchWithTransport(
     baseUrl,
-    getTrustedHostTransport(),
+    veryfrontApiTransport(baseUrl),
     false,
     true,
     undefined,

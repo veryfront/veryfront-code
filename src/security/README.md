@@ -369,10 +369,16 @@ answer is private, the error names the variable to set: the origin list for an
 origin-bound transport, and this host list for any other fetch.
 
 Hosted servers can set `VERYFRONT_API_GATEWAY_DNS_NAME` to the gateway Service
-DNS name. For the HTTPS origin in `VERYFRONT_API_BASE_URL`, the Veryfront API
-transport resolves that name and pins the returned addresses. It keeps the API
-hostname for TLS, HTTP and the existing address policy. Both settings come from
-the host at startup. A failed gateway lookup stops the request.
+DNS name at startup. Set `VERYFRONT_API_BASE_URL` to the HTTPS API origin.
+If you also set `VERYFRONT_PUBLIC_API_BASE_URL`, use the same origin. Inference
+prefers the public URL and a different origin keeps its own DNS route.
+
+For a private Service address, allow the original HTTPS API origin in
+`VERYFRONT_HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS` unless the API hostname
+is already in `VERYFRONT_WORKER_ALLOWED_INTERNAL_HOSTS`. The Veryfront API
+transport uses the Service addresses for requests and authenticated downloads
+to that exact origin. It keeps the API hostname for TLS, HTTP and address
+checks. A failed gateway lookup stops the request.
 
 The API transport permits exact operator-configured origins. CLI commands seal
 `VERYFRONT_API_URL` and `VERYFRONT_API_BASE_URL` before loading project config,
