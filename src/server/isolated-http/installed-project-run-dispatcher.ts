@@ -84,6 +84,13 @@ export function createInstalledProjectRunDispatcher(options: {
       fetch: transport,
       resolveSource(selection) {
         ownerSignal.throwIfAborted();
+        // The API binds stop authority to a public run ID, which must be one path segment.
+        if (
+          api.protocol === "https:" && stopToken !== null &&
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(selection.runId)
+        ) {
+          throw new TypeError("Invalid public run ID");
+        }
         const source = registry.select(selection.runtimeConfiguration);
         if (source.configuration.projectSlug !== selection.projectSlug) {
           throw new TypeError("Installed source slug mismatch");
@@ -145,15 +152,19 @@ export function createInstalledProjectRunDispatcher(options: {
                   credential: "eventToken",
                 },
                 {
+                  id: "run.cancellation-status",
+                  method: "GET",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-status`,
+                  credential: "stopToken",
+                },
+                {
                   id: "run.cancellation-ack",
-                  url: `${apiUrl}/runs/${
-                    encodeURIComponent(selection.canonicalRunId)
-                  }/cancellation-ack`,
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-ack`,
                   credential: "stopToken",
                 },
                 {
                   id: "run.pause-ack",
-                  url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/pause-ack`,
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/pause-ack`,
                   credential: "stopToken",
                 },
               ],

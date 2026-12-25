@@ -6,7 +6,7 @@ import { fixture, projectId } from "./installed-project-run-dispatcher.test-help
 import { createControlPlaneSignature } from "../handlers/request/internal-agent-run.test-helpers.ts";
 
 describe("installed project-run dispatcher", () => {
-  it("admits only fixed canonical-run egress routes with their scoped credentials", async () => {
+  it("uses the canonical ID for events and the signed public ID for stop operations", async () => {
     const f = await fixture("ok", { result: "done" }, true);
     await f.call();
     assertEquals(
@@ -20,20 +20,35 @@ describe("installed project-run dispatcher", () => {
           "Bearer private-writer",
         ],
         [
-          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/cancellation-ack",
+          "https://api.example.test/runs/run-installed/cancellation-ack",
           "POST",
           "Bearer private-stop",
         ],
         [
-          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/pause-ack",
+          "https://api.example.test/runs/run-installed/pause-ack",
           "POST",
           "Bearer private-stop",
         ],
       ],
     );
   });
-  it("keeps events working without a stop token and rejects acknowledgement egress", async () => {
-    const f = await fixture("ok", { result: "done" }, true, { stopToken: false });
+  it("reads cancellation status with a bodyless GET bound to the public run", async () => {
+    const f = await fixture("ok", { result: "done" }, true, { probeStatus: true });
+    await f.call();
+    const status = f.outbound.at(-1)!;
+    assertEquals(status.url, "https://api.example.test/runs/run-installed/cancellation-status");
+    assertEquals(status.method, "GET");
+    assertEquals(status.headers.get("authorization"), "Bearer private-stop");
+    assertEquals(status.headers.has("content-type"), false);
+    assertEquals(status.body, null);
+    assertEquals(status.redirect, "error");
+    assertEquals(status.credentials, "omit");
+  });
+  it("keeps events working without a stop token and rejects all stop operations", async () => {
+    const f = await fixture("ok", { result: "done" }, true, {
+      stopToken: false,
+      probeStatus: true,
+    });
     const result = await f.call();
     assertEquals(result, {
       status: 200,
@@ -46,6 +61,14 @@ describe("installed project-run dispatcher", () => {
         "Bearer private-writer",
       ],
     ]);
+  });
+  it("rejects invalid public stop IDs before admission", async () => {
+    for (const runId of ["run%2Fother", "x".repeat(129)]) {
+      const f = await fixture("ok", { result: "done" }, true, { runId });
+      await assertRejects(f.call, TypeError, "Invalid public run ID");
+      assertEquals(f.order, []);
+      assertEquals(f.outbound, []);
+    }
   });
   it("refuses ambiguous credential egress bases before admission or allocation", async () => {
     const f = await fixture();

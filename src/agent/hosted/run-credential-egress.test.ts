@@ -22,6 +22,7 @@ function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
       signature: "test-signature",
       invocationToken: "test-invocation",
       eventToken: "test-event",
+      stopToken: "test-stop",
     },
     expiresAtMs,
     signal: owner.signal,
@@ -32,6 +33,11 @@ function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
     id: "events",
     url: "https://api.example.test/runs/fixed/events",
     credential: "eventToken" as const,
+  }, {
+    id: "status",
+    url: "https://api.example.test/runs/fixed/cancellation-status",
+    credential: "stopToken" as const,
+    method: "GET" as const,
   }];
   const operation = createRunCredentialEgressOperation({
     vault,
@@ -74,6 +80,32 @@ describe("host run credential egress", () => {
       base64: "aGVsbG8=",
     }]);
     assertEquals(JSON.stringify(output).includes("test-event"), false);
+  });
+  it("allows only the host to select a bodyless GET", async () => {
+    const { operation, context, requests, routes, vault, owner } = setup();
+    const status = routes[1]!;
+    assertThrows(() =>
+      createRunCredentialEgressOperation({
+        vault,
+        signal: owner.signal,
+        allowedOrigins: ["https://api.example.test"],
+        routes: [{ ...status, method: "DELETE" as never }],
+      })
+    );
+    for (const body of ["", "{}"]) {
+      await assertRejects(() => collect(operation, { routeId: "status", body }, context));
+    }
+    await assertRejects(() => collect(operation, { routeId: "status", method: "POST" }, context));
+    assertEquals(requests.length, 0);
+    await collect(operation, { routeId: "status" }, context);
+    assertEquals(requests.length, 1);
+    assertEquals(requests[0]!.method, "GET");
+    assertEquals(requests[0]!.body, null);
+    assertEquals(requests[0]!.headers.get("authorization"), "Bearer test-stop");
+    await collect(operation, { routeId: "events" }, context);
+    assertEquals(requests[1]!.method, "POST");
+    assertEquals(requests[1]!.headers.get("content-type"), "application/json");
+    assertEquals(await requests[1]!.text(), "{}");
   });
   it("rejects URLs, headers, methods, unknown routes and oversized bodies before fetch", async () => {
     const { operation, context, requests } = setup();
@@ -317,31 +349,44 @@ describe("host run credential egress", () => {
       await result;
     }
   });
-  it("cancels a pending response read when credentials expire", async () => {
-    let cancelled = false;
-    const { operation, context, vault, owner } = setup(
-      () =>
-        Promise.resolve(
-          new Response(
-            new ReadableStream<Uint8Array>({
-              cancel() {
-                cancelled = true;
-              },
-            }),
+  for (const routeId of ["events", "status"]) {
+    it(`cancels a pending ${routeId} response read when credentials expire`, async () => {
+      let cancelled = false;
+      const { operation, context, vault, owner } = setup(
+        () =>
+          Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                cancel() {
+                  cancelled = true;
+                },
+              }),
+            ),
           ),
-        ),
-      Date.now() + 100,
-    );
-    try {
-      const stream = operation.handle({ routeId: "events" }, context)[Symbol.asyncIterator]();
-      await stream.next();
-      await assertRejects(() => stream.next(), Error, "Run credential egress unavailable");
-      assertEquals(cancelled, true);
-    } finally {
-      vault.close();
-      owner.abort();
-    }
-  });
+        Date.now() + 100,
+      );
+      // Node unrefs AbortSignal.timeout. The mock stream has no socket to keep the
+      // pending read alive, so bound the assertion independently of the 30s RPC deadline.
+      const stalled = Promise.withResolvers<never>();
+      const timer = setTimeout(
+        () => stalled.reject(new Error("Expiry did not cancel the read")),
+        2000,
+      );
+      try {
+        const stream = operation.handle({ routeId }, context)[Symbol.asyncIterator]();
+        await stream.next();
+        await Promise.race([
+          assertRejects(() => stream.next(), Error, "Run credential egress unavailable"),
+          stalled.promise,
+        ]);
+        assertEquals(cancelled, true);
+      } finally {
+        clearTimeout(timer);
+        vault.close();
+        owner.abort();
+      }
+    });
+  }
   it("does not return sensitive transport errors", async () => {
     const { operation, context } = setup(() => {
       throw new Error("test-event private transport detail");

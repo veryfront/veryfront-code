@@ -17,7 +17,7 @@ export async function fixture(
   mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
   outputResult: JsonValue = { result: "done" },
   probeEgress = false,
-  config: { apiUrl?: string; stopToken?: boolean } = {},
+  config: { apiUrl?: string; stopToken?: boolean; probeStatus?: boolean; runId?: string } = {},
 ) {
   const reference = {
     version: 1 as const,
@@ -28,7 +28,7 @@ export async function fixture(
     configurationId:
       "configuration-8be713ba46cce2fad31ba40f40aec89aa5c975fa011edc4133e41a2edf0a111f",
   };
-  const runId = "run-installed",
+  const runId = config.runId ?? "run-installed",
     canonicalRunId = "50000000-5000-4000-8000-500000000005",
     attemptId = "60000000-6000-4000-8000-600000000006";
   const raw = JSON.stringify({
@@ -106,10 +106,15 @@ export async function fixture(
                   deadline: Date.now() + 10000,
                   signal: owner.signal,
                 };
-                for (const routeId of ["run.events", "run.cancellation-ack", "run.pause-ack"]) {
+                const routes = ["run.events", "run.cancellation-ack", "run.pause-ack"];
+                if (config.probeStatus) routes.push("run.cancellation-status");
+                for (const routeId of routes) {
+                  const input: JsonValue = routeId === "run.cancellation-status"
+                    ? { routeId }
+                    : { routeId, body: "{}" };
                   const invoke = async () => {
                     for await (
-                      const _part of operation.handle({ routeId, body: "{}" }, call)
+                      const _part of operation.handle(input, call)
                     ) { /* drain */ }
                   };
                   if (config.stopToken === false && routeId !== "run.events") {
