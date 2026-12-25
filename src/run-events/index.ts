@@ -121,6 +121,7 @@ export {
 export {
   getActivityDeltaPayloadSchema,
   getActivitySnapshotPayloadSchema,
+  getAgentRunDelegationUnavailablePayloadSchema,
   getAgentRunDetachedAcceptedPayloadSchema,
   getAgentRunIntegrationConnectionRefusedPayloadSchema,
   getChildRunStatusChangedPayloadSchema,

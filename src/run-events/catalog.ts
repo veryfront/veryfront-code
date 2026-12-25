@@ -92,6 +92,12 @@ const definitions = {
   },
   RUN_STARTED: { name: "Run started", group: "run", category: "ag-ui", kind: "lifecycle" },
   RUN_PARKED: { name: "Run waiting", group: "run", category: "extensions", kind: "lifecycle" },
+  AGENT_RUN_DELEGATION_UNAVAILABLE: {
+    name: "Could not act as you",
+    group: "run",
+    category: "system",
+    kind: "runtime",
+  },
   CHILD_RUN_STATUS_CHANGED: {
     name: "Child run updated",
     group: "run",
