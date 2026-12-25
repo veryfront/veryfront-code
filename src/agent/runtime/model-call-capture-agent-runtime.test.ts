@@ -812,6 +812,75 @@ describe("agent runtime model-call capture", () => {
     });
   }
 
+  it("does not count late reasoning delimiters or empty deltas as watchdog progress", async () => {
+    const watchdogMs = 1_600;
+    let attempts = 0;
+    let failedAt = 0;
+    let replayedAt = 0;
+    const model = registerVeryfrontCloudTestModel(
+      {
+        provider: "veryfront-cloud",
+        modelId: "veryfront-cloud/openai/gpt-rate-limit-late-delimiter",
+        specificationVersion: "v3",
+        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+        doStream: () => {
+          attempts += 1;
+          if (attempts > 1) {
+            replayedAt = performance.now();
+            return Promise.resolve({
+              stream: providerStream([
+                { type: "text-delta", text: "ok" },
+                { type: "finish", finishReason: "stop", totalUsage: {} },
+              ]),
+            });
+          }
+          const lateParts = [
+            { type: "reasoning-delta", id: "reasoning-1", delta: "" },
+            { type: "reasoning-end", id: "reasoning-1" },
+          ];
+          let step = 0;
+          return Promise.resolve({
+            stream: new ReadableStream<unknown>({
+              async pull(controller) {
+                step += 1;
+                if (step === 1) {
+                  controller.enqueue({ type: "reasoning-start", id: "reasoning-1" });
+                  controller.enqueue({
+                    type: "reasoning-delta",
+                    id: "reasoning-1",
+                    delta: "Counting",
+                  });
+                  return;
+                }
+                if (step === 2) await new Promise((resolve) => setTimeout(resolve, watchdogMs));
+                const part = lateParts[step - 2];
+                if (part) {
+                  controller.enqueue(part);
+                  return;
+                }
+                failedAt = performance.now();
+                controller.error(inStreamRateLimitError(5_000));
+              },
+            }),
+          });
+        },
+      } satisfies ModelRuntime,
+    );
+
+    const body = await streamSyntheticTurn(
+      "model-call-capture-rate-limit-late-delimiter",
+      model,
+      bindSyntheticRunEventSink(),
+      { streamIdleTimeoutMs: watchdogMs, streamLifecycleMode: "active" },
+    );
+
+    assertEquals(attempts, 2);
+    // The watchdog's budget is spent, so the replay opens at once. Counting the
+    // late parts as progress would wait half the budget (800 ms) first.
+    assertEquals(replayedAt - failedAt < 500, true);
+    assertEquals(body.includes("ok"), true);
+  });
+
   it("does not retry a rate limit after reasoning followed by visible text", async () => {
     let attempts = 0;
     const model = registerVeryfrontCloudTestModel(

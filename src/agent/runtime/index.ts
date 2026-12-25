@@ -1298,15 +1298,19 @@ interface ProviderStreamAttemptOutput {
   sawNonReasoningEvent: boolean;
   /** Open reasoning blocks by id, with the observation their start carried. */
   openReasoningBlocks: Map<string, unknown>;
-  /** When the client last received output, or when the call started. */
-  lastOutputAtMs: number;
+  /**
+   * When the last non-empty reasoning delta was sent, or when the call started.
+   * Strict stream watchdogs ignore delimiters and empty deltas, so those do not
+   * count as progress here either.
+   */
+  lastProgressAtMs: number;
 }
 
 function createProviderStreamAttemptOutput(): ProviderStreamAttemptOutput {
   return {
     sawNonReasoningEvent: false,
     openReasoningBlocks: createPrivateMap(),
-    lastOutputAtMs: performanceMonotonicClock.nowMs(),
+    lastProgressAtMs: performanceMonotonicClock.nowMs(),
   };
 }
 
@@ -1314,9 +1318,10 @@ function noteProviderStreamAttemptChunk(
   output: ProviderStreamAttemptOutput,
   chunk: Uint8Array,
 ): void {
-  output.lastOutputAtMs = performanceMonotonicClock.nowMs();
   const payload = createPrivateTextDecoder().decode(chunk);
-  let event: { type?: unknown; id?: unknown; privateRuntimeObservation?: unknown } | undefined;
+  let event:
+    | { type?: unknown; id?: unknown; delta?: unknown; privateRuntimeObservation?: unknown }
+    | undefined;
   if (privateTextStartsWith(payload, "data: ")) {
     try {
       const parsed = privateJsonParse(privateTextSlice(payload, "data: ".length));
@@ -1334,6 +1339,9 @@ function noteProviderStreamAttemptChunk(
       output.openReasoningBlocks.set(event.id, event.privateRuntimeObservation);
       return;
     case "reasoning-delta":
+      if (typeof event.delta === "string" && event.delta.length > 0) {
+        output.lastProgressAtMs = performanceMonotonicClock.nowMs();
+      }
       return;
     case "reasoning-end":
       output.openReasoningBlocks.delete(event.id);
@@ -7253,9 +7261,8 @@ export class AgentRuntime {
             throw error;
           }
 
-          // Measured before the close below: a closing delimiter is not progress.
           const silentMs = performanceMonotonicClock.nowMs() -
-            providerStreamAttemptOutput.lastOutputAtMs;
+            providerStreamAttemptOutput.lastProgressAtMs;
           closeProviderStreamAttemptReasoning(providerStreamAttemptOutput, stepController, encoder);
           const retryDelayMs = resolveRuntimeProviderStreamRetryDelayMs(
             readProviderStreamRetryAfterMs(error),
