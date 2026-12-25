@@ -1437,6 +1437,57 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
   );
 });
 
+it("copies only the requested hosted API schema for execution and keeps listings complete", async () => {
+  const copies: ToolDefinition[][] = [];
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({
+        tools: [simpleTool("veryfront__get_project"), projectFileTool("veryfront__get_file")],
+        execute: (name, args) => ({ name, args }),
+      }),
+    traceRemoteTools: (name, operation) => {
+      const result = operation();
+      if (name === "chat.copyRemoteCatalog" && Array.isArray(result)) copies.push(result);
+      return result;
+    },
+  });
+  const tool = "veryfront__get_file";
+  const names = ["veryfront__get_project", tool];
+  assertEquals((await hosted!.listTools()).map(({ name }) => name), names);
+  assertEquals(await hosted!.executeTool(tool, { path: "README.md" }), {
+    name: tool,
+    args: { path: "README.md", project_reference: "project-1" },
+  });
+  assertEquals(copies.map((copy) => copy.map(({ name }) => name)), [names, [tool]]);
+  copies[1]![0]!.parameters.required = [];
+  await assertRejects(() => hosted!.executeTool(tool, {}), VeryfrontError, "path");
+  assertEquals((await hosted!.listTools()).map(({ name }) => name), names);
+});
+
+it("validates unrelated API schemas before a first execution", async () => {
+  const invalid = simpleTool("veryfront__get_project");
+  invalid.parameters = { circular: invalid };
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({ tools: [simpleTool("veryfront__get_file"), invalid] }),
+  });
+  await assertRejects(
+    () => hosted!.executeTool("veryfront__get_file", {}),
+    TypeError,
+    "veryfront__get_project",
+  );
+});
+
 it("snapshots API schemas once per fetch and isolates every listing", async () => {
   const definition = projectFileTool("get_file");
   definition.outputSchema = { type: "object", required: ["content"] };
