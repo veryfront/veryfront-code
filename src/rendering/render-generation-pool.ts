@@ -68,6 +68,7 @@ export class RenderGenerationPool {
     request: Request,
     identity: WorkerGenerationIdentity,
     create: RenderGenerationFactory,
+    assertAuthorized?: () => void,
   ): Promise<Response> {
     request.signal.throwIfAborted();
     const snapshot = requireIdentity(identity);
@@ -92,7 +93,7 @@ export class RenderGenerationPool {
       if (entry.retiring) {
         throw SERVICE_OVERLOADED.create({ detail: "Render generation is draining" });
       }
-      return await generation.render(request, finish);
+      return await generation.render(request, finish, assertAuthorized);
     } catch (error) {
       finish();
       throw error;
