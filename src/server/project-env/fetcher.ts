@@ -279,7 +279,8 @@ export async function fetchProjectEnvVars(
       projectSlug,
       environmentId,
       signal,
-      { "x-project-slug": projectSlug },
+      // Names the credential the values are read for, so the API can check it too.
+      { "x-project-slug": projectSlug, "x-token": token },
     );
   }
 
