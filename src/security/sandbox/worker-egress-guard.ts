@@ -1831,9 +1831,8 @@ export async function guardedEgressFetch(
         }
       }
 
-      const pendingResponse = pinnedResponse
-        ? pinnedResponse
-        : chainPrivatePromise(resolvePrivatePromise(), () => {
+      const pendingResponse = pinnedResponse ??
+        chainPrivatePromise(resolvePrivatePromise(), () => {
           assertNativeRequestProcessing();
           // Indexed, not destructured: destructuring runs Array.prototype's
           // iterator over a tuple that holds the credential-bearing init.

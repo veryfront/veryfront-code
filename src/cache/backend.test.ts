@@ -1040,6 +1040,16 @@ it("ApiCacheBackend reports deadline timing for a stalled entry body without req
     assertEquals(typeof record.headersMs, "number");
     assertEquals(typeof record.bodyMs, "number");
     assertEquals(typeof record.deadlineLagMs, "number");
+
+    await inProject(
+      "project-123",
+      () => cache.setBatch([{ key: "private-key", value: "private-value" }]),
+    );
+    assertEquals(records.length, 2);
+    assertEquals(record.operation, "/entries/{key}");
+    assertEquals(records[1]!.method, "POST");
+    assertEquals(records[1]!.operation, "/entries/write");
+    assertEquals(records[1]!.phase, "body");
     assertEquals(JSON.stringify(records).includes("private-"), false);
   } finally {
     restoreMockFetch();

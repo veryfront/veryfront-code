@@ -12658,7 +12658,8 @@ describe("project run inference credential header", () => {
     const records: Record<string, unknown>[] = [];
     const unsubscribe = __subscribeLogRecordEmitter((entry) => {
       if (
-        scope.getStore() && entry.message === "Observation append deadline reached" && entry.context
+        scope.getStore() && entry.message === "Project run observation deadline reached" &&
+        entry.context
       ) {
         records.push(entry.context);
       }
@@ -12686,6 +12687,7 @@ describe("project run inference credential header", () => {
       assertEquals(records.length, 1);
       const record = records[0]!;
       assertEquals(record.phase, "body");
+      assertEquals(record.operation, "events");
       assertEquals(record.attempt, 1);
       assertEquals(typeof record.deadlineLagMs, "number");
       for (const secret of [token, INFERENCE_TOKEN, "private-receipt", canonicalRunId]) {

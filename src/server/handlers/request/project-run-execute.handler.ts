@@ -3371,6 +3371,7 @@ function getProjectRunObservationAbortReason(signal: AbortSignal): unknown {
 async function withProjectRunObservationDeadline<T>(input: {
   abortSignal: AbortSignal;
   timeoutMs: number;
+  operationName: "events" | "embedding-contexts" | "schema_snapshot";
   operation: (signal: AbortSignal, timing: ReturnType<typeof startRequestTiming>) => Promise<T>;
 }): Promise<T> {
   if (isAbortSignalAborted(input.abortSignal)) {
@@ -3388,7 +3389,10 @@ async function withProjectRunObservationDeadline<T>(input: {
     IntrinsicReflectApply(TaskAbort, controller, [
       new DurableRunEventPersistenceError("Project run observation append timed out"),
     ]);
-    executeLogger.warn("Observation append deadline reached", snapshot);
+    executeLogger.warn("Project run observation deadline reached", {
+      operation: input.operationName,
+      ...snapshot,
+    });
   }, input.timeoutMs);
   const forwardAbort = () =>
     IntrinsicReflectApply(TaskAbort, controller, [
@@ -3432,6 +3436,7 @@ function createHostSchemaCapture(
     const pair = await snapshotRunSchemaPair(definition);
     if (pair.state !== "captured") throw new Error("Run schema snapshot is unavailable");
     await withProjectRunObservationDeadline({
+      operationName: "schema_snapshot",
       abortSignal: signal,
       timeoutMs: PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
       operation: async (signal) => {
@@ -3633,6 +3638,15 @@ function createProjectRunObservationMirror(input: {
     // An advisory batch may be lost without losing the lane, unless the rejection
     // says this writer no longer holds authority over the run.
     let fatal = advisory === undefined;
+    function rejectAppend(status: number): never {
+      if (advisory) advisory.rejectedStatus = status;
+      if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
+      if (fatal) disabled = true;
+      throw new DurableRunEventPersistenceError(
+        `Project run observation append failed (${status})`,
+      );
+    }
+
     const ordinal = ++appendOrdinal;
     const requiresCursor = projectRunObservationBatchRequiresCursor(events);
     if (requiresCursor && latestEventId <= 0) {
@@ -3694,6 +3708,7 @@ function createProjectRunObservationMirror(input: {
         `${scopeHash}:${payloadHash}`,
       )}`;
       ({ body } = await withProjectRunObservationDeadline({
+        operationName: endpoint,
         abortSignal: callerSignal
           ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
             input.abortSignal,
@@ -3741,12 +3756,7 @@ function createProjectRunObservationMirror(input: {
           }
           if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
             const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
-            if (advisory) advisory.rejectedStatus = status;
-            if (isProjectRunObservationAuthorityRejection(status)) fatal = true;
-            if (fatal) disabled = true;
-            throw new DurableRunEventPersistenceError(
-              `Project run observation append failed (${status})`,
-            );
+            rejectAppend(status);
           }
           // An accepted append must still describe this run, advisory or not.
           fatal = true;

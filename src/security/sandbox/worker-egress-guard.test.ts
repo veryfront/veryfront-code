@@ -674,7 +674,9 @@ describe("worker-egress-guard pinned tunnel receipt", () => {
       runtime: {
         connect: ({ signal }) =>
           new Promise<never>((_, reject) => {
-            signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+            signal!.addEventListener("abort", () => reject(new Error("Dial aborted")), {
+              once: true,
+            });
             connecting.resolve();
           }),
       },

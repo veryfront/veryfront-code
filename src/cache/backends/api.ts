@@ -337,13 +337,16 @@ export class ApiCacheBackend implements CacheBackend {
         // braces stay readable.
         const spanUrl = `${sanitizeUrlForSpan(cacheBaseUrl)}${operation}`;
         const controller = new AbortController();
-        const timing = operation === ENTRY_OPERATION || operation === READ_ENTRIES_OPERATION
+        const timing = operation === ENTRY_OPERATION || operation === READ_ENTRIES_OPERATION ||
+            operation === WRITE_ENTRIES_OPERATION
           ? startRequestTiming(controller.signal, this.timeoutMs)
           : undefined;
         const timeoutId = setTimeout(() => {
           const snapshot = timing?.snapshot();
           controller.abort();
-          if (snapshot) logger.warn("Cache entry deadline reached", { method, ...snapshot });
+          if (snapshot) {
+            logger.warn("Cache entry deadline reached", { method, operation, ...snapshot });
+          }
         }, this.timeoutMs);
 
         try {
