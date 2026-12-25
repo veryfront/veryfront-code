@@ -41,7 +41,7 @@ import {
 } from "#veryfront/tool";
 import {
   type DefaultResearchArtifactContext,
-  fetchLatestConversationUserText,
+  readLatestConversationUserText,
   updateDefaultResearchArtifacts,
 } from "../artifacts/default-research-artifact-support.ts";
 import { type AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
@@ -1024,6 +1024,12 @@ function platformDeniedToolNameCandidates(
   return candidates;
 }
 
+function startConversationHistoryRead(input: Parameters<typeof readLatestConversationUserText>[0]) {
+  const controller = new AbortController();
+  const text = readLatestConversationUserText(input, controller.signal);
+  return { controller, text };
+}
+
 type HostedCatalogRunContext = Pick<ToolExecutionContext, "runId" | "runIdBindsToolAuthorization">;
 
 async function prepareHostedChatRuntimeToolAssemblyInternal<
@@ -1272,20 +1278,40 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // observed on the trusted platform source can be distinguished.
   const configuredRemoteToolNames: string[] = [];
   const trustedPlatformRemoteToolNames: string[] = [];
-  for (let index = 0; index < filteredConfiguredRemoteToolSources.length; index++) {
-    const source = filteredConfiguredRemoteToolSources[index]!;
-    const sourceNames = await listProjectScopedRemoteToolNames([source], remoteToolListOptions);
-    const trusted = hasTrustedPlatformSource(source);
-    for (let nameIndex = 0; nameIndex < sourceNames.length; nameIndex++) {
-      const name = sourceNames[nameIndex]!;
-      if (!includesValue(configuredRemoteToolNames, name)) {
-        configuredRemoteToolNames[configuredRemoteToolNames.length] = name;
-      }
-      if (trusted && !includesValue(trustedPlatformRemoteToolNames, name)) {
-        trustedPlatformRemoteToolNames[trustedPlatformRemoteToolNames.length] = name;
+  // History is independent of discovery. Keep the executor's brokered read
+  // in its original phase and apply the hosted result only after rendering.
+  const history =
+    "remoteToolSources" in input || input.preloadLatestConversationUserText === false ||
+      !input.conversationId
+      ? undefined
+      : startConversationHistoryRead({
+        apiUrl: input.apiUrl,
+        authToken: input.taskContext.authToken,
+        conversationId: input.conversationId,
+      });
+  try {
+    for (let index = 0; index < filteredConfiguredRemoteToolSources.length; index++) {
+      const source = filteredConfiguredRemoteToolSources[index]!;
+      const sourceNames = await listProjectScopedRemoteToolNames([source], remoteToolListOptions);
+      const trusted = hasTrustedPlatformSource(source);
+      for (let nameIndex = 0; nameIndex < sourceNames.length; nameIndex++) {
+        const name = sourceNames[nameIndex]!;
+        if (!includesValue(configuredRemoteToolNames, name)) {
+          configuredRemoteToolNames[configuredRemoteToolNames.length] = name;
+        }
+        if (trusted && !includesValue(trustedPlatformRemoteToolNames, name)) {
+          trustedPlatformRemoteToolNames[trustedPlatformRemoteToolNames.length] = name;
+        }
       }
     }
+  } catch (error) {
+    if (history) {
+      history.controller.abort();
+      await history.text;
+    }
+    throw error;
   }
+  const latestUserText = history ? await history.text : undefined;
   if (includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)) {
     assertNoLocalFrameworkKnowledgeToolShadow({
       knowledgeSource,
@@ -1518,12 +1544,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
         system: preparedInstructions,
       });
     }
-  } else if (input.preloadLatestConversationUserText !== false) {
-    const latestUserText = await fetchLatestConversationUserText({
-      apiUrl: input.apiUrl,
-      authToken: input.taskContext.authToken,
-      conversationId: input.conversationId,
-    });
+  } else if (latestUserText !== undefined) {
     preparedInstructions = updateDefaultResearchArtifacts({
       taskContext: input.taskContext,
       latestUserText,

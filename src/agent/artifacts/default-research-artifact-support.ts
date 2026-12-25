@@ -139,6 +139,14 @@ export async function fetchLatestConversationUserText(input: {
   conversationId?: string;
   logger?: DefaultResearchArtifactLogger;
 }): Promise<string | null> {
+  return await readLatestConversationUserText(input);
+}
+
+/** @internal Let hosted discovery cancel its own pending conversation read. */
+export async function readLatestConversationUserText(
+  input: Parameters<typeof fetchLatestConversationUserText>[0],
+  signal?: AbortSignal,
+): Promise<string | null> {
   if (!input.conversationId) {
     return null;
   }
@@ -148,6 +156,7 @@ export async function fetchLatestConversationUserText(input: {
     const response = await fetch(
       `${input.apiUrl}/conversations/${input.conversationId}/messages?limit=20`,
       {
+        ...(signal ? { signal } : {}),
         headers: {
           Authorization: `Bearer ${input.authToken}`,
         },
