@@ -11,7 +11,11 @@ import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/pri
 
 import { isHostHttpApiOrigin } from "#veryfront/config/host-api-base.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
-import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process/env.ts";
+import { resolveHostAddresses } from "#veryfront/platform/compat/dns.ts";
+import {
+  getHostBootEnv,
+  getHostEnvExcludingEnvFile,
+} from "#veryfront/platform/compat/process/env.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import { createNativeRequestInit } from "#veryfront/platform/compat/http/native-request-init.ts";
@@ -66,8 +70,8 @@ export interface OutboundFetchTransport {
    *
    * The guard resolves the destination host before it reaches `fetch` or
    * `pinnedFetch`, so a transport that never opens a socket still triggers a
-   * live lookup unless it supplies this too. Production leaves it unset and
-   * keeps `defaultResolveHost`.
+   * live lookup unless it supplies this too. Hosted API requests can resolve
+   * the gateway Service while keeping the original HTTPS origin.
    */
   resolveHost?: ResolveWorkerHost;
 }
@@ -920,6 +924,29 @@ export function createOriginBoundOutboundFetch(baseUrl: string): typeof fetch {
   return createOriginBoundFetchWithTransport(baseUrl, getTrustedHostTransport());
 }
 
+// The pinned resolver queries DNS directly, so a hosts-file alias cannot steer
+// inference. Change only the lookup for the exact HTTPS API configured at boot.
+// The guard still checks the answers against the original host and the pinned
+// connection still uses that host for TLS and HTTP.
+function veryfrontApiTransport(baseUrl: string): TrustedHostTransport {
+  const transport = getTrustedHostTransport();
+  const gateway = getHostBootEnv("VERYFRONT_API_GATEWAY_DNS_NAME");
+  if (!gateway) return transport;
+  const base = new NativeURL(baseUrl);
+  if (
+    readNativeURLString(base, URLProtocolGet) !== "https:" ||
+    readNativeURLString(base, URLOriginGet) !==
+      parseOperatorVeryfrontApiOrigin(getHostBootEnv("VERYFRONT_API_BASE_URL"))
+  ) return transport;
+
+  const apiHost = readNativeURLString(base, URLHostnameGet);
+  const resolve = transport.resolveHost ?? resolveHostAddresses;
+  return {
+    ...transport,
+    resolveHost: (host) => resolve(host === apiHost ? gateway : host),
+  };
+}
+
 /**
  * Create a credential-safe transport for the Veryfront API at `baseUrl`.
  *
@@ -936,7 +963,7 @@ export function createVeryfrontApiOriginBoundOutboundFetch(
 ): typeof fetch {
   return createOriginBoundFetchWithTransport(
     baseUrl,
-    getTrustedHostTransport(),
+    veryfrontApiTransport(baseUrl),
     false,
     true,
     onRequestDispatched,

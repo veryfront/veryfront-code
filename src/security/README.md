@@ -368,6 +368,12 @@ when one origin is enough. When the guard blocks a hostname because its DNS
 answer is private, the error names the variable to set: the origin list for an
 origin-bound transport, and this host list for any other fetch.
 
+Hosted servers can set `VERYFRONT_API_GATEWAY_DNS_NAME` to the gateway Service
+DNS name. For the HTTPS origin in `VERYFRONT_API_BASE_URL`, the Veryfront API
+transport resolves that name and pins the returned addresses. It keeps the API
+hostname for TLS, HTTP and the existing address policy. Both settings come from
+the host at startup. A failed gateway lookup stops the request.
+
 The API transport permits exact operator-configured origins. CLI commands seal
 `VERYFRONT_API_URL` and `VERYFRONT_API_BASE_URL` before loading project config,
 excluding values copied from project `.env` files. Hosted runtimes and
