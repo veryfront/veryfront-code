@@ -409,9 +409,9 @@ export function wrapHostToolSetWithMcpPolicy(
             }
             : hostApprovalOrigin(definition, serverId),
           async (input) =>
-            liveCall
-              ? (await liveCall).run(input)
-              : ReflectApply(execute, this, [input, execOptions]),
+            liveCall === undefined
+              ? ReflectApply(execute, this, [input, execOptions])
+              : (await liveCall).run(input),
         );
       },
     };
