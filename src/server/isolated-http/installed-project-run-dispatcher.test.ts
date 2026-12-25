@@ -1,3 +1,4 @@
+import { deleteEnv, setEnv } from "#veryfront/platform/compat/process/env.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
@@ -18,6 +19,7 @@ async function fixture(
   mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
   outputResult: JsonValue = { result: "done" },
   probeEgress = false,
+  config: { apiUrl?: string; stopToken?: boolean } = {},
 ) {
   const reference = {
     version: 1 as const,
@@ -64,7 +66,7 @@ async function fixture(
         "x-token": "private-invocation",
         "x-veryfront-run-event-token": "private-writer",
         "x-veryfront-source-token": "private-source",
-        "x-veryfront-run-stop-token": "private-stop",
+        ...(config.stopToken === false ? {} : { "x-veryfront-run-stop-token": "private-stop" }),
       },
     }),
   );
@@ -79,7 +81,12 @@ async function fixture(
       const retired = Promise.withResolvers<void>();
       const closed = Promise.withResolvers<{ reason: string; release: "released" }>();
       const operations = options.createOperations(binding, owner.signal);
-      assertEquals([...operations.operations.keys()], ["project.run.context", "vf.egress"]);
+      assertEquals(
+        [...operations.operations.keys()],
+        config.apiUrl?.startsWith("http:")
+          ? ["project.run.context"]
+          : ["project.run.context", "vf.egress"],
+      );
       return {
         signal: owner.signal,
         settled: retired.promise,
@@ -102,9 +109,18 @@ async function fixture(
                   signal: owner.signal,
                 };
                 for (const routeId of ["run.events", "run.cancellation-ack", "run.pause-ack"]) {
-                  for await (
-                    const _part of operation.handle({ routeId, body: "{}" }, call)
-                  ) { /* drain */ }
+                  const invoke = async () => {
+                    for await (
+                      const _part of operation.handle({ routeId, body: "{}" }, call)
+                    ) { /* drain */ }
+                  };
+                  if (config.stopToken === false && routeId !== "run.events") {
+                    const count = outbound.length;
+                    await assertRejects(invoke);
+                    assertEquals(outbound.length, count);
+                  } else {
+                    await invoke();
+                  }
                 }
                 await assertRejects(async () => {
                   for await (
@@ -158,7 +174,7 @@ async function fixture(
       },
     }],
     configurationReferences: { version: 1, references: [reference] },
-    apiUrl: "https://api.example.test",
+    apiUrl: config.apiUrl ?? "https://api.example.test",
     expectedBrokerInstanceId: "broker",
     sessions,
     allocator: {} as never,
@@ -228,6 +244,45 @@ describe("installed project-run dispatcher", () => {
         ],
       ],
     );
+  });
+  it("preserves boot-approved HTTP dispatch without credential egress", async () => {
+    const apiUrl = "http://api.example.test:4000";
+    setEnv("VERYFRONT_API_URL", apiUrl);
+    try {
+      const f = await fixture("ok", { result: "done" }, false, { apiUrl });
+      const result = await f.call();
+      assertEquals(result, {
+        status: 200,
+        headers: [["x-veryfront-runtime-name", "captured-runtime"]],
+        body: { result: "done" },
+      });
+      assertEquals(f.order, [
+        "admission",
+        "allocate",
+        "runtime.install",
+        "accept",
+        "project.run.execute",
+        "release",
+      ]);
+      assertEquals(f.outbound, []);
+    } finally {
+      deleteEnv("VERYFRONT_API_URL");
+    }
+  });
+  it("keeps events working without a stop token and rejects acknowledgement egress", async () => {
+    const f = await fixture("ok", { result: "done" }, true, { stopToken: false });
+    const result = await f.call();
+    assertEquals(result, {
+      status: 200,
+      headers: [["x-veryfront-runtime-name", "captured-runtime"]],
+      body: { result: "done" },
+    });
+    assertEquals(f.outbound.map((request) => [request.url, request.headers.get("authorization")]), [
+      [
+        "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/events",
+        "Bearer private-writer",
+      ],
+    ]);
   });
   it("refuses ambiguous credential egress bases before admission or allocation", async () => {
     const f = await fixture();
