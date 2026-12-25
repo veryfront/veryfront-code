@@ -211,8 +211,13 @@ step.
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
-the existing defaults above. Deferred inventories show up to 20 descriptions;
-`veryfront__tool_search` also finds authorized tools omitted from that initial inventory.
+the existing defaults above.
+
+If you defer up to 20 tools, the startup inventory lists each tool with its
+description when available. For larger catalogs, it shows groups and reserves
+up to 20 individual summaries for tools whose namespace or resource query is
+missing from the map. Use `veryfront__tool_search` to find authorized tools
+omitted from the inventory.
 
 The startup inventory lists connected-app namespace groups such as `outlook__` and
 platform resource groups such as `veryfront__identity-access__users__`, using the catalog's
