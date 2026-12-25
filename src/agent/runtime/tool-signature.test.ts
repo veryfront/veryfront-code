@@ -1,0 +1,94 @@
+import { assertEquals } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import type { ToolDefinition } from "#veryfront/tool";
+import { createProviderNativeToolExposureDefinitions } from "./provider-native-tool-inventory.ts";
+import { withToolSignatures } from "./tool-signature.ts";
+
+function signature(parameters: ToolDefinition["parameters"]) {
+  const match = { name: "lookup", description: "Find a record", status: "loaded" as const };
+  return withToolSignatures([match], [], [{ ...match, parameters }])[0]!.signature;
+}
+
+it("summarizes the project member contracts without copying values or parameter prose", () => {
+  const project: ToolDefinition["parameters"] = {
+    type: "string",
+    description: "Project name",
+    default: "sample",
+  };
+  assertEquals(
+    signature({
+      type: "object",
+      properties: { project_reference: project, user_id: { type: "string" } },
+      required: ["user_id"],
+    }),
+    "(user_id: string, project_reference?: string)",
+  );
+  assertEquals(
+    signature({
+      type: "object",
+      properties: {
+        limit: { type: "integer" },
+        cursor: { type: "string" },
+        project_reference: project,
+      },
+    }),
+    "(limit?: integer, cursor?: string, project_reference?: string)",
+  );
+  assertEquals(
+    signature({
+      type: "object",
+      properties: {
+        flags: { type: "array", items: { type: "boolean" } },
+        mode: { enum: ["A", "B"] },
+      },
+    }),
+    "(flags?: array, mode?: unknown)",
+  );
+});
+
+it("omits unrepresentable or over-budget hints instead of dropping required fields", () => {
+  const schema: ToolDefinition["parameters"] = {
+    type: "object",
+    properties: { a: { type: "string" } },
+  };
+  assertEquals(signature({ ...schema, required: ["b"] }), undefined);
+  assertEquals(signature({ ...schema, oneOf: [schema] }), undefined);
+  assertEquals(signature({ ...schema, description: "x".repeat(65_536) }), undefined);
+  assertEquals(signature({ ...schema, properties: { "a, b": {} } }), undefined);
+  const wide = (length: number) =>
+    signature({
+      type: "object",
+      properties: { ["k".repeat(length)]: { type: "string" } },
+    });
+  assertEquals(wide(245)?.length, 256);
+  assertEquals(wide(246), undefined);
+});
+
+it("ignores accessors and provider-native entries without losing other matches", () => {
+  let reads = 0;
+  const unsafe = () => {
+    reads++;
+    throw new Error("unexpected getter");
+  };
+  const [native] = createProviderNativeToolExposureDefinitions({
+    provider: "anthropic",
+    toolNames: ["web_search"],
+  });
+  const clean: ToolDefinition = {
+    name: "clean",
+    description: "Safe",
+    parameters: { type: "object", properties: {} },
+  };
+  const accessor = Object.defineProperty({ ...clean, name: "accessor" }, "parameters", {
+    get: unsafe,
+  });
+  const badName = Object.defineProperty({ ...clean }, "name", { get: unsafe });
+  const matches = ["accessor", "web_search", "clean"].map((name) => ({
+    name,
+    description: "Match",
+    status: "loaded" as const,
+  }));
+  const result = withToolSignatures(matches, [], [badName, accessor, native!, clean]);
+  assertEquals(result.map((match) => match.signature), [undefined, undefined, "()"]);
+  assertEquals(reads, 0);
+});

@@ -247,6 +247,8 @@ export type ToolSearchMatch = {
   name: string;
   description: string;
   status: "available" | "loaded";
+  /** Compact input hint for query and names results. */
+  signature?: string;
   discovery?: ToolDiscoveryMetadata;
 };
 

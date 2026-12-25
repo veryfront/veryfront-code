@@ -490,6 +490,7 @@ import {
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
+import { withToolSignatures } from "./tool-signature.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
@@ -2034,7 +2035,11 @@ function executeFrameworkToolSearch(input: {
       step: input.plan,
     });
     return {
-      result: { ...result, nextStep: toolSearchNamesNextStep(result) },
+      result: {
+        ...result,
+        matches: withToolSignatures(result.matches, available, deferred),
+        nextStep: toolSearchNamesNextStep(result),
+      },
       checkpoint: checkpoint(),
     };
   }
@@ -2077,7 +2082,11 @@ function executeFrameworkToolSearch(input: {
       : " More group members remain. Repeat this query on the next model step to load the next batch.";
   }
   return {
-    result: { ...result, nextStep },
+    result: {
+      ...result,
+      matches: withToolSignatures(result.matches, available, deferred),
+      nextStep,
+    },
     checkpoint: checkpoint(),
   };
 }

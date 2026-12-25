@@ -371,9 +371,12 @@ until a search loads them. The runtime attaches the provider's native schema on
 the next model step.
 
 Search ranks an exact tool name first, followed by normalized substrings in the
-tool name, description, and input parameter descriptions. It returns at most
-five names and descriptions. Results never include schemas, and `veryfront__tool_search`
-has no pagination options.
+tool name, description, and input parameter descriptions. A phrase query returns
+up to five matches. A group query returns up to ten. The `query` and `names`
+modes include a compact input signature when the runtime can summarize the
+tool's arguments. For example, `(user_id: string, project_reference?: string)`
+means you must supply `user_id` and can omit `project_reference`. Use the loaded
+tool definition on the next step for the full input constraints.
 
 Loading a schema never authorizes a tool. The runtime rechecks authorization
 before execution. It also filters restored loaded-tool state against the

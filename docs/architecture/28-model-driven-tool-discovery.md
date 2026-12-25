@@ -208,8 +208,12 @@ Root skill instructions remain inline. Advertised reference-file results from
 bypassing them. Loading a reference still requires the parent skill and its
 authorized reference path. Result retrieval does not widen file access.
 
-- Schema-free results: `{ name, description, status: "available" | "loaded" }`.
-  Input schemas are never returned by a search.
+- After loading decisions, `query` and `names` add an optional `signature` to
+  each reported match. It summarizes top-level object parameters, lists
+  required fields first and marks optional fields with `?`. The runtime omits
+  the hint for provider-native tools, unsupported shapes, input schemas over
+  65,536 bytes or signatures over 256 ASCII characters. Only the explicit
+  `schema` mode returns full contracts. Validation and checkpointing are unchanged.
 - Searches the run's authorized catalog only, under the same project and
   integration gating as the eager path.
 - Deterministic, case-insensitive matching. Underscores are treated as spaces.
