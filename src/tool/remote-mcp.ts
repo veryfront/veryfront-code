@@ -1,3 +1,4 @@
+import { withSpan, withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
   readRegisteredMcpServer,
   registeredToolCall,
@@ -797,17 +798,22 @@ async function parseJsonRpcResponse(
   signal: AbortSignal,
 ): Promise<unknown> {
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-  const text = await readBoundedResponseText(response, maxBytes, signal);
+  const text = await withSpan(
+    "mcp.readResponseBody",
+    () => readBoundedResponseText(response, maxBytes, signal),
+  );
 
-  if (contentType.includes("text/event-stream")) {
-    return parseJsonRpcSsePayload(text, expectedId);
-  }
+  return withSpanSync("mcp.parseResponse", () => {
+    if (contentType.includes("text/event-stream")) {
+      return parseJsonRpcSsePayload(text, expectedId);
+    }
 
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw protocolError("Remote MCP response body was not valid JSON");
-  }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw protocolError("Remote MCP response body was not valid JSON");
+    }
+  });
 }
 
 async function resolveValue<T>(
@@ -1860,10 +1866,11 @@ function createRemoteMCPToolSourceWithFetch(
         operation: cursor === undefined ? "discovery" : "discovery-page",
         runId: context?.runId,
       }, lease);
-      const { definitions, nextCursor } = normalizeToolListPage(
-        getJsonRpcResult(payload, requestId),
+      const { definitions, nextCursor } = withSpanSync(
+        "mcp.normalizeToolList",
+        () => normalizeToolListPage(getJsonRpcResult(payload, requestId)),
       );
-      catalog.accept(definitions);
+      withSpanSync("mcp.collectToolList", () => catalog.accept(definitions));
       if (nextCursor === undefined) {
         parameterHeaders.set(await remoteMcpSessionKey(endpoint, headers), catalog.annotations);
         shared?.parameterHeaders.set(endpoint, catalog.annotations);
