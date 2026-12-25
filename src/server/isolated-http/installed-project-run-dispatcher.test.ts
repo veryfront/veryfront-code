@@ -1,4 +1,4 @@
-import { deleteEnv, setEnv } from "#veryfront/platform/compat/process/env.ts";
+import { getEnvOverlayStorage } from "#veryfront/platform/compat/process/env.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
@@ -247,7 +247,17 @@ describe("installed project-run dispatcher", () => {
   });
   it("preserves boot-approved HTTP dispatch without credential egress", async () => {
     const apiUrl = "http://api.example.test:4000";
-    setEnv("VERYFRONT_API_URL", apiUrl);
+    // Boot routing ignores later process.env writes. Deno supplies a test
+    // overlay; Node/Bun need the same test-only hook for this fixture.
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousHook = globals.__vfTestEnvOverlay;
+    const existing = getEnvOverlayStorage()?.getStore();
+    const overlay = existing instanceof Map ? existing : new Map<string, string | null>();
+    const previousUrl = overlay.get("VERYFRONT_API_URL");
+    if (!(existing instanceof Map)) {
+      globals.__vfTestEnvOverlay = { storage: { getStore: () => overlay } };
+    }
+    overlay.set("VERYFRONT_API_URL", apiUrl);
     try {
       const f = await fixture("ok", { result: "done" }, false, { apiUrl });
       const result = await f.call();
@@ -266,7 +276,10 @@ describe("installed project-run dispatcher", () => {
       ]);
       assertEquals(f.outbound, []);
     } finally {
-      deleteEnv("VERYFRONT_API_URL");
+      if (previousUrl === undefined) overlay.delete("VERYFRONT_API_URL");
+      else overlay.set("VERYFRONT_API_URL", previousUrl);
+      if (previousHook === undefined) delete globals.__vfTestEnvOverlay;
+      else globals.__vfTestEnvOverlay = previousHook;
     }
   });
   it("keeps events working without a stop token and rejects acknowledgement egress", async () => {
