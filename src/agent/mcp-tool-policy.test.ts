@@ -222,6 +222,56 @@ describe("agent/mcp-tool-policy", () => {
     assertEquals((await wrapped.listTools()).map((tool) => tool.name), ["delete_docs"]);
   });
 
+  it("expands platform selectors once per listing and checks revocation before dispatch", async () => {
+    const allow = ["get_file", "get_skill_source", "delete_file"];
+    const deny = ["delete_file"];
+    const approval = { tools: ["get_skill_source"] };
+    const reads = { allow: 0, deny: 0, approval: 0 };
+    const policy = withPlatformMcpPolicyAliases({
+      get allow() {
+        reads.allow++;
+        return allow;
+      },
+      get deny() {
+        reads.deny++;
+        return deny;
+      },
+      get approval() {
+        reads.approval++;
+        return approval;
+      },
+      approvalPolicy: { approvers: [role("admin")] },
+    });
+    const definitions = ["get_file", "read_skill_source", "delete_file", "other"].map((name) => ({
+      ...remoteTool(`veryfront__${name}`),
+      outputSchema: emptyParameters,
+    }));
+    const calls: string[] = [];
+    const wrapped = wrapRemoteToolSourceWithMcpPolicy(remoteSource(definitions, calls), policy);
+    const list = async () => {
+      reads.allow = reads.deny = reads.approval = 0;
+      const tools = await wrapped.listTools();
+      assertEquals(reads, { allow: 1, deny: 1, approval: 1 });
+      return tools.map((tool) => [tool.name, "anyOf" in tool.outputSchema!]);
+    };
+    assertEquals(await list(), [
+      ["veryfront__get_file", false],
+      ["veryfront__read_skill_source", true],
+    ]);
+
+    deny.push("get_file");
+    const error = captureThrown(() => wrapped.executeTool("veryfront__get_file", {}));
+    assertPermissionDenied(error, 'Tool "veryfront__get_file" is not allowed for this run');
+    assertEquals(calls, []);
+
+    allow.push("other");
+    approval.tools[0] = "other";
+    assertEquals(await list(), [
+      ["veryfront__read_skill_source", false],
+      ["veryfront__other", true],
+    ]);
+  });
+
   it("wrapped remote source preserves a non-enumerable id", () => {
     const source = remoteSourceWithNonEnumerableId([
       remoteTool("search_docs"),
