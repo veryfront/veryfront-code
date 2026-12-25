@@ -1,5 +1,6 @@
+import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeBrowserModule } from "./browser-package.ts";
-import { assertThrows } from "#std/assert";
+import { assertRejects, assertThrows } from "#std/assert";
 import { STANDARD_ROOT_NPM_EXTENSION_DIRECTORIES } from "#veryfront/extensions/first-party-defaults.ts";
 import {
   assertEquals,
@@ -28,6 +29,67 @@ import {
 } from "./npm-extension-package-metadata.ts";
 
 const repoRoot = new URL("../../", import.meta.url);
+
+describe("root npm declarations", () => {
+  it("fails before pruning when a public declaration is missing", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      await Deno.mkdir(`${root}/esm`);
+      await Deno.writeTextFile(`${root}/esm/index.d.ts`, "export {};");
+      const file = `${root}/esm/worker.d.ts`;
+      await Deno.writeTextFile(file, "export {};");
+      assertThrows(
+        () =>
+          prunePrivateDeclarations(root, {
+            types: "./esm/index.d.ts",
+            exports: { "./client": { import: "./esm/client.js" } },
+          }),
+        Error,
+        "Missing npm declaration for ./esm/client.js",
+      );
+      assertEquals(await Deno.readTextFile(file), "export {};");
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("keeps the public type graph and runtime files, omitting private declarations", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      await Deno.mkdir(`${root}/esm`);
+      const files = {
+        "index.d.ts": 'export * from "./public.js";',
+        "public.d.ts": 'export type T = import("./shared.js").T;',
+        "shared.d.ts": 'export * from "./index.js"; export type T = string;',
+        "subpath.d.ts": '/// <reference path="./ambient.d.ts" />\nexport {};',
+        "ambient.d.ts": "declare const version: string;",
+        "worker.d.ts": "export {};",
+        "worker.js": "export {};",
+      };
+      for (const [file, text] of Object.entries(files)) {
+        await Deno.writeTextFile(`${root}/esm/${file}`, text);
+      }
+      prunePrivateDeclarations(root, {
+        types: "./esm/index.d.ts",
+        exports: {
+          "./subpath": {
+            types: "./esm/subpath.d.ts",
+            import: "./esm/subpath.js",
+          },
+          "./docs/*": "./docs/*",
+        },
+      });
+      for (const [file, text] of Object.entries(files)) {
+        const read = () => Deno.readTextFile(`${root}/esm/${file}`);
+        if (file === "worker.d.ts") {
+          await assertRejects(read, Deno.errors.NotFound);
+        } else assertEquals(await read(), text);
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
 
 it("exports agent skill helpers as a public package subpath", async () => {
   const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));

@@ -34,6 +34,7 @@ import {
 	patchDntDenoShim,
 } from "./dnt-polyfill.ts";
 import { NPM_DNT_COMPILER_OPTIONS } from "./dnt-compiler-options.ts";
+import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeNpmPackageMetadata } from "./npm-package-metadata.ts";
 import { verifyNpmRealDenoPaths } from "./npm-real-deno-paths.ts";
 import { assertNpmRuntimeHelperContract } from "./npm-runtime-helper-contract.ts";
@@ -405,6 +406,7 @@ await build({
 		pkg.exports["./docs/*"] = "./docs/*";
 		addTypesExportEntries(pkg.exports);
 		normalizeNpmPackageMetadata(pkg);
+		prunePrivateDeclarations("./npm", pkg);
 		await Deno.writeTextFile(pkgPath, JSON.stringify(pkg, null, 2));
 	},
 });
