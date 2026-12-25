@@ -180,6 +180,7 @@ import {
   withRuntimeProviderStreamErrorProvenance,
 } from "./chat-stream-handler.ts";
 import { StreamLifecycleFailure } from "#veryfront/agent/streaming/lifecycle/index.ts";
+import { createRepeatedToolDiscoveryGuard, rediscoveredTool } from "./repeated-tool-discovery.ts";
 import { repairToolCall } from "./repair-tool-call.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
@@ -4998,6 +4999,7 @@ export class AgentRuntime {
         this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
 
       const searchFirstTurn = startsUserTurn(currentMessages);
+      const discoveryGuard = createRepeatedToolDiscoveryGuard();
       for (let step = 0; step < maxSteps; step++) {
         throwIfAborted(abortSignal);
         this.status = "thinking";
@@ -5236,7 +5238,7 @@ export class AgentRuntime {
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
                 hasNextStep: step + 1 < maxSteps,
-                finalAnswerStep: isFinalAnswerStep({
+                finalAnswerStep: discoveryGuard.shouldAnswer(step) || isFinalAnswerStep({
                   runMaxSteps,
                   step,
                   maxSteps,
@@ -5494,6 +5496,8 @@ export class AgentRuntime {
           }, outputSchema);
         }
 
+        const firstToolIndex = toolCalls.length;
+        let searchMatch: string | undefined;
         const isFinalMaxStepsToolTurn = step + 1 >= maxSteps;
 
         try {
@@ -5658,6 +5662,7 @@ export class AgentRuntime {
                     plan: effectiveToolExposurePlan,
                     state: toolExposureState,
                   });
+                  searchMatch = rediscoveredTool(search.result);
                   if (didReloadProjectAgentWriteTool(search.result)) {
                     agentWriteFinalResponseToolGuardEnabled = false;
                   }
@@ -5938,6 +5943,13 @@ export class AgentRuntime {
           throw error;
         }
 
+        discoveryGuard.recordStep(
+          step,
+          response.toolCalls.length === 1 && toolCalls.length === firstToolIndex + 1
+            ? toolCalls[firstToolIndex]
+            : undefined,
+          searchMatch,
+        );
         if (isFinalMaxStepsToolTurn) {
           maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
           await observeGeneratedProviderTurnFinishOnce({
@@ -6261,6 +6273,7 @@ export class AgentRuntime {
       owesResumeToolCall: !resumeToolCallExecuted && this.#resumeToolCall !== undefined,
     });
     if (runStepBudgetUsed) finalFinishReason = RUN_STEP_BUDGET_FINISH_REASON;
+    const discoveryGuard = createRepeatedToolDiscoveryGuard();
     for (
       let step = startStep;
       !completedWithinStepBudget && step < stepLimit;
@@ -6801,7 +6814,7 @@ export class AgentRuntime {
             ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
               firstCallOfUserTurn,
               hasNextStep: step + 1 < maxSteps,
-              finalAnswerStep: isFinalAnswerStep({
+              finalAnswerStep: discoveryGuard.shouldAnswer(step) || isFinalAnswerStep({
                 runMaxSteps,
                 step,
                 maxSteps,
@@ -7121,6 +7134,8 @@ export class AgentRuntime {
       }
       finalFinishReason = state.finishReason ?? finalFinishReason;
 
+      const firstToolIndex = toolCalls.length;
+      let searchMatch: string | undefined;
       const streamedToolCalls: StreamingToolCall[] = [];
       for (const toolCall of state.toolCalls.values()) {
         pushPrivateArray(streamedToolCalls, toolCall);
@@ -7724,6 +7739,7 @@ export class AgentRuntime {
               plan: effectiveToolExposurePlan,
               state: toolExposureState,
             });
+            searchMatch = rediscoveredTool(search.result);
             if (didReloadProjectAgentWriteTool(search.result)) {
               agentWriteFinalResponseToolGuardEnabled = false;
             }
@@ -8000,6 +8016,14 @@ export class AgentRuntime {
         );
       }
 
+      discoveryGuard.recordStep(
+        step,
+        streamedToolCalls.length === 1 && state.suppressedToolCalls.length === 0 &&
+          toolCalls.length === firstToolIndex + 1
+          ? toolCalls[firstToolIndex]
+          : undefined,
+        searchMatch,
+      );
       // The host may end the turn once this step's tool results are recorded
       // (a confirmed project switch does). The turn completes here: a recovered
       // execution must not call the model again either, so the boundary below
