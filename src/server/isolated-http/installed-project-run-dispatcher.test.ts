@@ -17,6 +17,7 @@ const projectId = "10000000-1000-4000-8000-100000000001",
 async function fixture(
   mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
   outputResult: JsonValue = { result: "done" },
+  probeEgress = false,
 ) {
   const reference = {
     version: 1 as const,
@@ -63,9 +64,11 @@ async function fixture(
         "x-token": "private-invocation",
         "x-veryfront-run-event-token": "private-writer",
         "x-veryfront-source-token": "private-source",
+        "x-veryfront-run-stop-token": "private-stop",
       },
     }),
   );
+  const outbound: Request[] = [];
   const sessions: Pick<HostedExecutorSessionPool, "start"> = {
     start(options) {
       order.push("allocate");
@@ -76,21 +79,40 @@ async function fixture(
       const retired = Promise.withResolvers<void>();
       const closed = Promise.withResolvers<{ reason: string; release: "released" }>();
       const operations = options.createOperations(binding, owner.signal);
-      assertEquals([...operations.operations.keys()], ["project.run.context"]);
+      assertEquals([...operations.operations.keys()], ["project.run.context", "vf.egress"]);
       return {
         signal: owner.signal,
         settled: retired.promise,
         closed: closed.promise,
         binding,
         ready: Promise.resolve({
-          request(name: string, body: unknown) {
+          async request(name: string, body: unknown) {
             order.push(name);
             if (name === "runtime.install") {
               assertEquals(
                 (body as { runtimeConfiguration: unknown }).runtimeConfiguration,
                 reference,
               );
-              return Promise.resolve({ installed: true });
+              if (probeEgress) {
+                const operation = operations.operations.get("vf.egress")!;
+                if (operation.mode !== "stream") throw new Error("Expected stream operation");
+                const call = {
+                  binding,
+                  deadline: Date.now() + 10000,
+                  signal: owner.signal,
+                };
+                for (const routeId of ["run.events", "run.cancellation-ack", "run.pause-ack"]) {
+                  for await (
+                    const _part of operation.handle({ routeId, body: "{}" }, call)
+                  ) { /* drain */ }
+                }
+                await assertRejects(async () => {
+                  for await (
+                    const _part of operation.handle({ routeId: "https://foreign.test" }, call)
+                  ) { /* drain */ }
+                });
+              }
+              return { installed: true };
             }
             throw new Error("Execution must use the stream transport");
           },
@@ -143,6 +165,10 @@ async function fixture(
     connectTransport: (() => {}) as never,
     ownerSignal: owner.signal,
     fetch(_url, init) {
+      if (_url instanceof Request) {
+        outbound.push(_url);
+        return Promise.resolve(Response.json({ accepted: true }));
+      }
       order.push("admission");
       const headers = new Headers(init?.headers);
       assertEquals(headers.get("x-veryfront-source-token"), null);
@@ -168,6 +194,7 @@ async function fixture(
   const dispatch = createInstalledProjectRunDispatcher(options);
   return {
     options,
+    outbound,
     request,
     context: { ...createCtx(signed.publicKeyPem), projectId, projectSlug: "project" },
     order,
@@ -176,6 +203,45 @@ async function fixture(
   };
 }
 describe("installed project-run dispatcher", () => {
+  it("admits only fixed canonical-run egress routes with their scoped credentials", async () => {
+    const f = await fixture("ok", { result: "done" }, true);
+    await f.call();
+    assertEquals(
+      f.outbound.map((
+        request,
+      ) => [request.url, request.method, request.headers.get("authorization")]),
+      [
+        [
+          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/events",
+          "POST",
+          "Bearer private-writer",
+        ],
+        [
+          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/cancellation-ack",
+          "POST",
+          "Bearer private-stop",
+        ],
+        [
+          "https://api.example.test/runs/50000000-5000-4000-8000-500000000005/pause-ack",
+          "POST",
+          "Bearer private-stop",
+        ],
+      ],
+    );
+  });
+  it("refuses ambiguous credential egress bases before admission or allocation", async () => {
+    const f = await fixture();
+    for (
+      const apiUrl of [
+        "https://user:password@api.example.test",
+        "https://api.example.test?redirect=foreign",
+        "https://api.example.test#fragment",
+      ]
+    ) {
+      assertThrows(() => createInstalledProjectRunDispatcher({ ...f.options, apiUrl }), TypeError);
+    }
+    assertEquals(f.order, []);
+  });
   it("refuses unapproved plaintext API configuration before admission or allocation", async () => {
     const f = await fixture();
     assertThrows(
