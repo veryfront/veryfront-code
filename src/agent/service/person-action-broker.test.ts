@@ -489,17 +489,16 @@ describe("managed broker delegated requests", () => {
   }
 
   it("passes the audience's own 403 through, and waits on no approval for it", async () => {
-    for (
-      const body of [
-        { error: "forbidden", detail: "This order belongs to someone else" },
-        // Shaped like the API's approval, but the audience's own answer: never a card.
-        {
-          slug: "approval-required",
-          approval_id: "50000000-5000-4000-8000-500000000001",
-          expires_at: "2026-12-21T10:10:00.000Z",
-        },
-      ]
-    ) {
+    const bodies: Array<Record<string, string>> = [
+      { error: "forbidden", detail: "This order belongs to someone else" },
+      // Shaped like the API's approval, but the audience's own answer: never a card.
+      {
+        slug: "approval-required",
+        approval_id: "50000000-5000-4000-8000-500000000001",
+        expires_at: "2026-12-21T10:10:00.000Z",
+      },
+    ];
+    for (const body of bodies) {
       const f = fixture({ respond: () => Response.json({ status: 403, headers: {}, body }) });
       assertEquals(await f.delegated(), { ok: true, status: 403, headers: {}, body });
       assertEquals(f.calls.length, 1);
