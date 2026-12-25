@@ -45,27 +45,67 @@ function requiredNames(
   return required;
 }
 
+// These constraints can change which top-level arguments are valid or required.
+const UNSUPPORTED_CONSTRAINTS = [
+  "$ref",
+  "$dynamicRef",
+  "$recursiveRef",
+  "oneOf",
+  "anyOf",
+  "allOf",
+  "if",
+  "not",
+  "dependencies",
+  "dependentRequired",
+  "dependentSchemas",
+  "patternProperties",
+  "propertyNames",
+  "minProperties",
+  "maxProperties",
+  "const",
+  "enum",
+];
+
+function hasDynamicInputs(schema: Record<string, BoundedJsonValue>): boolean {
+  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) {
+    return true;
+  }
+  if (schema.unevaluatedProperties !== undefined && schema.unevaluatedProperties !== false) {
+    return true;
+  }
+  for (let i = 0; i < UNSUPPORTED_CONSTRAINTS.length; i++) {
+    if (schema[UNSUPPORTED_CONSTRAINTS[i]!] !== undefined) return true;
+  }
+  return false;
+}
+
+function fieldType(field: BoundedJsonValue | undefined): string {
+  return isRecord(field) && typeof field.type === "string" && INPUT_TYPES.has(field.type)
+    ? field.type
+    : "unknown";
+}
+
 // Read only the detached snapshot. Never interpolate descriptions, defaults or enum values.
 function inputSignature(schema: BoundedJsonValue): string | undefined {
   if (!isRecord(schema) || schema.type !== "object" || !isRecord(schema.properties)) return;
-  if (
-    schema.oneOf !== undefined || schema.anyOf !== undefined || schema.allOf !== undefined ||
-    schema.$ref !== undefined || schema.if !== undefined
-  ) return;
-  const properties = schema.properties;
+  if (hasDynamicInputs(schema)) return;
+  return formatSignature(schema.properties, schema.required);
+}
+
+function formatSignature(
+  properties: Record<string, BoundedJsonValue>,
+  requiredFields: BoundedJsonValue | undefined,
+): string | undefined {
   const names = keys(properties);
-  const required = requiredNames(schema.required, properties, names.length);
+  const required = requiredNames(requiredFields, properties, names.length);
   if (!required) return;
 
   let mandatory = "";
   let optional = "";
   for (let i = 0; i < names.length; i++) {
     const name = names[i]!;
-    if (!testPrivateRegExp(/^[A-Za-z_][A-Za-z0-9_]*$/, name)) return;
-    const field = properties[name];
-    const type = isRecord(field) && typeof field.type === "string" && INPUT_TYPES.has(field.type)
-      ? field.type
-      : "unknown";
+    if (!testPrivateRegExp(/^[A-Za-z_]\w*$/, name)) return;
+    const type = fieldType(properties[name]);
     if (required.has(name)) mandatory += `${mandatory ? ", " : ""}${name}: ${type}`;
     else optional += `${optional || required.size ? ", " : ""}${name}?: ${type}`;
     if (mandatory.length + optional.length + 2 > MAX_SIGNATURE_LENGTH) return;

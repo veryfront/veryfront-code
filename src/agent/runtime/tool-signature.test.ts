@@ -46,6 +46,28 @@ it("summarizes the project member contracts without copying values or parameter 
   );
 });
 
+it("omits signatures for open keys and conditional requirements", () => {
+  const schema = {
+    type: "object" as const,
+    properties: { a: { type: "string" as const }, b: { type: "string" as const } },
+  };
+  assertEquals(signature({ ...schema, additionalProperties: false }), "(a?: string, b?: string)");
+  assertEquals(signature({ ...schema, properties: {}, additionalProperties: true }), undefined);
+  const constraints = [
+    { additionalProperties: { type: "string" } },
+    { unevaluatedProperties: true },
+    { patternProperties: { "^x": { type: "number" } } },
+    { minProperties: 1 },
+    { not: { required: ["a"] } },
+    { dependencies: { a: ["b"] } },
+    { dependentRequired: { a: ["b"] } },
+    { dependentSchemas: { a: { required: ["b"] } } },
+  ] as const;
+  for (const constraint of constraints) {
+    assertEquals(signature({ ...schema, ...constraint }), undefined);
+  }
+});
+
 it("omits unrepresentable or over-budget hints instead of dropping required fields", () => {
   const schema: ToolDefinition["parameters"] = {
     type: "object",
