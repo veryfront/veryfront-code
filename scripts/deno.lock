@@ -1872,6 +1872,7 @@
       "jsr:@std/path@1.1.4",
       "jsr:@std/testing@1.0.17",
       "jsr:@std/yaml@1.1.0",
+      "jsr:@ts-morph/bootstrap@0.29",
       "npm:@babel/parser@7.29.2",
       "npm:@babel/types@7.29.8",
       "npm:@kreuzberg/node@4.4.2",

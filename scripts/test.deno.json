@@ -6,6 +6,7 @@
     "@babel/types": "npm:@babel/types@7.29.8",
     "#veryfront/": "../src/",
     "#dnt": "jsr:@deno/dnt@0.43.2",
+    "#ts-morph/bootstrap": "jsr:@ts-morph/bootstrap@0.29",
     "#std/assert": "jsr:@std/assert@1.0.19",
     "#std/assert.ts": "jsr:@std/assert@1.0.19",
     "#std/flags": "jsr:@std/cli@1.0.28/parse-args",
