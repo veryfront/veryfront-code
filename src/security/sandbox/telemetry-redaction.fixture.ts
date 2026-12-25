@@ -20,6 +20,7 @@ const fault = FAULTS[faultKind];
 if (!fault) throw new TypeError("Unknown worker fault fixture");
 
 const projectDir = await Deno.makeTempDir();
+const lifetimePath = `${projectDir}/worker.lock`;
 const modulePath = `/tenants/${fault.tenantMarker}/private-route.ts`;
 const scheduleFault = faultKind === "uncaught"
   ? `queueMicrotask(() => {
@@ -32,7 +33,9 @@ const source = `
   Event.prototype.preventDefault = () => {
     throw new Error("Project event intrinsic must not run");
   };
+  const lifetime = Deno.openSync(${JSON.stringify(lifetimePath)});
   export function GET() {
+    lifetime.lockSync();
     ${scheduleFault}
     return new Promise(() => {});
   }
@@ -50,6 +53,7 @@ let resolved = false;
 const unsubscribe = worker.onIdle(() => idleNotifications++);
 
 try {
+  await Deno.writeTextFile(lifetimePath, "");
   worker.start();
   if (!await worker.isHealthy(30_000)) {
     throw new Error("Worker fault fixture did not become healthy");
@@ -86,7 +90,13 @@ try {
     },
   );
 
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Fault notification precedes native worker teardown. Deno flushes coverage
+  // before dropping the worker's resources, including its shared file lock.
+  // Wait for that release so exiting this subprocess cannot cut a profile short.
+  if (worker.status === "terminated") {
+    using lifetime = await Deno.open(lifetimePath, { read: true, write: true });
+    await lifetime.lock(true);
+  }
   console.log(JSON.stringify({
     hasPendingRequests: worker.hasPendingRequests,
     idleNotifications,
