@@ -125,7 +125,10 @@ import {
   DURABLE_RUN_EVENT_PERSISTENCE_FAILED,
   isVeryfrontError,
 } from "#veryfront/errors";
-import { readRuntimeProviderStreamFailureCause } from "#veryfront/runtime/provider-stream-error-provenance.ts";
+import {
+  readRuntimeProviderStreamFailureCause,
+  readStreamFailureDiagnosticCause,
+} from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { generateId } from "#veryfront/utils/id.ts";
 import { detectPlatform, getPlatformCapabilities } from "#veryfront/platform/core-platform.ts";
 import {
@@ -1263,7 +1266,11 @@ function hasRetryableProviderCause(error: unknown): boolean {
 }
 
 function readProviderStreamRetryAfterMs(error: unknown): unknown {
-  const providerFailure = readRuntimeProviderStreamFailureCause(error);
+  // Active lifecycle mode keeps the provider error beside its failure, not on it.
+  const providerFailure =
+    error instanceof StreamLifecycleFailure && error.lifecycleError.source === "provider"
+      ? readStreamFailureDiagnosticCause(error)
+      : readRuntimeProviderStreamFailureCause(error);
   if (!providerFailure.found || !isRecord(providerFailure.cause)) return undefined;
   return ObjectGetOwnPropertyDescriptor(providerFailure.cause, "retryAfterMs")?.value;
 }

@@ -108,6 +108,20 @@ function bindSyntheticRunEventSink(): AgentRunEventSink {
   return sink;
 }
 
+async function withLifecycleMode<T>(
+  mode: "legacy" | "active",
+  run: () => Promise<T>,
+): Promise<T> {
+  const previousMode = Deno.env.get("VF_STREAM_LIFECYCLE_MODE");
+  Deno.env.set("VF_STREAM_LIFECYCLE_MODE", mode);
+  try {
+    return await run();
+  } finally {
+    if (previousMode === undefined) Deno.env.delete("VF_STREAM_LIFECYCLE_MODE");
+    else Deno.env.set("VF_STREAM_LIFECYCLE_MODE", previousMode);
+  }
+}
+
 async function streamSyntheticTurn(
   name: string,
   model: ModelRuntime,
@@ -660,149 +674,158 @@ describe("agent runtime model-call capture", () => {
     });
   }
 
-  it("waits for the provider retry hint before replaying a rate-limited stream", async () => {
-    const dispatchedAt: number[] = [];
-    const model = registerVeryfrontCloudTestModel(
-      {
-        provider: "veryfront-cloud",
-        modelId: "veryfront-cloud/openai/gpt-rate-limit-retry-after",
-        specificationVersion: "v3",
-        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
-        doStream: () => {
-          dispatchedAt.push(performance.now());
-          if (dispatchedAt.length === 1) {
+  for (const mode of ["legacy", "active"] as const) {
+    it(`waits for the provider retry hint before replaying a rate-limited stream (${mode})`, async () => {
+      const dispatchedAt: number[] = [];
+      const model = registerVeryfrontCloudTestModel(
+        {
+          provider: "veryfront-cloud",
+          modelId: "veryfront-cloud/openai/gpt-rate-limit-retry-after",
+          specificationVersion: "v3",
+          doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+          doStream: () => {
+            dispatchedAt.push(performance.now());
+            if (dispatchedAt.length === 1) {
+              return Promise.resolve({
+                stream: erroringRuntimeStream([], inStreamRateLimitError(80)),
+              });
+            }
             return Promise.resolve({
-              stream: erroringRuntimeStream([], inStreamRateLimitError(80)),
-            });
-          }
-          return Promise.resolve({
-            stream: providerStream([
-              { type: "text-delta", text: "ok" },
-              { type: "finish", finishReason: "stop", totalUsage: {} },
-            ]),
-          });
-        },
-      } satisfies ModelRuntime,
-    );
-
-    const body = await streamSyntheticTurn(
-      "model-call-capture-rate-limit-retry-after",
-      model,
-      bindSyntheticRunEventSink(),
-    );
-
-    assertEquals(dispatchedAt.length, 2);
-    assertEquals(dispatchedAt[1]! - dispatchedAt[0]! >= 75, true);
-    assertEquals(body.includes("ok"), true);
-  });
-
-  it("keeps the retry wait inside the outer stream watchdog", async () => {
-    const dispatchedAt: number[] = [];
-    const model = registerVeryfrontCloudTestModel(
-      {
-        provider: "veryfront-cloud",
-        modelId: "veryfront-cloud/openai/gpt-rate-limit-short-watchdog",
-        specificationVersion: "v3",
-        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
-        doStream: () => {
-          dispatchedAt.push(performance.now());
-          return Promise.resolve({
-            stream: dispatchedAt.length === 1
-              ? erroringRuntimeStream([], inStreamRateLimitError(5_000))
-              : providerStream([
+              stream: providerStream([
                 { type: "text-delta", text: "ok" },
                 { type: "finish", finishReason: "stop", totalUsage: {} },
               ]),
-          });
-        },
-      } satisfies ModelRuntime,
-    );
+            });
+          },
+        } satisfies ModelRuntime,
+      );
 
-    const body = await streamSyntheticTurn(
-      "model-call-capture-rate-limit-short-watchdog",
-      model,
-      bindSyntheticRunEventSink(),
-      { streamIdleTimeoutMs: 2_000 },
-    );
+      const body = await withLifecycleMode(mode, () =>
+        streamSyntheticTurn(
+          "model-call-capture-rate-limit-retry-after",
+          model,
+          bindSyntheticRunEventSink(),
+        ));
 
-    assertEquals(dispatchedAt.length, 2);
-    // Without the watchdog bound the replay would wait the full 5 seconds.
-    assertEquals(dispatchedAt[1]! - dispatchedAt[0]! < 2_000, true);
-    assertEquals(body.includes("ok"), true);
-  });
+      assertEquals(dispatchedAt.length, 2);
+      assertEquals(dispatchedAt[1]! - dispatchedAt[0]! >= 75, true);
+      assertEquals(body.includes("ok"), true);
+    });
+  }
 
-  it("keeps the replay's reasoning metadata when it reuses the failed block's id and text", async () => {
-    let attempts = 0;
-    const model = registerVeryfrontCloudTestModel(
-      {
-        provider: "veryfront-cloud",
-        modelId: "veryfront-cloud/openai/gpt-rate-limit-same-reasoning",
-        specificationVersion: "v3",
-        doGenerate: () => Promise.reject(new Error("Unexpected generate")),
-        doStream: () => {
-          attempts += 1;
-          const reasoning = [
-            { type: "reasoning-start", id: "thinking-0" },
-            { type: "reasoning-delta", id: "thinking-0", delta: "Counting projects" },
-          ];
-          return Promise.resolve({
-            stream: attempts === 1
-              ? erroringRuntimeStream(reasoning, inStreamRateLimitError())
-              : providerStream([
-                ...reasoning,
-                {
-                  type: "reasoning-end",
-                  id: "thinking-0",
-                  signature: "synthetic-signature",
-                  redactedData: "synthetic-redacted-data",
-                },
-                { type: "text-delta", text: "You have 5 projects." },
-                { type: "finish", finishReason: "stop", totalUsage: {} },
-              ]),
-          });
-        },
-      } satisfies ModelRuntime,
-    );
-
-    const body = await streamSyntheticTurn(
-      "model-call-capture-rate-limit-same-reasoning",
-      model,
-      bindSyntheticRunEventSink(),
-    );
-    let responseMessage: ChatUiMessage | undefined;
-    for await (
-      const _chunk of createChatUiMessageStreamFromDataStream({
-        stream: new Blob([body]).stream(),
-      }, {
-        sendReasoning: true,
-        onFinish: (finish) => {
-          responseMessage = finish.responseMessage;
-        },
-      })
-    ) {
-      // Drain the stream so the response message is finalized.
-    }
-
-    assertEquals(attempts, 2);
-    const reasoningParts = (responseMessage?.parts ?? []).filter((part) =>
-      part.type === "reasoning"
-    ) as Array<{ text?: string; signature?: string; redactedData?: string }>;
-    assertEquals(
-      reasoningParts.map(({ text, signature, redactedData }) => ({
-        text,
-        signature,
-        redactedData,
-      })),
-      [
-        { text: "Counting projects", signature: undefined, redactedData: undefined },
+  for (const mode of ["legacy", "active"] as const) {
+    it(`keeps the retry wait inside the outer stream watchdog (${mode})`, async () => {
+      const dispatchedAt: number[] = [];
+      const model = registerVeryfrontCloudTestModel(
         {
-          text: "Counting projects",
-          signature: "synthetic-signature",
-          redactedData: "synthetic-redacted-data",
-        },
-      ],
-    );
-  });
+          provider: "veryfront-cloud",
+          modelId: "veryfront-cloud/openai/gpt-rate-limit-short-watchdog",
+          specificationVersion: "v3",
+          doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+          doStream: () => {
+            dispatchedAt.push(performance.now());
+            return Promise.resolve({
+              stream: dispatchedAt.length === 1
+                ? erroringRuntimeStream([], inStreamRateLimitError(5_000))
+                : providerStream([
+                  { type: "text-delta", text: "ok" },
+                  { type: "finish", finishReason: "stop", totalUsage: {} },
+                ]),
+            });
+          },
+        } satisfies ModelRuntime,
+      );
+
+      const body = await withLifecycleMode(mode, () =>
+        streamSyntheticTurn(
+          "model-call-capture-rate-limit-short-watchdog",
+          model,
+          bindSyntheticRunEventSink(),
+          { streamIdleTimeoutMs: 2_000 },
+        ));
+
+      assertEquals(dispatchedAt.length, 2);
+      // Without the watchdog bound the replay would wait the full 5 seconds.
+      assertEquals(dispatchedAt[1]! - dispatchedAt[0]! < 2_000, true);
+      assertEquals(body.includes("ok"), true);
+    });
+  }
+
+  for (const mode of ["legacy", "active"] as const) {
+    it(`keeps the replay's reasoning metadata when it reuses the failed block's id and text (${mode})`, async () => {
+      let attempts = 0;
+      const model = registerVeryfrontCloudTestModel(
+        {
+          provider: "veryfront-cloud",
+          modelId: "veryfront-cloud/openai/gpt-rate-limit-same-reasoning",
+          specificationVersion: "v3",
+          doGenerate: () => Promise.reject(new Error("Unexpected generate")),
+          doStream: () => {
+            attempts += 1;
+            const reasoning = [
+              { type: "reasoning-start", id: "thinking-0" },
+              { type: "reasoning-delta", id: "thinking-0", delta: "Counting projects" },
+            ];
+            return Promise.resolve({
+              stream: attempts === 1
+                ? erroringRuntimeStream(reasoning, inStreamRateLimitError())
+                : providerStream([
+                  ...reasoning,
+                  {
+                    type: "reasoning-end",
+                    id: "thinking-0",
+                    signature: "synthetic-signature",
+                    redactedData: "synthetic-redacted-data",
+                  },
+                  { type: "text-delta", text: "You have 5 projects." },
+                  { type: "finish", finishReason: "stop", totalUsage: {} },
+                ]),
+            });
+          },
+        } satisfies ModelRuntime,
+      );
+
+      const body = await withLifecycleMode(mode, () =>
+        streamSyntheticTurn(
+          "model-call-capture-rate-limit-same-reasoning",
+          model,
+          bindSyntheticRunEventSink(),
+        ));
+      let responseMessage: ChatUiMessage | undefined;
+      for await (
+        const _chunk of createChatUiMessageStreamFromDataStream({
+          stream: new Blob([body]).stream(),
+        }, {
+          sendReasoning: true,
+          onFinish: (finish) => {
+            responseMessage = finish.responseMessage;
+          },
+        })
+      ) {
+        // Drain the stream so the response message is finalized.
+      }
+
+      assertEquals(attempts, 2);
+      const reasoningParts = (responseMessage?.parts ?? []).filter((part) =>
+        part.type === "reasoning"
+      ) as Array<{ text?: string; signature?: string; redactedData?: string }>;
+      assertEquals(
+        reasoningParts.map(({ text, signature, redactedData }) => ({
+          text,
+          signature,
+          redactedData,
+        })),
+        [
+          { text: "Counting projects", signature: undefined, redactedData: undefined },
+          {
+            text: "Counting projects",
+            signature: "synthetic-signature",
+            redactedData: "synthetic-redacted-data",
+          },
+        ],
+      );
+    });
+  }
 
   it("does not retry a rate limit after reasoning followed by visible text", async () => {
     let attempts = 0;
