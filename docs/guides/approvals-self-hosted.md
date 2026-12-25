@@ -115,9 +115,11 @@ export const approvalGateFor = (requester: string) =>
   });
 ```
 
-The gate accepts an answer only from an approver on the ticket who is neither the requester nor a maker, and refuses the call when a callback throws or never answers. It takes a `stepUpSeconds` policy when each answer carries `signedInAt`. It refuses a `quorum` above 1.
+The gate accepts an approval only from an approver on the ticket who is neither the requester nor a maker. Anyone may deny. It refuses the call when a callback throws or never answers. It takes a `stepUpSeconds` policy when each answer carries `signedInAt`. It refuses a `quorum` above 1.
 
-Your approver UI can refuse a wrong answer before it is stored. `assertFourEyes` throws `PERMISSION_DENIED` when the responder started the run or made the change:
+The first answer `wait` returns is final, so check who approves before you store it. Otherwise your store can show an approval for a call the gate refused. Accept an approval only when `ticket.approvers` includes the responder. The gate trims those identities and puts them in lower case, so compare case-insensitively.
+
+`ticket.approvers` already leaves out the requester and the makers. To check that rule somewhere else, use `assertFourEyes`, which throws `PERMISSION_DENIED` when the responder started the run or made the change. It does not check whether the policy names the responder:
 
 ```ts
 import { assertFourEyes } from "veryfront/tool";

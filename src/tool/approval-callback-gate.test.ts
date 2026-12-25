@@ -314,7 +314,18 @@ describe("createCallbackApprovalGate", () => {
     const fresh = store(() =>
       Promise.resolve({ approved: true, responder: BOB, signedInAt: new Date() })
     );
+    const future = store(() =>
+      Promise.resolve({
+        approved: true,
+        responder: BOB,
+        signedInAt: new Date(Date.now() + 600_000),
+      })
+    );
     const policy = { approvers: [user(BOB)], stepUpSeconds: 300 };
+    const futureDecision = await createCallbackApprovalGate({ requester: ALICE, ...future })(
+      call(policy),
+    );
+    assertEquals(futureDecision.approved, false);
 
     const staleDecision = await createCallbackApprovalGate({ requester: ALICE, ...stale })(
       call(policy),

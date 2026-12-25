@@ -409,7 +409,16 @@ it("runtime agent definitions reject invalid MCP tool approval settings", () => 
       { approval: "always", approvalPolicy: { approvers: [{ kind: "team", name: "x" }] } },
       { approval: "always", approvalPolicy: { summary: "Delete {path}" } },
       { approval: "always", approvalPolicy: { quorum: 11 } },
-      { approval: "always", approvalPolicy: { escalation: { afterSeconds: 30, approvers: [] } } },
+      {
+        approval: "always",
+        approvalPolicy: {
+          escalation: { afterSeconds: 30, approvers: [{ kind: "role", name: "admin" }] },
+        },
+      },
+      {
+        approval: "always",
+        approvalPolicy: { escalation: { afterSeconds: 60, approvers: [] } },
+      },
     ]
   ) {
     assertEquals(
