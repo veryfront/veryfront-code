@@ -48,6 +48,10 @@ import { createPrivateSet } from "#veryfront/security/private-set.ts";
  * re-composed by a project-runtime run, and skipping already-present elements
  * keeps that idempotent instead of repeating a project reference or catalog.
  *
+ * The host's `<environment_context>` is read the same way: it states the facts
+ * only this host knows, so any block this call states itself is removed from it
+ * before it is rendered.
+ *
  * @module
  */
 
@@ -681,6 +685,7 @@ function appendProjectContextBlocks(
   dynamicParts: string[],
   input: BuildAgentCallContextInput,
   sourceInstructions: string,
+  runtimeBlockNames: string[],
 ): void {
   const projectBlocks: string[] = [];
   if (input.projectInstructions) {
@@ -698,6 +703,9 @@ function appendProjectContextBlocks(
       continue;
     }
     const blockName = getBlockName(block);
+    if (blockName !== null) {
+      pushPrivateArray(runtimeBlockNames, blockName);
+    }
     if (blockName !== null && hasBlock(sourceInstructions, blockName)) {
       continue;
     }
@@ -709,18 +717,51 @@ function appendSkillContextBlock(
   dynamicParts: string[],
   input: BuildAgentCallContextInput,
   sourceInstructions: string,
+  runtimeBlockNames: string[],
 ): void {
   if (input.skills !== undefined) {
     const hasAuthoredSkillCatalog = hasBlock(sourceInstructions, AVAILABLE_SKILLS_BLOCK_NAME);
     if (input.skills.length > 0 || hasAuthoredSkillCatalog) {
-      pushPrivateArray(
-        dynamicParts,
-        hasAuthoredSkillCatalog
-          ? buildRuntimeAuthorizedSkillIdsPromptBlock(input.skills, input.skillLoaderToolName)
-          : buildRuntimeAvailableSkillsPromptBlock(input.skills, input.skillLoaderToolName),
-      );
+      const block = hasAuthoredSkillCatalog
+        ? buildRuntimeAuthorizedSkillIdsPromptBlock(input.skills, input.skillLoaderToolName)
+        : buildRuntimeAvailableSkillsPromptBlock(input.skills, input.skillLoaderToolName);
+      const blockName = getBlockName(block);
+      if (blockName !== null) {
+        pushPrivateArray(runtimeBlockNames, blockName);
+      }
+      pushPrivateArray(dynamicParts, block);
     }
   }
+}
+
+/**
+ * The host's environment facts without the blocks this call renders itself.
+ *
+ * Dedup used to read the instructions alone, so a host that restated a runtime
+ * fact got it stated twice: Studio sent its own `<project_context>` beside the
+ * runtime's for every chat turn, and an agent definition or an AG-UI caller
+ * that copied that shape still does. Two `<project_context>` elements in one
+ * message leave the model two project references to choose between, and the
+ * host's copy can name a stale project or branch
+ * (veryfront-issue-inbox#987).
+ *
+ * The runtime's block is authoritative, so the duplicate goes and the rest of
+ * the host's facts stay. Only blocks this call renders are removed: a block the
+ * runtime never states (Studio's `<studio_tabs>`, `<user_timezone>` and the
+ * like) is the host's to send. The `<date_time>` display context browsers send
+ * is one of those: the run's authoritative clock is `<runtime_context>`, which
+ * the runtime appends last and no authored block can replace.
+ */
+function withoutRuntimeOwnedBlocks(
+  environmentContext: string,
+  runtimeBlockNames: readonly string[],
+): string {
+  let result = environmentContext;
+  for (let nameIndex = 0; nameIndex < runtimeBlockNames.length; nameIndex++) {
+    if (!hasOwn(runtimeBlockNames, nameIndex)) continue;
+    result = removeCompleteBlocks(result, runtimeBlockNames[nameIndex]!);
+  }
+  return result;
 }
 
 function appendEnvironmentContextTail(
@@ -728,15 +769,23 @@ function appendEnvironmentContextTail(
   input: BuildAgentCallContextInput,
   sourceInstructions: string,
   after: string | null,
+  runtimeBlockNames: readonly string[],
 ): void {
   if (input.environmentContext && !hasBlock(sourceInstructions, ENVIRONMENT_CONTEXT_BLOCK_NAME)) {
-    pushPrivateArray(
-      dynamicParts,
-      createRuntimePromptBlock({
-        name: ENVIRONMENT_CONTEXT_BLOCK_NAME,
-        content: input.environmentContext,
-      }),
+    const environmentContext = privateTextTrim(
+      withoutRuntimeOwnedBlocks(input.environmentContext, runtimeBlockNames),
     );
+    // A host that sent nothing but duplicates leaves no facts to state, and an
+    // empty `<environment_context>` block is noise the model has to read.
+    if (environmentContext.length > 0) {
+      pushPrivateArray(
+        dynamicParts,
+        createRuntimePromptBlock({
+          name: ENVIRONMENT_CONTEXT_BLOCK_NAME,
+          content: environmentContext,
+        }),
+      );
+    }
   }
 
   if (after) {
@@ -817,11 +866,21 @@ export function buildAgentCallContext(input: BuildAgentCallContextInput): ChatSy
     pushPrivateArray(dynamicParts, runtimeContextMarker);
   }
 
-  appendProjectContextBlocks(dynamicParts, input, sourceInstructions);
+  // The tags this call states itself, so the host's environment facts cannot
+  // state any of them a second time.
+  const runtimeBlockNames: string[] = [];
 
-  appendSkillContextBlock(dynamicParts, input, sourceInstructions);
+  appendProjectContextBlocks(dynamicParts, input, sourceInstructions, runtimeBlockNames);
 
-  appendEnvironmentContextTail(dynamicParts, input, sourceInstructions, instructions.after);
+  appendSkillContextBlock(dynamicParts, input, sourceInstructions, runtimeBlockNames);
+
+  appendEnvironmentContextTail(
+    dynamicParts,
+    input,
+    sourceInstructions,
+    instructions.after,
+    runtimeBlockNames,
+  );
 
   const messages: ChatSystemMessage[] = staticPrompt.length > 0
     ? [{
