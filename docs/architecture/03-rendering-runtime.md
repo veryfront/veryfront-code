@@ -83,8 +83,15 @@ retirement itself waits for requests to drain and the executor to stop.
 
 A failed publication, mismatched graph or failed launch also retires the
 owner. An individual request error leaves the ready executor available.
-If cleanup fails, the pool keeps the reservation until the supervisor
-successfully retires the owner.
+During startup cleanup, a caller can disconnect or reach grant expiry
+without interrupting retirement. The renderer logs launch timeouts and
+cleanup failures even when all callers have left. If startup and cleanup
+both fail, remaining callers receive an `AggregateError` with the startup
+failure as its cause.
+
+The pool retains the reservation until cleanup succeeds. After a failed
+stop, a later `onExit()` report retries retirement. Concurrent reports
+share one attempt. The supervisor can also retry retirement explicitly.
 
 The host supplies a fresh artifact owner, a lazy executor and an application
 request safe for project execution. The executor must confirm process exit
