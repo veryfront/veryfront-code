@@ -73,7 +73,7 @@ const guides: Record<string, { description: string; fields: string[] }> = {
   },
   veryfront__list_uploads: {
     description:
-      "List uploads and folders by path and query. Recursive expands folders. Use MIME filters for files.",
+      'List uploads and folders by path and query. Recursive expands folders. Filter files with content_type, e.g. ["image/*"].',
     fields: [
       "path",
       "query",
@@ -88,7 +88,7 @@ const guides: Record<string, { description: string; fields: string[] }> = {
   },
   veryfront__ingest_knowledge: {
     description:
-      "Index uploads or saved knowledge Markdown. Send upload_ids or paths, never both. Reuse an idempotency key for retries.",
+      "Index uploads from project-visible folders or up to 20 saved knowledge Markdown files. Send upload_ids or paths, never both. Reuse an idempotency key for retries.",
     fields: ["upload_ids", "paths", "idempotency_key", "project_reference"],
   },
   veryfront__search_integrations: {
@@ -111,6 +111,14 @@ const keys = Object.keys;
 const apply = Reflect.apply;
 const setHas = Set.prototype.has;
 
+function compactProperty(key: string, field: JsonSchema): JsonSchema {
+  const compact = { ...field };
+  delete compact.description;
+  if (key === "project_reference") compact.description = "Project ID or slug unless scoped.";
+  if (key === "cursor") compact.description = "Copy page_info.next unchanged.";
+  return compact;
+}
+
 function currentProperties(
   schema: JsonSchema,
   expected: readonly string[],
@@ -131,11 +139,7 @@ function currentProperties(
       if (schema.required && somePrivateArray(schema.required, (name) => name === key)) return;
       continue;
     }
-    const compact = { ...field };
-    delete compact.description;
-    if (key === "project_reference") compact.description = "Project ID or slug unless scoped.";
-    if (key === "cursor") compact.description = "Copy page_info.next unchanged.";
-    properties[key] = compact;
+    properties[key] = compactProperty(key, field);
   }
   if (
     keys(properties).length !== expected.length ||
