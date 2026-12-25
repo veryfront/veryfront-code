@@ -6503,6 +6503,46 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertStringIncludes(await result.response.text(), "task:eval");
   });
 
+  for (const runtimeTargetKind of ["preview_branch", "main_branch"] as const) {
+    it(`uploads the eval report to the signed ${runtimeTargetKind} target`, async () => {
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: runTaskDefinition,
+        uploadEvalReport: uploadEvalReportToProjectFiles,
+      }));
+      const runId = "run_eval_branch";
+      const eventToken = createProjectRunEventToken({
+        runId,
+        projectId: "proj-1",
+        canonicalRunId: "88888888-8888-4888-8888-888888888888",
+      });
+      const { request, publicKeyPem } = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        {
+          runId,
+          kind: "task",
+          target: "task:eval",
+          projectId: "proj-1",
+          runtimeTargetKind,
+          runtimeTargetBranchId: runtimeTargetKind === "preview_branch" ? "preview-1" : null,
+          config: { eval_id: "eval:deep-research", branch_id: "config-hint" },
+          input: { branch_id: "input-hint" },
+        },
+        { "x-token": "runtime-token", "x-veryfront-run-event-token": eventToken },
+      );
+      const branches: string[][] = [];
+      const result = await withMockFetch((url, init) => {
+        const options = observeFetchRequestInit(init);
+        assertEquals(options.method, "PUT");
+        assertEquals(new Headers(options.headers).get("x-veryfront-run-event-token"), eventToken);
+        branches.push(new URL(String(url)).searchParams.getAll("branch_id"));
+        return Promise.resolve(Response.json({ path: "evals/reports/deep-research/report.json" }));
+      }, () => handler.handle(request, createCtx(publicKeyPem)));
+      assertEquals(branches, [runtimeTargetKind === "preview_branch" ? ["preview-1"] : []]);
+      assertExists(result.response);
+      assertEquals((await result.response.json()).success, true);
+    });
+  }
+
   describe("task:eval tool targets", () => {
     async function runToolEval(target: string, mapped = false, oversized = false) {
       const discovery = createEmptyDiscoveryResult();
