@@ -264,7 +264,10 @@ async function runReleaseScript({
   extraAssets = [],
   initialReleaseState = "missing",
   createFailure = "none",
+  sleepOverrun = 0,
+  failedCreateAttempts = 0,
   failedUploadAttempts = 0,
+  failureMessage = "HTTP 500 (https://api.github.com/repos/veryfront/veryfront/releases)",
   uploadFailureStatus = 1,
   failedPublishAttempts = 0,
   publishedAssetsDir = "",
@@ -277,7 +280,10 @@ async function runReleaseScript({
   extraAssets?: string[];
   initialReleaseState?: ReleaseState;
   createFailure?: CreateFailure;
+  sleepOverrun?: number;
+  failedCreateAttempts?: number;
   failedUploadAttempts?: number;
+  failureMessage?: string;
   uploadFailureStatus?: UploadFailureStatus;
   failedPublishAttempts?: number;
   publishedAssetsDir?: string;
@@ -347,6 +353,10 @@ async function runReleaseScript({
         '    if [ "$(cat "$RELEASE_STATE")" != "missing" ]; then',
         "      return 1",
         "    fi",
+        '    if [ "$(grep -c "^release create " "$GH_LOG")" -le "$FAILED_CREATE_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
+        "      return 1",
+        "    fi",
         '    printf "draft" > "$RELEASE_STATE"',
         '    if [ "$CREATE_FAILURE" = "after-creation" ]; then',
         "      return 1",
@@ -362,6 +372,7 @@ async function runReleaseScript({
         "    count=$((count + 1))",
         '    printf "%s" "$count" > "$UPLOAD_COUNT"',
         '    if [ "$count" -le "$FAILED_UPLOAD_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
         '      return "$UPLOAD_FAILURE_STATUS"',
         "    fi",
         "  fi",
@@ -378,7 +389,7 @@ async function runReleaseScript({
         '    printf "missing" > "$RELEASE_STATE"',
         "  fi",
         "}",
-        "sleep() { :; }",
+        'sleep() { echo "sleep $1" >> "$GH_LOG"; SECONDS=$((SECONDS + $1 + SLEEP_OVERRUN)); }',
         "export -f gh sleep",
         'exec bash "$release_script" \\',
         '  --repo "veryfront/veryfront" \\',
@@ -396,11 +407,14 @@ async function runReleaseScript({
     ],
     env: {
       GH_LOG: ghLog,
+      SLEEP_OVERRUN: String(sleepOverrun),
       UPLOAD_COUNT: uploadCount,
       PUBLISH_COUNT: publishCount,
       RELEASE_STATE: releaseState,
       CREATE_FAILURE: createFailure,
+      FAILED_CREATE_ATTEMPTS: String(failedCreateAttempts),
       FAILED_UPLOAD_ATTEMPTS: String(failedUploadAttempts),
+      FAILURE_MESSAGE: failureMessage,
       UPLOAD_FAILURE_STATUS: String(uploadFailureStatus),
       FAILED_PUBLISH_ATTEMPTS: String(failedPublishAttempts),
       PUBLISHED_ASSETS_DIR: publishedAssetsDir,
@@ -534,7 +548,7 @@ printf '%064d  %s\n' 0 "$1"
     });
   });
 
-  for (const failedUploadAttempts of [0, 1, 3]) {
+  for (const failedUploadAttempts of [0, 1, 3, 5]) {
     it(`uploads every asset in one batch with ${failedUploadAttempts} failed attempts`, async () => {
       await withTempDir(async (stateDir) => {
         const assets = [
@@ -552,18 +566,21 @@ printf '%064d  %s\n' 0 "$1"
         const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim()
           .split("\n");
         const uploads = calls.filter((call) => call.startsWith("release upload "));
-        assertEquals(uploads.length, Math.min(failedUploadAttempts + 1, 3));
+        if (failedUploadAttempts === 0) {
+          assertEquals(calls.filter((call) => call.startsWith("sleep ")), []);
+        }
+        assertEquals(uploads.length, Math.min(failedUploadAttempts + 1, 5));
         for (const upload of uploads) {
           assertEquals(
             upload,
             `release upload v1.2.3-rc.4 ${assets.join(" ")} --repo veryfront/veryfront --clobber`,
           );
         }
-        assertEquals(output.code, failedUploadAttempts === 3 ? 1 : 0);
+        assertEquals(output.code, failedUploadAttempts === 5 ? 1 : 0);
         const publications = calls.filter((call) => call.startsWith("release edit "));
-        assertEquals(publications.length, failedUploadAttempts === 3 ? 0 : 1);
+        assertEquals(publications.length, failedUploadAttempts === 5 ? 0 : 1);
         const deletions = calls.filter((call) => call.startsWith("release delete "));
-        assertEquals(deletions.length, failedUploadAttempts === 3 ? 1 : 0);
+        assertEquals(deletions.length, failedUploadAttempts === 5 ? 1 : 0);
         if (publications.length) {
           assert(
             calls.indexOf(publications[0]) > calls.lastIndexOf(uploads.at(-1)!),
@@ -571,6 +588,101 @@ printf '%064d  %s\n' 0 "$1"
         }
       });
     });
+  }
+
+  for (const operation of ["create", "upload"]) {
+    for (const failures of [1, 3, 4, 5]) {
+      it(`handles ${failures} HTTP 503 responses during release ${operation}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const asset = `${stateDir}/veryfront-linux-x64`;
+          await Deno.writeTextFile(asset, "binary");
+          const output = await runReleaseScript({
+            stateDir,
+            asset,
+            failedCreateAttempts: operation === "create" ? failures : 0,
+            failedUploadAttempts: operation === "upload" ? failures : 0,
+            failureMessage: "HTTP 503 (https://api.github.com/repos/veryfront/veryfront/releases)",
+          });
+          const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+          const stderr = decoder.decode(output.stderr);
+          const exhausted = failures === 5;
+          assertEquals(output.code, exhausted ? 1 : 0, stderr);
+          assertEquals(stderr.match(/HTTP 503/g)?.length, failures);
+          assertEquals(
+            calls.filter((call) => call.startsWith(`release ${operation} `)).length,
+            Math.min(failures + 1, 5),
+          );
+          const delays = [10, 20, 40, 80].slice(0, failures);
+          assertEquals(
+            calls.filter((call) => call.startsWith("sleep ")),
+            delays.map((s) => `sleep ${s}`),
+          );
+          for (let i = 1; i <= delays.length; i++) assertStringIncludes(stderr, `attempt ${i}/5`);
+          if (exhausted) assertStringIncludes(stderr, "failed after 5 attempts");
+          assertEquals(
+            calls.filter((call) => call.startsWith("release edit ")).length,
+            exhausted ? 0 : 1,
+          );
+          assertEquals(
+            await Deno.readTextFile(`${stateDir}/release-state`),
+            exhausted ? "missing" : "published",
+          );
+        });
+      });
+    }
+
+    it(`does not restart release ${operation} after the three-minute retry deadline`, async () => {
+      await withTempDir(async (stateDir) => {
+        const asset = `${stateDir}/veryfront-linux-x64`;
+        await Deno.writeTextFile(asset, "binary");
+        const output = await runReleaseScript({
+          stateDir,
+          asset,
+          failedCreateAttempts: operation === "create" ? 1 : 0,
+          failedUploadAttempts: operation === "upload" ? 1 : 0,
+          sleepOverrun: 170,
+        });
+        const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+        assertEquals(output.code, 1);
+        assertStringIncludes(decoder.decode(output.stderr), "retry deadline");
+        assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 1);
+        assertEquals(calls.filter((call) => call.startsWith("sleep ")), ["sleep 10"]);
+        assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "missing");
+      });
+    });
+
+    for (
+      const failureMessage of [
+        "HTTP 403: Forbidden",
+        "HTTP 502 followed by HTTP 403: Forbidden",
+        "gh: HTTP 422 (Unprocessable Entity)",
+        "connection closed",
+      ]
+    ) {
+      it(`stops release ${operation} immediately on ${failureMessage}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const asset = `${stateDir}/veryfront-linux-x64`;
+          await Deno.writeTextFile(asset, "binary");
+          const output = await runReleaseScript({
+            stateDir,
+            asset,
+            failedCreateAttempts: operation === "create" ? 1 : 0,
+            failedUploadAttempts: operation === "upload" ? 1 : 0,
+            failureMessage,
+          });
+          const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+          assertEquals(output.code, 1);
+          assertStringIncludes(decoder.decode(output.stderr), failureMessage);
+          assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 1);
+          assertEquals(calls.filter((call) => /^(sleep |release edit )/.test(call)), []);
+          assertEquals(
+            calls.some((call) => call.startsWith("release delete ")),
+            operation === "upload",
+          );
+          assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "missing");
+        });
+      });
+    }
   }
 
   it("publishes after retrying a transient release asset upload failure", async () => {
@@ -609,7 +721,7 @@ printf '%064d  %s\n' 0 "$1"
       const output = await runReleaseScript({
         stateDir,
         asset,
-        failedUploadAttempts: 3,
+        failedUploadAttempts: 5,
       });
       const ghCalls = (await Deno.readTextFile(`${stateDir}/gh.log`))
         .trim()
@@ -618,7 +730,7 @@ printf '%064d  %s\n' 0 "$1"
       assertEquals(output.code, 1);
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release upload ")).length,
-        3,
+        5,
       );
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release edit ")).length,
@@ -749,6 +861,7 @@ printf '%064d  %s\n' 0 "$1"
         .split("\n");
 
       assertEquals(output.code, 1);
+      assertEquals(ghCalls.filter((call) => call.startsWith("sleep ")), ["sleep 10", "sleep 20"]);
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release upload ")).length,
         1,
