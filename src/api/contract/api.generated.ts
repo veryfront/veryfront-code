@@ -13510,7 +13510,7 @@ export interface components {
       /** Format: uuid */
       project_id: string | null;
       /** Format: uuid */
-      requested_by_user_id: string;
+      requested_by_user_id: string | null;
       /** @enum {string|null} */
       trigger_principal_type: "system" | "user" | "api_key" | "service_account" | null;
       trigger_principal_id: string | null;

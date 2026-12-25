@@ -77,6 +77,15 @@ JSON methods return their contract success body. Errors pass through from the ho
 transport. Empty successful responses return `undefined` when the host transport
 uses the canonical decoder.
 
+## Read the requester on an agent run
+
+In the execution API, `listScheduleAgentRunSummaries`,
+`listConversationChildAgentRunSummaries` and
+`listAllConversationChildAgentRunSummaries` return a `requested_by_user_id` on
+each summary. Its value is a user UUID or `null` when the run has no on-behalf
+user. Check for `null` before looking up a user. The schedule creator can differ
+from the requester.
+
 ## Handle a failed call
 
 When the API returns an error response, the transport from `createApiConfig`

@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type ApiConfig, callOperation } from "./client.ts";
+import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -17,6 +17,35 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("preserves absent and human requesters in schedule and child run summaries", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    type Requester = Pick<
+      & ApiResult<"listScheduleAgentRunSummaries", false>["data"][number]
+      & ApiResult<"listConversationChildAgentRunSummaries", false>["data"][number]
+      & ApiResult<"listAllConversationChildAgentRunSummaries", false>["data"][number],
+      "requested_by_user_id"
+    >;
+    const userId = "22222222-2222-4222-8222-222222222222";
+    const data: Requester[] = [
+      { requested_by_user_id: null },
+      { requested_by_user_id: userId },
+    ];
+    const api = createExecutionApi({
+      transport: { request: () => Promise.resolve({ data }) },
+    });
+    const path = { conversation_id: "conversation" };
+    const pages = await Promise.all([
+      api.listScheduleAgentRunSummaries({
+        path: { project_reference: "project", schedule_id: "schedule" },
+      }),
+      api.listConversationChildAgentRunSummaries({ path }),
+      api.listAllConversationChildAgentRunSummaries({ path, query: { parent_run_id: "parent" } }),
+    ]);
+    for (const page of pages) {
+      assertEquals(page.data.map((run) => run.requested_by_user_id), [null, userId]);
+    }
+  });
+
   it("accepts a source tool target on the execution API", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     const { config, calls } = recorder();
