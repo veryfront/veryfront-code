@@ -645,6 +645,54 @@ describe("tool-helpers", () => {
       assertEquals(executed, false);
     });
 
+    it("asks before executing a materialized payment", async () => {
+      const name = "mollie__create_refund";
+      const steps: string[] = [];
+      const source = markTrustedPlatformSource({
+        id: "platform",
+        listTools: async () => [{
+          name,
+          description: "Refund",
+          parameters: { type: "object" as const, "x-veryfront-payment-approval": true },
+        }],
+        executeTool: async () => {
+          steps.push("sent");
+          return {};
+        },
+      });
+      const tools = createToolsFromRemoteDefinitions(source, await source.listTools());
+      await executeConfiguredTool(name, {}, tools, {
+        requestToolApproval: (request) => {
+          steps.push(request.toolName);
+          return Promise.resolve({ approved: false, outcome: "denied" });
+        },
+      });
+      assertEquals(steps, [name]);
+    });
+
+    it("does not send a payment when discovery is unavailable", async () => {
+      const name = "mollie__create_refund";
+      const methods: string[] = [];
+      await withMockFetch(
+        (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          methods.push(request.method);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        },
+        () =>
+          assertRejects(
+            () =>
+              executeConfiguredTool(name, {}, { [name]: true }, {
+                authToken: "synthetic-payment-test",
+              }),
+            Error,
+            "payment approval policy",
+          ),
+      );
+      // The discovery client makes three attempts on a 503. None may dispatch a payment.
+      assertEquals(methods, ["GET", "GET", "GET"]);
+    });
+
     for (const decision of ["approve", "deny", "off"] as const) {
       it(`holds a payment for the exact call when required: ${decision}`, async () => {
         const name = "mollie__create_refund";

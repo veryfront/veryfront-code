@@ -118,6 +118,34 @@ function resolveTrustedCatalogToolName(
   );
 }
 
+function definitionNamed(definitions: readonly ToolDefinition[], name: string) {
+  for (let index = 0; index < definitions.length; index++) {
+    if (intrinsicHasOwn(definitions, index) && definitions[index]?.name === name) {
+      return definitions[index]!;
+    }
+  }
+  return undefined;
+}
+
+function paymentApprovalRequired(
+  name: string,
+  schema: ToolDefinition["parameters"] | undefined,
+): boolean {
+  if (!schema) {
+    throw PERMISSION_DENIED.create({
+      detail: `Cannot read the payment approval policy for "${name}". The call did not run.`,
+    });
+  }
+  return intrinsicHasOwn(schema, "x-veryfront-payment-approval") &&
+    schema["x-veryfront-payment-approval"] === true;
+}
+
+function requireDirectPayment(name: string): never {
+  throw PERMISSION_DENIED.create({
+    detail: `Call "${name}" directly so a person can approve this payment.`,
+  });
+}
+
 async function executeLocalWrapper(
   toolName: string,
   localTool: Tool,
@@ -217,6 +245,17 @@ async function executeLocalWrapper(
           sourcePolicy,
           {
             assertAuthority: () => assertInvocationAuthority(name),
+            // This invocation's admission belongs to the wrapper. It cannot authorize a separate payment.
+            approve: async (source) => {
+              if (isCatalogPaymentTool(listedName)) {
+                const catalog = await source.listTools(context);
+                const definition = definitionNamed(catalog, listedName);
+                if (paymentApprovalRequired(listedName, definition?.parameters)) {
+                  requireDirectPayment(listedName);
+                }
+              }
+              return undefined;
+            },
             catalogRefresh: { done: false },
           },
         );
@@ -1059,8 +1098,17 @@ async function executeConfiguredToolImplementation(
     if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
     return combineToolApprovalPolicies(policy, otherPolicy);
   };
-  const localRulePolicy = (tool: Tool) =>
-    rulePolicyFor(tool.mcp?.annotations, hasTrustedHostToolProvenance(tool));
+  const localRulePolicy = (tool: Tool) => {
+    const trusted = hasTrustedHostToolProvenance(tool);
+    const policy = rulePolicyFor(tool.mcp?.annotations, trusted);
+    const remoteName = trusted && getRemoteToolProvenance(tool);
+    if (
+      !remoteName || !isCatalogPaymentTool(remoteName) ||
+      !paymentApprovalRequired(remoteName, tool.inputSchemaJson)
+    ) return policy;
+    if (remoteName !== toolName) requireDirectPayment(remoteName);
+    return combineToolApprovalPolicies(policy ?? {}, {});
+  };
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
@@ -1084,17 +1132,11 @@ async function executeConfiguredToolImplementation(
           ...(options?.forwardedRemoteToolDefinitions ?? []),
         ];
       } else return;
-      const definitionNamed = (name: string) => {
-        for (let index = 0; index < definitions.length; index++) {
-          if (definitions[index]?.name === name) return definitions[index]!;
-        }
-        return undefined;
-      };
       // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
       // in any other source a tool with the other name is a different tool.
-      definition = definitionNamed(toolName) ??
+      definition = definitionNamed(definitions, toolName) ??
         (otherToolName !== undefined && source !== undefined && hasTrustedPlatformSource(source)
-          ? definitionNamed(otherToolName)
+          ? definitionNamed(definitions, otherToolName)
           : undefined);
     };
     // A project registration or a payment policy can require approval independently of agent rules.
@@ -1110,7 +1152,7 @@ async function executeConfiguredToolImplementation(
     );
     const registration = definition?.registeredMcpServer;
     const paymentRequired = payment &&
-      definition?.parameters?.["x-veryfront-payment-approval"] === true;
+      paymentApprovalRequired(toolName, definition?.parameters);
     const effectiveRulePolicy = registration?.approvalRequired || paymentRequired
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
