@@ -3,6 +3,7 @@ import {
   getHostedToolApprovalCapability,
   registerHostedToolApprovalCapability,
 } from "./tool-approval-capability.ts";
+import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { executeConfiguredTool } from "../runtime/tool-helpers.ts";
@@ -50,6 +51,7 @@ import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   bindHostedToolCallAdmissionWriter,
   createHostedRunEventWriterCapability,
+  dispatchHostedPayment,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
 import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
@@ -457,6 +459,60 @@ describe("private tool-call admission", () => {
     assertEquals(steps, ["approval", "dispatch"]);
   });
 
+  it("does not record a payment dispatch when DNS fails", async () => {
+    const apiUrl = "https://api.example.test";
+    const toolName = "mollie__create_refund";
+    const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+    const admitted = { ...receipt, occurrenceId: crypto.randomUUID() };
+    const callback = async () => admitted;
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId,
+      canonicalRunId: runId,
+      projectId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: () => Promise.reject(new Error("DNS failed")),
+    });
+    bindHostedToolCallAdmissionWriter(callback, { capability, expectedRunId: runId, projectId });
+    recordApprovedToolCallArguments(
+      admitted.occurrenceId,
+      await toolCallRequestSha256(toolName, args),
+    );
+    const steps: string[] = [];
+    await __runWithOutboundFetchTransportForTests(
+      {
+        fetch: () => {
+          steps.push("sent");
+          return Promise.resolve(Response.json({}));
+        },
+        resolveHost: () => {
+          steps.push("lookup");
+          return Promise.reject(new Error("DNS failed"));
+        },
+      },
+      () =>
+        runWithToolCallAdmissionReceipt(
+          admitted,
+          () => {},
+          () =>
+            assertRejects(() =>
+              dispatchHostedPayment(toolName, {
+                requestUrl: apiUrl + "/integration-tools/" + toolName + "/run",
+                token: "synthetic-parent",
+                serializedBody: JSON.stringify({ arguments: args }),
+                projectSlug: undefined,
+                signal: new AbortController().signal,
+                onRequestDispatched: () => {
+                  steps.push("dispatch");
+                },
+              })
+            ),
+          callback,
+        ),
+    );
+    assertEquals(steps, ["lookup"]);
+  });
+
   for (
     const scenario of [
       "approved",
@@ -481,34 +537,6 @@ describe("private tool-call admission", () => {
         canonicalRunId: runId,
         projectId,
         runEventAppendToken: "synthetic-append-token",
-        fetch: (url, init) => {
-          steps.push("dispatch");
-          assertEquals(url, apiUrl + "/integration-tools/" + name + "/run");
-          assertEquals(init?.method, "POST");
-          assertEquals(init?.redirect, "error");
-          const headers = new Headers(init?.headers);
-          assert(headers.get("X-Veryfront-Run-Event-Token") === "synthetic-append-token");
-          assert(headers.get("Authorization") === "Bearer synthetic-parent");
-          assertEquals(JSON.parse(String(init?.body)), {
-            arguments: args,
-            run_id: "external-run",
-            tool_call_arguments_sha256: approved,
-            tool_call_admission: {
-              occurrence_id: occurrenceId,
-              admission_event_id: receipt.admissionEventId,
-              start_event_id: receipt.startEventId,
-              tool_call_id: receipt.toolCallId,
-              public_tool_call_id: receipt.publicToolCallId,
-              run_id: runId,
-              project_id: projectId,
-            },
-          });
-          return Promise.resolve(
-            scenario === "redirect"
-              ? Response.redirect("https://elsewhere.test", 307)
-              : Response.json({ content: [], structuredContent: { ok: true } }),
-          );
-        },
       });
       const admitted = {
         ...receipt,
@@ -549,9 +577,37 @@ describe("private tool-call admission", () => {
           "VERYFRONT_API_BASE_URL",
           scenario === "custom endpoint" ? "https://elsewhere.test" : apiUrl,
         );
-        await withMockFetch((input, init) => {
+        await withMockFetch(async (input, init) => {
           const request = input instanceof Request ? input : new Request(input, init);
-          if (request.method !== "GET") steps.push("unexpected POST");
+          if (request.method !== "GET") {
+            steps.push("dispatch");
+            assertEquals(request.url, apiUrl + "/integration-tools/" + name + "/run");
+            assertEquals(request.method, "POST");
+            // The pinned transport returns redirects unfollowed for the guard to reject.
+            assertEquals(request.redirect, "manual");
+            const headers = request.headers;
+            assert(headers.get("X-Veryfront-Run-Event-Token") === "synthetic-append-token");
+            assert(headers.get("Authorization") === "Bearer synthetic-parent");
+            assertEquals(await request.json(), {
+              arguments: args,
+              run_id: "external-run",
+              tool_call_arguments_sha256: approved,
+              tool_call_admission: {
+                occurrence_id: occurrenceId,
+                admission_event_id: receipt.admissionEventId,
+                start_event_id: receipt.startEventId,
+                tool_call_id: receipt.toolCallId,
+                public_tool_call_id: receipt.publicToolCallId,
+                run_id: runId,
+                project_id: projectId,
+              },
+            });
+            return Promise.resolve(
+              scenario === "redirect"
+                ? Response.redirect("https://elsewhere.test", 307)
+                : Response.json({ content: [], structuredContent: { ok: true } }),
+            );
+          }
           assert(!request.headers.has("X-Veryfront-Run-Event-Token"));
           return Promise.resolve(
             Response.json({
@@ -586,8 +642,9 @@ describe("private tool-call admission", () => {
                 [name],
               ), callback);
           if (scenario === "approved") assertEquals(await invoke(), { ok: true });
-          else if (scenario === "redirect") await assertRejects(invoke, Error, "redirect");
-          else await assertRejects(invoke);
+          else if (scenario === "redirect") {
+            await assertRejects(invoke, Error, "unexpected redirect with redirect mode 'error'");
+          } else await assertRejects(invoke);
         });
       } finally {
         if (previous === undefined) Deno.env.delete("VERYFRONT_API_BASE_URL");

@@ -1,3 +1,4 @@
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { isCatalogPaymentTool } from "#veryfront/integrations/catalog-tool-definition.ts";
 import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "#veryfront/integrations/limits.ts";
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
@@ -372,9 +373,10 @@ export async function dispatchHostedPayment(toolName: string, request: {
   ) {
     throw new TypeError("Tool-call admission dispatch scope is no longer current");
   }
-  request.onRequestDispatched();
+  // Only the guarded transport knows when DNS and the other pre-send checks have passed.
+  const send = createVeryfrontApiOriginBoundOutboundFetch(endpoint, request.onRequestDispatched);
   assertNativeRequestProcessing();
-  const response = await state.fetch(endpoint, init);
+  const response = await send(endpoint, init);
   const status = apply(responseStatus, response, []);
   if (status >= 300 && status < 400) {
     throw PERMISSION_DENIED.create({ detail: "A payment cannot follow a redirect" });
