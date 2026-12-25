@@ -26,7 +26,11 @@ import {
 } from "./executor-sink.ts";
 import { getGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
-import { getEnv, getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  getEnv,
+  getHostApiOriginExcludingEnvFile,
+  getHostEnv,
+} from "#veryfront/platform/compat/process.ts";
 import { getDenoRuntime } from "#veryfront/platform/compat/runtime.ts";
 import {
   getTrustedProjectEnvIdentity,
@@ -412,7 +416,9 @@ function resolveOtlpMetricsUrl(): string | null {
 
 function resolveInternalMetricsUrl(): string | null {
   if (readHostEnv("OTEL_METRICS_ENABLED") !== "true") return null;
-  const apiBaseUrl = readHostEnv("VERYFRONT_API_BASE_URL") ?? readHostEnv("VERYFRONT_API_URL");
+  // The same origin as the other internal requests: the internal one when the host names it.
+  const apiBaseUrl = getHostApiOriginExcludingEnvFile("VERYFRONT_API_INTERNAL_URL") ??
+    readHostEnv("VERYFRONT_API_BASE_URL") ?? readHostEnv("VERYFRONT_API_URL");
   const username = readHostEnv("VERYFRONT_API_INTERNAL_USER");
   const password = readHostEnv("VERYFRONT_API_INTERNAL_PASS");
   if (!apiBaseUrl || !username || !password) return null;
