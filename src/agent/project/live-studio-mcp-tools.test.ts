@@ -1,10 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "@std/assert";
-import type {
-  RemoteMCPToolSourceConfig,
-  RemoteToolSource,
-  ToolExecutionContext,
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  role,
+  type ToolApprovalRequest,
+  type ToolExecutionContext,
 } from "#veryfront/tool";
+import { wrapHostToolSetWithMcpPolicy } from "../mcp-tool-policy.ts";
 import {
   buildStudioMcpHeaders,
   createLiveStudioMcpTools,
@@ -50,7 +53,11 @@ function createDeferredRemoteToolFixtures(options: {
           {
             name: "studio_suggestions",
             description: "studio_suggestions",
-            parameters: { type: "object", properties: {} },
+            title: `Suggestions ${sourceIndex + 1}`,
+            parameters: {
+              type: "object",
+              properties: { field: { type: "string", title: `Field ${sourceIndex + 1}` } },
+            },
           },
         ];
       },
@@ -257,6 +264,84 @@ Deno.test("createLiveStudioMcpTools reconnects studio tools when the active proj
   ]);
 
   await studioTools.close();
+});
+
+async function createGatedStudioFixture(
+  getProjectId: () => string,
+  beforeList?: (index: number) => void,
+) {
+  const fixtures = createDeferredRemoteToolFixtures({ beforeList });
+  const studio = await createLiveStudioMcpTools({
+    authToken: "auth-token",
+    clientProfile: trustedStudioProfile,
+    getProjectId,
+    studioMcpUrl: "https://studio.example.com/mcp",
+    createRemoteToolSource: fixtures.createRemoteToolSource,
+  });
+  const tools = wrapHostToolSetWithMcpPolicy(studio.tools, {
+    approval: "always",
+    approvalPolicy: { approvers: [role("admin")] },
+  }, { serverId: "studio-mcp" });
+  return { ...fixtures, execute: tools.studio_suggestions!.execute!, close: studio.close };
+}
+
+Deno.test("Studio approvals use the same live tool for labels and execution across project switches", async () => {
+  let projectId = "project-1";
+  const studio = await createGatedStudioFixture(() => projectId);
+  const requests: ToolApprovalRequest[] = [];
+  try {
+    projectId = "project-2";
+    await studio.execute({ field: "value" }, {
+      requestToolApproval: (request) => {
+        requests.push(request);
+        projectId = "project-3";
+        return Promise.resolve({ approved: true, outcome: "approved" });
+      },
+    });
+
+    assertEquals(requests.length, 1);
+    assertEquals(requests[0]?.toolTitle, "Suggestions 2");
+    assertEquals(requests[0]?.argumentTitles, { field: "Field 2" });
+    assertEquals(requests[0]?.mcpServerId, "studio-mcp");
+    assertEquals(studio.listedContexts.map((context) => context?.projectId), [
+      "project-1",
+      "project-2",
+    ]);
+    assertEquals(studio.executedCalls.map((call) => call.sourceIndex), [1]);
+    assertEquals(studio.executedCalls[0]?.context?.projectId, "project-2");
+  } finally {
+    await studio.close();
+  }
+});
+
+Deno.test("Studio approvals omit stale labels and fail closed when live discovery fails", async () => {
+  const studio = await createGatedStudioFixture(() => "project-1", (index) => {
+    if (index === 1) throw new Error("Live listing failed");
+  });
+  const requests: ToolApprovalRequest[] = [];
+  try {
+    await assertRejects(
+      async () =>
+        await studio.execute({ field: "value" }, {
+          authToken: "rotated-token",
+          projectId: "project-1",
+          requestToolApproval: (request) => {
+            requests.push(request);
+            return Promise.resolve({ approved: true, outcome: "approved" });
+          },
+        }),
+      Error,
+      "Live listing failed",
+    );
+    assertEquals(requests.length, 1);
+    assertEquals(requests[0]?.mcpServerId, "studio-mcp");
+    assertEquals(requests[0]?.toolTitle, undefined);
+    assertEquals(requests[0]?.argumentTitles, undefined);
+    assertEquals(studio.listedContexts.length, 2);
+    assertEquals(studio.executedCalls, []);
+  } finally {
+    await studio.close();
+  }
 });
 
 Deno.test("createLiveStudioMcpTools reuses the existing client while the active project stays the same", async () => {

@@ -1,7 +1,13 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
-import type { HostToolSet, RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
+import type {
+  HostToolDefinition,
+  HostToolSet,
+  RemoteToolSource,
+  ToolExecutionContext,
+} from "#veryfront/tool";
 import {
   askToolCallApproval,
   combineToolApprovalPolicies,
@@ -319,6 +325,35 @@ export function wrapRemoteToolSourceWithMcpPolicy(
   });
 }
 
+type LiveMcpCall = {
+  definition: HostToolDefinition;
+  run: (input: unknown) => unknown;
+};
+type ResolveLiveMcpCall = (context?: ToolExecutionContext) => Promise<LiveMcpCall>;
+
+const liveMcpResolvers = createPrivateWeakStore<object, ResolveLiveMcpCall>();
+
+/** Keep the resolver private to the executable, including when a host copies the definition. */
+export function createLiveMcpToolExecute(resolve: ResolveLiveMcpCall) {
+  const execute = async (input: unknown, context?: ToolExecutionContext) => {
+    const call = await resolve(context);
+    return call.run(input);
+  };
+  liveMcpResolvers.set(execute, resolve);
+  return execute;
+}
+
+function hostApprovalOrigin(
+  definition: HostToolDefinition,
+  serverId?: string,
+): ToolApprovalOrigin {
+  return {
+    ...(serverId === undefined ? {} : { mcpServerId: serverId }),
+    title: ownToolTitle(definition.mcp, definition),
+    inputSchema: definition.inputSchemaJson,
+  };
+}
+
 export function wrapHostToolSetWithMcpPolicy(
   tools: HostToolSet,
   policy: AgentMcpToolPolicy | undefined,
@@ -341,6 +376,7 @@ export function wrapHostToolSetWithMcpPolicy(
     }
 
     const execute = definition.execute;
+    const resolveLive = liveMcpResolvers.get(execute);
     wrapped[toolName] = {
       ...definition,
       ...(gate.requiresApproval(toolName) && definition.outputSchemaJson !== undefined
@@ -352,20 +388,30 @@ export function wrapHostToolSetWithMcpPolicy(
         if (!gate.requiresApproval(toolName)) {
           return ReflectApply(execute, this, [toolInput, execOptions]);
         }
-        // An outer gated alias that already approved this exact call (on its receiver) is not
-        // asked again.
+        // An outer alias may already have approved this exact call, so resolve lazily.
+        // Otherwise execution must use the tool we showed the checker, even after a switch.
+        let liveCall: Promise<LiveMcpCall> | undefined;
         return runApprovedMcpToolCall(
           this,
           toolName,
           toolInput,
           execOptions,
           snapshotMcpApprovalPolicy(policy, label),
-          {
-            ...(serverId === undefined ? {} : { mcpServerId: serverId }),
-            title: ownToolTitle(definition.mcp, definition),
-            inputSchema: definition.inputSchemaJson,
-          },
-          (input) => ReflectApply(execute, this, [input, execOptions]),
+          resolveLive
+            ? async () => {
+              liveCall = resolveLive(execOptions);
+              try {
+                return hostApprovalOrigin((await liveCall).definition, serverId);
+              } catch {
+                // Omit unreadable labels. An approved call still propagates a lookup failure.
+                return serverId === undefined ? {} : { mcpServerId: serverId };
+              }
+            }
+            : hostApprovalOrigin(definition, serverId),
+          async (input) =>
+            liveCall
+              ? (await liveCall).run(input)
+              : ReflectApply(execute, this, [input, execOptions]),
         );
       },
     };
