@@ -109,14 +109,32 @@ integer, or list of strings:
   can appear together. Repeating the query on the next model step prioritizes deferred
   members so groups larger than ten can load in successive batches. `remaining` counts
   members still unavailable, including those excluded by the current schema limit.
+  Platform resource groups use the catalog's discovery metadata, for example
+  `{"query":"veryfront__identity-access__users__"}`. They select only tools whose
+  platform domain and resource match, including unprefixed local platform tools.
+  Resource labels are lowercased with spaces replaced by hyphens in group keys:
+  catalog domain `identity-access` and resource `API keys` use
+  `veryfront__identity-access__api-keys__`. Catalog metadata and tool names retain
+  their original spelling.
   An unmatched group retains integration catalog guidance. `search` accepts the same
   prefix and returns up to ten metadata entries without loading them; use inventory
   pagination to browse the rest. Exact-name and phrase queries
   retain their five-result limit.
 
-The startup inventory also lists up to twenty namespace groups from the complete
-run-authorized deferred catalog, including namespaces whose tools fall beyond the
-first twenty tool summaries. Group counts describe deferred tools. A group entry
+The startup inventory lists up to twenty namespace groups from the complete
+run-authorized deferred catalog. For up to twenty deferred tools it also lists each
+tool individually. For larger catalogs it reserves up to twenty summaries for
+ungrouped tools and tools whose group entry was omitted. A platform tool with a
+resource group uses that entry to determine coverage, even when its broad namespace
+appears. The omitted tool count covers only tools left out of this summary list.
+
+Platform resource entries have a separate 2,560-character budget. Each entry
+gives the exact query once, the deferred count and a short plain
+subgroup label if all deferred members share one. For example, the `Users` resource
+can show `Project members` next to its query. The map reports how many entries it
+omitted. Resource entries cannot crowd connected apps out of the namespace map.
+Namespace counts include all deferred members of that namespace, including tools
+also listed under resource groups. Group counts describe deferred tools. A group entry
 never makes a tool callable and never includes tools outside the run's authorization.
 
 The `veryfront__tool_search` parameter schema declares no root `oneOf`, `anyOf`, or `allOf`
@@ -195,8 +213,15 @@ Root skill instructions remain inline. Advertised reference-file results from
 bypassing them. Loading a reference still requires the parent skill and its
 authorized reference path. Result retrieval does not widen file access.
 
-- Schema-free results: `{ name, description, status: "available" | "loaded" }`.
-  Input schemas are never returned by a search.
+- Each match includes `{ name, description, status: "available" | "loaded" }`.
+  After loading decisions, `query` and `names` add an optional `signature` for
+  both statuses so repeated queries show consistent input hints.
+  The signature summarizes top-level object parameters, lists
+  required fields first and marks optional fields with `?`. The runtime omits
+  the hint for provider-native tools, dynamic keys, conditional requirements,
+  other unsupported shapes, input schemas over
+  65,536 bytes or signatures over 256 ASCII characters. Only the explicit
+  `schema` mode returns full contracts. Validation and checkpointing are unchanged.
 - Searches the run's authorized catalog only, under the same project and
   integration gating as the eager path.
 - Deterministic, case-insensitive matching. Underscores are treated as spaces.

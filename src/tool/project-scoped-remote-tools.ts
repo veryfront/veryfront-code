@@ -1,3 +1,9 @@
+import {
+  filterPrivateArray,
+  pushPrivateArray,
+  slicePrivateArray,
+} from "#veryfront/security/private-array.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
@@ -5,6 +11,7 @@ import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import type { HostToolTraceRunner } from "./tracing.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { inheritTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
@@ -198,11 +205,12 @@ export function filterProjectScopedRemoteToolDefinitions(
   options: ProjectScopedRemoteToolOptions = {},
 ): ToolDefinition[] {
   if (projectId) {
-    return [...toolDefinitions];
+    return slicePrivateArray(toolDefinitions);
   }
 
-  return toolDefinitions.filter((toolDefinition) =>
-    !requiresActiveProject(toolDefinition, options)
+  return filterPrivateArray(
+    toolDefinitions,
+    (toolDefinition) => !requiresActiveProject(toolDefinition, options),
   );
 }
 
@@ -334,36 +342,43 @@ function normalizeToolDefinitions(
   definitions: readonly ToolDefinition[],
 ): ToolDefinition[] {
   const names = new Set<string>();
-  return definitions.map((definition, index) => {
+  if (!Array.isArray(definitions)) {
+    throw new TypeError(`Remote source "${sourceId}" returned a malformed tool definition list`);
+  }
+  const result: ToolDefinition[] = [];
+  const length = definitions.length;
+  for (let index = 0; index < length; index++) {
+    const definition: ToolDefinition | undefined = Object.hasOwn(definitions, index)
+      ? definitions[index]
+      : undefined;
+    const name = definition?.name;
+    const description = definition?.description;
     if (
-      typeof definition !== "object" ||
-      definition === null ||
-      typeof definition.name !== "string" ||
-      definition.name.length === 0 ||
-      typeof definition.description !== "string"
+      typeof definition !== "object" || definition === null ||
+      typeof name !== "string" || name.length === 0 || typeof description !== "string"
     ) {
       throw new TypeError(
         `Remote source "${sourceId}" returned a malformed tool definition at index ${index}`,
       );
     }
-    if (names.has(definition.name)) {
+    if (names.has(name)) {
       throw new TypeError(
-        `Remote source "${sourceId}" advertised duplicate tool name "${definition.name}"`,
+        `Remote source "${sourceId}" advertised duplicate tool name "${name}"`,
       );
     }
-    names.add(definition.name);
+    names.add(name);
 
     const registeredMcpServer = readRegisteredMcpServer(definition);
     const normalized: ToolDefinition = {
-      name: definition.name,
-      description: definition.description,
+      name,
+      description,
       parameters: snapshotToolParameters(definition),
       ...(registeredMcpServer ? { registeredMcpServer } : {}),
     };
     const outputDescriptor = Object.getOwnPropertyDescriptor(definition, "outputSchema");
     if (outputDescriptor && !("value" in outputDescriptor)) {
       throw new TypeError(
-        `Remote source "${sourceId}" returned an accessor output schema for tool "${definition.name}"`,
+        `Remote source "${sourceId}" returned an accessor output schema for tool "${name}"`,
       );
     }
     if (outputDescriptor?.value !== undefined) {
@@ -373,7 +388,7 @@ function normalizeToolDefinitions(
         output.value === null || Array.isArray(output.value)
       ) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned a malformed output schema for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned a malformed output schema for tool "${name}"`,
         );
       }
       normalized.outputSchema = output.value;
@@ -383,16 +398,18 @@ function normalizeToolDefinitions(
     );
     if (display) normalized.display = display;
     copyToolDiscoveryMetadata(definition, normalized);
-    if (definition.title !== undefined) {
-      if (typeof definition.title !== "string" || definition.title.length === 0) {
+    const title = definition.title;
+    if (title !== undefined) {
+      if (typeof title !== "string" || title.length === 0) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned a malformed title for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned a malformed title for tool "${name}"`,
         );
       }
-      normalized.title = definition.title;
+      normalized.title = title;
     }
-    if (definition.annotations !== undefined) {
-      const annotations = snapshotBoundedJsonValue(definition.annotations);
+    const rawAnnotations = definition.annotations;
+    if (rawAnnotations !== undefined) {
+      const annotations = snapshotBoundedJsonValue(rawAnnotations);
       if (
         !annotations.success ||
         typeof annotations.value !== "object" ||
@@ -400,19 +417,76 @@ function normalizeToolDefinitions(
         Array.isArray(annotations.value)
       ) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned malformed annotations for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned malformed annotations for tool "${name}"`,
         );
       }
       normalized.annotations = annotations.value;
     }
-    return normalized;
-  });
+    pushPrivateArray(result, normalized);
+  }
+  return result;
 }
 
 /** Create project-scoped remote tool catalog. */
 export function createProjectScopedRemoteToolCatalog(
   input: ProjectScopedRemoteToolCatalogOptions,
 ): ProjectScopedRemoteToolCatalog {
+  return createScopedCatalogWithVisibility(input);
+}
+
+const cloneCatalog = globalThis.structuredClone?.bind(globalThis);
+const freeze = Object.freeze;
+const setPrototypeOf = Object.setPrototypeOf;
+const hasOwn = Object.hasOwn;
+
+// Only clone private, validated data. Structured clone restores ordinary
+// prototypes and writable fields, so restore the two metadata contracts.
+function copyNormalizedCatalog(snapshot: ToolDefinition[]): ToolDefinition[] {
+  const copy = cloneCatalog(snapshot);
+  for (let index = 0; index < copy.length; index++) {
+    const tool = copy[index]!;
+    if (hasOwn(tool, "display")) freeze(tool.display);
+    if (hasOwn(tool, "discovery")) setPrototypeOf(tool.discovery!, null);
+  }
+  return copy;
+}
+
+/** @internal Resolve name visibility without exposing the normalized schemas to the selector. */
+export function createScopedCatalogWithVisibility(
+  input: ProjectScopedRemoteToolCatalogOptions,
+  resolveVisibility?: (
+    projectId: string | null,
+    context?: ToolExecutionContext,
+  ) => Promise<(name: string) => boolean>,
+  trace?: HostToolTraceRunner,
+  stableCatalog = false,
+): ProjectScopedRemoteToolCatalog {
+  // The run cache owns a new array for every successful fetch, including
+  // refreshes in the same scope. Never key by a source-supplied definition.
+  const snapshots = stableCatalog && typeof cloneCatalog === "function"
+    ? createPrivateWeakStore<readonly ToolDefinition[], ToolDefinition[]>()
+    : undefined;
+
+  function normalize(definitions: readonly ToolDefinition[]) {
+    const operation = () => normalizeToolDefinitions(input.source.id, definitions);
+    return trace ? trace("chat.normalizeRemoteCatalog", operation) : operation();
+  }
+
+  function readCatalog(definitions: readonly ToolDefinition[]) {
+    if (!snapshots) return normalize(definitions);
+    if (!snapshots.get(definitions)) {
+      // A host trace runner can retain its operation's result. Keep the
+      // private snapshot inside the operation, including on the first read.
+      const capture = () => {
+        snapshots.set(definitions, normalizeToolDefinitions(input.source.id, definitions));
+      };
+      if (trace) trace("chat.normalizeRemoteCatalog", capture);
+      else capture();
+    }
+    const copy = () => copyNormalizedCatalog(snapshots.get(definitions)!);
+    return trace ? trace("chat.copyRemoteCatalog", copy) : copy();
+  }
+
   async function listActiveToolDefinitions(
     context?: ToolExecutionContext,
   ): Promise<ProjectScopedRemoteToolDefinitions> {
@@ -422,27 +496,28 @@ export function createProjectScopedRemoteToolCatalog(
     );
 
     const sourceContext = withActiveProjectContext(context, activeProjectId);
-    const scopedToolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      normalizeToolDefinitions(
-        input.source.id,
-        await input.source.listTools(sourceContext),
-      ),
+    let toolDefinitions = filterProjectScopedRemoteToolDefinitions(
+      readCatalog(await input.source.listTools(sourceContext)),
       activeProjectId,
       input.projectScopedRemoteToolOptions,
     );
-    const toolDefinitions = input.filterToolDefinitions
-      ? await input.filterToolDefinitions({
-        source: input.source,
-        toolDefinitions: scopedToolDefinitions,
-        activeProjectId,
-        context: sourceContext,
-      })
-      : scopedToolDefinitions;
-
-    return {
-      activeProjectId,
-      toolDefinitions: normalizeToolDefinitions(input.source.id, toolDefinitions),
-    };
+    // A custom filter can replace or retain schemas. Detach and validate its
+    // output again. Selecting by name alone never hands out the snapshots.
+    if (input.filterToolDefinitions) {
+      toolDefinitions = normalize(
+        await input.filterToolDefinitions({
+          source: input.source,
+          toolDefinitions,
+          activeProjectId,
+          context: sourceContext,
+        }),
+      );
+    }
+    if (resolveVisibility) {
+      const visible = await resolveVisibility(activeProjectId, sourceContext);
+      toolDefinitions = filterPrivateArray(toolDefinitions, ({ name }) => visible(name));
+    }
+    return { activeProjectId, toolDefinitions };
   }
 
   return {
@@ -450,8 +525,9 @@ export function createProjectScopedRemoteToolCatalog(
     listActiveToolDefinitions,
     async listTools(context) {
       const { toolDefinitions } = await listActiveToolDefinitions(context);
-      return toolDefinitions.filter((toolDefinition) =>
-        isRemoteToolNameAllowed(toolDefinition.name, input.allowedToolNames)
+      return filterPrivateArray(
+        toolDefinitions,
+        (toolDefinition) => isRemoteToolNameAllowed(toolDefinition.name, input.allowedToolNames),
       );
     },
     async prepareExecution(executionInput) {

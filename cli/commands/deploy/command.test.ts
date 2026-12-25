@@ -231,8 +231,8 @@ describe("deploy command adapters", () => {
     assertEquals(failingOutput, []);
   });
 
-  it("hands --adopt-new-deps to the source push only when deploy may push", async () => {
-    const sourceFor = async (extra: { adoptNewDeps?: boolean; skipSourcePush?: boolean }) => {
+  it("asks for a source push unless the caller already pushed", async () => {
+    const sourceFor = async (extra: { skipSourcePush?: boolean }) => {
       const requests: DeployProjectRequest[] = [];
       await assertRejects(
         () =>
@@ -257,13 +257,9 @@ describe("deploy command adapters", () => {
       return requests[0]?.source;
     };
 
-    assertEquals(await sourceFor({ adoptNewDeps: true }), {
-      kind: "ensure-pushed",
-      adoptNewDeps: true,
-    });
-    assertEquals(await sourceFor({}), { kind: "ensure-pushed" }, "refusing stays the default");
-    // A promote-only deploy never pushes, so there is no push to opt in.
-    assertEquals(await sourceFor({ adoptNewDeps: true, skipSourcePush: true }), {
+    assertEquals(await sourceFor({}), { kind: "ensure-pushed" });
+    // A promote-only deploy never pushes, so it only verifies the local source.
+    assertEquals(await sourceFor({ skipSourcePush: true }), {
       kind: "already-pushed",
       verifyLocalSource: true,
     });
@@ -367,18 +363,6 @@ describe("parseDeployArgs", () => {
 
     assertEquals(result.data.branch, undefined);
     assertEquals(result.data.env, "production");
-  });
-
-  it("should parse --adopt-new-deps and leave it off by default", () => {
-    const optedIn = parseDeployArgs({ _: ["deploy"], "adopt-new-deps": true } as ParsedArgs);
-    assertEquals(optedIn.success, true);
-    if (!optedIn.success) return;
-    assertEquals(optedIn.data.adoptNewDeps, true);
-
-    const byDefault = parseDeployArgs({ _: ["deploy"] } as ParsedArgs);
-    assertEquals(byDefault.success, true);
-    if (!byDefault.success) return;
-    assertEquals(byDefault.data.adoptNewDeps, false, "refusing stays the default");
   });
 
   it("should parse --branch flag", () => {

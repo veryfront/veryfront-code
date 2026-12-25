@@ -12,6 +12,14 @@ import {
   type ExecutorOperation,
   type ExecutorOperationContext,
 } from "#veryfront/agent/executor/channel.ts";
+import {
+  bindToolCallStartOccurrence,
+  runWithToolCallOccurrenceDispatch,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
+import {
+  registeredToolCall,
+  rememberRegisteredToolApproval,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { createExecutorToolBroker } from "./executor-tool-bridge.ts";
 import { createExecutorRemoteToolSources } from "./executor-tool-remote-facade.ts";
 import { createRuntimeLoadSkillTool } from "#veryfront/agent/runtime/load-skill-tool.ts";
@@ -708,6 +716,31 @@ describe("executor tool bridge", () => {
     }]);
     assertEquals(executions, 2);
     retired.resolve();
+  });
+
+  it("carries the approved call across the executor channel without leaking it to the next dispatch", async () => {
+    const seen: unknown[] = [];
+    const f = fixture({
+      async executeTool(name) {
+        seen.push(registeredToolCall(name));
+        return { ok: true };
+      },
+    });
+    const channels = pair(f.operations);
+    const invocation = { id: "provider-call" };
+    const occurrenceId = crypto.randomUUID();
+    bindToolCallStartOccurrence(invocation, occurrenceId);
+    try {
+      const [facade] = await createExecutorRemoteToolSources({ channel: channels.caller });
+      await runWithToolCallOccurrenceDispatch(invocation, async () => {
+        rememberRegisteredToolApproval("lookup", invocation.id, occurrenceId);
+        await facade!.executeTool("lookup", {});
+      });
+      await facade!.executeTool("lookup", {});
+      assertEquals(seen, [{ tool_call_id: invocation.id, occurrence_id: occurrenceId }, undefined]);
+    } finally {
+      await channels.close();
+    }
   });
 
   it("carries the registered server and approval requirement from broker to facade", async () => {

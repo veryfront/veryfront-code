@@ -36,6 +36,7 @@ import {
   getPreviewInvalidationPrefixes as getPreviewInvalidationPrefixesHelper,
   getReconnectDelay as getReconnectDelayHelper,
   INVALIDATION_DEBOUNCE_MS,
+  isTerminalWebSocketCloseCode,
   parsePokeWebSocketMessage,
   WS_HEARTBEAT_INTERVAL_MS,
   WS_HEARTBEAT_TIMEOUT_MS,
@@ -249,6 +250,15 @@ export class WebSocketManager {
   };
 
   private apiToken: string;
+  /**
+   * The token the API refused for good, so the ladder does not offer it again. Held as the token
+   * itself rather than a flag because a request-scoped token comes and goes on the same manager
+   * (`setApiToken`): a refusal binds to the credential the refused socket was opened with, and a
+   * different token is always worth one connection.
+   */
+  private wsRefusedToken: string | null = null;
+  /** Project awaiting a replacement credential after a refusal or blocked retry. */
+  private wsStoppedProjectId: string | null = null;
   #createWebSocket: WebSocketFactory;
 
   constructor(private readonly deps: WebSocketDeps) {
@@ -258,6 +268,9 @@ export class WebSocketManager {
 
   setApiToken(token: string): void {
     this.apiToken = token;
+    if (this.wsStoppedProjectId !== null && token !== this.wsRefusedToken) {
+      this.connect(this.wsStoppedProjectId);
+    }
   }
 
   private getConnectionLogContext(context: Record<string, unknown> = {}): Record<string, unknown> {
@@ -481,6 +494,20 @@ export class WebSocketManager {
 
     this.cleanupTimers();
 
+    // The API refused this exact token for good. Every caller is covered here — the ladder, the
+    // heartbeat timeout and the adapter's own connect on initialize — so one refusal ends the loop
+    // instead of each entry point restarting it.
+    if (this.wsRefusedToken !== null && this.wsRefusedToken === this.apiToken) {
+      this.wsStoppedProjectId = projectId;
+      logger.debug(
+        "WebSocket not connecting: the API refused this token for good",
+        this.getConnectionLogContext({ projectId }),
+      );
+      return;
+    }
+
+    this.wsStoppedProjectId = null;
+
     if (this.wsConsecutiveFailures >= WS_RECONNECT_MAX_FAILURES) {
       // Intentional infinite-retry: once the failure cap is hit the counter
       // resets so reconnection continues at the maximum back-off delay rather
@@ -525,9 +552,16 @@ export class WebSocketManager {
       // Send the API token via a WebSocket subprotocol header instead of
       // a query-string parameter. Query strings can leak into server
       // access logs, proxy logs, and the browser's Referer header.
+      //
+      // The credential is read once, here, and the close handler below refuses that one rather
+      // than whatever `this.apiToken` holds by the time the close arrives: `setRequestToken` and
+      // `clearRequestToken` swap the token on this manager without replacing the socket, so a
+      // refusal read at close time could mark a perfectly good replacement credential as refused
+      // and leave the preview disconnected.
+      const connectionToken = this.apiToken;
       this.ws = IntrinsicReflectApply(this.#createWebSocket, undefined, [
         url,
-        [`bearer-${this.apiToken}`],
+        [`bearer-${connectionToken}`],
       ]) as WebSocket;
       this.wsConnectionId = sliceString(randomUUID(), 0, 8);
       this.wsErrorLogged = false;
@@ -575,6 +609,30 @@ export class WebSocketManager {
         this.cleanupTimers();
 
         if (this.disposed) return;
+
+        // A refusal the API spells out is not an outage: reconnecting with the same credential
+        // cannot change the answer, and retrying it made 151 refused upgrades over 9 projects in 27
+        // minutes on staging (veryfront-issue-inbox#6127). Logged once, at the one place that knows
+        // the ladder is being stopped.
+        if (isTerminalWebSocketCloseCode(event.code)) {
+          this.wsRefusedToken = connectionToken;
+          this.wsStoppedProjectId = projectId;
+          logger.error(
+            "WebSocket refused by the API; not reconnecting",
+            this.getConnectionLogContext({
+              projectId,
+              project_id: projectId,
+              connectionId,
+              url: sanitizeWebSocketLogUrl(url),
+              closeCode: event.code,
+              closeReason: event.reason,
+              consecutiveFailures: this.wsConsecutiveFailures,
+            }),
+          );
+          // Token setters can run while the refused socket is still closing.
+          if (this.apiToken !== connectionToken) this.connect(projectId);
+          return;
+        }
 
         this.wsConsecutiveFailures++;
         const delay = this.getReconnectDelay();

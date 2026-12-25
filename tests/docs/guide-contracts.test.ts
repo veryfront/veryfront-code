@@ -1174,6 +1174,16 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "useWorkflowStart",
     ],
   },
+  "guides/approvals-self-hosted.md": {
+    references: [],
+    snippets: [
+      "createWorkflowApprovalGate",
+      "requestToolApproval",
+      "resolveApprovers",
+      "PERMISSION_DENIED",
+      "not_approved",
+    ],
+  },
   "guides/workflow-retention.md": {
     references: [],
     snippets: [

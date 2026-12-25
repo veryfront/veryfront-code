@@ -264,7 +264,10 @@ async function runReleaseScript({
   extraAssets = [],
   initialReleaseState = "missing",
   createFailure = "none",
+  sleepOverrun = 0,
+  failedCreateAttempts = 0,
   failedUploadAttempts = 0,
+  failureMessage = "HTTP 500 (https://api.github.com/repos/veryfront/veryfront/releases)",
   uploadFailureStatus = 1,
   failedPublishAttempts = 0,
   publishedAssetsDir = "",
@@ -277,7 +280,10 @@ async function runReleaseScript({
   extraAssets?: string[];
   initialReleaseState?: ReleaseState;
   createFailure?: CreateFailure;
+  sleepOverrun?: number;
+  failedCreateAttempts?: number;
   failedUploadAttempts?: number;
+  failureMessage?: string;
   uploadFailureStatus?: UploadFailureStatus;
   failedPublishAttempts?: number;
   publishedAssetsDir?: string;
@@ -347,6 +353,10 @@ async function runReleaseScript({
         '    if [ "$(cat "$RELEASE_STATE")" != "missing" ]; then',
         "      return 1",
         "    fi",
+        '    if [ "$(grep -c "^release create " "$GH_LOG")" -le "$FAILED_CREATE_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
+        "      return 1",
+        "    fi",
         '    printf "draft" > "$RELEASE_STATE"',
         '    if [ "$CREATE_FAILURE" = "after-creation" ]; then',
         "      return 1",
@@ -362,6 +372,7 @@ async function runReleaseScript({
         "    count=$((count + 1))",
         '    printf "%s" "$count" > "$UPLOAD_COUNT"',
         '    if [ "$count" -le "$FAILED_UPLOAD_ATTEMPTS" ]; then',
+        '      echo "$FAILURE_MESSAGE" >&2',
         '      return "$UPLOAD_FAILURE_STATUS"',
         "    fi",
         "  fi",
@@ -378,7 +389,7 @@ async function runReleaseScript({
         '    printf "missing" > "$RELEASE_STATE"',
         "  fi",
         "}",
-        "sleep() { :; }",
+        'sleep() { echo "sleep $1" >> "$GH_LOG"; SECONDS=$((SECONDS + $1 + SLEEP_OVERRUN)); }',
         "export -f gh sleep",
         'exec bash "$release_script" \\',
         '  --repo "veryfront/veryfront" \\',
@@ -396,11 +407,14 @@ async function runReleaseScript({
     ],
     env: {
       GH_LOG: ghLog,
+      SLEEP_OVERRUN: String(sleepOverrun),
       UPLOAD_COUNT: uploadCount,
       PUBLISH_COUNT: publishCount,
       RELEASE_STATE: releaseState,
       CREATE_FAILURE: createFailure,
+      FAILED_CREATE_ATTEMPTS: String(failedCreateAttempts),
       FAILED_UPLOAD_ATTEMPTS: String(failedUploadAttempts),
+      FAILURE_MESSAGE: failureMessage,
       UPLOAD_FAILURE_STATUS: String(uploadFailureStatus),
       FAILED_PUBLISH_ATTEMPTS: String(failedPublishAttempts),
       PUBLISHED_ASSETS_DIR: publishedAssetsDir,
@@ -534,7 +548,7 @@ printf '%064d  %s\n' 0 "$1"
     });
   });
 
-  for (const failedUploadAttempts of [0, 1, 3]) {
+  for (const failedUploadAttempts of [0, 1, 3, 5]) {
     it(`uploads every asset in one batch with ${failedUploadAttempts} failed attempts`, async () => {
       await withTempDir(async (stateDir) => {
         const assets = [
@@ -552,18 +566,21 @@ printf '%064d  %s\n' 0 "$1"
         const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim()
           .split("\n");
         const uploads = calls.filter((call) => call.startsWith("release upload "));
-        assertEquals(uploads.length, Math.min(failedUploadAttempts + 1, 3));
+        if (failedUploadAttempts === 0) {
+          assertEquals(calls.filter((call) => call.startsWith("sleep ")), []);
+        }
+        assertEquals(uploads.length, Math.min(failedUploadAttempts + 1, 5));
         for (const upload of uploads) {
           assertEquals(
             upload,
             `release upload v1.2.3-rc.4 ${assets.join(" ")} --repo veryfront/veryfront --clobber`,
           );
         }
-        assertEquals(output.code, failedUploadAttempts === 3 ? 1 : 0);
+        assertEquals(output.code, failedUploadAttempts === 5 ? 1 : 0);
         const publications = calls.filter((call) => call.startsWith("release edit "));
-        assertEquals(publications.length, failedUploadAttempts === 3 ? 0 : 1);
+        assertEquals(publications.length, failedUploadAttempts === 5 ? 0 : 1);
         const deletions = calls.filter((call) => call.startsWith("release delete "));
-        assertEquals(deletions.length, failedUploadAttempts === 3 ? 1 : 0);
+        assertEquals(deletions.length, failedUploadAttempts === 5 ? 1 : 0);
         if (publications.length) {
           assert(
             calls.indexOf(publications[0]) > calls.lastIndexOf(uploads.at(-1)!),
@@ -571,6 +588,101 @@ printf '%064d  %s\n' 0 "$1"
         }
       });
     });
+  }
+
+  for (const operation of ["create", "upload"]) {
+    for (const failures of [1, 3, 4, 5]) {
+      it(`handles ${failures} HTTP 503 responses during release ${operation}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const asset = `${stateDir}/veryfront-linux-x64`;
+          await Deno.writeTextFile(asset, "binary");
+          const output = await runReleaseScript({
+            stateDir,
+            asset,
+            failedCreateAttempts: operation === "create" ? failures : 0,
+            failedUploadAttempts: operation === "upload" ? failures : 0,
+            failureMessage: "HTTP 503 (https://api.github.com/repos/veryfront/veryfront/releases)",
+          });
+          const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+          const stderr = decoder.decode(output.stderr);
+          const exhausted = failures === 5;
+          assertEquals(output.code, exhausted ? 1 : 0, stderr);
+          assertEquals(stderr.match(/HTTP 503/g)?.length, failures);
+          assertEquals(
+            calls.filter((call) => call.startsWith(`release ${operation} `)).length,
+            Math.min(failures + 1, 5),
+          );
+          const delays = [10, 20, 40, 80].slice(0, failures);
+          assertEquals(
+            calls.filter((call) => call.startsWith("sleep ")),
+            delays.map((s) => `sleep ${s}`),
+          );
+          for (let i = 1; i <= delays.length; i++) assertStringIncludes(stderr, `attempt ${i}/5`);
+          if (exhausted) assertStringIncludes(stderr, "failed after 5 attempts");
+          assertEquals(
+            calls.filter((call) => call.startsWith("release edit ")).length,
+            exhausted ? 0 : 1,
+          );
+          assertEquals(
+            await Deno.readTextFile(`${stateDir}/release-state`),
+            exhausted ? "missing" : "published",
+          );
+        });
+      });
+    }
+
+    it(`does not restart release ${operation} after the three-minute retry deadline`, async () => {
+      await withTempDir(async (stateDir) => {
+        const asset = `${stateDir}/veryfront-linux-x64`;
+        await Deno.writeTextFile(asset, "binary");
+        const output = await runReleaseScript({
+          stateDir,
+          asset,
+          failedCreateAttempts: operation === "create" ? 1 : 0,
+          failedUploadAttempts: operation === "upload" ? 1 : 0,
+          sleepOverrun: 170,
+        });
+        const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+        assertEquals(output.code, 1);
+        assertStringIncludes(decoder.decode(output.stderr), "retry deadline");
+        assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 1);
+        assertEquals(calls.filter((call) => call.startsWith("sleep ")), ["sleep 10"]);
+        assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "missing");
+      });
+    });
+
+    for (
+      const failureMessage of [
+        "HTTP 403: Forbidden",
+        "HTTP 502 followed by HTTP 403: Forbidden",
+        "gh: HTTP 422 (Unprocessable Entity)",
+        "connection closed",
+      ]
+    ) {
+      it(`stops release ${operation} immediately on ${failureMessage}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const asset = `${stateDir}/veryfront-linux-x64`;
+          await Deno.writeTextFile(asset, "binary");
+          const output = await runReleaseScript({
+            stateDir,
+            asset,
+            failedCreateAttempts: operation === "create" ? 1 : 0,
+            failedUploadAttempts: operation === "upload" ? 1 : 0,
+            failureMessage,
+          });
+          const calls = (await Deno.readTextFile(`${stateDir}/gh.log`)).trim().split("\n");
+          assertEquals(output.code, 1);
+          assertStringIncludes(decoder.decode(output.stderr), failureMessage);
+          assertEquals(calls.filter((call) => call.startsWith(`release ${operation} `)).length, 1);
+          assertEquals(calls.filter((call) => /^(sleep |release edit )/.test(call)), []);
+          assertEquals(
+            calls.some((call) => call.startsWith("release delete ")),
+            operation === "upload",
+          );
+          assertEquals(await Deno.readTextFile(`${stateDir}/release-state`), "missing");
+        });
+      });
+    }
   }
 
   it("publishes after retrying a transient release asset upload failure", async () => {
@@ -609,7 +721,7 @@ printf '%064d  %s\n' 0 "$1"
       const output = await runReleaseScript({
         stateDir,
         asset,
-        failedUploadAttempts: 3,
+        failedUploadAttempts: 5,
       });
       const ghCalls = (await Deno.readTextFile(`${stateDir}/gh.log`))
         .trim()
@@ -618,7 +730,7 @@ printf '%064d  %s\n' 0 "$1"
       assertEquals(output.code, 1);
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release upload ")).length,
-        3,
+        5,
       );
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release edit ")).length,
@@ -749,6 +861,7 @@ printf '%064d  %s\n' 0 "$1"
         .split("\n");
 
       assertEquals(output.code, 1);
+      assertEquals(ghCalls.filter((call) => call.startsWith("sleep ")), ["sleep 10", "sleep 20"]);
       assertEquals(
         ghCalls.filter((call) => call.startsWith("release upload ")).length,
         1,
@@ -1009,14 +1122,22 @@ printf '%064d  %s\n' 0 "$1"
     // The intent is recorded before the first npm write and cleared only
     // after npm shows this run's rc tags (issue-inbox#4564).
     assertEquals(
-      npmSteps.slice(-4).map((step) => step.name),
+      npmSteps.slice(-5).map((step) => step.name),
       [
         "Check earlier RC publications",
+        "Record deferred RC publication",
         "Record RC publication intent",
         "Publish tested RC npm artifact",
         "Record settled RC publication",
       ],
     );
+    const deferred = asRecord(npmSteps.at(-4)?.with, "deferral upload");
+    assertEquals(
+      deferred.name,
+      "rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}",
+    );
+    assertEquals(deferred.path, "${{ runner.temp }}/rc-publication.deferred");
+    assertEquals(npmSteps.at(-4)?.if, "${{ steps.rc-check.outputs.deferred-intent != '' }}");
     assertEquals(
       asRecord(npmSteps.at(-3)?.with, "intent upload").name,
       "rc-publication-intent",
@@ -3125,6 +3246,7 @@ it("diagnoses failed RC publishing without building or executing installed packa
   for (
     const required of [
       "diagnoseRegistryPackages",
+      "mirror.gcr.io/library/node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7",
       "--user 1000:1000",
       "--read-only",
       "--cap-drop ALL",
@@ -3143,6 +3265,55 @@ it("diagnoses failed RC publishing without building or executing installed packa
     asRecord(diagnostic.env, "diagnostic env").RC_VERSION,
     "${{ needs.prerelease.outputs.version }}",
   );
+});
+
+it("uses the original pinned Node only on an RC diagnostic mirror miss", async () => {
+  const jobs = await readJobs();
+  const registry = asRecord(jobs["npm-registry-validation-rc"], "npm RC registry job");
+  const run = String(namedStep(registry, "Diagnose failed RC publish").run);
+  const pin =
+    "node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7";
+  const mirror = `mirror.gcr.io/library/${pin}`;
+  const fixture = `
+    docker() {
+      case "$1" in
+        pull)
+          [[ "$2" == "${mirror}" ]] || return 2
+          if [[ -n "$PULL_ERROR" ]]; then echo "$PULL_ERROR" >&2; return 1; fi ;;
+        run)
+          for arg in "$@"; do
+            if [[ "$arg" == *node:*@sha256:* ]]; then echo "RUN $arg"; fi
+          done
+          return 23 ;;
+        rm) return 0 ;;
+      esac
+    }
+  `;
+  for (
+    const [failure, expected] of [
+      ["", mirror],
+      ["manifest unknown: Failed to fetch", pin],
+      [`failed to resolve reference "${mirror}": not found`, pin],
+      ["unauthorized: authentication required", null],
+      ["digest mismatch", null],
+      ["connection refused", null],
+    ] as const
+  ) {
+    const result = await new Deno.Command("bash", {
+      args: ["-c", fixture + run],
+      env: {
+        PULL_ERROR: failure,
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_WORKSPACE: "/source",
+      },
+    }).output();
+    assertEquals(result.code, expected ? 23 : 1);
+    const calls = decoder.decode(result.stdout).split("\n").filter((line) =>
+      line.startsWith("RUN ")
+    );
+    assertEquals(calls, expected ? [`RUN ${expected}`] : []);
+  }
 });
 
 it("reports failed RC diagnostics as a formatted failure without a stack trace", async () => {
@@ -3348,5 +3519,123 @@ describe("registry gate approval boundary", () => {
         }
       }
     }
+  });
+});
+
+describe("RC validation third-party npm cache", () => {
+  const CACHE_PATH = "${{ runner.temp }}/registry-npm-cache";
+  const MAIN_MISS =
+    "github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true'";
+
+  for (const name of ["registry-validation-rc", "npm-registry-validation-rc"]) {
+    it(`${name} restores the cache on every run and saves it pruned, only from main`, async () => {
+      const jobs = await readJobs();
+      const job = asRecord(jobs[name], name);
+      const jobSteps = steps(job, name);
+      const validate = namedStep(job, "Validate exact registry release");
+      const restore = namedStep(job, "Restore third-party npm cache");
+      const prune = namedStep(job, "Prune npm cache to third-party tarballs");
+      const save = namedStep(job, "Save third-party npm cache");
+
+      assertEquals(
+        restore.uses,
+        "actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+      );
+      assertEquals(restore.id, "registry-npm-cache");
+      assertEquals(restore.if, validate.if, `${name} restores only when it validates`);
+      // An exact key: a prefix fallback would carry older contents forward.
+      assertEquals(asRecord(restore.with, `${name} restore inputs`), {
+        path: CACHE_PATH,
+        key: "registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}",
+      });
+
+      assertEquals(asRecord(validate.env, `${name} validation env`).REGISTRY_NPM_CACHE, CACHE_PATH);
+      assertStringIncludes(String(validate.run), '"${npm_cache_args[@]}"');
+      assertStringIncludes(String(validate.run), "--env npm_config_cache=/registry/npm-cache");
+
+      // The cache version includes the path, so save must use the restore path.
+      assertEquals(save.uses, "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9");
+      assertEquals(asRecord(save.with, `${name} save inputs`), {
+        path: CACHE_PATH,
+        key: "${{ steps.registry-npm-cache.outputs.cache-primary-key }}",
+      });
+      const condition = String(save.if);
+      assertStringIncludes(condition, MAIN_MISS);
+      if (validate.if) assertStringIncludes(condition, String(validate.if).slice(4, -3));
+      assertEquals(prune.if, save.if, `${name} saves only a pruned cache`);
+      assertEquals(asRecord(prune.env, `${name} prune env`).REGISTRY_NPM_CACHE, CACHE_PATH);
+      for (
+        const required of [
+          "--user 1000:1000",
+          "--read-only",
+          "--cap-drop ALL",
+          "--network=none",
+          "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly",
+          "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache",
+          "deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache",
+          "/source/scripts/ci/prune-npm-cache.ts /npm-cache",
+        ]
+      ) {
+        assertStringIncludes(String(prune.run), required);
+      }
+
+      assert(jobSteps.indexOf(restore) < jobSteps.indexOf(validate));
+      assert(jobSteps.indexOf(validate) < jobSteps.indexOf(prune));
+      assert(jobSteps.indexOf(prune) < jobSteps.indexOf(save));
+    });
+  }
+
+  it("binds a restored cache the container user can write", async () => {
+    const jobs = await readJobs();
+    const job = asRecord(jobs["registry-validation-rc"], "release asset validation job");
+    const validate = namedStep(job, "Validate exact registry release");
+
+    await withTempDir(async (tempDir) => {
+      const binDir = `${tempDir}/bin`;
+      const cacheDir = `${tempDir}/registry-npm-cache`;
+      const dockerLog = `${tempDir}/docker.log`;
+      await Deno.mkdir(binDir);
+      await Deno.mkdir(`${cacheDir}/_cacache`, { recursive: true, mode: 0o755 });
+      await Deno.writeTextFile(`${cacheDir}/_cacache/entry`, "x", { mode: 0o644 });
+      await Deno.writeTextFile(
+        `${binDir}/docker`,
+        '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$DOCKER_LOG"\n',
+      );
+      await Deno.chmod(`${binDir}/docker`, 0o755);
+
+      const output = await new Deno.Command("bash", {
+        args: ["-c", String(validate.run)],
+        env: {
+          PATH: `${binDir}:${Deno.env.get("PATH")}`,
+          DOCKER_LOG: dockerLog,
+          REGISTRY_IMAGE: "veryfront-registry-validation:123-4",
+          REGISTRY_NPM_CACHE: cacheDir,
+          GITHUB_WORKSPACE: "/synthetic/workspace",
+          GITHUB_RUN_ID: "123",
+          GITHUB_RUN_ATTEMPT: "4",
+        },
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(output.code, 0, new TextDecoder().decode(output.stderr));
+      // The container runs as 1000:1000, the runner as another user.
+      assertEquals((await Deno.stat(`${cacheDir}/_cacache`)).mode! & 0o777, 0o777);
+      assertEquals((await Deno.stat(`${cacheDir}/_cacache/entry`)).mode! & 0o777, 0o666);
+      assertStringIncludes(
+        await Deno.readTextFile(dockerLog),
+        `--volume /registry --mount type=bind,source=${cacheDir},target=/registry/npm-cache --tmpfs`,
+      );
+    });
+  });
+
+  it("leaves stable validation without a cache", async () => {
+    const jobs = await readJobs();
+    const stable = asRecord(jobs["quality-gate-registry"], "registry quality gate job");
+    assertEquals(JSON.stringify(stable.steps).includes("registry-npm-cache"), false);
+    assertEquals(
+      asRecord(namedStep(stable, "Validate exact registry release").env, "stable env")
+        .REGISTRY_NPM_CACHE,
+      undefined,
+    );
   });
 });

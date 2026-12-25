@@ -68,12 +68,25 @@ describe("ext-css-purgecss", () => {
       `ext-css-purgecss@${extensionPackage.version}`,
     );
     assertStringIncludes(engine.cacheIdentity, "purgecss@8.0.0");
+    assertStringIncludes(engine.cacheIdentity, extensionPackage.imports["postcss-selector-parser"]);
     assertThrows(
       () => {
         (engine as { cacheIdentity: string }).cacheIdentity = "changed@2";
       },
       TypeError,
     );
+  });
+
+  it("keeps an escaped attribute selector matching the decoded content", async () => {
+    const session = createCSSPurgingSession(await createEngine());
+    const css = String.raw`[data-x="\000061 b"]{color:red}`;
+    const result = await session.run({
+      css,
+      content: [{ raw: '<div data-x="ab"></div>', extension: "html" }],
+      safelist: [],
+      includeRejectedCSS: false,
+    });
+    assertEquals(result.css, css);
   });
 
   it("purges nested rules and returns rejected CSS through the core boundary", async () => {

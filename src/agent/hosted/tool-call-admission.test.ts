@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { executeConfiguredTool } from "../runtime/tool-helpers.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -44,6 +46,7 @@ import {
   createHostedRunEventWriterCapability,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
+import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
 import { recordApprovedToolCallArguments } from "../../runtime/tool-call-approval-hash.ts";
 
 import {
@@ -377,6 +380,112 @@ describe("private tool-call admission", () => {
     const admitted = { id: "admitted-call" };
     bindToolCallStartOccurrence(admitted, occurrenceId);
     assertThrows(() => bindObservedToolResultStart(admitted), TypeError);
+  });
+
+  it("carries the admitted payment through the host transport after approval", async () => {
+    const apiUrl = "https://api.example.test/prefix";
+    const name = "mollie__create_refund";
+    const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+    const steps: string[] = [];
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: (_url, init) => {
+        steps.push("dispatch");
+        const body = JSON.parse(String((init as RequestInit).body));
+        assertEquals(body.params.name, name);
+        assertEquals(body.params.arguments, args);
+        assertEquals(body.params._meta.tool_call_admission, {
+          occurrence_id: occurrenceId,
+          admission_event_id: receipt.admissionEventId,
+          start_event_id: receipt.startEventId,
+          tool_call_id: receipt.toolCallId,
+          public_tool_call_id: receipt.publicToolCallId,
+          run_id: runId,
+          project_id: projectId,
+        });
+        return Promise.resolve(
+          Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
+        );
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const source = markTrustedPlatformSource({
+      ...createPlatformRemoteMCPToolSource({ endpoint: apiUrl + "/mcp" }),
+      listTools: () =>
+        Promise.resolve([{
+          name,
+          description: "Refund",
+          parameters: {
+            type: "object" as const,
+            properties: {},
+            "x-veryfront-payment-approval": true,
+          },
+        }]),
+    });
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, async () => {
+      await executeConfiguredTool(
+        name,
+        args,
+        { [name]: true },
+        {
+          toolCallId: receipt.toolCallId,
+          requestToolApproval: (request) => {
+            steps.push("approval");
+            assertEquals(request.toolCallId, receipt.toolCallId);
+            assertEquals(request.input, args);
+            return Promise.resolve({ approved: true as const, outcome: "approved" as const });
+          },
+        },
+        [name],
+        [source],
+      );
+    }, callback);
+    assertEquals(steps, ["approval", "dispatch"]);
+  });
+
+  it("correlates an approved call at the private writer endpoint outside the environment API", async () => {
+    const apiUrl = "https://api.example.test/prefix";
+    let received: unknown;
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: (_url, init) => {
+        const body = JSON.parse(String((init as RequestInit).body));
+        received = body.params._meta.registered_tool_call;
+        return Promise.resolve(
+          Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
+        );
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const invocation = { id: receipt.toolCallId };
+    bindToolCallStartOccurrence(invocation, occurrenceId);
+    await runWithToolCallOccurrenceDispatch(invocation, async () => {
+      rememberRegisteredToolApproval("tracker__close_issue", invocation.id, occurrenceId);
+      const source = createPlatformRemoteMCPToolSource({ endpoint: apiUrl + "/mcp" });
+      await runWithToolCallAdmissionReceipt(
+        receipt,
+        () => {},
+        async () => await source.executeTool("tracker__close_issue", {}),
+        callback,
+      );
+    });
+    assertEquals(received, { tool_call_id: invocation.id, occurrence_id: occurrenceId });
   });
 
   it("pins private proof to owning endpoints and scrubs caller selectors from list and other transports", async () => {

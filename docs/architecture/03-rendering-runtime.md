@@ -58,6 +58,69 @@ issuance client, workload credential provisioning, sandbox launcher or default
 renderer selection. Live supervisor composition, native rendering and replica
 lifecycle qualification remain prerequisites for activation.
 
+For prepared pages, the trusted supervisor calls
+`renderPreparedGenerationWithGrant` with a pool dedicated to this path.
+On the first admitted render, the owner publishes its replica-local graph.
+It compares the publication ID with the artifact ID captured during grant
+verification before handing any entrypoint to the executor factory. Concurrent
+requests share that startup. Every prepared executor implements
+`start(onExit)`, finishes all startup there and resolves it only when the
+process can receive requests; `render()` must not wait for a launch. A request
+whose grant expires during shared publication or readiness is released at
+expiry and frees its slot, while startup continues for other waiters. A
+startup that never settles still holds its owner; the supervisor must bound it.
+The supervisor reports unexpected process exit through that launch's
+`onExit()` callback. This retires the failed owner even when idle. A delayed
+report cannot retire a replacement for the same generation. Observe the
+returned retirement promise independently of `start()` and `stop()`, since
+retirement itself waits for requests to drain and the executor to stop.
+
+A failed publication, mismatched graph or failed launch also retires the
+owner. An individual request error leaves the ready executor available.
+If cleanup fails, the pool keeps the reservation until the supervisor
+successfully retires the owner.
+
+The host supplies a fresh artifact owner, a lazy executor and an application
+request safe for project execution. The executor must confirm process exit
+before its `stop()` resolves, including during startup. It must be able to
+interrupt a pending launch without waiting for readiness. The native page test
+uses a fixture issuer and a dedicated child process to exercise this contract.
+Cloud isolation, request filtering and supervisor credentials remain host
+responsibilities. Default request routing is unchanged.
+
+A prepared import capability is revocable. `revoke()` refuses every further
+prepared import and settles only once no prepared callback this capability
+started is still running, including one that failed.
+
+Awaiting it is necessary before an owner releases the generation's artifacts,
+and it is not sufficient. A prepared callback that is still running reads those
+artifacts and stopping request admission never reaches it, so the owner must
+wait here too. An already loaded module can also read them through a native
+static or dynamic import that this capability never sees, so the owner must
+confirm that renders and loaded modules have stopped as well, for example by
+executor process exit. For the same reason, the refusal of a prepared import
+nested inside a running one bounds the prepared graph only, not native imports.
+
+`revoke()` has no timeout: a prepared callback that never settles leaves it
+pending, so the executor must bound its own wait and reject its `stop()` or
+terminate its process when that bound expires. A revoked import is refused
+exactly like an unprepared one, so project code learns nothing about the
+generation's lifecycle. Revocation cannot be undone; the owner replaces the
+generation instead.
+
+`revokePreparedRenderImports(loader, timeoutMs)` is that bound. One prepared
+callback that never settles would otherwise leave an owner's shutdown pending
+for the life of the process, so its artifacts are never released and the
+admission slot the generation holds is never returned. The bound turns the stall
+into the rejection the executor contract already defines, so unconfirmed
+quiescence keeps the artifacts owned and the owner can retry, replace the
+generation or terminate its executor. Imports stay refused whether or not the
+bound expires, and expiry abandons nothing: a later call awaits the same
+quiescence and settles as soon as the import does, so a retried shutdown still
+releases the artifacts. A bound of zero accepts only an already quiesced
+capability. The bound uses the timers captured when the module loaded, so
+project code that replaces them cannot keep a stall from being reported.
+
 Each call verifies the grant before admission. A host that uses this helper for
 every request must obtain a current grant; an expired bootstrap grant cannot
 authorize later requests through this helper. Existing pool owners retain their

@@ -6,6 +6,7 @@ Thank you for your interest in contributing to Veryfront! This document provides
 
 - [Contributor License Agreement](#contributor-license-agreement)
 - [Code Organization](#code-organization)
+- [Sync the Veryfront skill](#sync-the-veryfront-skill)
 - [Development Setup](#development-setup)
 - [Code Style](#code-style)
 - [Testing](#testing)
@@ -133,6 +134,20 @@ src/{module}/
 ├── index.ts           ← Public API (barrel export)
 └── types.ts           ← Module-specific types
 ```
+
+## Sync the Veryfront skill
+
+The [published router](https://github.com/veryfront/skills/blob/main/skills/veryfront/SKILL.md) lives in `veryfront/skills`.
+Its maintainers own the text and version. After each change on `main`, the publisher coordinates a sync with the Code and Agent maintainers, even when the version stays the same.
+The Veryfront skill drift workflow compares SHA-256 daily, on demand, and on pull requests that change the router or the workflow.
+
+1. Copy the published file byte for byte to `cli/mcp/skills/veryfront/SKILL.md`. Deno leaves this file untouched to preserve upstream table formatting.
+2. Run `deno run -A scripts/build/generate-core-skills.ts` with the Deno version in `.tool-versions`.
+3. Run `deno task test:file cli/skills/loader.test.ts`.
+4. Commit the router and `cli/skills/core-skills.generated.ts` together.
+
+Keep `templates/ai-rules/skill.md` independently versioned. It documents the CLI in a project for `veryfront install --target skill`.
+Keep its name `veryfront` and version `1.0` for compatibility with existing installs.
 
 ## Development Setup
 

@@ -14,6 +14,10 @@
  */
 
 import { inheritRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import {
+  captureInheritedGetter,
+  resolveInheritedGetter,
+} from "#veryfront/platform/compat/primordials/accessor.ts";
 import { lockNativeRequestInternals } from "#veryfront/platform/compat/http/native-request-internals.ts";
 import { assertNativeHeaderProcessing } from "./native-header-processing.ts";
 import { assertNativeRequestDefaults } from "./native-request-processing.ts";
@@ -32,17 +36,29 @@ const HeadersEntries = NativeHeaders.prototype.entries;
 const HeadersIteratorNext = Object.getPrototypeOf(new NativeHeaders().entries()).next as (
   this: IterableIterator<[string, string]>,
 ) => IteratorResult<[string, string]>;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!
-  .get!;
+// Resolved along the prototype chain rather than read as own properties: a
+// host that installs `class extends Request {}` as the global leaves the
+// native accessors one hop up, and an own-descriptor capture threw while this
+// module loaded.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  NativeRequest.prototype,
+  "headers",
+  "Request",
+);
+// The same getter as a value, for the upgrade tamper check below.
+const CapturedRequestHeadersGetter = resolveInheritedGetter(NativeRequest.prototype, "headers");
 const StringToLowerCase = String.prototype.toLowerCase;
 const StringStartsWith = String.prototype.startsWith;
 const StringIndexOf = String.prototype.indexOf;
 const StringSlice = String.prototype.slice;
 const StringToUpperCase = String.prototype.toUpperCase;
-const RequestMethodGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")!
-  .get!;
+const readRequestMethod = captureInheritedGetter<string>(
+  NativeRequest.prototype,
+  "method",
+  "Request",
+);
 const NativeURL = URL;
-const RequestUrlGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")!.get!;
+const readRequestUrl = captureInheritedGetter<string>(NativeRequest.prototype, "url", "Request");
 const URLPathnameGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pathname")!.get!;
 const WeakMapDelete = NativeWeakMap.prototype.delete;
 const WeakMapGet = NativeWeakMap.prototype.get;
@@ -53,6 +69,11 @@ const FunctionHasInstance = Function.prototype[Symbol.hasInstance];
 
 /** The proxy-injected Veryfront API credential. */
 export const INGRESS_API_TOKEN_HEADER = "x-token";
+/**
+ * The proxy's own token for the routed project, sent when `x-token` is a
+ * visitor's session. Only internal project environment reads use it.
+ */
+export const INGRESS_PROJECT_TOKEN_HEADER = "x-veryfront-project-token";
 /** The control plane's gateway-only inference credential. */
 export const INGRESS_INFERENCE_TOKEN_HEADER = "x-veryfront-inference-token";
 /** The control plane's scoped credential for framework knowledge and integrations. */
@@ -85,6 +106,7 @@ export const INGRESS_RUN_ROUTE_PREFIX = "/api/control-plane/runs/";
 
 export type IngressCredentialHeader =
   | typeof INGRESS_API_TOKEN_HEADER
+  | typeof INGRESS_PROJECT_TOKEN_HEADER
   | typeof INGRESS_INFERENCE_TOKEN_HEADER
   | typeof INGRESS_HELPER_TOKEN_HEADER
   | typeof INGRESS_SOURCE_TOKEN_HEADER
@@ -105,7 +127,7 @@ const upgradeSources = new NativeWeakMap<Request, Request>();
 lockNativeRequestInternals();
 
 function readNativeHeader(request: Request, name: string): string | null {
-  const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
+  const headers = readRequestHeaders(request);
   return IntrinsicReflectApply(HeadersGet, headers, [name]) as string | null;
 }
 
@@ -153,9 +175,9 @@ export function isControlPlaneRunRoute(method: string, pathname: string): boolea
 }
 
 function isRunRoute(request: Request): boolean {
-  const url = new NativeURL(IntrinsicReflectApply(RequestUrlGetter, request, []) as string);
+  const url = new NativeURL(readRequestUrl(request));
   return isControlPlaneRunRoute(
-    IntrinsicReflectApply(RequestMethodGetter, request, []) as string,
+    readRequestMethod(request),
     IntrinsicReflectApply(URLPathnameGetter, url, []) as string,
   );
 }
@@ -166,7 +188,7 @@ function toHeaderRecordWithoutCredentials(
 ): HeadersWithoutCredentials {
   const record = ObjectCreate(null) as Record<string, string>;
   const setCookies: string[] = [];
-  const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
+  const headers = readRequestHeaders(request);
   const iterator = IntrinsicReflectApply(HeadersEntries, headers, []) as IterableIterator<
     [string, string]
   >;
@@ -179,7 +201,7 @@ function toHeaderRecordWithoutCredentials(
     const name = step.value[0];
     if (
       name === INGRESS_API_TOKEN_HEADER || name === INGRESS_INFERENCE_TOKEN_HEADER ||
-      name === INGRESS_HELPER_TOKEN_HEADER ||
+      name === INGRESS_PROJECT_TOKEN_HEADER || name === INGRESS_HELPER_TOKEN_HEADER ||
       name === INGRESS_SOURCE_TOKEN_HEADER || name === INGRESS_RUN_EVENT_TOKEN_HEADER ||
       name === INGRESS_RUN_STOP_TOKEN_HEADER ||
       name === INGRESS_RUN_TERMINAL_TOKEN_HEADER ||
@@ -225,6 +247,7 @@ function readCredentialHeaders(request: Request): IngressCredentials {
       ? readNativeHeader(request, INGRESS_AUTHORIZATION_HEADER)
       : null,
     [INGRESS_API_TOKEN_HEADER]: readNativeHeader(request, INGRESS_API_TOKEN_HEADER),
+    [INGRESS_PROJECT_TOKEN_HEADER]: readNativeHeader(request, INGRESS_PROJECT_TOKEN_HEADER),
     [INGRESS_INFERENCE_TOKEN_HEADER]: readNativeHeader(request, INGRESS_INFERENCE_TOKEN_HEADER),
     [INGRESS_HELPER_TOKEN_HEADER]: readNativeHeader(request, INGRESS_HELPER_TOKEN_HEADER),
     [INGRESS_SOURCE_TOKEN_HEADER]: readNativeHeader(request, INGRESS_SOURCE_TOKEN_HEADER),
@@ -243,6 +266,7 @@ function readCredentialHeaders(request: Request): IngressCredentials {
 
 function hasAnyCredential(credentials: IngressCredentials): boolean {
   return credentials[INGRESS_API_TOKEN_HEADER] !== null ||
+    credentials[INGRESS_PROJECT_TOKEN_HEADER] !== null ||
     credentials[INGRESS_INFERENCE_TOKEN_HEADER] !== null ||
     credentials[INGRESS_HELPER_TOKEN_HEADER] !== null ||
     credentials[INGRESS_SOURCE_TOKEN_HEADER] !== null ||
@@ -255,6 +279,7 @@ function hasAnyCredential(credentials: IngressCredentials): boolean {
 
 function deleteCredentialHeaders(headers: Headers, withoutAuthorization: boolean): void {
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_API_TOKEN_HEADER]);
+  IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_PROJECT_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_INFERENCE_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_HELPER_TOKEN_HEADER]);
   IntrinsicReflectApply(HeadersDelete, headers, [INGRESS_SOURCE_TOKEN_HEADER]);
@@ -280,7 +305,7 @@ function sealWith(request: Request, credentials: IngressCredentials): Request {
   const sealed = new NativeRequest(request, init);
   // Bun can retain the source headers when the override record is empty.
   // Scrub only the private copy, through captured methods, before publishing it.
-  const sealedHeaders = IntrinsicReflectApply(RequestHeadersGetter, sealed, []) as Headers;
+  const sealedHeaders = readRequestHeaders(sealed);
   deleteCredentialHeaders(sealedHeaders, withoutAuthorization);
   // Clear any cookies retained by the constructor before replaying each field.
   IntrinsicReflectApply(HeadersDelete, sealedHeaders, ["set-cookie"]);
@@ -318,8 +343,8 @@ export function requestForWebSocketUpgrade(request: Request): Request {
     | undefined;
   if (source === undefined) return request;
   if (
-    ObjectGetOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get !==
-      RequestHeadersGetter ||
+    resolveInheritedGetter(NativeRequest.prototype, "headers") !==
+      CapturedRequestHeadersGetter ||
     ObjectGetOwnPropertyDescriptor(NativeHeaders.prototype, "get")?.value !== HeadersGet
   ) {
     throw new TypeError("Cannot upgrade a credential-bearing request with modified headers");
@@ -332,7 +357,8 @@ export function requestForWebSocketUpgrade(request: Request): Request {
  * combined mode) produced from the sealed `source`. A credential the
  * interceptor writes wins; any it does not write carries over from `source`,
  * since the interceptor no longer sees them in the headers it would have
- * forwarded.
+ * forwarded. The project token is the exception: only the proxy issues it, so
+ * a value the request arrived with is dropped.
  */
 export function sealInterceptedRequest(source: Request, intercepted: Request): Request {
   const before = IntrinsicReflectApply(WeakMapGet, ingressCredentials, [source]) as
@@ -356,7 +382,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
     // runtime-created request) cannot have been written by the interceptor.
     try {
       deleteCredentialHeaders(
-        IntrinsicReflectApply(RequestHeadersGetter, intercepted, []) as Headers,
+        readRequestHeaders(intercepted),
         written[INGRESS_AUTHORIZATION_HEADER] !== null,
       );
     } catch (error) {
@@ -365,7 +391,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
       if (!IntrinsicReflectApply(FunctionHasInstance, NativeTypeError, [error])) throw error;
     }
   } else if (registered !== undefined) {
-    if (intercepted === source) return source;
+    if (intercepted === source && registered[INGRESS_PROJECT_TOKEN_HEADER] === null) return source;
     sealed = intercepted;
     after = registered;
   } else {
@@ -381,6 +407,7 @@ export function sealInterceptedRequest(source: Request, intercepted: Request): R
       // arrived with stays, as it did when interceptors saw the raw request.
       [INGRESS_API_TOKEN_HEADER]: after[INGRESS_API_TOKEN_HEADER] ??
         before[INGRESS_API_TOKEN_HEADER],
+      [INGRESS_PROJECT_TOKEN_HEADER]: written[INGRESS_PROJECT_TOKEN_HEADER],
       [INGRESS_INFERENCE_TOKEN_HEADER]: after[INGRESS_INFERENCE_TOKEN_HEADER] ??
         before[INGRESS_INFERENCE_TOKEN_HEADER],
       [INGRESS_HELPER_TOKEN_HEADER]: after[INGRESS_HELPER_TOKEN_HEADER] ??

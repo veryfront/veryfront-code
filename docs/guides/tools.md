@@ -315,6 +315,42 @@ its route. Its `code` is one of:
 runtime, project runs, connected local runtimes and workers, and for a tool
 that declares no `actsForPerson`. Check for it before you use it.
 
+## Declare environment variables for hosted tests
+
+List the project variables your tool reads in the `env` array of `tool()`. For example, a weather
+tool can require a key and use a default region.
+
+```ts
+import { getEnv } from "veryfront";
+import { defineSchema } from "veryfront/schemas";
+import { tool } from "veryfront/tool";
+
+export default tool({
+  id: "weather-ready",
+  description: "Check the weather configuration",
+  inputSchema: defineSchema((v) => v.object({}))(),
+  env: [
+    { name: "WEATHER_API_KEY", required: true, secret: true },
+    { name: "REGION", required: false, secret: false },
+  ],
+  execute: () => ({
+    configured: Boolean(getEnv("WEATHER_API_KEY")),
+    region: getEnv("REGION") ?? "EU",
+  }),
+});
+```
+
+Set values in the project environment. Keep values out of the declaration. Set `secret` to
+`true` for sensitive inputs. The declaration describes the inputs and grants no access.
+Use a static array so the tool catalog can show the names before you run the tool.
+
+Hosted tool tests and tool evals check the selected environment before calling the tool. A missing
+or empty required variable stops the run. The error names the variable. Without an active project
+environment, the check treats required variables as missing and never reads the host environment.
+Only `tool()` supports these declarations. Your implementation still reads
+the value with `getEnv("WEATHER_API_KEY")` from `veryfront`. Handle optional variables and local calls
+in your implementation.
+
 ## Try a tool directly
 
 Agents usually invoke tools, but direct execution is useful for testing and for API routes that expose a specific action:
@@ -337,6 +373,11 @@ curl "http://localhost:3000/api/weather?city=Tokyo"
 ```
 
 Use this pattern to verify the tool contract before giving the tool to an agent.
+
+When you test a single tool through the hosted project API, the JSON result can be up to
+1 MiB (1,048,576 UTF-8 bytes). Both the text and structured copies of an object count toward
+the limit. If the result exceeds the limit, the test returns `isError: true` with the size
+and limit. The response omits the oversized output.
 
 ## Ask with choices and show approval details
 
@@ -451,10 +492,14 @@ An exact canonical integration query such as `gmail__list_emails` never loads a
 sibling action when that action is unavailable. It can return an authorized
 catalog reader with integration guidance, or report a miss.
 
-Equal-rank matches use ASCII tool-name order. Each search returns at most five
-matches. Results contain the tool name, description, and loading status, but no
-input or output schema. The search tool has no page or pagination parameter.
-Refine the query when the required tool is not in the first five matches.
+Equal-rank matches use ASCII tool-name order. A phrase query returns up to five
+matches. A group query returns up to ten and reports how many remain.
+The `query` and `names` modes return the tool name, description, loading status
+and, when available, a `signature` such as `(id: string, limit?: integer)`.
+The signature lists required inputs first and marks optional inputs with `?`.
+A field with no single declared type appears as `unknown`. Use the loaded
+definition for nested fields and validation rules. The `search` and `inventory`
+modes return metadata only.
 For multi-term queries, search suppresses filler that only matches a query's
 least selective term unless the candidate also matches a more selective term or
 every query term.
@@ -562,6 +607,11 @@ export async function POST(request: Request) {
 The ephemeral agent stays out of the project agent registry. The visitor
 tool stays out of the shared tool registry and accepts one call. Group
 related questions into one form. Use a fresh tool for the next turn.
+
+With `visitorAnswers: true`, the tool asks the API to store the answer for
+the live run to read. It sends `delivery: "none"` and
+`metadata.visitor_answers: true` when it creates the form. The tool polls
+the request while the chat stays open.
 
 The API issues a single-use answer token for the open form. The live
 `InputRequestCreated` event carries the token. Treat the stream as private.

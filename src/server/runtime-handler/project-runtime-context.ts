@@ -1,3 +1,6 @@
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
+import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
+import { parseProjectDomain } from "../utils/domain-parser.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   isConfigOptionalControlPlaneRunRequest,
@@ -7,6 +10,7 @@ import {
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_PROJECT_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
@@ -69,6 +73,7 @@ type ProjectEnvVarCacheLike = {
   get(scope: {
     environmentId: string;
     token: string;
+    projectToken?: string;
     projectSlug: string;
     projectId?: string;
   }): Promise<Record<string, string>>;
@@ -240,6 +245,16 @@ export async function prepareProjectRequest(
   });
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
+  const previewIds = requestContext.mode === "preview"
+    ? previewBranchIds(
+      parseProjectDomain(getClassificationRequestHost(req, url, forwardedHeadersTrusted)),
+    )
+    : undefined;
+  if (previewIds && proxyTrusted && headers.projectId === previewIds.projectId) {
+    const binding = decodeIdentityHeaderValue(req.headers.get("x-branch-preview"));
+    const prefix = previewIds.branchId + ":";
+    requestContext.branch = binding?.startsWith(prefix) ? binding.slice(prefix.length) : null;
+  }
   const domain = hostHeader.replace(/:\d+$/, "");
 
   return {
@@ -274,6 +289,7 @@ export async function prepareProjectRequest(
       headers,
       proxyTrusted,
       identityHeadersTrusted,
+      !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
     ),
   };
 }
@@ -316,6 +332,9 @@ export async function resolveProjectRuntimeContext(
   const profileAdapter = input.profileAdapter ?? ((operation) => operation());
   const profileEnvVars = input.profileEnvVars ?? ((operation) => operation());
 
+  // Only the environment read needs this token, so the request context leaves it out.
+  const projectToken = readIngressCredential(input.req, INGRESS_PROJECT_TOKEN_HEADER);
+
   type HostedConfigLoad = {
     readonly sourceContext: VirtualConfigSourceContext;
     readonly preparedContext: Awaited<ReturnType<typeof prepareDeclarativeConfigContext>>;
@@ -346,6 +365,7 @@ export async function resolveProjectRuntimeContext(
           input.envVarCache.get({
             environmentId,
             token: reqCtx.token!,
+            ...(projectToken && { projectToken }),
             projectSlug: projectRes.projectSlug!,
             projectId: projectRes.projectId,
           })
@@ -584,6 +604,7 @@ export async function resolveProjectRuntimeContext(
       input.envVarCache.get({
         environmentId,
         token: reqCtx.token,
+        ...(projectToken && { projectToken }),
         projectSlug,
         projectId: projectRes.projectId,
       })
@@ -626,6 +647,7 @@ function createProxyGuard(
   headers: ProjectRequestHeaders,
   proxyTrusted: boolean | undefined,
   identityHeadersTrusted: boolean,
+  invalidPreview: boolean,
 ): ProxyGuardResult | undefined {
   if (!isProxyMode) return undefined;
 
@@ -673,6 +695,11 @@ function createProxyGuard(
     body = {
       error: "Incomplete environment identity",
       detail: "x-environment-id and x-environment-name must be supplied together",
+    };
+  } else if (invalidPreview) {
+    body = {
+      error: "Invalid preview identity",
+      detail: "Preview host and branch binding must match",
     };
   } else if (hasIncompleteBranchIdentity || hasConflictingBranchIdentity) {
     body = {

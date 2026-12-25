@@ -447,6 +447,7 @@ function sanitizeDiagnostics(text: string): string {
 export async function pinReleaseAssets(
   workDir: string,
   overrides: Record<string, string>,
+  registryPort: number,
 ): Promise<void> {
   const manifestPath = `${workDir}/package.json`;
   const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
@@ -457,7 +458,7 @@ export async function pinReleaseAssets(
   );
   await Deno.writeTextFile(
     `${workDir}/.npmrc`,
-    `@veryfront:registry=${CLOSED_FIRST_PARTY_REGISTRY}\n`,
+    `@veryfront:registry=http://127.0.0.1:${registryPort}/\n`,
   );
 }
 
@@ -505,8 +506,15 @@ export function releaseAssetName(packageName: string, version: string): string {
   return `veryfront-${match[1]}-${version}.tgz`;
 }
 
-/** An unreachable registry for the @veryfront scope in release-asset mode. */
-export const CLOSED_FIRST_PARTY_REGISTRY = "https://registry.invalid/";
+// npm prefetches scoped manifests even for dependencies overridden to asset
+// URLs. A DNS failure costs npm's full network backoff for each batch. A 404
+// still fails any required lookup, but speculative misses finish immediately.
+function startClosedRegistry() {
+  return Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => new Response(null, { status: 404 }),
+  );
+}
 
 function parseRegistryConfiguration(): {
   registryUrl: string;
@@ -2117,8 +2125,16 @@ async function runSmoke(workDir: string): Promise<void> {
       cwd: workDir,
       timeoutMs: 60_000,
     });
-    if (plan.releaseAssetOverrides) {
-      await pinReleaseAssets(workDir, plan.releaseAssetOverrides);
+    // Keep the scope closed through the later auth extension install too.
+    await using registry = plan.releaseAssetOverrides
+      ? startClosedRegistry()
+      : null;
+    if (plan.releaseAssetOverrides && registry) {
+      await pinReleaseAssets(
+        workDir,
+        plan.releaseAssetOverrides,
+        registry.addr.port,
+      );
     }
     await npmInstall(workDir, plan, plan.rootInstallSpecs);
     if (plan.registryMode) {

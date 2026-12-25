@@ -1,15 +1,18 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exportSPKI, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
 import { createAuthProvider } from "../../extensions/ext-auth-jwt/src/index.ts";
 import { resolveRenderGenerationIdentity } from "./render-generation-binding.ts";
 import {
+  renderPreparedGenerationWithGrant,
   renderWithGenerationGrant,
   verifyRenderGenerationGrant,
 } from "./render-generation-grant.ts";
 import { RenderGenerationPool } from "./render-generation-pool.ts";
 import { RenderGeneration } from "./render-generation.ts";
+import { withTimeoutThrow } from "./utils/stream-utils.ts";
 
 const binding = Object.freeze({
   projectId: "00000000-0000-4000-8000-000000000001",
@@ -68,6 +71,445 @@ describe("renderer generation grant consumption", () => {
     for (const token of [await other.sign(), "not-a-token", "", "x".repeat(16_385)]) {
       await assertRejects(() => fixture.verify(token), Error, "Invalid render generation grant");
     }
+  });
+
+  it("rejects a different publication before executor startup and frees the pool slot", async () => {
+    const { input, events } = await preparedFixture();
+    try {
+      await assertRejects(() => renderPreparedGenerationWithGrant({ ...input, token: "invalid" }));
+      assertEquals(events, []);
+      const attempt = renderPreparedGenerationWithGrant(input);
+      input.binding.artifactId = "other-graph";
+      await assertRejects(() => attempt, Error, "artifact");
+      assertEquals(events, ["prepare", "release"]);
+
+      input.binding.artifactId = binding.artifactId;
+      const responses = await Promise.all([
+        renderPreparedGenerationWithGrant(input),
+        renderPreparedGenerationWithGrant(input),
+      ]);
+      for (const response of responses) assertEquals(await response.text(), "rendered");
+      await assertRejects(() => renderPreparedGenerationWithGrant({ ...input, token: "invalid" }));
+    } finally {
+      await input.pool.close();
+    }
+    assertEquals(events, [
+      "prepare",
+      "release",
+      "prepare",
+      "start",
+      "render",
+      "render",
+      "stop",
+      "release",
+    ]);
+  });
+
+  for (const phase of ["publication", "readiness"]) {
+    it(`rejects expiry during shared ${phase} without retiring the owner`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      const longer = await fixture.sign({ exp: fixture.now + 120 });
+      using time = new FakeTime(fixture.now * 1000);
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              const publication = await owner.prepare();
+              if (phase === "publication") time.tick(60_000);
+              return publication;
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          async start() {
+            events.push("launch");
+            if (phase === "readiness") time.tick(60_000);
+          },
+        }),
+      };
+      try {
+        await assertRejects(
+          () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+          Error,
+          "Invalid render generation grant",
+        );
+        assertEquals(
+          events,
+          phase === "publication" ? ["prepare", "start"] : ["prepare", "start", "launch"],
+        );
+        const response = await renderPreparedGenerationWithGrant({ ...input, token: longer });
+        assertEquals(await response.text(), "rendered");
+      } finally {
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "launch", "render", "stop", "release"]);
+    });
+
+    it(`releases an expired request while shared ${phase} is still blocked`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      const longer = await fixture.sign({ exp: fixture.now + 120 });
+      using time = new FakeTime(fixture.now * 1000);
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async (step: string) => {
+        if (phase !== step) return;
+        waiting.resolve();
+        await resume.promise;
+      };
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              await pause("publication");
+              return await owner.prepare();
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          start: () => pause("readiness"),
+        }),
+      };
+      try {
+        const expiring = renderPreparedGenerationWithGrant({ ...input, dispatch });
+        const outcome = expiring.then(() => "rendered", (error: Error) => error.message);
+        await waiting.promise;
+        await time.tickAsync(60_000);
+        await time.runMicrotasks();
+        assertEquals(
+          await Promise.race([outcome, Promise.resolve("still pending")]),
+          "Invalid render generation grant",
+        );
+        // The only pool slot is free while the shared startup keeps running.
+        const pending = renderPreparedGenerationWithGrant({ ...input, dispatch, token: longer });
+        resume.resolve();
+        assertEquals(await (await pending).text(), "rendered");
+      } finally {
+        resume.resolve();
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+    });
+
+    it(`frees a cancelled request slot during shared ${phase}`, async () => {
+      const { input, events } = await preparedFixture(1);
+      const waiting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const pause = async (step: string) => {
+        if (phase !== step) return;
+        waiting.resolve();
+        await resume.promise;
+      };
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              await pause("publication");
+              return await owner.prepare();
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          start: () => pause("readiness"),
+        }),
+      };
+      try {
+        await disconnectDuringStartup({ ...input, dispatch }, waiting.promise);
+        resume.resolve();
+        const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+        assertEquals(await response.text(), "rendered");
+      } finally {
+        resume.resolve();
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+    });
+  }
+
+  it("retains a failed launch when the last waiter left and stop fails", async () => {
+    const { input, events } = await preparedFixture();
+    const launching = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const stopping = Promise.withResolvers<void>();
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start() {
+          launching.resolve();
+          return ready.promise;
+        },
+        async stop() {
+          stopping.resolve();
+          if (!confirmed) throw new Error("unconfirmed stop");
+        },
+      }),
+    };
+    try {
+      await disconnectDuringStartup({ ...input, dispatch }, launching.promise);
+      ready.reject(new Error("failed after disconnect"));
+      await withTimeoutThrow(stopping.promise, 1000, "stop after disconnect");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      assertEquals(events, ["prepare", "start"]);
+    } finally {
+      confirmed = true;
+      ready.resolve();
+      await input.pool.close();
+    }
+    assertEquals(events, ["prepare", "start", "release"]);
+  });
+
+  it("retires a failed launch before admitting a fresh executor for the same grant", async () => {
+    const { input, events } = await preparedFixture();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        let launch: Promise<void> | undefined;
+        const start = () => launch ??= Promise.reject(new Error("exit before readiness"));
+        return {
+          ...executor,
+          start,
+          async render() {
+            await start();
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+        Error,
+        "exit before readiness",
+      );
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const response = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await response.text(), "rendered");
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("interrupts pending startup without letting a late failure retire its replacement", async () => {
+    const { input, events } = await preparedFixture();
+    const identity = await resolveRenderGenerationIdentity(input.binding);
+    let reportExit!: () => Promise<void>;
+    const launching = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+          launching.resolve();
+          return ready.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await launching.promise;
+      await input.pool.retire(identity);
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      ready.reject(new Error("interrupted launch"));
+      await assertRejects(() => pending, Error, "interrupted launch");
+      await reportExit();
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(4), ["prepare", "start", "render", "render"]);
+    } finally {
+      ready.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("replaces a ready executor on exit and ignores its late exit reports", async () => {
+    const { input, events } = await preparedFixture();
+    let reportExit!: () => Promise<void>;
+    let exited = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        return {
+          ...executor,
+          async start(onExit: () => Promise<void>) {
+            reportExit = onExit;
+          },
+          async render() {
+            if (exited) throw new Error("dispatch to exited process");
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      const first = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      assertEquals(await first.text(), "rendered");
+      exited = true;
+      await reportExit();
+      assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      await reportExit();
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(5), ["prepare", "start", "render", "render"]);
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("shares exit cleanup and retains the graph until stop succeeds", async () => {
+    const { input, events } = await preparedFixture();
+    const identity = await resolveRenderGenerationIdentity(input.binding);
+    let reportExit!: () => Promise<void>;
+    let confirmed = false;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        async stop() {
+          if (!confirmed) throw new Error("unconfirmed stop");
+        },
+      }),
+    };
+    try {
+      const first = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await first.text();
+      const exit = reportExit();
+      const duplicate = reportExit();
+      await assertRejects(() => exit, Error, "unconfirmed stop");
+      await assertRejects(() => duplicate, Error, "unconfirmed stop");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      assertEquals(events, ["prepare", "start", "render"]);
+      confirmed = true;
+      await input.pool.retire(identity);
+      assertEquals(events, ["prepare", "start", "render", "release"]);
+    } finally {
+      confirmed = true;
+      await input.pool.close();
+    }
+  });
+
+  it("keeps a ready executor after a request error", async () => {
+    const { input, events } = await preparedFixture();
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor() {
+        const executor = input.dispatch.createExecutor();
+        let first = true;
+        return {
+          ...executor,
+          async start() {
+            events.push("ready");
+          },
+          async render() {
+            if (first) {
+              first = false;
+              throw new Error("page error");
+            }
+            return await executor.render();
+          },
+        };
+      },
+    };
+    try {
+      await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+        Error,
+        "page error",
+      );
+      const response = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await response.text(), "rendered");
+      assertEquals(events, ["prepare", "start", "ready", "render"]);
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("preserves the supervisor receiver for both factory methods", async () => {
+    const { input, events } = await preparedFixture();
+    class Supervisor {
+      readonly #source = input.dispatch;
+      readonly maxConcurrentRenders = 2;
+      readonly drainTimeoutMs = 0;
+      createArtifacts() {
+        return this.#source.createArtifacts();
+      }
+      createExecutor() {
+        return this.#source.createExecutor();
+      }
+    }
+    try {
+      const response = await renderPreparedGenerationWithGrant({
+        ...input,
+        dispatch: new Supervisor(),
+      });
+      assertEquals(await response.text(), "rendered");
+    } finally {
+      await input.pool.close();
+    }
+    assertEquals(events, ["prepare", "start", "render", "stop", "release"]);
+  });
+
+  it("does not dispatch an aborted request after publication or release on a failed stop", async () => {
+    const { input, events } = await preparedFixture();
+    const abort = new AbortController();
+    const artifacts = input.dispatch.createArtifacts();
+    let stops = 0;
+    try {
+      await assertRejects(
+        () =>
+          renderPreparedGenerationWithGrant({
+            ...input,
+            request: new Request(input.request, { signal: abort.signal }),
+            dispatch: {
+              ...input.dispatch,
+              createArtifacts: () => ({
+                ...artifacts,
+                prepare: async () => {
+                  abort.abort(new Error("cancelled during publication"));
+                  return await artifacts.prepare();
+                },
+              }),
+              createExecutor: () => ({
+                ...input.dispatch.createExecutor(),
+                stop: async () => {
+                  if (++stops === 1) throw new Error("unconfirmed exit");
+                },
+              }),
+            },
+          }),
+        Error,
+        "cancelled during publication",
+      );
+      await assertRejects(() => input.pool.close(), Error, "cleanup failed");
+      assertEquals(events, ["prepare", "start"]);
+    } finally {
+      await input.pool.close();
+    }
+    assertEquals(stops, 2);
+    assertEquals(events, ["prepare", "start", "release"]);
   });
 
   it("gates pool admission and preserves confirmed-stop artifact ownership", async () => {
@@ -141,4 +583,63 @@ async function setup() {
       return verifyRenderGenerationGrant({ token, binding: expected, publicKey, auth });
     },
   };
+}
+
+async function disconnectDuringStartup(
+  input: Parameters<typeof renderPreparedGenerationWithGrant>[0],
+  waiting: Promise<void>,
+) {
+  const abort = new AbortController();
+  const request = new Request(input.request, { signal: abort.signal });
+  const pending = renderPreparedGenerationWithGrant({ ...input, request });
+  await withTimeoutThrow(Promise.race([waiting, pending]), 5000, "reach startup");
+  abort.abort(new Error("disconnected"));
+  await assertRejects(() => withTimeoutThrow(pending, 1000, "disconnect"), Error, "disconnected");
+}
+
+async function preparedFixture(maxConcurrentRenders = 2) {
+  const fixture = await setup();
+  const events: string[] = [];
+  const captured: Record<keyof typeof binding, string> = { ...binding };
+  const input = {
+    ...fixture.input,
+    binding: captured,
+    request: new Request("https://example.test/"),
+    token: await fixture.sign(),
+    pool: new RenderGenerationPool({ maxGenerations: 1, maxConcurrentRenders }),
+    dispatch: {
+      maxConcurrentRenders: 2,
+      drainTimeoutMs: 0,
+      createArtifacts: () => ({
+        prepare: async () => {
+          events.push("prepare");
+          return {
+            id: captured.artifactId,
+            directory: "/graph",
+            entrypointUrls: ["file:///graph/page.mjs"],
+            fileCount: 1,
+            entryCount: 1,
+            byteLength: 10,
+          };
+        },
+        release: async () => {
+          events.push("release");
+        },
+      }),
+      createExecutor: () => {
+        events.push("start");
+        return {
+          start: async () => {},
+          render: async () => {
+            events.push("render");
+            return new Response("rendered");
+          },
+          stop: async () => {
+            events.push("stop");
+          },
+        };
+      },
+    },
+  };
+  return { input, events, fixture };
 }

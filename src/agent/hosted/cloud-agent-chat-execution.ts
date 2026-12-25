@@ -459,6 +459,7 @@ export async function createAgentRuntime(
                 ? () => hostedPlatformDependencyCredential(terminalRequest)
                 : undefined,
             ),
+            traceRemoteTools: context.trace,
             traceLocalTools: {
               trace: (spanName, operation) =>
                 context.infrastructure.tracer.trace(spanName, operation),
@@ -784,8 +785,10 @@ export async function createControlPlaneRegistrationLifecycle(
   }
 
   try {
+    const model = getResolvedAgentConfig(context).model;
     const lifecycle = await createAgentServiceRegistrationLifecycle({
       ...registrationInput,
+      ...(model && model.length <= 256 ? { agentModel: model } : {}),
       logger: context.infrastructure.logger,
     });
     return {

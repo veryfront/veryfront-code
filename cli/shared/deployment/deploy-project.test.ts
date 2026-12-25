@@ -1548,48 +1548,40 @@ describe("DeployProject", () => {
     });
   });
 
-  it("passes --adopt-new-deps to the refresh push only when the caller opted in", async () => {
-    // The refresh push runs quiet, so it can never ask. Without the opt-in it
-    // must keep refusing a dependency the resolver added or moved; with it,
-    // the push is the one place that decides, so the flag has to arrive there.
-    for (const adoptNewDeps of [true, false]) {
-      await withDeployEnv(async () => {
-        const { projectDir } = await createPushedProject();
-        await Deno.writeTextFile(
-          `${projectDir}/app/page.tsx`,
-          "export default function Page() { return <main>Changed</main>; }\n",
+  it("refreshes stale source with a quiet, non-forcing push", async () => {
+    // The refresh push runs quiet so it never prompts, and it must not force:
+    // a remote change it cannot explain stays the conflict the planner raises.
+    await withDeployEnv(async () => {
+      const { projectDir } = await createPushedProject();
+      await Deno.writeTextFile(
+        `${projectDir}/app/page.tsx`,
+        "export default function Page() { return <main>Changed</main>; }\n",
+      );
+      const pushes: Array<Record<string, unknown>> = [];
+      try {
+        const error = await expectDeployError(() =>
+          createDeployProject({
+            controlPlaneFactory: () => new InMemoryDeployControlPlane(),
+            pushSource: (options = {}) => {
+              pushes.push({ ...options });
+              return Promise.reject(new Error("sentinel push stop"));
+            },
+          }).execute({
+            projectDir,
+            environment: "production",
+            mode: "apply",
+            source: { kind: "ensure-pushed", refreshStaleSource: true },
+          })
         );
-        const pushes: Array<Record<string, unknown>> = [];
-        try {
-          const error = await expectDeployError(() =>
-            createDeployProject({
-              controlPlaneFactory: () => new InMemoryDeployControlPlane(),
-              pushSource: (options = {}) => {
-                pushes.push({ ...options });
-                return Promise.reject(new Error("sentinel push stop"));
-              },
-            }).execute({
-              projectDir,
-              environment: "production",
-              mode: "apply",
-              source: {
-                kind: "ensure-pushed",
-                refreshStaleSource: true,
-                ...(adoptNewDeps ? { adoptNewDeps: true } : {}),
-              },
-            })
-          );
 
-          assertStringIncludes((error as Error).message, "sentinel push stop");
-          assertEquals(pushes.length, 1);
-          assertEquals(pushes[0]?.quiet, true);
-          assertEquals(pushes[0]?.force, false);
-          assertEquals(pushes[0]?.adoptNewDeps, adoptNewDeps);
-        } finally {
-          await Deno.remove(projectDir, { recursive: true });
-        }
-      });
-    }
+        assertStringIncludes((error as Error).message, "sentinel push stop");
+        assertEquals(pushes.length, 1);
+        assertEquals(pushes[0]?.quiet, true);
+        assertEquals(pushes[0]?.force, false);
+      } finally {
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
   });
 
   it("surfaces readiness failures for the discovered page route", async () => {
@@ -3240,6 +3232,64 @@ describe("release source verification", () => {
     projectId: "project-1",
   };
   const commitSha = "90719c01c1dded95a6b6df46b0fb17ea37d3ace8";
+
+  const page = { path: "app/page.tsx", content: "pushed" };
+  const lockfile = {
+    path: "veryfront.dependencies.lock",
+    content: JSON.stringify({
+      version: 1,
+      pins: { react: { declared: "^19", version: "19.2.4" } },
+    }),
+  };
+
+  function verifyFiles(files: DeployReleaseFile[], sourceDigest: string) {
+    return verifyReleaseSource(
+      helperControlPlane({
+        getRelease: () => Promise.resolve(canonicalRelease),
+        listReleaseFiles: async function* () {
+          yield* files;
+        },
+      }),
+      "project-1",
+      {
+        projectId: "project-1",
+        releaseId: canonicalRelease.id,
+        commitSha,
+        sourceDigest,
+      },
+      { attempts: 1 },
+    );
+  }
+
+  it("names a newly added lockfile and requires a push that records its pins", async () => {
+    const files = [page, lockfile];
+    const pushed = await computeSourceDigest([page]);
+    const error = await expectDeployError(() => verifyFiles(files, pushed));
+    assertInstanceOf(error, VeryfrontError);
+    assertStringIncludes(error.message, lockfile.path);
+    assertEquals(error.slug, "source-digest-mismatch");
+    assertStringIncludes(error.message, "veryfront push");
+
+    const recorded = await computeSourceDigest(files);
+    assertEquals((await verifyFiles(files, recorded)).sourceDigest, recorded);
+  });
+
+  it("reports ordinary drift for a foreign edit or a previously recorded lockfile rewrite", async () => {
+    const pushed = await computeSourceDigest([page]);
+    const pinned = await computeSourceDigest([page, lockfile]);
+    for (
+      const [files, expected] of [
+        [[{ ...page, content: "foreign" }, lockfile], pushed],
+        [[page, { ...lockfile, content: "{}" }], pinned],
+      ] as const
+    ) {
+      const error = await expectDeployError(() => verifyFiles([...files], expected));
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "expected source digest");
+      assertEquals(error.slug, "source-digest-mismatch");
+      assertEquals(error.message.includes(lockfile.path), false);
+    }
+  });
 
   it("waits for a well-formed release source digest to match the pushed commit", async () => {
     const expectedDigest = await computeSourceDigest([

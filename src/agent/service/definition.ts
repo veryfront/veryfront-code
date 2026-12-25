@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import {
   assertNativeRequestDefaults,
   RequestInitFields,
@@ -28,9 +29,9 @@ const ObjectGetPrototypeOf = Object.getPrototypeOf;
 const ObjectKeys = Object.keys;
 const NativeObjectPrototype = Object.prototype;
 const SymbolIterator = Symbol.iterator;
-const RequestMethodGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
-const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
-const RequestHeadersGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
+const RequestMethodGet = resolveInheritedGetter(NativeRequest.prototype, "method");
+const RequestUrlGet = resolveInheritedGetter(NativeRequest.prototype, "url");
+const RequestHeadersGet = resolveInheritedGetter(NativeRequest.prototype, "headers");
 const ResponseBodyGet = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "body")?.get;
 const ResponseHeadersGet = Object.getOwnPropertyDescriptor(NativeResponse.prototype, "headers")
   ?.get;
@@ -59,7 +60,7 @@ const EmptyHeadersInit: Record<string, string> = ObjectCreate(null);
 const RequestInitGetters: Record<string, (() => unknown) | undefined> = ObjectCreate(null);
 for (let index = 0; index < RequestInitFields.length; index++) {
   const field = RequestInitFields[index]!;
-  RequestInitGetters[field] = ObjectGetOwnPropertyDescriptor(NativeRequest.prototype, field)?.get;
+  RequestInitGetters[field] = resolveInheritedGetter(NativeRequest.prototype, field);
 }
 
 interface ServerConfigCarrier {
@@ -74,7 +75,10 @@ type PrototypeInspectable =
   | RequestInit
   | { routes?: AgentServiceRoute[] };
 
-function readNativeValue<T>(target: Request | Response | URL, getter: (() => T) | undefined): T {
+function readNativeValue<T>(
+  target: Request | Response | URL,
+  getter: (() => unknown) | undefined,
+): T {
   if (!getter) throw new TypeError("Request routing accessor is unavailable");
   return IntrinsicReflectApply(getter, target, []) as T;
 }
@@ -218,7 +222,7 @@ function replaceHeaders(source: HeadersInit, target: Headers): void {
 
 function readResponseValue<T>(
   response: Response,
-  getter: (() => T) | undefined,
+  getter: (() => unknown) | undefined,
   property: "body" | "headers" | "status" | "statusText",
 ): T {
   if (hasNativeInstance(NativeResponse, response)) {
@@ -243,7 +247,14 @@ function copyRequestInit(init: RequestInit): RequestInit {
     for (let index = 0; index < RequestInitFields.length; index++) {
       const field = RequestInitFields[index]!;
       const getter = RequestInitGetters[field];
-      if (!getter) continue;
+      if (!getter) {
+        // Host-specific init extensions need not have Request accessors. A
+        // present member without a captured getter must never be dropped.
+        if (field in NativeRequest.prototype) {
+          throw new TypeError("Request routing accessor is unavailable");
+        }
+        continue;
+      }
       const value = readNativeValue<unknown>(request, getter);
       if (field === "body" && value === null) continue;
       IntrinsicReflectSet(copy, field, value);

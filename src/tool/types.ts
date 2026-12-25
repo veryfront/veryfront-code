@@ -26,6 +26,9 @@ export interface ToolConfig<TInput = any, TOutput = any> {
   /** Tool description for the AI model */
   description: string;
 
+  /** Project variables checked before hosted tool tests and tool evals. Include names and flags only. */
+  env?: readonly { readonly name: string; readonly required: boolean; readonly secret: boolean }[];
+
   /** Catalog navigation hints for `veryfront__tool_search`, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
   /** Public state labels for chat tool steps. */
@@ -212,6 +215,9 @@ export interface Tool<TInput = any, TOutput = any> {
 
   /** Tool description */
   description: string;
+
+  /** Project variable declarations captured by the tool factory. */
+  readonly env?: ToolConfig["env"];
 
   /** Catalog navigation hints, without execution authority. */
   discovery?: ToolDiscoveryMetadata;

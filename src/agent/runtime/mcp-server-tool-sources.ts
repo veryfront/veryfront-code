@@ -1,3 +1,4 @@
+import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
 import {
   currentPlatformToolName,
   resolveCalledPlatformToolName,
@@ -93,6 +94,34 @@ export type RuntimeRemoteToolConfig = {
 export function isInlineMcpServersBlocked(config: AgentConfig): boolean {
   return (config as AgentConfig & RuntimeRemoteToolConfig).__vfInlineMcpServersBlocked === true ||
     isInlineMcpServersBlockedInContext();
+}
+
+/** Resolve a public label without ever evaluating a blocked URL resolver. */
+function skippedMcpServerName(server: AgentHttpMcpServerConfig): string {
+  if (server.id && /^[a-zA-Z0-9_-]{1,128}$/.test(server.id)) return server.id;
+  return "MCP server";
+}
+
+/**
+ * Report policy drops once at the start of each agent execution, without resolving blocked URLs.
+ * Like other events on a mandatory sink, persistence must succeed before execution proceeds.
+ */
+export async function reportBlockedInlineMcpServers(config: AgentConfig): Promise<void> {
+  if (!isInlineMcpServersBlocked(config)) return;
+  const sinks = getActiveRunEventSinks();
+  if (!sinks.mandatory && !sinks.public) return;
+  for (const server of config.mcpServers ?? []) {
+    if (!isHttpMcpServerConfig(server)) continue;
+    const serverName = skippedMcpServerName(server);
+    const event = () => ({
+      type: "RUNTIME_EVENT_RECORDED" as const,
+      runtime: "veryfront",
+      kind: "inline_mcp_server_skipped",
+      value: { serverName, reason: "registered_servers_only" },
+    });
+    if (sinks.mandatory) await sinks.mandatory(event());
+    if (sinks.public && sinks.public !== sinks.mandatory) await sinks.public(event());
+  }
 }
 
 /** Canonical source id for the Veryfront API MCP server. */

@@ -430,6 +430,11 @@ export function buildRuntimeEventRecordedEvent(
   return toFrame(RUNTIME_EVENT_RECORDED, { runtime, kind, value });
 }
 
+/** The run event kind of a delegated tool call that waits, parked, on the person's approval card. */
+export const DELEGATED_APPROVAL_PARK_EVENT_KIND = "delegated_approval_park";
+/** The data event a delegated tool publishes to park on its approval card. */
+export const DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME = "veryfront.delegated_approval_park";
+
 /** Routing input for one custom event name and its value. */
 export interface NativeRunEventRoutingInput {
   name: string;
@@ -492,6 +497,18 @@ export function buildNativeRunEventFrame(
       return (record.type === "file" || record.type === undefined) && readString(record.mediaType)
         ? buildFileAttachedEvent(record, { parentMessageId: input.parentMessageId })
         : null;
+    case DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME: {
+      // The control plane parks the run on this call and approval; it reads
+      // exactly these two fields (`delegated_approval_park`).
+      const approvalId = readString(record.approval_id);
+      const toolCallId = readString(record.tool_call_id);
+      if (!approvalId || !toolCallId) return null;
+      return buildRuntimeEventRecordedEvent({
+        runtime: "veryfront",
+        kind: DELEGATED_APPROVAL_PARK_EVENT_KIND,
+        value: { approval_id: approvalId, tool_call_id: toolCallId },
+      });
+    }
     case "veryfront.runtime_context":
       // The one producer (runtime/index.ts's #streamWithinTurn) always sends
       // the whole AgentRunRuntimeContext snapshot as the chunk's `data`, so

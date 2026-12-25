@@ -6,6 +6,52 @@ versions are listed at
 
 ## Unreleased
 
+### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
+
+Both flags selected how a push treated a `package.json` the API had rewritten
+with its resolved dependency versions. The API no longer makes that write: it
+resolves pins into `veryfront.dependencies.lock` beside the manifest, so there
+is no server-authored manifest edit left for a push to adopt or decline. The
+flags are gone rather than accepted as no-ops, so a script that still passes one
+fails with `Unknown option` instead of silently selecting nothing; drop them
+from the invocation. They were also forwarded by `up`, `deploy` and `dev`, and
+are removed there too.
+
+A project whose `package.json` the old API already pinned keeps working — an
+exact declaration is still honoured and nothing is migrated — but its first push
+from this release reports `push-conflict`, because the remote manifest no longer
+matches the bytes the last push recorded. Run `veryfront pull` once to take the
+pinned manifest, then push.
+
+### Changed: the total over runner processes counts a runner's start up to 128 MiB
+
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figure each runner process
+reports, but the part of it from before the runner connected now counts up to
+128 MiB. A sandboxed runtime reports more there than the host has handed out:
+under gVisor's runsc one fresh runner reports 675 MiB while the host counts
+386 MiB for its whole container, so about three fresh runners reached a 2 GiB total
+and the pool retired idle runners. What a runner takes on after it connected
+counts in full. Nothing changes under a runtime that accounts memory as the
+host does: a runner's first report there is about 49 MiB, which is under the
+limit.
+
+### Changed: a runner process's memory budget bounds what it took on
+
+`WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
+memory has grown since the runner connected, instead of the figure it reports.
+A runtime decides how it accounts a process's resident memory, and a sandboxed
+one charges the runner for its own start-up cost: serving one trivial route,
+the same runner image reports 123 MiB under runc and 677 MiB under gVisor's
+runsc, and under runsc a runner was over the 512 MiB budget on its very first
+report, so every runner was replaced on its first request. The budget is
+unchanged for a worker that runs in the host process.
+`WORKER_RUNNER_MEMORY_TOTAL_BYTES` has its own entry above.
+
+A runner may now report up to its first report plus the budget, so to keep the
+ceiling the reported figure used to have, lower the budget by what a runner
+reports when it connects — its first report, which is well below what it
+reports at rest.
+
 ### Changed: a prompt registers under its declared id
 
 A prompt in `prompts/` that declares an `id` now registers under that id.
@@ -308,7 +354,7 @@ unreferenced files with unsupported extensions remain outside sync.
 ### Changed: PurgeCSS uses a verified in-memory distribution and patched parser
 
 The CSS purging extension now uses PurgeCSS 8's in-memory algorithm with exact
-selector-parser 7.1.6. Upstream 8's file-glob dependency would reintroduce the
+selector-parser 7.1.8. Upstream 8's file-glob dependency would reintroduce the
 unpatched braces High advisory, so a verified source distribution removes file
 and glob handling while preserving the existing raw-input contract. Unsupported
 file/config inputs fail explicitly. The MIT license, pinned upstream source and
@@ -317,12 +363,12 @@ and its upstream origin.
 
 The extension keeps four color environment keys and removes the obsolete
 minimatch key. CPU-information permission is no longer needed. The distribution
-version and source digest change the CSS cache identity.
+version, source digest and selector parser pin determine the CSS cache identity.
 
 ### Changed: Typography uses the patched selector parser
 
 The Tailwind extension retains Typography 0.5.19's styles and selector algorithm
-in a verified source distribution bound to selector-parser 7.1.6. The upstream npm
+in a verified source distribution bound to selector-parser 7.1.8. The upstream npm
 package still requires affected 6.0.10, so it is removed from the runtime graph.
 All three original module hashes, reversible module-binding edits and MIT license
 are retained; SBOMs and cache identity bind the modified source. Eight captured

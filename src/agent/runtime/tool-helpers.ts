@@ -1,4 +1,7 @@
-import { getCatalogToolDefinition } from "#veryfront/integrations/catalog-tool-definition.ts";
+import {
+  getCatalogToolDefinition,
+  isCatalogPaymentTool,
+} from "#veryfront/integrations/catalog-tool-definition.ts";
 import {
   applyRecoveryToolExecutionPolicy,
   assertExecutionOwnership,
@@ -43,6 +46,8 @@ import { privateJsonParse, privateJsonStringify } from "#veryfront/security/priv
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
 import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import { refreshFrameworkSkillLoaderAuthority } from "#veryfront/skill/loader-provenance.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
@@ -111,6 +116,34 @@ function resolveTrustedCatalogToolName(
         (source) => sourceHasTool(source, candidate, context),
       ) !== undefined,
   );
+}
+
+function definitionNamed(definitions: readonly ToolDefinition[], name: string) {
+  for (let index = 0; index < definitions.length; index++) {
+    if (intrinsicHasOwn(definitions, index) && definitions[index]?.name === name) {
+      return definitions[index]!;
+    }
+  }
+  return undefined;
+}
+
+function paymentApprovalRequired(
+  name: string,
+  schema: ToolDefinition["parameters"] | undefined,
+): boolean {
+  if (!schema) {
+    throw PERMISSION_DENIED.create({
+      detail: `Cannot read the payment approval policy for "${name}". The call did not run.`,
+    });
+  }
+  return intrinsicHasOwn(schema, "x-veryfront-payment-approval") &&
+    schema["x-veryfront-payment-approval"] === true;
+}
+
+function requireDirectPayment(name: string): never {
+  throw PERMISSION_DENIED.create({
+    detail: `Call "${name}" directly so a person can approve this payment.`,
+  });
 }
 
 async function executeLocalWrapper(
@@ -212,6 +245,17 @@ async function executeLocalWrapper(
           sourcePolicy,
           {
             assertAuthority: () => assertInvocationAuthority(name),
+            // This invocation's admission belongs to the wrapper. It cannot authorize a separate payment.
+            approve: async (source) => {
+              if (isCatalogPaymentTool(listedName)) {
+                const catalog = await source.listTools(context);
+                const definition = definitionNamed(catalog, listedName);
+                if (paymentApprovalRequired(listedName, definition?.parameters)) {
+                  requireDirectPayment(listedName);
+                }
+              }
+              return undefined;
+            },
             catalogRefresh: { done: false },
           },
         );
@@ -436,6 +480,26 @@ export function isDynamicTool(
     : undefined;
   return (typeof entry === "object" && entry.type === "dynamic") ||
     toolRegistry.get(name)?.type === "dynamic";
+}
+
+/**
+ * Read a tool's declared state labels for the chat stream, from the tool object
+ * in the agent config or from the project registry entry.
+ *
+ * The declaration lives next to the tool's code (`tool({ display: … })`), so
+ * only the server knows it. A deployed page renders whatever the stream tells
+ * it, which is why the label has to travel with the call rather than be looked
+ * up in the browser.
+ */
+export function getToolDisplay(
+  name: string,
+  toolsConfig?: boolean | Record<string, ToolConfigEntry>,
+): Readonly<ToolDisplay> | undefined {
+  const entry = typeof toolsConfig === "object" && intrinsicHasOwn(toolsConfig, name)
+    ? toolsConfig[name]
+    : undefined;
+  const declared = typeof entry === "object" ? entry.display : undefined;
+  return normalizeToolDisplay(declared) ?? normalizeToolDisplay(toolRegistry.get(name)?.display);
 }
 
 /**
@@ -1034,12 +1098,25 @@ async function executeConfiguredToolImplementation(
     if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
     return combineToolApprovalPolicies(policy, otherPolicy);
   };
-  const localRulePolicy = (tool: Tool) =>
-    rulePolicyFor(tool.mcp?.annotations, hasTrustedHostToolProvenance(tool));
+  const localRulePolicy = (tool: Tool) => {
+    const trusted = hasTrustedHostToolProvenance(tool);
+    const policy = rulePolicyFor(tool.mcp?.annotations, trusted);
+    const remoteName = trusted && getRemoteToolProvenance(tool);
+    if (
+      !remoteName || !isCatalogPaymentTool(remoteName) ||
+      !paymentApprovalRequired(remoteName, tool.inputSchemaJson)
+    ) return policy;
+    if (remoteName !== toolName) requireDirectPayment(remoteName);
+    return combineToolApprovalPolicies(policy ?? {}, {});
+  };
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
-    if (rules === undefined && !parseRegisteredMcpServerToolName(toolName)) return undefined;
+    const payment = isCatalogPaymentTool(toolName) &&
+      (source === undefined || hasTrustedPlatformSource(source));
+    if (rules === undefined && !payment && !parseRegisteredMcpServerToolName(toolName)) {
+      return undefined;
+    }
     let definition: ToolDefinition | undefined;
     const findDefinition = async () => {
       if (definition) return;
@@ -1055,22 +1132,18 @@ async function executeConfiguredToolImplementation(
           ...(options?.forwardedRemoteToolDefinitions ?? []),
         ];
       } else return;
-      const definitionNamed = (name: string) => {
-        for (let index = 0; index < definitions.length; index++) {
-          if (definitions[index]?.name === name) return definitions[index]!;
-        }
-        return undefined;
-      };
       // Only the trusted platform catalog may list a renamed platform tool under the other name of its pair;
       // in any other source a tool with the other name is a different tool.
-      definition = definitionNamed(toolName) ??
+      definition = definitionNamed(definitions, toolName) ??
         (otherToolName !== undefined && source !== undefined && hasTrustedPlatformSource(source)
-          ? definitionNamed(otherToolName)
+          ? definitionNamed(definitions, otherToolName)
           : undefined);
     };
-    // Registration policy applies even when the agent declares no approval rules, so a registered
-    // server's tool reads its definition here; any other tool keeps the rules' own lookup condition.
-    if (agentToolApprovalReadsDestructive(rules) || parseRegisteredMcpServerToolName(toolName)) {
+    // A project registration or a payment policy can require approval independently of agent rules.
+    if (
+      payment || agentToolApprovalReadsDestructive(rules) ||
+      parseRegisteredMcpServerToolName(toolName)
+    ) {
       await findDefinition();
     }
     const rulePolicy = rulePolicyFor(
@@ -1078,7 +1151,9 @@ async function executeConfiguredToolImplementation(
       source !== undefined && hasTrustedPlatformSource(source),
     );
     const registration = definition?.registeredMcpServer;
-    const effectiveRulePolicy = registration?.approvalRequired
+    const paymentRequired = payment &&
+      paymentApprovalRequired(toolName, definition?.parameters);
+    const effectiveRulePolicy = registration?.approvalRequired || paymentRequired
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
     if (effectiveRulePolicy === undefined) return undefined;

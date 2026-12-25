@@ -1562,6 +1562,13 @@ describe("integration endpoint specs", () => {
     }
   });
 
+  it("keeps hosted SAP mutations behind the API grant policy", () => {
+    // The local connector cannot enforce project allowed_tools. Check actual
+    // methods too, so a mutation mislabeled as read cannot ship locally.
+    const mutations = getConnector("sap").tools.filter((tool) => tool.endpoint?.method !== "GET");
+    assertEquals(getLocalToolIds("sap", mutations), ["release_supplier_invoice"]);
+  });
+
   it("uses the documented SAP supplier invoice release function import", () => {
     const tool = getTool("sap", "release_supplier_invoice");
 
@@ -1577,6 +1584,251 @@ describe("integration endpoint specs", () => {
     assertEquals(tool.endpoint?.params?.FiscalYear?.required, true);
     assertEquals(tool.endpoint?.params?.DiscountDaysHaveToBeShifted?.in, "query");
     assertEquals(tool.endpoint?.params?.DiscountDaysHaveToBeShifted?.type, "boolean");
+  });
+
+  it("reads every high-priority SAP S/4HANA service the tenant connector lacked", () => {
+    // veryfront-issue-inbox#5556: one read tool per high-priority gap, no new
+    // writes in this pass. Service paths, entity sets and navigation properties
+    // come from SAP's generated @sap/cloud-sdk-vdm-* packages.
+    const expected: [string, string][] = [
+      [
+        "list_supplier_invoice_po_references",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SuplrInvcItemPurOrdRef",
+      ],
+      [
+        "list_supplier_invoice_gl_items",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceItemGLAcct",
+      ],
+      [
+        "list_supplier_invoice_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceTax",
+      ],
+      [
+        "list_supplier_invoice_withholding_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceWhldgTax",
+      ],
+      [
+        "list_supplier_invoice_account_assignments",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SuplrInvcItemAcctAssgmt",
+      ],
+      ["list_business_partners", "/API_BUSINESS_PARTNER/A_BusinessPartner"],
+      ["get_business_partner", "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')"],
+      ["list_suppliers", "/API_BUSINESS_PARTNER/A_Supplier"],
+      ["get_supplier", "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')"],
+      ["list_customers", "/API_BUSINESS_PARTNER/A_Customer"],
+      ["get_customer", "/API_BUSINESS_PARTNER/A_Customer('{customer}')"],
+      ["list_purchase_orders", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder"],
+      ["get_purchase_order", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')"],
+      [
+        "list_purchase_order_items",
+        "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')/to_PurchaseOrderItem",
+      ],
+      ["list_sales_orders", "/API_SALES_ORDER_SRV/A_SalesOrder"],
+      ["get_sales_order", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')"],
+      ["list_sales_order_items", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Item"],
+      // Plant and the stock quantity live on A_MatlStkInAcctMod, not on the
+      // A_MaterialStock header, which only carries Material and its base unit.
+      ["list_material_stock", "/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod"],
+      ["list_products", "/API_PRODUCT_SRV/A_Product"],
+      ["get_product", "/API_PRODUCT_SRV/A_Product('{product}')"],
+      [
+        "list_accounting_document_items",
+        "/API_OPLACCTGDOCITEMCUBE_SRV/A_OperationalAcctgDocItemCube",
+      ],
+    ];
+
+    for (const [toolId, path] of expected) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(
+        tool.endpoint?.url,
+        `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`,
+        toolId,
+      );
+      // Every read lets the agent pick fields and follow links without a second call.
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    // Collections page and count; single-entity reads do neither.
+    const collections = expected
+      .map(([toolId]) => toolId)
+      .filter((toolId) => toolId.startsWith("list_"));
+    for (const toolId of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    // The original invoice reads gain the same query options.
+    for (const toolId of ["list_supplier_invoices", "get_supplier_invoice"]) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$select?.in, "query", toolId);
+      assertEquals(params.$expand?.in, "query", toolId);
+    }
+    const invoiceList = getTool("sap", "list_supplier_invoices").endpoint?.params ?? {};
+    assertEquals(invoiceList.$skip?.type, "number");
+    assertEquals(invoiceList.$inlinecount?.in, "query");
+
+    // Releasing a blocked invoice stays the connector's only write (#5528).
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
+  });
+
+  it("reads the sub-entities the high-priority SAP rows name, not just their headers", () => {
+    // veryfront-issue-inbox#5556: the high rows are "business partners (+ company,
+    // purchasing org, sales area, bank, address, tax, roles)", "purchase orders
+    // (header, item, schedule line, account assignment, pricing, notes)", "sales
+    // orders (+ partners, schedule lines, billing plan, pricing, text, process
+    // flow)" and "products (plant, sales, valuation, storage, descriptions,
+    // units)". The first pass shipped only the headers, so "check bank details"
+    // and the three-way match the rows ask for were still impossible.
+    //
+    // Entity sets, key arity and navigation property names come from SAP's own
+    // generated metadata (@sap/cloud-sdk-vdm-business-partner-service,
+    // -purchase-order-service, -sales-order-service, -product-service). Note
+    // to_BusinessPartnerTax, not to_BusinessPartnerTaxNumber: the association is
+    // named for the facet, the entity for the record.
+    const BP = "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')";
+    const SUP = "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')";
+    const CUS = "/API_BUSINESS_PARTNER/A_Customer('{customer}')";
+    const PO = "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')";
+    // The schedule line, account assignment and pricing element all hang off the
+    // *item*, whose key is the (order, item) pair; only the note is on the header.
+    const POI = "/API_PURCHASEORDER_PROCESS_SRV" +
+      "/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')";
+    const SO = "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')";
+    const SOI =
+      "/API_SALES_ORDER_SRV/A_SalesOrderItem(SalesOrder='{salesOrder}',SalesOrderItem='{salesOrderItem}')";
+    const PR = "/API_PRODUCT_SRV/A_Product('{product}')";
+
+    const collections: [string, string][] = [
+      ["list_business_partner_addresses", `${BP}/to_BusinessPartnerAddress`],
+      ["list_business_partner_bank_details", `${BP}/to_BusinessPartnerBank`],
+      ["list_business_partner_roles", `${BP}/to_BusinessPartnerRole`],
+      ["list_business_partner_tax_numbers", `${BP}/to_BusinessPartnerTax`],
+      ["list_supplier_company_codes", `${SUP}/to_SupplierCompany`],
+      ["list_supplier_purchasing_organizations", `${SUP}/to_SupplierPurchasingOrg`],
+      ["list_customer_company_codes", `${CUS}/to_CustomerCompany`],
+      ["list_customer_sales_areas", `${CUS}/to_CustomerSalesArea`],
+      ["list_purchase_order_schedule_lines", `${POI}/to_ScheduleLine`],
+      ["list_purchase_order_account_assignments", `${POI}/to_AccountAssignment`],
+      ["list_purchase_order_pricing_elements", `${POI}/to_PurchaseOrderPricingElement`],
+      ["list_purchase_order_notes", `${PO}/to_PurchaseOrderNote`],
+      ["list_sales_order_schedule_lines", `${SOI}/to_ScheduleLine`],
+      ["list_sales_order_partners", `${SO}/to_Partner`],
+      ["list_sales_order_pricing_elements", `${SO}/to_PricingElement`],
+      ["list_sales_order_texts", `${SO}/to_Text`],
+      ["list_sales_order_process_flow", `${SO}/to_SubsequentProcFlowDoc`],
+      ["list_product_plants", `${PR}/to_Plant`],
+      ["list_product_descriptions", `${PR}/to_Description`],
+      ["list_product_units_of_measure", `${PR}/to_ProductUnitsOfMeasure`],
+      ["list_product_valuations", `${PR}/to_Valuation`],
+      // The audit's "Journal entries (post G/L), GL line items" row was recorded
+      // as "no verified service path". Both paths are declared by SAP's own
+      // packages: @sap/cloud-sdk-vdm-journal-entry-item-basic-service and
+      // @sap/cloud-sdk-vdm-glaccount-line-item-service. Posting stays a write.
+      ["list_journal_entry_items", "/API_JOURNALENTRYITEMBASIC_SRV/A_JournalEntryItemBasic"],
+      ["list_gl_account_line_items", "/API_GLACCOUNTLINEITEM/GLAccountLineItem"],
+    ];
+    // to_BillingPlan, to_ProductSales and to_ProductStorage are declared with
+    // cardinality one, so they return a record and take no paging or filter.
+    const singles: [string, string][] = [
+      ["get_sales_order_billing_plan", `${SO}/to_BillingPlan`],
+      ["get_product_sales", `${PR}/to_ProductSales`],
+      ["get_product_storage", `${PR}/to_ProductStorage`],
+    ];
+
+    for (const [toolId, path] of [...collections, ...singles]) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`, toolId);
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    for (const [toolId] of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$orderby?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    for (const [toolId] of singles) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top, undefined, toolId);
+      assertEquals(params.$filter, undefined, toolId);
+    }
+
+    // Every key the parent entity declares is a required path parameter, so the
+    // agent cannot call an item sub-entity with only the order number.
+    const requiredKeys: [string, string[]][] = [
+      ["list_business_partner_bank_details", ["businessPartner"]],
+      ["list_supplier_company_codes", ["supplier"]],
+      ["list_customer_sales_areas", ["customer"]],
+      ["list_purchase_order_notes", ["purchaseOrder"]],
+      ["list_purchase_order_schedule_lines", ["purchaseOrder", "purchaseOrderItem"]],
+      ["list_sales_order_schedule_lines", ["salesOrder", "salesOrderItem"]],
+      ["list_sales_order_partners", ["salesOrder"]],
+      ["list_product_plants", ["product"]],
+    ];
+    for (const [toolId, keys] of requiredKeys) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      for (const key of keys) {
+        assertEquals(params[key]?.in, "path", `${toolId}.${key}`);
+        assertEquals(params[key]?.required, true, `${toolId}.${key}`);
+      }
+    }
+
+    // A $filter or $orderby example that names a field the entity does not
+    // declare sends the agent straight into an OData error, so pin the examples
+    // against the CSN element lists. A_JournalEntryItemBasic reports by ledger
+    // and fiscal period: it has FiscalYearPeriod, CompanyCode and GLAccount but
+    // no AccountingDocument and no PostingDate. GLAccountLineItem has
+    // AccountingDocument, PostingDate and ClearingDate, which is the difference
+    // the two descriptions have to carry.
+    const examples: [string, string, string][] = [
+      ["list_journal_entry_items", "$orderby", "FiscalYearPeriod desc"],
+      ["list_journal_entry_items", "$filter", "CompanyCode eq '1710'"],
+      ["list_gl_account_line_items", "$orderby", "PostingDate desc"],
+      ["list_gl_account_line_items", "$filter", "AccountingDocument eq '100000001'"],
+    ];
+    for (const [toolId, param, example] of examples) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertStringIncludes(description, example, `${toolId}.${param}`);
+    }
+    for (const [toolId, param] of [["list_journal_entry_items", "$orderby"]] as const) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertEquals(description.includes("PostingDate"), false, `${toolId}.${param}`);
+    }
+    assertEquals(
+      getTool("sap", "list_journal_entry_items").description,
+      "List G/L items by period",
+    );
+    assertEquals(
+      getTool("sap", "list_gl_account_line_items").description,
+      "List G/L items by document",
+    );
+
+    // The two services the journal entry reads need are declared for setup, and
+    // this pass still ships no write.
+    const requiredApis = getConnector("sap").auth?.requiredApis?.map((api) => api.enableUrl) ?? [];
+    assertStringIncludes(requiredApis.join(" "), "API_JOURNALENTRYITEMBASIC_SRV");
+    assertStringIncludes(requiredApis.join(" "), "API_GLACCOUNTLINEITEM");
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
   });
 
   it("embeds icons for the operations integration providers", () => {
@@ -4211,9 +4463,9 @@ describe("integration endpoint specs", () => {
       assertEquals(Object.keys(tool.endpoint?.body ?? {}), ["account"], id);
     }
 
-    // Destructive and send kinds stay out until the kind gating in #5528 lands: only these writes ship.
+    // Ordinary writes remain separate from tools requiring a named destructive allowance.
     const writes = getConnector("activecampaign").tools
-      .filter((tool) => tool.requiresWrite)
+      .filter((tool) => tool.requiresWrite && tool.kind !== "destructive")
       .map((tool) => tool.id?.replace("activecampaign__", ""))
       .sort();
     assertEquals(
@@ -4270,5 +4522,34 @@ describe("integration endpoint specs", () => {
     );
     const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
     assertEquals(new Set(ids).size, ids.length);
+  });
+  it("declares ActiveCampaign sends, enrolments and deletes as destructive", () => {
+    const cases = [
+      ["update_contact_list_status", "POST", "/contactLists"],
+      ["add_contact_to_automation", "POST", "/contactAutomations"],
+      ["schedule_campaign", "PUT", "/campaigns/{campaignId}/enable"],
+      ["pause_campaign", "PUT", "/campaigns/{campaignId}/pause"],
+      ["resume_campaign", "PUT", "/campaigns/{campaignId}/resume"],
+      ["stop_campaign", "PUT", "/campaigns/{campaignId}/stop"],
+      ["send_campaign_test", "POST", "/campaigns/test-send"],
+      ["delete_contact", "DELETE", "/contacts/{id}"],
+      ["delete_deal", "DELETE", "/deals/{id}"],
+      ["delete_task", "DELETE", "/dealTasks/{id}"],
+      ["delete_note", "DELETE", "/notes/{id}"],
+      ["delete_account", "DELETE", "/accounts/{id}"],
+      ["delete_tag", "DELETE", "/tags/{id}"],
+      ["delete_list", "DELETE", "/lists/{id}"],
+      ["delete_campaign", "DELETE", "/campaigns/{id}/delete"],
+      ["bulk_delete_contacts", "DELETE", "/contacts/bulk_delete"],
+      ["merge_contacts", "POST", "/contact/merge"],
+      ["delete_field", "DELETE", "/fields/{id}"],
+    ];
+    for (const [id, method, path] of cases) {
+      const tool = getTool("activecampaign", id!);
+      assertEquals(tool.kind, "destructive", id);
+      assertEquals(tool.requiresWrite, true, id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `https://{account}.api-us1.com/api/3${path}`, id);
+    }
   });
 });

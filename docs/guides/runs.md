@@ -308,6 +308,21 @@ for await (const frame of sdk.streamRunEvents({ path: { run_id: run.id } })) {
 type Run = RunsContractComponents["schemas"]["Run"];
 ```
 
+To try a project source tool once without a model, pass its definition ID and arguments to
+`createRun`. Use a fresh idempotency key for each intentional call. A tool that requires approval
+is refused before a run starts.
+
+```ts
+const review = await sdk.createRun({
+  headers: { "Idempotency-Key": crypto.randomUUID() },
+  body: {
+    project_id: "22222222-2222-4222-8222-222222222222",
+    target: { type: "tool", id: "design-review" },
+    input: { surface: "payments desk" },
+  },
+});
+```
+
 Executors accept a detached dispatch once through the HTTP heartbeat endpoint.
 Configure the SDK transport to use the issued execution renewal credential,
 and disable retries for this one-shot request:

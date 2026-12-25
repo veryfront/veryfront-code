@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { sealIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
 import {
   assertEquals,
   assertExists,
@@ -216,6 +217,31 @@ async function assertJsonResponse(
 }
 
 describe("prepareProjectRequest", () => {
+  it("uses the bound branch when the preview label carries IDs", async () => {
+    const req = new Request("http://runtime.internal/page", {
+      headers: {
+        "x-forwarded-host":
+          "vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.org",
+        "x-project-id": "10000000-1000-4000-8000-100000000001",
+        "x-project-slug": "p".repeat(51),
+        "x-branch-preview": "10000000-1000-4000-8000-100000000002:" + "b".repeat(46),
+        "x-token": "test-token",
+      },
+    });
+    const prepare = () =>
+      prepareProjectRequest({
+        req,
+        url: new URL(req.url),
+        isProxyMode: true,
+        trustProxy: () => Promise.resolve(true),
+      });
+    const prepared = await prepare();
+    assertEquals(prepared.proxyGuard, undefined);
+    assertEquals(prepared.requestContext.branch, "b".repeat(46));
+    req.headers.set("x-branch-preview", "10000000-1000-4000-8000-100000000003:wrong");
+    assertEquals((await prepare()).proxyGuard?.response.status, 502);
+  });
+
   it("records preview target facts only from a trusted proxy", async () => {
     const req = new Request("http://runtime.internal/page", {
       headers: {
@@ -1136,6 +1162,36 @@ describe("resolveProjectRuntimeContext", () => {
       "Bearer project-test-token",
     );
     assertEquals("projectTraceConfig" in result.handlerContext!, false);
+  });
+
+  it("reads the environment with the proxy's project token and keeps it from handlers", async () => {
+    const scopes: ProjectEnvironmentScope[] = [];
+    const base = makeRuntimeContextInput();
+    const req = new Request(base.req, {
+      headers: {
+        ...Object.fromEntries(base.req.headers),
+        "x-veryfront-project-token": "project-service-token",
+      },
+    });
+    const result = await resolveProjectRuntimeContext({
+      ...base,
+      req: sealIngressCredentials(req),
+      envVarCache: {
+        get: (scope: ProjectEnvironmentScope) => {
+          scopes.push(scope);
+          return Promise.resolve({});
+        },
+      },
+    });
+
+    assertEquals(scopes.map(({ token, projectToken }) => ({ token, projectToken })), [
+      { token: "proxy-token", projectToken: "project-service-token" },
+    ]);
+    assertEquals(result.handlerContext?.proxyToken, "proxy-token");
+    assertEquals(
+      JSON.stringify(result.handlerContext?.requestContext).includes("project-service-token"),
+      false,
+    );
   });
 
   it("returns handler context, raw env vars, and normalized source policy for remote requests", async () => {

@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readIngressCredential } from "#veryfront/security/http/ingress-credentials.ts";
 import { createPublicKey, verify as verifySignature } from "node:crypto";
 import { Buffer as NativeBuffer } from "node:buffer";
@@ -43,7 +44,7 @@ const ReflectApply = Reflect.apply;
 const ArrayIsArray = Array.isArray;
 const DateNow = Date.now;
 const NumberIsFinite = Number.isFinite;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")?.get;
+const RequestHeadersGetter = resolveInheritedGetter(Request.prototype, "headers");
 const HeadersGet = Headers.prototype.get;
 const RegExpExec = RegExp.prototype.exec;
 const StringStartsWith = String.prototype.startsWith;

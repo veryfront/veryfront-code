@@ -188,6 +188,20 @@ async function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 describe("Runs target SDK", () => {
+  it("submits a project tool directly with the supplied arguments", async () => {
+    const { transport, requests } = createFixtureTransport([fixtureResponse("createRun")]);
+    const body = {
+      project_id: "22222222-2222-4222-8222-222222222222",
+      target: { type: "tool" as const, id: "design-review" },
+      input: { surface: "payments desk" },
+    };
+    await createRunsSdk({ transport }).createRun({
+      body,
+      headers: { "Idempotency-Key": "try-design-review" },
+    });
+    assertEquals(await requests[0]!.json(), body);
+  });
+
   it("sends dispatch acceptance using execution authority and case-insensitive headers", async () => {
     const { transport, requests } = createFixtureTransport([
       fixtureResponse("createRunHeartbeat"),

@@ -1,3 +1,4 @@
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { TokenManager, type TokenScope } from "./token-manager.ts";
 import { readServiceTokenProjectId } from "./service-token-project.ts";
 import { routingRefreshDelayRange, RoutingRefreshScheduler } from "./routing-refresh-scheduler.ts";
@@ -53,6 +54,7 @@ import {
 
 export const INTERNAL_PROXY_HEADERS = [
   "x-token",
+  "x-veryfront-project-token",
   "x-project-slug",
   "x-environment",
   "x-environment-id",
@@ -62,6 +64,7 @@ export const INTERNAL_PROXY_HEADERS = [
   "x-project-path",
   "x-project-id",
   "x-release-id",
+  "x-branch-preview",
   "x-branch-id",
   "x-branch-name",
   "x-default-branch-name",
@@ -167,6 +170,8 @@ export interface ProxyConfig {
 
 export interface ProxyContext {
   token?: string;
+  /** The proxy's own token for this project, set only when `token` is a visitor's session. */
+  projectToken?: string;
   projectSlug?: string;
   projectId?: string;
   releaseId?: string;
@@ -1051,7 +1056,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       return createProxyErrorContext(base, { status: 404, message: "Not found" });
     }
 
-    let projectSlug = parsedDomain.slug ?? undefined;
+    const previewIds = previewBranchIds(parsedDomain);
+    // Token and proxy metadata endpoints both accept a project UUID as a reference.
+    let projectSlug = previewIds?.projectId ?? parsedDomain.slug ?? undefined;
     let projectId: string | undefined;
     let releaseId: string | undefined;
     let environmentId: string | undefined;
@@ -1066,14 +1073,14 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     // custom domains are audience- and id-bound after lookup. No authorization
     // bypass or renderer forwarding is granted before that second binding.
     let signedInternalControlPlaneCandidate = false;
-    if (projectSlug !== undefined) {
+    if (projectSlug !== undefined && !previewIds) {
       signedInternalControlPlaneCandidate = await isVerifiedInternalControlPlaneRequest(
         req,
         url,
         { audience: projectSlug },
         logger,
       );
-    } else if (isCustomDomain) {
+    } else if (isCustomDomain || previewIds) {
       signedInternalControlPlaneCandidate = await isAuthenticInternalControlPlaneCandidate(
         req,
         url,
@@ -1124,7 +1131,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       };
     }
 
-    const localPath = projectSlug ? await localProjectResolver.find(projectSlug) : undefined;
+    const localPath = projectSlug && !previewIds
+      ? await localProjectResolver.find(projectSlug)
+      : undefined;
     const isLocalProject = !!localPath;
 
     logger?.debug("Processing request", {
@@ -1139,6 +1148,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     let token: string | undefined;
     let tokenSource: "signed-internal" | "user" | "service" | "static" | undefined;
     let metadataToken: string | undefined;
+    let visitorProjectToken: string | undefined;
     let tokenFetchError: unknown;
 
     async function resolveProjectMetadataWithTokenRetry(
@@ -1501,6 +1511,13 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           return createProjectNotFoundProxyContext(base, "Preview project not found", token);
         }
 
+        if (previewIds) {
+          if (resolved.projectId !== previewIds.projectId || !resolved.projectSlug) {
+            return createProjectNotFoundProxyContext(base, "Preview project not found", token);
+          }
+          projectSlug = resolved.projectSlug;
+          parsedDomain.slug = projectSlug;
+        }
         projectId = resolved.projectId;
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
@@ -1539,6 +1556,29 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           });
         }
         token = projectToken;
+      }
+
+      // The visitor's session still authorizes the request. Without this token
+      // the runtime falls back to the session, so a failure does not end it.
+      if (
+        projectId && environmentId && tokenSource === "user" && metadataToken &&
+        metadataToken !== token
+      ) {
+        visitorProjectToken = await resolveServiceTokenForProject(
+          metadataToken,
+          projectId,
+          scope,
+          serviceTokenIdentity,
+          req.signal,
+        );
+        if (!visitorProjectToken) {
+          // Either side may be the stale one; resolve routing again next time.
+          deleteCachedRoutingLookup(
+            normalizeProjectLookupKey(
+              serviceTokenIdentity.projectSlug ?? serviceTokenIdentity.customDomain ?? host,
+            ),
+          );
+        }
       }
     }
 
@@ -1582,6 +1622,38 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       }
     }
 
+    if (previewIds) {
+      // The URL selects the runtime preview. Signed source selectors above can
+      // refer to another branch, so keep those headers independent.
+      const credential = tokenSource === "service" ? token : metadataToken;
+      if (!credential || projectId !== previewIds.projectId) {
+        return createProxyErrorContext(resolvedBase, { status: 404, message: "Preview not found" });
+      }
+      try {
+        const name = await metadataClient.lookupPreviewBranch(
+          projectId,
+          previewIds.branchId,
+          credential,
+          {
+            signal: req.signal,
+          },
+        );
+        if (!name) {
+          return createProxyErrorContext(resolvedBase, {
+            status: 404,
+            message: "Preview branch not found",
+          });
+        }
+        parsedDomain.branch = name;
+      } catch (error) {
+        if (req.signal.aborted) throw requestAbortReason(req.signal);
+        return createProxyErrorContext(resolvedBase, {
+          status: error instanceof ProxyLookupFailure ? error.publicStatus : 502,
+          message: "Preview branch lookup failed",
+        });
+      }
+    }
+
     if (scope === "production" && projectSlug && !releaseId && !isLocalProject) {
       logger?.warn("No active release found", {
         projectSlug,
@@ -1604,6 +1676,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
     return {
       token,
+      ...(visitorProjectToken && { projectToken: visitorProjectToken }),
       projectSlug,
       projectId,
       releaseId,
@@ -1647,7 +1720,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
     const scope = getScope(parsedDomain.environment);
-    const projectSlug = parsedDomain.slug ?? undefined;
+    const projectSlug = previewBranchIds(parsedDomain)?.projectId ?? parsedDomain.slug ?? undefined;
     const signedInternalControlPlaneRequest = projectSlug !== undefined &&
       await isVerifiedInternalControlPlaneRequest(req, url, { audience: projectSlug }, logger);
     const { token, tokenSource } = await resolveProxyRequestToken({
@@ -1775,6 +1848,7 @@ export function createProxyContextHeaders(
   // is harmless — the renderer rejects it.
 
   if (ctx.token) headers.set("x-token", ctx.token);
+  if (ctx.projectToken) headers.set("x-veryfront-project-token", ctx.projectToken);
   headers.set("x-project-slug", ctx.projectSlug ?? "");
   headers.set("x-environment", ctx.environment);
   headers.set("x-content-source-id", ctx.contentSourceId);
@@ -1788,6 +1862,13 @@ export function createProxyContextHeaders(
     headers.set("x-environment-name", encodeIdentityHeaderValue(ctx.environmentName));
   }
 
+  const previewIds = previewBranchIds(parseProjectDomain(ctx.host));
+  if (previewIds && ctx.parsedDomain.branch) {
+    headers.set(
+      "x-branch-preview",
+      encodeIdentityHeaderValue(`${previewIds.branchId}:${ctx.parsedDomain.branch}`),
+    );
+  }
   if (ctx.branchId) headers.set("x-branch-id", ctx.branchId);
   if (ctx.branchName) headers.set("x-branch-name", encodeIdentityHeaderValue(ctx.branchName));
   if (ctx.defaultBranchName) {

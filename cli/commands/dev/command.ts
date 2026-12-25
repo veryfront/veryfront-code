@@ -220,7 +220,6 @@ export function createConnectedDevSourceSync(
       projectSlug: target.projectSlug,
       projectId: target.projectId,
       quiet: true,
-      noAdoptPins: true,
       transport: createConnectedDevSyncTransport(getApiBaseUrl()),
     });
   };

@@ -264,17 +264,21 @@ for (const trusted of [false, true]) {
   });
 }
 
-it("default hosted runtime rejects a legacy loader alias after canonical-only stream exposure", async () => {
+it("default hosted runtime resolves a legacy loader alias after canonical-only stream exposure", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   let platformLoadSkillExecutions = 0;
   const toolNamesByCall: string[][] = [];
+  let replayPrompt: unknown;
   registerModelProvider("test", () => ({
     provider: "test",
     modelId: "test/default-loader-trusted-legacy-alias",
     doGenerate: () => Promise.reject(new Error("unused")),
     doStream(options: unknown) {
       modelCallCount += 1;
+      if (modelCallCount === 2) {
+        replayPrompt = (options as { prompt?: unknown }).prompt;
+      }
       const tools = typeof options === "object" && options !== null && "tools" in options
         ? options.tools
         : undefined;
@@ -365,7 +369,11 @@ it("default hosted runtime rejects a legacy loader alias after canonical-only st
     assertEquals(modelCallCount, 2);
     assertEquals(toolNamesByCall[0], ["veryfront__load_skill"]);
     assertEquals(toolNamesByCall[0]?.includes("load_skill"), false);
-    assertEquals(platformLoadSkillExecutions, 0);
+    assertEquals(platformLoadSkillExecutions, 1);
+    const serializedReplay = JSON.stringify(replayPrompt);
+    assertStringIncludes(serializedReplay, '"toolName":"veryfront__load_skill"');
+    assertStringIncludes(serializedReplay, '"skillId":"build"');
+    assertEquals(serializedReplay.includes('"toolName":"load_skill"'), false);
   } finally {
     clearModelProviders();
   }
@@ -1862,12 +1870,14 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       };
       expectedPresent: string[];
       expectedAbsent: string[];
+      expectedDeferred?: string[];
     }> = [
       {
         tools: true,
         allowedTools: ["bash"],
         expectedPresent: ["load_skill"],
         expectedAbsent: ["bash"],
+        expectedDeferred: ["bash"],
       },
       {
         tools: undefined,
@@ -2016,13 +2026,30 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       );
 
       assertExists(capturedProviderBody);
+      const body = capturedProviderBody as {
+        tools?: Array<{ name?: string; function?: { name: string } }>;
+      };
+      const callableNames = (body.tools ?? []).map((tool) =>
+        (tool.name ?? tool.function?.name)?.replace(/^veryfront__/, "")
+      );
       const providerBody = JSON.stringify(capturedProviderBody);
-      assertEquals(providerBody.includes("Deploy the project"), true);
+      const skillCatalog = /<available_skills>[\s\S]*?<\/available_skills>/.exec(providerBody)
+        ?.[0];
+      assertExists(skillCatalog);
+      assertStringIncludes(skillCatalog, "Deploy the project");
       for (const toolName of testCase.expectedPresent) {
-        assertEquals(providerBody.includes(toolName), true);
+        assertEquals(callableNames.includes(toolName), true, toolName);
       }
       for (const toolName of testCase.expectedAbsent) {
-        assertEquals(providerBody.includes(toolName), false);
+        assertEquals(callableNames.includes(toolName), false, toolName);
+        assertEquals(skillCatalog.includes(toolName), false, toolName);
+        if (!testCase.expectedDeferred?.includes(toolName)) {
+          assertEquals(providerBody.includes(toolName), false, toolName);
+        }
+      }
+      for (const toolName of testCase.expectedDeferred ?? []) {
+        assertStringIncludes(providerBody, `- ${toolName}: Run shell commands`);
+        assertStringIncludes(providerBody, "Authorized but not loaded");
       }
       await runtime.cleanup();
     }
@@ -2555,7 +2582,7 @@ for (const denySkillLoader of [false, true]) {
   });
 }
 
-it("default hosted runtime rejects a hidden legacy loader alias", async () => {
+it("default hosted runtime resolves a hidden legacy loader alias to the exposed canonical loader", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   const toolNamesByCall: string[][] = [];
@@ -2663,7 +2690,12 @@ it("default hosted runtime rejects a hidden legacy loader alias", async () => {
     assertEquals(modelCallCount, 2);
     assertEquals(toolNamesByCall[0], ["veryfront__load_skill", "veryfront__tool_search"]);
     assertEquals(toolNamesByCall[1], ["veryfront__load_skill", "veryfront__tool_search"]);
-    assertEquals(platformLoaderExecutions, 0);
+    assertEquals(platformLoaderExecutions, 1);
+    assertEquals(toolOutputs.length, 1);
+    const serializedToolOutputs = JSON.stringify(toolOutputs);
+    assertStringIncludes(serializedToolOutputs, '"toolName":"veryfront__load_skill"');
+    assertStringIncludes(serializedToolOutputs, '"loaded":true');
+    assertEquals(serializedToolOutputs.includes('"toolName":"load_skill"'), false);
     assertEquals(JSON.stringify(toolOutputs).includes('"skillId":"build"'), false);
   } finally {
     clearModelProviders();

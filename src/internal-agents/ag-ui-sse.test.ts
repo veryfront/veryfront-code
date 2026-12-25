@@ -564,6 +564,81 @@ describe("internal-agents/ag-ui-sse", () => {
     );
   });
 
+  it("carries a declared tool display label through the payload allow-list to the wire", () => {
+    // The encoder resolves a tool's declared labels server-side and stamps them
+    // on ToolCallStart; the browser has no second source for them. The
+    // allow-list returns only declared keys, so an undeclared `display` is
+    // dropped here and every call falls back to the inferred verb table.
+    const payload = new TextDecoder().decode(
+      formatAgUiEvent("ToolCallStart", {
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolCallName: CANONICAL_TOOL_NAME,
+        display: { running: "Searching the book", done: "Searched the book" },
+        emittedAt: 8,
+      }),
+    );
+
+    assertEquals(
+      payload,
+      `event: ToolCallStart\ndata: {"toolCallId":"${CANONICAL_TOOL_CALL_ID}",` +
+        `"toolCallName":"${CANONICAL_TOOL_NAME}","display":{"running":"Searching the book",` +
+        '"done":"Searched the book"},"emittedAt":8}\n\n',
+    );
+  });
+
+  it("drops a malformed display label instead of aborting the run stream", () => {
+    // This gate is the last one before the wire and some callers do not catch
+    // it, so a label that is not plain bounded text is left out rather than
+    // thrown on -- the same trade this file makes for a missing toolCallName.
+    const payload = new TextDecoder().decode(
+      formatAgUiEvent("ToolCallStart", {
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolCallName: CANONICAL_TOOL_NAME,
+        display: { running: 42, done: "x".repeat(513), failed: "   " },
+        emittedAt: 8,
+      }),
+    );
+
+    assertEquals(
+      payload,
+      `event: ToolCallStart\ndata: {"toolCallId":"${CANONICAL_TOOL_CALL_ID}",` +
+        `"toolCallName":"${CANONICAL_TOOL_NAME}","emittedAt":8}\n\n`,
+    );
+  });
+
+  it("keeps a declared tool display label from the encoder to the public decoder", () => {
+    // The whole deployed path in one assertion: the runtime resolves the
+    // labels, the encoder stamps them, this allow-list lets them onto the SSE,
+    // and the browser's decoder hands them to the chat UI as a tool part.
+    const state = createStreamTransformState({ nowMs: null, epochMs: null });
+    const decoderState = createAgUiChatEventDecoderState();
+
+    mapRuntimeEventToAgUi(state, { type: "message-start", messageId: "assistant-runtime" });
+    const sse = mapRuntimeEventToAgUi(state, {
+      type: "tool-input-start",
+      toolCallId: CANONICAL_TOOL_CALL_ID,
+      toolName: CANONICAL_TOOL_NAME,
+      display: { running: "Searching the book", done: "Searched the book" },
+    })
+      .map((entry) => new TextDecoder().decode(formatAgUiEvent(entry.event, entry.payload)))
+      .join("");
+
+    const decoded = decodeAgUiSseChunk(decoderState, sse).events.flatMap((entry) =>
+      entry.chatEvents
+    );
+
+    assertEquals(
+      decoded.filter((event) => event.type === "tool-input-start"),
+      [{
+        type: "tool-input-start",
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolName: CANONICAL_TOOL_NAME,
+        display: { running: "Searching the book", done: "Searched the book" },
+        providerExecuted: true,
+      }],
+    );
+  });
+
   it("carries elapsedMs through to the wire without widening the allow-list", () => {
     // These payload schemas are an allow-list and `parse` returns only what
     // they declare, so a stamped field missing from a schema is dropped

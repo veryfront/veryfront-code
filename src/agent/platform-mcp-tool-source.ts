@@ -141,10 +141,12 @@ export function withPlatformMcpPolicyAliases(
   return {
     ...policy,
     get allow() {
-      return policy.allow === undefined ? undefined : withPlatformMcpToolNameAliases(policy.allow);
+      const names = policy.allow;
+      return names === undefined ? undefined : withPlatformMcpToolNameAliases(names);
     },
     get deny() {
-      return policy.deny === undefined ? undefined : withPlatformMcpToolNameAliases(policy.deny);
+      const names = policy.deny;
+      return names === undefined ? undefined : withPlatformMcpToolNameAliases(names);
     },
     get approval() {
       const approval = policy.approval;

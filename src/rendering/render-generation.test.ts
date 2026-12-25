@@ -25,6 +25,35 @@ describe("RenderGeneration", () => {
     assertEquals(completed, 1, "late completion is idempotent");
   });
 
+  it("refuses an unauthorized request before the executor and frees its reservation", async () => {
+    const rendered: string[] = [];
+    let completed = 0;
+    const generation = new RenderGeneration({
+      maxConcurrentRenders: 1,
+      drainTimeoutMs: 0,
+      executor: {
+        render: async (request) => {
+          rendered.push(request.url);
+          return new Response("page");
+        },
+        stop: async () => {},
+      },
+      releaseArtifacts: async () => {},
+    });
+    const expired = () => {
+      throw new Error("Invalid render generation grant");
+    };
+    await assertRejects(
+      () => generation.render(request(), () => completed++, expired),
+      Error,
+      "Invalid render generation grant",
+    );
+    assertEquals(rendered, []);
+    assertEquals(completed, 1);
+    assertEquals(await (await generation.render(request(), undefined, () => {})).text(), "page");
+    await generation.close();
+  });
+
   it("keeps completion callback failures separate from rendering and admission", async () => {
     let completions = 0;
     let stops = 0;

@@ -125,6 +125,14 @@ Deploy uses the last verified Push receipt, confirms the release source digest,
 and prints the environment URL. If the receipt is missing, Deploy first runs a
 quiet Push.
 
+After a push, Preview can add `veryfront.dependencies.lock` when it resolves
+dependencies. If the lockfile is the only addition, Merge moves the receipt
+to the target branch and keeps the original digest. Deploy still checks
+the dependency pins because they determine which versions the environment
+serves. If Deploy names the new lockfile, review the pins. Run
+`veryfront push --branch <branch>` for the release branch to record them,
+then deploy again.
+
 By default, Deploy waits up to ten minutes for the release's browser assets to
 be ready. A timeout does not establish build failure. Check the existing
 release's build state before you run Deploy again, because another Deploy

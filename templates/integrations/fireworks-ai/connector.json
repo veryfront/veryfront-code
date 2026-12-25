@@ -133,6 +133,36 @@
           }
         }
       }
+    },
+    {
+      "id": "fireworks-ai__list_datasets",
+      "name": "List Datasets",
+      "description": "List account datasets",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.fireworks.ai/v1/accounts/{account_id}/datasets",
+        "params": {
+          "account_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Fireworks account ID without the accounts prefix",
+            "required": true
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Datasets per page",
+            "default": 20
+          },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextPageToken from the previous page"
+          }
+        }
+      }
     }
   ],
   "prompts": [

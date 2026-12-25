@@ -14,6 +14,7 @@
 
 import type { ToolExecutionContext } from "#veryfront/tool";
 import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
+import { DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME } from "#veryfront/agent/ag-ui/native-run-events.ts";
 
 import { delegatedResponseStatus, isToolCallIdHeaderValue } from "./delegated-user-credential.ts";
 import {
@@ -105,6 +106,40 @@ export const HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME: Readonl
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The problem slug of a delegated call that waits for the person's approval. */
 export const APPROVAL_REQUIRED_SLUG = "approval-required";
+
+/**
+ * The `wait` an `approval-required` answer names for a run nobody watches: an
+ * unattended run's card waits hours, so the run parks on it instead of
+ * holding the call open (`delegated_user_approval_park`).
+ */
+const APPROVAL_PARK_WAIT = "park";
+/** The control plane's bound on the tool call id a park names. */
+const APPROVAL_PARK_TOOL_CALL_ID_MAX_LENGTH = 128;
+
+/**
+ * Ask the control plane to park the run on this call's approval card. It
+ * parks the run, stops this turn (cancel reason `delegated_approval_park`),
+ * and resumes the run with where the approval stands as this call's result
+ * once the card settles. Without a run event channel or a call id the park
+ * cannot be named, so the call just waits, as an attended one does.
+ */
+async function announceApprovalPark(
+  context: ToolExecutionContext | undefined,
+  approvalId: string,
+): Promise<void> {
+  const toolCallId = context?.toolCallId;
+  if (
+    typeof context?.publishDataEvent !== "function" || typeof toolCallId !== "string" ||
+    toolCallId.length === 0 || toolCallId.length > APPROVAL_PARK_TOOL_CALL_ID_MAX_LENGTH
+  ) return;
+  const value = { approval_id: approvalId, tool_call_id: toolCallId };
+  await context.publishDataEvent({
+    type: DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+    name: DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+    data: value,
+    value,
+  });
+}
 
 /** The first status read follows the card's opening by this long, and each wait doubles to the cap. */
 const APPROVAL_POLL_FIRST_MS = 1_000;
@@ -394,6 +429,10 @@ function approvalOutcome<Executed>(
  * error that tells the model to check before trying again. Any other refusal
  * is told plainly with the API's short reason (`problemSummary`), never the
  * rest of the API body.
+ *
+ * An unattended run is told `wait: "park"`: the call then names itself and
+ * the approval in a `delegated_approval_park` run event, so the control plane
+ * parks the run and resumes it with the outcome as this call's result.
  */
 export async function callWithApproval<Executed>(
   api: HostedDelegatedUserApi,
@@ -450,6 +489,11 @@ export async function callWithApproval<Executed>(
     });
     if (known !== undefined) throw new Error(known);
     throw forbiddenWriteFailure(problem);
+  }
+  if (ownValue(problem, "wait") === APPROVAL_PARK_WAIT) {
+    // The control plane stops this turn once it parks the run. Until then, and
+    // if it does not park it, the call follows the card as an attended one does.
+    await announceApprovalPark(context, approvalId);
   }
   const path = `/runs/${encodeURIComponent(api.runId)}/delegated-approvals/${
     encodeURIComponent(approvalId)

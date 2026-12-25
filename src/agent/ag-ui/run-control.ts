@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readRunStopConfirmation } from "../runtime/run-stop-request.ts";
 import { readBodyBytesWithLimit } from "#veryfront/security/input-validation/limits.ts";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
@@ -27,8 +28,14 @@ import {
 
 // Optional stop receipts must preserve opaque-body cancellation compatibility.
 const decodeStopBody = TextDecoder.prototype.decode.bind(new TextDecoder());
-const requestBodyGet = Object.getOwnPropertyDescriptor(Request.prototype, "body")!.get!;
-const apply = Reflect.apply;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestBody = captureInheritedGetter<ReadableStream | null>(
+  Request.prototype,
+  "body",
+  "Request",
+);
 
 const RESUME_PATH_REGEX = /^\/api\/runs\/([^/]+)\/resume$/;
 const CANCEL_PATH_REGEX = /^\/api\/runs\/([^/]+)$/;
@@ -184,6 +191,13 @@ export function createAgUiResumeHandler(
  */
 const INTEGRATION_AUTH_PARK_CANCEL_REASON = "integration_auth_park";
 
+/**
+ * Cancel reason sent by the control plane when it parks an unattended run on
+ * the person's delegated approval card. Like a form park, the run resumes
+ * later from the tool result the control plane delivers once the card settles.
+ */
+const DELEGATED_APPROVAL_PARK_CANCEL_REASON = "delegated_approval_park";
+
 function parsePositiveEventId(value: string | null): number | undefined {
   if (value === null || !/^[1-9][0-9]*$/.test(value)) return undefined;
   const parsed = Number(value);
@@ -218,7 +232,7 @@ export function createAgUiCancelHandler<T = unknown>(
     }
 
     const confirmStopped = new URL(request.url).searchParams.get("confirm_stopped") === "true" ||
-      (apply(requestBodyGet, request, []) !== null && readRunStopConfirmation(
+      (readRequestBody(request) !== null && readRunStopConfirmation(
         decodeStopBody(await readBodyBytesWithLimit(request, AG_UI_MAX_REQUEST_BODY_BYTES)),
       ));
 
@@ -227,7 +241,11 @@ export function createAgUiCancelHandler<T = unknown>(
     // start as a delayed start of a cancelled run, so a park cancellation only
     // refuses delayed starts dispatched from before the parked event.
     // The authority check above already limits this to a verified caller.
-    const parkCancellation = [INTEGRATION_AUTH_PARK_CANCEL_REASON, "form_input_park"].includes(
+    const parkCancellation = [
+      INTEGRATION_AUTH_PARK_CANCEL_REASON,
+      "form_input_park",
+      DELEGATED_APPROVAL_PARK_CANCEL_REASON,
+    ].includes(
       new URL(request.url).searchParams.get("reason") ?? "",
     );
     const parkedAfterEventId = parkCancellation

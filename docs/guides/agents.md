@@ -211,8 +211,22 @@ step.
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
-the existing defaults above. Deferred inventories show up to 20 descriptions;
-`veryfront__tool_search` also finds authorized tools omitted from that initial inventory.
+the existing defaults above.
+
+If you defer up to 20 tools, the startup inventory lists each tool with its
+description when available. For larger catalogs, it shows groups and reserves
+up to 20 individual summaries for tools whose namespace or resource query is
+missing from the map. Use `veryfront__tool_search` to find authorized tools
+omitted from the inventory.
+
+The startup inventory lists connected-app namespace groups such as `outlook__` and
+platform resource groups such as `veryfront__identity-access__users__`, using the catalog's
+discovery domain and resource. A shared subgroup label such as `Project members`
+helps you find the right resource. Copy the listed prefix exactly as `query` to
+`veryfront__tool_search` to load up to ten authorized group members. A `remaining`
+count reports members still deferred; repeat the group query on the next model
+step to load the next batch. Tools without resource metadata keep their namespace
+group. Group discovery never changes tool authorization.
 
 Tool schema compatibility follows the model backend as well as its wire protocol. Veryfront Cloud
 Mistral models retain root `oneOf` tool schemas, including each variant's required fields and
@@ -362,9 +376,12 @@ until a search loads them. The runtime attaches the provider's native schema on
 the next model step.
 
 Search ranks an exact tool name first, followed by normalized substrings in the
-tool name, description, and input parameter descriptions. It returns at most
-five names and descriptions. Results never include schemas, and `veryfront__tool_search`
-has no pagination options.
+tool name, description, and input parameter descriptions. A phrase query returns
+up to five matches. A group query returns up to ten. The `query` and `names`
+modes include a compact input signature when the runtime can summarize the
+tool's arguments. For example, `(user_id: string, project_reference?: string)`
+means you must supply `user_id` and can omit `project_reference`. Use the loaded
+tool definition on the next step for the full input constraints.
 
 Loading a schema never authorizes a tool. The runtime rechecks authorization
 before execution. It also filters restored loaded-tool state against the

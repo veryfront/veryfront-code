@@ -7,6 +7,7 @@ import {
   type ConnectedLocalRun,
   getConnectedLocalRuntime,
 } from "./connected-local-runtime.ts";
+import { NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
@@ -299,7 +300,7 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
   if (isModelCredentialError(vfError)) {
     return Response.json(
       {
-        code: vfError?.type === "no_ai_available" ? "NO_AI_AVAILABLE" : "NO_MODEL_CREDENTIALS",
+        code: vfError?.type === "no_ai_available" ? "NO_AI_AVAILABLE" : NO_MODEL_CREDENTIALS_CODE,
         error:
           "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
       },
@@ -1366,6 +1367,11 @@ export function createAgUiHandler(
     }
 
     if (applicationRequest.headers.get(formAnswerHeader) === "1") {
+      // The route authorizes the visitor here. Only the host has the configured
+      // API transport. Hand it the unread answer without starting an agent.
+      if (isHostAgentHandoffEnabled()) {
+        return createHostAgentHandoffResponse({ request: applicationRequest });
+      }
       return await forwardFormAnswer(applicationRequest);
     }
 

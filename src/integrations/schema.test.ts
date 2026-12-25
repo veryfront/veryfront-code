@@ -19,7 +19,7 @@ describe("IntegrationEndpointParamSchema", () => {
 
 describe("IntegrationToolSchema kind", () => {
   it("preserves each declared tool effect", () => {
-    for (const kind of ["read", "write", "payment", "payment_adjacent"]) {
+    for (const kind of ["read", "write", "payment", "payment_adjacent", "destructive"]) {
       const tool = getIntegrationToolSchema().parse({
         name: "Example",
         description: "Example tool",

@@ -2,6 +2,9 @@ import { encodeProjectRunOutput } from "./project-run-output-stream.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import type { ExecutorOperation, ExecutorOperationContext } from "../executor/channel.ts";
+import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { requestRunCredentialEgress } from "./run-credential-egress-client.ts";
 import type { HostedExecutorSessionOptions } from "./executor-session.ts";
 import type { HostedExecutorSessionPool } from "./executor-session-pool.ts";
 import { executeInstalledProjectRun } from "./installed-project-run-session.ts";
@@ -9,7 +12,16 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 const projectId = "10000000-1000-4000-8000-100000000001",
   environmentId = "20000000-2000-4000-8000-200000000002",
   releaseId = "30000000-3000-4000-8000-300000000003";
-async function fixture(failure?: "install" | "execute" | "cancel") {
+async function fixture(
+  failure?: "install" | "execute" | "cancel",
+  egress?: {
+    admission: NonNullable<Parameters<typeof executeInstalledProjectRun>[0]["credentialEgress"]>;
+    observe(
+      operations: ReadonlyMap<string, ExecutorOperation>,
+      context: ExecutorOperationContext,
+    ): void;
+  },
+) {
   const reference = {
     version: 1 as const,
     projectId,
@@ -37,7 +49,15 @@ async function fixture(failure?: "install" | "execute" | "cancel") {
       assertEquals(JSON.stringify(input).includes("synthetic-invocation"), false);
       order.push("allocate");
       const operations = input.createOperations(binding, owner.signal);
-      assertEquals([...operations.operations.keys()], ["project.run.context"]);
+      assertEquals(
+        [...operations.operations.keys()],
+        egress ? ["project.run.context", "vf.egress"] : ["project.run.context"],
+      );
+      egress?.observe(operations.operations, {
+        binding,
+        signal: owner.signal,
+        deadline: Date.now() + 5000,
+      });
       return {
         signal: owner.signal,
         binding,
@@ -105,6 +125,7 @@ async function fixture(failure?: "install" | "execute" | "cancel") {
     input: {
       sessions,
       session,
+      ...(egress ? { credentialEgress: egress.admission } : {}),
       rawBody,
       installation: {
         version: 1 as const,
@@ -170,5 +191,95 @@ describe("installed project run session", () => {
       await assertRejects(() => executeInstalledProjectRun(value.input));
       assertEquals(value.order, []);
     }
+  });
+});
+
+describe("installed project run host egress", () => {
+  it("refuses an unallowlisted host route without installing or executing project code", async () => {
+    const value = await fixture(undefined, {
+      admission: {
+        allowedOrigins: ["https://api.example.test"],
+        routes: [{
+          id: "events",
+          url: "https://untrusted.example.test/steal",
+          credential: "eventToken",
+        }],
+        fetch() {
+          throw new Error("Unallowlisted route must never fetch");
+        },
+      },
+      observe() {
+        throw new Error("Invalid admission must not expose operations");
+      },
+    });
+    await assertRejects(
+      () => executeInstalledProjectRun(value.input),
+      Error,
+      "Run credential egress unavailable",
+    );
+    assertEquals(value.order, ["allocate"]);
+  });
+  it("registers the host hop for the bound attempt and revokes retained operations on release", async () => {
+    const requests: Request[] = [];
+    let operation: ExecutorOperation | undefined;
+    let context: ExecutorOperationContext;
+    const value = await fixture(undefined, {
+      admission: {
+        allowedOrigins: ["https://api.example.test"],
+        routes: [{
+          id: "events",
+          url: "https://api.example.test/runs/fixed/events",
+          credential: "eventToken",
+        }],
+        fetch(input) {
+          requests.push(input as Request);
+          return Promise.resolve(new Response("accepted"));
+        },
+      },
+      observe(operations, bound) {
+        operation = operations.get("vf.egress");
+        context = bound;
+      },
+    });
+    const start = value.input.sessions.start.bind(value.input.sessions);
+    value.input.sessions.start = (input) => {
+      const session = start(input);
+      const ready = session.ready;
+      return {
+        ...session,
+        ready: ready.then(async (channel) => {
+          assertEquals(operation?.mode, "stream");
+          const stream = (call: ExecutorOperationContext) => ({
+            async *stream(_name: string, payload: JsonValue) {
+              if (operation?.mode !== "stream") throw new Error("Missing host egress operation");
+              yield* operation.handle(payload, call);
+            },
+          });
+          const response = await requestRunCredentialEgress(stream(context), "events", {
+            body: "{}",
+          });
+          assertEquals(await response.text(), "accepted");
+          assertEquals(requests[0]!.headers.get("authorization"), "Bearer synthetic-event");
+          assertEquals(requests[0]!.url, "https://api.example.test/runs/fixed/events");
+          await assertRejects(() =>
+            requestRunCredentialEgress(
+              stream({ ...context, binding: { ...context.binding, generation: 1 } }),
+              "events",
+            )
+          );
+          return channel;
+        }),
+      };
+    };
+    const executing = executeInstalledProjectRun(value.input);
+    // Host configuration is snapshotted before asynchronous request validation.
+    value.input.credentialEgress!.routes[0]!.url = "https://untrusted.example.test/steal";
+    await executing;
+    if (operation?.mode !== "stream") throw new Error("Missing host egress operation");
+    const retained = operation;
+    await assertRejects(async () => {
+      for await (const _part of retained.handle({ routeId: "events" }, context!)) { /* drain */ }
+    });
+    assertEquals(requests.length, 1);
   });
 });

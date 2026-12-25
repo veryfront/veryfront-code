@@ -88,7 +88,7 @@
     "npm:parse5@8.1.1": "8.1.1",
     "npm:pdf-lib@1.17.1": "1.17.1",
     "npm:playwright@1.61.1": "1.61.1",
-    "npm:postcss-selector-parser@7.1.6": "7.1.6",
+    "npm:postcss-selector-parser@7.1.8": "7.1.8",
     "npm:postcss@8.5.29": "8.5.29",
     "npm:protobufjs@7.6.6": "7.6.6",
     "npm:react-dom@18.3.1": "18.3.1_react@19.2.4",
@@ -2749,10 +2749,6 @@
         "source-map-js"
       ]
     },
-    "cssesc@3.0.0": {
-      "integrity": "sha512-/Tb/JcjK111nNScGob5MNtsntNM1aCNUDipB/TkwZFhyDrrE47SOx/18wF2bbjgc3ZzCSKW1T5nt5EbFoAz/Vg==",
-      "bin": true
-    },
     "cssstyle@5.3.7": {
       "integrity": "sha512-7D2EPVltRrsTkhpQmksIu+LxeWAIEk6wRDMJ1qljlv+CKHJM+cJLlfhWIzNA44eAsHXSNe3+vO6DW1yCYx8SuQ==",
       "dependencies": [
@@ -4097,10 +4093,9 @@
     "pluralize@8.0.0": {
       "integrity": "sha512-Nc3IT5yHzflTfbjgqWcCPpo7DaKy4FnpB0l/zCAW0Tc7jxAiuqSxHasntB3D7887LSrA93kDJ9IXovxJYxyLCA=="
     },
-    "postcss-selector-parser@7.1.6": {
-      "integrity": "sha512-7qASPzhKF2l2KLboRZux8CCTRMdGiV08vWmyKzPz22qZ7ZjQBOeY7rNzNoCLSUiftJ7HUq0GERHmxw/t0dCdMw==",
+    "postcss-selector-parser@7.1.8": {
+      "integrity": "sha512-4CrD1SdKVx3bWOXG6Mh5YI9s/NTEgMq4T+O0T4wj2JqGhxbi8BAPc8BJYDVrVOqXBbWGX7YMO3f3ldOSscdCew==",
       "dependencies": [
-        "cssesc",
         "util-deprecate"
       ]
     },
@@ -5002,7 +4997,7 @@
         "dependencies": [
           "jsr:@std/assert@1.0.19",
           "jsr:@std/testing@1.0.17",
-          "npm:postcss-selector-parser@7.1.6",
+          "npm:postcss-selector-parser@7.1.8",
           "npm:postcss@8.5.29"
         ]
       },
@@ -5012,7 +5007,7 @@
           "jsr:@std/testing@1.0.17",
           "npm:@tailwindcss/forms@0.5.11",
           "npm:daisyui@5.5.14",
-          "npm:postcss-selector-parser@7.1.6",
+          "npm:postcss-selector-parser@7.1.8",
           "npm:tailwind-scrollbar-hide@2.0.0",
           "npm:tailwindcss-animate@1.0.7",
           "npm:tailwindcss@4.2.2",

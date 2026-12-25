@@ -29,6 +29,7 @@ import { type BoundedJsonValue, snapshotBoundedJsonValue } from "#veryfront/sche
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
+import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import {
@@ -241,11 +242,13 @@ export type ToolExposureCheckpointEvent = ToolExposureCheckpoint & {
   type: typeof AGENT_RUN_TOOL_EXPOSURE_CHECKPOINT_EVENT_TYPE;
 };
 
-/** Schema-free model-visible search result. */
+/** Model-visible search match with an optional input hint and no full schema. */
 export type ToolSearchMatch = {
   name: string;
   description: string;
   status: "available" | "loaded";
+  /** Compact input hint for query and names results. */
+  signature?: string;
   discovery?: ToolDiscoveryMetadata;
 };
 
@@ -1143,7 +1146,10 @@ function toolGroupQuery(query: string): string | undefined {
   if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return undefined;
   const canonical = parseCanonicalIntegrationQuery(query);
   const trimmed = privateTextToLowerCase(privateTextTrim(query));
-  return canonical && trimmed === `${canonical.namespace}__` ? trimmed : undefined;
+  return isPlatformResourceGroup(trimmed) ||
+      (canonical && trimmed === `${canonical.namespace}__`)
+    ? trimmed
+    : undefined;
 }
 
 function rankToolExposureMatches(input: {
@@ -1171,14 +1177,17 @@ function rankToolExposureMatches(input: {
           candidates,
           (candidate) =>
             (candidate.status === "available" || !setHas(availableNames, candidate.name)) &&
-            parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
-              privateTextSlice(group, 0, group.length - 2),
+            (isPlatformResourceGroup(group)
+              ? toolGroupPrefix(candidate) === group
+              : parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))
+                ?.integration ===
+                privateTextSlice(group, 0, group.length - 2)),
         ),
         toSearchMatch,
       ),
       (left, right) => compareAscii(left.name, right.name),
     );
-    if (members.length > 0) return members;
+    if (members.length > 0 || isPlatformResourceGroup(group)) return members;
   }
 
   // Canonical integration ids are classified before any normalized matching.
@@ -1451,7 +1460,7 @@ export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including groups such as outlook__ (up to ten). Check discovery before declaring a requested tool unavailable.',
+      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including up to ten tools by copying a listed group prefix exactly. Check discovery before declaring a requested tool unavailable.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1466,7 +1475,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           type: "string",
           minLength: 1,
           description:
-            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for an exact namespace prefix such as outlook__).`,
+            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for a listed group prefix).`,
         },
         inventory: {
           type: "string",
@@ -1510,7 +1519,7 @@ export function createToolSearchDefinition(): ToolDefinition {
         query: {
           type: "string",
           description:
-            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; a namespace prefix such as outlook__ loads up to ten group members.`,
+            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; an exact group prefix from the inventory loads up to ten group members.`,
         },
       },
     },

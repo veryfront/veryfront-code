@@ -1,3 +1,4 @@
+import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { resolveRenamedPlatformToolName } from "#veryfront/tool/platform-tool-renames.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import {
@@ -573,6 +574,7 @@ export async function prepareAgentRuntimeStep(
       toolExposurePlan.deferred.map((tool) => ({
         name: tool.name,
         description: tool.description,
+        discovery: readToolDiscoveryMetadata(tool),
       })),
     )
     : baseSystemPrompt;

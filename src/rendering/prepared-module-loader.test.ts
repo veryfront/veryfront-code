@@ -3,6 +3,7 @@ import {
   IMPORT_RESOLUTION_ERROR,
   INVALID_ARGUMENT,
   MODULE_NOT_FOUND,
+  TIMEOUT_ERROR,
   VeryfrontError,
 } from "#veryfront/errors";
 import {
@@ -10,15 +11,18 @@ import {
   assertEquals,
   assertRejects,
   assertStrictEquals,
+  assertThrows,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join, resolve } from "#veryfront/compat/path";
+import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import type { RuntimeAdapter, RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
 import { resolveRenderGenerationIdentity } from "./render-generation-binding.ts";
 import {
   createPreparedRenderModuleLoader,
   type PreparedRenderModuleLoaderOptions,
+  revokePreparedRenderImports,
 } from "./prepared-module-loader.ts";
 
 const projectDir = resolve("/prepared-project");
@@ -253,6 +257,203 @@ describe("prepared render module loader", () => {
     );
     assert(error instanceof VeryfrontError);
     assertEquals(error.slug, IMPORT_RESOLUTION_ERROR.slug);
+  });
+
+  it("refuses further prepared imports once the capability is revoked", async () => {
+    let imports = 0;
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      sources: {
+        "app/page.tsx": async () => {
+          imports++;
+          return { default: "prepared page" };
+        },
+      },
+    });
+    const reference = { kind: "source", path: join(projectDir, "app/page.tsx") } as const;
+    await loader.importModule(reference);
+    assertEquals(imports, 1);
+    // No import is running, so revocation settles without waiting for one.
+    await loader.revoke();
+    const error = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(error instanceof VeryfrontError);
+    assertEquals(error.slug, MODULE_NOT_FOUND.slug);
+    // Repeated revocation stays safe and keeps refusing, without a second callback.
+    await loader.revoke();
+    await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assertEquals(imports, 1);
+    assertEquals(loader.identity, await resolveRenderGenerationIdentity(binding()));
+  });
+
+  it("settles revocation only after a running prepared import finishes", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const module = { value: "slow" };
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: {
+        slow: async () => {
+          started.resolve();
+          await release.promise;
+          order.push("import");
+          return module;
+        },
+      },
+    });
+    const reference = { kind: "package", specifier: "slow" } as const;
+    const pending = loader.importModule(reference);
+    await started.promise;
+    const quiesced = loader.revoke().then(() => {
+      order.push("revoked");
+    });
+    // An import nested inside the running one fails closed instead of loading more graph.
+    const nested = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(nested instanceof VeryfrontError);
+    assertEquals(nested.slug, MODULE_NOT_FOUND.slug);
+    release.resolve();
+    await quiesced;
+    assertStrictEquals(await pending, module);
+    assertEquals(order, ["import", "revoked"]);
+  });
+
+  it("settles revocation after a running prepared import fails", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const failure = new Error("Synthetic import failure");
+    const order: string[] = [];
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: {
+        broken: async () => {
+          started.resolve();
+          await release.promise;
+          order.push("import");
+          throw failure;
+        },
+      },
+    });
+    const pending = loader.importModule({ kind: "package", specifier: "broken" })
+      .then(() => undefined, (error: unknown) => error);
+    await started.promise;
+    const quiesced = loader.revoke().then(() => {
+      order.push("revoked");
+    });
+    release.resolve();
+    await quiesced;
+    assertStrictEquals(await pending, failure);
+    assertEquals(order, ["import", "revoked"]);
+  });
+
+  it("bounds revocation and keeps refusing imports after the bound expires", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const module = { value: "stalled" };
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: {
+        stalled: async () => {
+          started.resolve();
+          await release.promise;
+          return module;
+        },
+      },
+    });
+    const reference = { kind: "package", specifier: "stalled" } as const;
+    const pending = loader.importModule(reference);
+    await started.promise;
+    const expired = await assertRejects(
+      () => revokePreparedRenderImports(loader, 1),
+      VeryfrontError,
+    );
+    assert(expired instanceof VeryfrontError);
+    assertEquals(expired.slug, TIMEOUT_ERROR.slug);
+    // An expired bound reports the stall; it does not reopen the capability.
+    const refused = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(refused instanceof VeryfrontError);
+    assertEquals(refused.slug, MODULE_NOT_FOUND.slug);
+    // The capability is not abandoned: a retried shutdown settles once the
+    // import does, so the owner still releases its artifacts.
+    release.resolve();
+    assertStrictEquals(await pending, module);
+    await revokePreparedRenderImports(loader, 1_000);
+  });
+
+  it("shares one revocation observer across timeouts and concurrent waits", async () => {
+    let observers = 0;
+    // Each await on this subclass calls native then, which reads the species
+    // once to construct its result promise.
+    class Quiescence extends Promise<void> {
+      static override get [Symbol.species](): PromiseConstructor {
+        observers++;
+        return Promise;
+      }
+    }
+    const release = Promise.withResolvers<void>();
+    const quiesced = new Quiescence((resolve) => resolve(release.promise));
+    const loader = { revoke: () => quiesced };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const error = await assertRejects(
+        () => revokePreparedRenderImports(loader, 1),
+        VeryfrontError,
+      );
+      assert(error instanceof VeryfrontError);
+      assertEquals(error.slug, TIMEOUT_ERROR.slug);
+    }
+    const first = revokePreparedRenderImports(loader, 1_000);
+    const second = revokePreparedRenderImports(loader, 1_000);
+    await assertRejects(() => revokePreparedRenderImports(loader, 1), VeryfrontError);
+    release.resolve();
+    await Promise.all([first, second]);
+    assertEquals(observers, 1);
+  });
+
+  it("settles a bounded revocation without waiting when no prepared import is running", async () => {
+    const loader = await createPreparedRenderModuleLoader({
+      ...options(),
+      packages: { ready: async () => ({ value: "ready" }) },
+    });
+    const reference = { kind: "package", specifier: "ready" } as const;
+    await loader.importModule(reference);
+    // A zero bound accepts an already quiesced capability and nothing else.
+    await revokePreparedRenderImports(loader, 0);
+    const refused = await assertRejects(() => loader.importModule(reference), VeryfrontError);
+    assert(refused instanceof VeryfrontError);
+    assertEquals(refused.slug, MODULE_NOT_FOUND.slug);
+  });
+
+  it("keeps a failed revocation actionable for the owner", async () => {
+    const failure = new Error("Synthetic revocation failure");
+    assertStrictEquals(
+      await revokePreparedRenderImports({ revoke: () => Promise.reject(failure) }, 1_000)
+        .then(() => undefined, (error: unknown) => error),
+      failure,
+    );
+    // A capability outside the framework can reject with a reason that only
+    // looks like an error, and such a reason says nothing an owner can act on.
+    const shaped = { name: "Error", message: "stalled" } as unknown as Error;
+    const error = await assertRejects(
+      () => revokePreparedRenderImports({ revoke: () => Promise.reject(shaped) }, 1_000),
+      VeryfrontError,
+    );
+    assert(error instanceof VeryfrontError);
+    assertEquals(error.slug, TIMEOUT_ERROR.slug);
+  });
+
+  it("refuses a revocation bound outside the supported timer range", async () => {
+    const loader = await createPreparedRenderModuleLoader(options());
+    let revocations = 0;
+    const capability = {
+      revoke: () => {
+        revocations++;
+        return loader.revoke();
+      },
+    };
+    for (const bound of [-1, Number.NaN, Number.POSITIVE_INFINITY, MAX_TIMER_DELAY_MS + 1]) {
+      assertThrows(() => revokePreparedRenderImports(capability, bound), RangeError);
+    }
+    // A refused bound revokes nothing, so the caller can correct it and retry.
+    assertEquals(revocations, 0);
   });
 
   it("uses replica-local roots with the same logical binding and separate imported modules", async () => {

@@ -2652,3 +2652,83 @@ it("keeps question punctuation out of namespace routing and rejects empty questi
     assertEquals(state.loadedToolNames.size, 0);
   }
 });
+
+it("loads a platform resource group from catalog metadata without sibling resources", () => {
+  const authorized = [
+    {
+      ...definition("veryfront__list_project_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__get_project_member", "Get member"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__list_files", "List files"),
+      discovery: platform("projects", "files"),
+    },
+    {
+      ...definition("outlook__list_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    definition("veryfront__unclassified", "No metadata"),
+  ];
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query: "veryfront__projects__members__", authorized, state });
+  assertEquals(result.matches.map((entry) => entry.name), [
+    "veryfront__get_project_member",
+    "veryfront__list_project_members",
+  ]);
+  assertEquals(result.remaining, 0);
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__members__", authorized }).matches.map(
+      (entry) => entry.name,
+    ),
+    result.matches.map((entry) => entry.name),
+  );
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__missing__", authorized }).miss,
+    true,
+  );
+});
+
+it("loads title-case catalog resources through the advertised lowercase group", () => {
+  const authorized = [{
+    ...definition("veryfront__list_project_members", "List project members"),
+    discovery: platform("identity-access", "Users"),
+  }, {
+    ...definition("veryfront__get_project", "Get project"),
+    discovery: platform("projects", "Projects"),
+  }];
+  const query = "veryfront__identity-access__users__";
+  const result = searchToolExposure({ query, authorized, state: createToolExposureState() });
+  assertEquals(result.matches.map((entry) => entry.name), ["veryfront__list_project_members"]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((entry) => entry.name),
+    ["veryfront__list_project_members"],
+  );
+});
+
+it("platform resource groups paginate through the same bounded loading path as apps", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, i) => ({
+      ...definition(`veryfront__member_${i}`, "Member"),
+      discovery: platform("projects", "members"),
+    }),
+  );
+  const result = searchToolExposure({
+    query: "veryfront__projects__members__",
+    authorized,
+    state: createToolExposureState(),
+  });
+  assertEquals(result.loadedCount, 10);
+  assertEquals(result.remaining, 2);
+});
+
+it("directs the model to the listed group instead of inventing a staging resource", () => {
+  const search = createToolSearchDefinition();
+  assertEquals(search.description.includes("veryfront__projects__members__"), false);
+  assert(search.description.includes("listed group prefix"));
+});

@@ -29,8 +29,13 @@ import {
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentResponse } from "../types.ts";
-import { buildNativeRunEventFrame, buildRuntimeEventRecordedEvent } from "./native-run-events.ts";
+import {
+  buildNativeRunEventFrame,
+  buildRuntimeEventRecordedEvent,
+  DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+} from "./native-run-events.ts";
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { getStepIdentity } from "../streaming/step-identity.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
 import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
@@ -1837,11 +1842,16 @@ function mapToolInputStartEvent(
     state.openToolCallIds ??= createPrivateSet<string>();
     state.openToolCallIds.add(event.toolCallId);
   }
+  // The declared labels only exist server-side, so an AG-UI client that is not
+  // given them here has no second place to look and falls back to the inferred
+  // verb table for every call.
+  const display = normalizeToolDisplay(event.display);
   appendEncodedEvents(events, [{
     event: "ToolCallStart",
     payload: {
       toolCallId: event.toolCallId,
       toolCallName: event.toolName,
+      ...(display ? { display } : {}),
       ...(state.messageId ? { parentMessageId: state.messageId } : {}),
     },
   }]);
@@ -1976,7 +1986,9 @@ function mapRuntimeStreamEventToAgUiEventsUnstamped(
       return [];
     }
 
-    if (name !== "veryfront.runtime_context") state.sawVisibleOutput = true;
+    if (name !== "veryfront.runtime_context" && name !== DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME) {
+      state.sawVisibleOutput = true;
+    }
     const value = "data" in event ? event.data : null;
     const native = buildNativeRunEventFrame({
       name,

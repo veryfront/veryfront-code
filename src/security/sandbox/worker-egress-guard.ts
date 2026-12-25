@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 /**
  * Worker network egress guard.
  *
@@ -41,6 +42,10 @@ import {
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { DnsPermissionError, resolveHostAddresses } from "#veryfront/platform/compat/dns.ts";
 import { getDenoRuntime, isBun, isNode } from "#veryfront/platform/compat/runtime.ts";
+import {
+  beginRequestAttempt,
+  type RequestAttempt,
+} from "#veryfront/platform/compat/http/request-timing.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import {
   assertNativeRequestProcessing,
@@ -141,18 +146,18 @@ const StringToLowerCase = String.prototype.toLowerCase;
 const StringTrim = String.prototype.trim;
 const RequestArrayBuffer = NativeRequest.prototype.arrayBuffer;
 const RequestGetters = Object.freeze({
-  body: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")?.get,
-  cache: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "cache")?.get,
-  credentials: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "credentials")?.get,
-  headers: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get,
-  keepalive: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "keepalive")?.get,
-  method: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get,
-  mode: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "mode")?.get,
-  redirect: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "redirect")?.get,
-  referrer: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "referrer")?.get,
-  referrerPolicy: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "referrerPolicy")?.get,
-  signal: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "signal")?.get,
-  url: Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get,
+  body: resolveInheritedGetter(NativeRequest.prototype, "body"),
+  cache: resolveInheritedGetter(NativeRequest.prototype, "cache"),
+  credentials: resolveInheritedGetter(NativeRequest.prototype, "credentials"),
+  headers: resolveInheritedGetter(NativeRequest.prototype, "headers"),
+  keepalive: resolveInheritedGetter(NativeRequest.prototype, "keepalive"),
+  method: resolveInheritedGetter(NativeRequest.prototype, "method"),
+  mode: resolveInheritedGetter(NativeRequest.prototype, "mode"),
+  redirect: resolveInheritedGetter(NativeRequest.prototype, "redirect"),
+  referrer: resolveInheritedGetter(NativeRequest.prototype, "referrer"),
+  referrerPolicy: resolveInheritedGetter(NativeRequest.prototype, "referrerPolicy"),
+  signal: resolveInheritedGetter(NativeRequest.prototype, "signal"),
+  url: resolveInheritedGetter(NativeRequest.prototype, "url"),
 });
 const UrlHrefGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "href")?.get;
 const UrlOriginGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
@@ -171,7 +176,11 @@ function getOptionalNativeRequestProperty<TKey extends keyof typeof RequestGette
   key: TKey,
 ): Request[TKey] | undefined {
   const getter = RequestGetters[key];
-  return getter ? IntrinsicReflectApply(getter, request, []) as Request[TKey] : undefined;
+  if (!getter) {
+    if (key in NativeRequest.prototype) throw new TypeError("Request accessor is unavailable");
+    return undefined;
+  }
+  return IntrinsicReflectApply(getter, request, []) as Request[TKey];
 }
 
 function isNativeRequest(value: unknown): value is Request {
@@ -1175,6 +1184,7 @@ function startPinnedSocksTunnel(
   addresses: readonly string[],
   port: number,
   runtime: PinnedEgressRuntime,
+  timing?: RequestAttempt,
 ): PinnedSocksTunnel {
   const listener = runtime.listen({ hostname: "127.0.0.1", port: 0 });
   const listenerAddress = listener.addr;
@@ -1241,12 +1251,14 @@ function startPinnedSocksTunnel(
       }
       clearTimeout(handshakeTimeout);
       if (handshakeExpired) return;
+      timing?.connecting();
       upstream = await connectFirstAddress(
         addresses,
         port,
         runtime.connect,
         AbortSignal.any([controller.signal, handshakeController.signal]),
       );
+      timing?.connected();
       connections.add(upstream);
       responseStarted = true;
       await writeAll(
@@ -1677,7 +1689,7 @@ export async function guardedEgressFetch(
   // run with the caller's init, and its credential headers, as `this`.
   const initRedirect = readOwnInitField(init, "redirect");
   const requestedRedirect: RequestRedirect = initRedirect ??
-    (requestInput ? getOptionalNativeRequestProperty(requestInput, "redirect") : undefined) ??
+    (requestInput ? getNativeRequestProperty(requestInput, "redirect") : undefined) ??
     "follow";
 
   let url = requestInput
@@ -1722,7 +1734,7 @@ export async function guardedEgressFetch(
   const reqInput = requestInput;
   const carryInit: RequestInit = {
     signal: readOwnInitField(init, "signal") ??
-      (reqInput ? getOptionalNativeRequestProperty(reqInput, "signal") : undefined),
+      (reqInput ? getNativeRequestProperty(reqInput, "signal") : undefined),
     credentials: readOwnInitField(init, "credentials") ??
       (reqInput ? getOptionalNativeRequestProperty(reqInput, "credentials") : undefined),
     cache: readOwnInitField(init, "cache") ??
@@ -1761,6 +1773,7 @@ export async function guardedEgressFetch(
       duplex: body instanceof ReadableStream ? "half" : readOwnInitField(init, "duplex"),
     });
 
+    const timing = beginRequestAttempt(requestInit.signal);
     if (options.httpBroker && isNetworkRequest) {
       response = await fetchThroughHttpBroker(
         doFetch,
@@ -1799,7 +1812,12 @@ export async function guardedEgressFetch(
                     addresses,
                     requestInit,
                     undefined,
-                    deps.onRequestDispatched,
+                    timing
+                      ? () => {
+                        timing.dispatched();
+                        deps.onRequestDispatched?.();
+                      }
+                      : deps.onRequestDispatched,
                   ),
                   sealHostResponse,
                 );
@@ -1807,15 +1825,14 @@ export async function guardedEgressFetch(
             );
           } else {
             assertProxyRoutingNotBypassed(hostname, getRuntime());
-            tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime());
+            tunnel = startPinnedSocksTunnel(hostname, addresses, port, getRuntime(), timing);
             client = tunnel.client;
           }
         }
       }
 
-      const pendingResponse = pinnedResponse
-        ? pinnedResponse
-        : chainPrivatePromise(resolvePrivatePromise(), () => {
+      const pendingResponse = pinnedResponse ??
+        chainPrivatePromise(resolvePrivatePromise(), () => {
           assertNativeRequestProcessing();
           // Indexed, not destructured: destructuring runs Array.prototype's
           // iterator over a tuple that holds the credential-bearing init.
@@ -1824,11 +1841,13 @@ export async function guardedEgressFetch(
             client ? createNativeRequestInit(requestInit, { client }) : requestInit,
           );
           const response = doFetch(fetchArguments[0], fetchArguments[1]);
+          timing?.dispatched(tunnel !== undefined);
           deps.onRequestDispatched?.();
           return chainPrivatePromise(response, sealHostResponse);
         });
       try {
         response = await waitForOperation(pendingResponse, requestInit.signal ?? undefined);
+        timing?.headers();
         // The SOCKS handshake precedes any response bytes, so a response from
         // an unclaimed tunnel came from somewhere else. The catch below
         // cancels its body.

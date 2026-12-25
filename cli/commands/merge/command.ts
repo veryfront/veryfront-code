@@ -27,6 +27,7 @@ import {
   readPushReceipt,
   writePushReceipt,
 } from "../../shared/deployment-provenance.ts";
+import { serverOwnedOmittedSourceDigest } from "../../shared/deployment/server-owned-source.ts";
 import { listAllFiles, type PullSource } from "../pull/command.ts";
 import {
   computeContentDigest,
@@ -262,14 +263,10 @@ export async function buildMergeTargetSyncFiles(
 /**
  * Record a merge in this directory's push receipt.
  *
- * `veryfront deploy` promotes only the branch the receipt names, so after
- * `veryfront merge new-headline` it refused main even though main held the
- * merged change. The receipt moves to the target only when the target's tree is
- * now exactly the source the receipt describes, which keeps its proof intact:
- * the deploy still verifies the release against that digest and this directory
- * against its local digest. A target that also holds changes this directory
- * never pushed keeps the receipt as it was, and the deploy refuses with the
- * push that fixes it.
+ * Move the receipt only when the target matches the push, allowing the API
+ * to have added its dependency lockfile since then. Keep both digests intact.
+ * Deploy still checks the full release against the original push, so merging
+ * cannot authorize new dependency pins.
  */
 export async function recordMergeInPushReceipt(input: {
   client: ApiClient;
@@ -297,10 +294,10 @@ export async function recordMergeInPushReceipt(input: {
     : { type: "branch", name: input.targetBranch };
   const files = await listAllFiles(input.client, input.projectSlug, target);
   if (files.some((file) => typeof file.content !== "string")) return false;
-  const targetDigest = await computeSourceDigest(
-    files.map(({ path, content }) => ({ path, content })),
-  );
-  if (targetDigest !== receipt.sourceDigest) return false;
+  if (
+    await computeSourceDigest(files) !== receipt.sourceDigest &&
+    await serverOwnedOmittedSourceDigest(files, computeSourceDigest) !== receipt.sourceDigest
+  ) return false;
 
   // The push recorded its conflict baseline for the source branch only. The
   // target now holds the same files, so it inherits that baseline's paths with

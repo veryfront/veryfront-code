@@ -34,11 +34,6 @@ export const deployHelp: CommandHelp = {
       flag: "-q, --quiet",
       description: "Suppress progress and summary output",
     },
-    {
-      flag: "--adopt-new-deps",
-      description:
-        "Passed to the source push, like veryfront up --adopt-new-deps. No effect today: deploy only pushes a project's first upload, which never reconciles dependencies",
-    },
   ],
   examples: [
     "veryfront deploy",
@@ -55,6 +50,7 @@ export const deployHelp: CommandHelp = {
     "Pushes main before the first deploy when no verified push exists",
     "With --project, promotes only: the working directory is never pushed, so the selected project directory's push receipt must already name that project",
     "Creates a new release from the resolved branch",
+    "If Preview adds veryfront.dependencies.lock after your push, review the pins and run veryfront push again on the same branch before deploying",
     "Verifies the target environment points to the created deployment before succeeding",
     "Probes a protected environment with a short-lived environment access token obtained by exchanging the API key, and warns when only the access gate answered, so the app itself was never observed serving",
   ],

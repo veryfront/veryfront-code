@@ -115,7 +115,6 @@ export function MessageHeader(
             className="size-7"
           />
           <MessageHeaderName />
-          <MessageHeaderTimestamp />
         </>
       )}
     </div>

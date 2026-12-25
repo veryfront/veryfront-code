@@ -156,6 +156,7 @@ import {
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
   isInlineMcpServersBlocked,
+  reportBlockedInlineMcpServers,
 } from "./mcp-server-tool-sources.ts";
 import {
   runWithInlineMcpServersBlocked,
@@ -253,6 +254,7 @@ import {
   validateRuntimeSkillBootstrapResult,
 } from "./skill-bootstrap.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { collectToolDisplays } from "#veryfront/tool/display.ts";
 import {
   prepareFrameworkSkillBootstrap,
   runWithFrameworkSkillBootstrap,
@@ -422,6 +424,7 @@ import { closeSSEStream, generateMessageId, sendSSE } from "./sse-utils.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
+  getToolDisplay,
   isDynamicTool,
   resolveConfiguredTool,
   type ToolConfigEntry,
@@ -487,6 +490,7 @@ import {
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
+import { withToolSignatures } from "./tool-signature.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
@@ -2031,7 +2035,11 @@ function executeFrameworkToolSearch(input: {
       step: input.plan,
     });
     return {
-      result: { ...result, nextStep: toolSearchNamesNextStep(result) },
+      result: {
+        ...result,
+        matches: withToolSignatures(result.matches, available, deferred),
+        nextStep: toolSearchNamesNextStep(result),
+      },
       checkpoint: checkpoint(),
     };
   }
@@ -2074,7 +2082,11 @@ function executeFrameworkToolSearch(input: {
       : " More group members remain. Repeat this query on the next model step to load the next batch.";
   }
   return {
-    result: { ...result, nextStep },
+    result: {
+      ...result,
+      matches: withToolSignatures(result.matches, available, deferred),
+      nextStep,
+    },
     checkpoint: checkpoint(),
   };
 }
@@ -2586,7 +2598,7 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
           input.plan.deferred,
           (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
         )
-        : [],
+        : input.plan.deferred,
     ),
     input.integrationToolDiscovery,
   );
@@ -4951,6 +4963,7 @@ export class AgentRuntime {
       const forwardedRemoteToolDefinitions = hasToolReplacements
         ? undefined
         : getRuntimeForwardedIntegrationToolDefs(this.config);
+      if (!hasToolReplacements) await reportBlockedInlineMcpServers(this.config);
       const remoteToolSources = hasToolReplacements
         ? undefined
         : getRuntimeRemoteToolSources(this.config, undefined, this.id);
@@ -6068,6 +6081,7 @@ export class AgentRuntime {
     if (ObjectGetPrototypeOf(this.config) === null) ObjectSetPrototypeOf(runtimeStepConfig, null);
     const allowedRemoteToolNames = getRuntimeAllowedRemoteTools(this.config);
     const forwardedRemoteToolDefinitions = getRuntimeForwardedIntegrationToolDefs(this.config);
+    if (!checkpoint) await reportBlockedInlineMcpServers(this.config);
     const remoteToolSources = getRuntimeRemoteToolSources(this.config, undefined, this.id);
     await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(remoteToolSources);
     const unavailableOptionalRemoteTools = getRuntimeUnavailableOptionalRemoteTools(
@@ -6449,6 +6463,7 @@ export class AgentRuntime {
           encoder,
           streamedCall,
           (name) => isDynamicTool(name, this.config.tools),
+          (name) => getToolDisplay(name, this.config.tools),
         );
         sendSSE(controller, encoder, {
           type: "tool-input-available",
@@ -6773,34 +6788,37 @@ export class AgentRuntime {
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
       const firstCallOfUserTurn = searchFirstPending;
       searchFirstPending = false;
-      const streamSource = createRuntimeStreamSource((streamSignal) =>
-        streamTextForObservedAgentRuntime({
-          model: streamModel,
-          system: providerSystemPrompt,
-          messages: providerMessages,
-          tools: runtimeTools,
-          experimental_repairToolCall: repairToolCall,
-          maxOutputTokens,
-          ...(temperature === undefined ? {} : { temperature }),
-          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-            firstCallOfUserTurn,
-            hasNextStep: step + 1 < maxSteps,
-            finalAnswerStep: isFinalAnswerStep({
-              runMaxSteps,
-              step,
-              maxSteps,
-              lastStepOfRun: this.#finalAnswerStep,
+      const streamSource = createRuntimeStreamSource(
+        (streamSignal) =>
+          streamTextForObservedAgentRuntime({
+            model: streamModel,
+            system: providerSystemPrompt,
+            messages: providerMessages,
+            tools: runtimeTools,
+            experimental_repairToolCall: repairToolCall,
+            maxOutputTokens,
+            ...(temperature === undefined ? {} : { temperature }),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+              firstCallOfUserTurn,
+              hasNextStep: step + 1 < maxSteps,
+              finalAnswerStep: isFinalAnswerStep({
+                runMaxSteps,
+                step,
+                maxSteps,
+                lastStepOfRun: this.#finalAnswerStep,
+              }),
             }),
+            ...(this.config.parallelToolCalls === undefined
+              ? {}
+              : { parallelToolCalls: this.config.parallelToolCalls }),
+            ...(headers ? { headers } : {}),
+            ...(providerOptions ? { providerOptions } : {}),
+            ...(reasoning ? { reasoning } : {}),
+            ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
+            abortSignal: streamSignal,
           }),
-          ...(this.config.parallelToolCalls === undefined
-            ? {}
-            : { parallelToolCalls: this.config.parallelToolCalls }),
-          ...(headers ? { headers } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-          ...(reasoning ? { reasoning } : {}),
-          ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-          abortSignal: streamSignal,
-        })
+        runtimeToolNames,
+        mapPrivateArray(effectiveToolExposurePlan.authorized, (tool) => tool.name),
       );
 
       let state = createStreamState();
@@ -7034,6 +7052,9 @@ export class AgentRuntime {
             requireProviderFinish:
               languageModel.runtimeCapabilities?.toolCallStreamRequiresFinish === true,
             providerExecutedToolNames: getProviderExecutedToolNames(runtimeTools),
+            // From this step's own definitions, so a config-only or replaced
+            // tool is described by the labels it actually runs with.
+            toolDisplays: collectToolDisplays(tools),
             availableToolNames: acceptedRuntimeToolNames,
             dynamicToolNames: runtimeToolNames.filter((name) =>
               isDynamicTool(name, this.config.tools)
@@ -7286,6 +7307,7 @@ export class AgentRuntime {
               encoder,
               toolCall,
               (name) => isDynamicTool(name, this.config.tools),
+              (name) => getToolDisplay(name, this.config.tools),
             );
           }
         }
@@ -7391,6 +7413,7 @@ export class AgentRuntime {
             encoder,
             toolCall,
             (name) => isDynamicTool(name, this.config.tools),
+            (name) => getToolDisplay(name, this.config.tools),
           );
         }
         const incompleteToolCall: ToolCall = {

@@ -140,12 +140,17 @@ export function createHostApplicationInferenceAdmission(
   };
   const signal = request.signal;
   const headers = objectFreeze({ authorization, "content-type": "application/json" });
+  const projectToken = context.proxyToken ?? context.requestContext?.token;
+  // The API checks this token against the project the admission names.
+  const admissionHeaders = projectToken
+    ? objectFreeze({ authorization, "content-type": "application/json", "x-token": projectToken })
+    : headers;
   return async (agentId) => {
     const keyPair = hostApplicationInferenceEncryptionKeyPair;
     const admit = (runEventToken: boolean) =>
       transport(`${origin}/internal/application-agui-inference/admissions`, {
         method: "POST",
-        headers,
+        headers: admissionHeaders,
         body: encodePayload({
           ...source,
           requestId: randomUUID(),

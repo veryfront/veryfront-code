@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { authorizeHostedTaskInput } from "./task-input.ts";
 import {
   encodeHostedTaskInput,
@@ -81,7 +82,7 @@ const RegExpExec = RegExp.prototype.exec;
 const ObjectCreate = Object.create;
 const JsonParse = JSON.parse;
 const NumberIsFinite = Number.isFinite;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")?.get;
+const RequestHeadersGetter = resolveInheritedGetter(Request.prototype, "headers");
 const HeadersGet = Headers.prototype.get;
 const StringTrim = String.prototype.trim;
 const StringToLowerCase = String.prototype.toLowerCase;
@@ -96,7 +97,7 @@ function readRequestHeaderRaw(request: Request, name: string): string | undefine
     // The runtime takes these credentials off the request at ingress.
     return readIngressCredential(request, lowerName) ?? undefined;
   }
-  if (!RequestHeadersGetter) return undefined;
+  if (!RequestHeadersGetter) throw new TypeError("Request headers accessor is unavailable");
   const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
   const value = IntrinsicReflectApply(HeadersGet, headers, [name]) as string | null;
   return value ?? undefined;

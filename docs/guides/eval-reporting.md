@@ -30,11 +30,14 @@ register(EvalReportExporterRegistryName, registry);
 registry.register({
   id: "custom-eval-platform",
   async export(report, context) {
-    await fetch("https://evals.example.com/reports", {
+    const response = await fetch("https://evals.example.com/reports", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ report, context }),
     });
+    if (!response.ok) {
+      throw new Error(`Eval report export failed with HTTP ${response.status}`);
+    }
   },
 });
 

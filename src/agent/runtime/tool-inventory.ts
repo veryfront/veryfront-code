@@ -1,3 +1,7 @@
+import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
+import type { ToolDiscoveryMetadata } from "#veryfront/tool";
+import { isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -50,6 +54,7 @@ const MAX_DEFERRED_TOOL_DESCRIPTION_LENGTH = 240;
 export interface DeferredToolSummary {
   readonly name: string;
   readonly description?: string;
+  readonly discovery?: ToolDiscoveryMetadata;
 }
 
 function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
@@ -64,37 +69,87 @@ function getRuntimeToolInventoryFooter(toolNames: readonly string[]): string {
 const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
   `${RUNTIME_TOOL_INVENTORY_FOOTER}\n${RUNTIME_EMPTY_TOOL_INVENTORY_GUIDANCE}`;
 
-function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): string {
-  const groups: { prefix: string; count: number }[] = [];
+// Keep the map bounded without hiding short catalog keys after the first twenty.
+const RESOURCE_GROUP_TEXT_LIMIT = 2_560;
+
+interface ToolGroupSummary {
+  prefix: string;
+  count: number;
+  subgroup: string | undefined;
+  displayed: boolean;
+}
+
+function countToolGroup(
+  groups: ToolGroupSummary[],
+  prefix: string,
+  subgroup?: string,
+): ToolGroupSummary {
+  for (let index = 0; index < groups.length; index++) {
+    const group = groups[index]!;
+    if (group.prefix === prefix) {
+      group.count++;
+      if (group.subgroup !== subgroup) group.subgroup = undefined;
+      return group;
+    }
+  }
+  const group = { prefix, count: 1, subgroup, displayed: false };
+  groups[groups.length] = group;
+  return group;
+}
+
+function renderToolGroups(
+  groups: readonly ToolGroupSummary[],
+  kind: "namespace" | "resource",
+): string {
+  if (groups.length === 0) return "";
+  let entries = "";
+  let displayed = 0;
+  for (; displayed < groups.length; displayed++) {
+    const group = groups[displayed]!;
+    const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
+    if (kind === "namespace" && displayed === 20) break;
+    const label = group.subgroup ? `, ${group.subgroup}` : "";
+    const line = kind === "namespace"
+      ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".\n`
+      : `- query: "${group.prefix}" (${count}${label})\n`;
+    if (kind === "resource" && entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
+    group.displayed = true;
+    entries += line;
+  }
+  const omitted = groups.length - displayed;
+  const remaining = omitted ? `\n${omitted} additional ${kind} groups are omitted.` : "";
+  return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
+    privateTextTrimEnd(entries)
+  }${remaining}`;
+}
+
+function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
+  const toolGroups: (ToolGroupSummary | undefined)[] = [];
+  const namespaces: ToolGroupSummary[] = [];
+  const resources: ToolGroupSummary[] = [];
   for (let index = 0; index < deferredTools.length; index++) {
     const tool = deferredTools[index]!;
     const identity = parseIntegrationToolIdentity(tool.name);
-    if (!identity) continue;
-    const prefix = `${identity.integration}__`;
-    let found = false;
-    for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
-      const group = groups[groupIndex]!;
-      if (group.prefix !== prefix) continue;
-      group.count++;
-      found = true;
-      break;
+    toolGroups[index] = identity
+      ? countToolGroup(namespaces, `${identity.integration}__`)
+      : undefined;
+    const prefix = toolGroupPrefix(tool);
+    if (prefix && isPlatformResourceGroup(prefix)) {
+      const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
+      // Only include short, plain catalog labels on the same line as the query.
+      const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
+        ? subgroup
+        : undefined;
+      toolGroups[index] = countToolGroup(resources, prefix, label);
     }
-    if (!found) groups[groups.length] = { prefix, count: 1 };
   }
-  if (groups.length === 0) return "";
-  const entries = mapPrivateArray(
-    slicePrivateArray(groups, 0, 20),
-    (group) =>
-      `- ${group.prefix}: ${group.count} tool${
-        group.count === 1 ? "" : "s"
-      }; load with query: "${group.prefix}".`,
-  );
-  const remaining = groups.length > 20
-    ? `\n${groups.length - 20} additional groups are omitted.`
-    : "";
-  return `\n\nAuthorized tool groups (load before calling):\n\n${
-    joinPrivateArray(entries, "\n")
-  }${remaining}`;
+  const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource");
+  // For broad catalogs, reserve descriptions for tools without a displayed
+  // query. A generic namespace does not replace an omitted resource entry.
+  const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES
+    ? deferredTools
+    : filterPrivateArray(deferredTools, (_, index) => !toolGroups[index]?.displayed);
+  return { map, summaries };
 }
 
 /**
@@ -107,10 +162,11 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]): stri
  * the whole reason an unloaded tool is worth mentioning at all.
  */
 function createDeferredToolSection(deferredTools: readonly DeferredToolSummary[]): string {
-  const displayedToolCount = Math.min(deferredTools.length, MAX_DEFERRED_TOOL_SUMMARIES);
+  const { map, summaries } = createToolGroupMap(deferredTools);
+  const displayedToolCount = Math.min(summaries.length, MAX_DEFERRED_TOOL_SUMMARIES);
   const entries = joinPrivateArray(
     mapPrivateArray(
-      slicePrivateArray(deferredTools, 0, displayedToolCount),
+      slicePrivateArray(summaries, 0, displayedToolCount),
       (tool) => {
         const description = tool.description === undefined
           ? undefined
@@ -124,16 +180,13 @@ function createDeferredToolSection(deferredTools: readonly DeferredToolSummary[]
     ),
     "\n",
   );
-  const omittedCount = deferredTools.length - displayedToolCount;
+  const omittedCount = summaries.length - displayedToolCount;
   const omittedGuidance = omittedCount > 0
     ? `\n\n${omittedCount} additional authorized deferred tools are omitted from this prompt.`
     : "";
 
-  return `\n\n${RUNTIME_DEFERRED_TOOL_HEADER}
-
-${entries}${omittedGuidance}${createToolGroupMap(deferredTools)}
-
-${RUNTIME_DEFERRED_TOOL_FOOTER}`;
+  const descriptions = entries ? `\n\n${entries}${omittedGuidance}` : "";
+  return `\n\n${RUNTIME_DEFERRED_TOOL_HEADER}${descriptions}${map}\n\n${RUNTIME_DEFERRED_TOOL_FOOTER}`;
 }
 
 function createRuntimeToolInventoryMessage(

@@ -1,8 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas";
-import { tool } from "#veryfront/tool";
+import { tool, type ToolDefinition } from "#veryfront/tool";
 import {
   __registerLogRecordEmitter,
   __resetLogRecordEmitterForTests,
@@ -597,6 +598,7 @@ for (const mode of ["generate", "stream"] as const) {
 
     assertEquals(model.toolNames(1), ["get_run", "list_run_events", "veryfront__tool_search"]);
     const resultContext = JSON.stringify(model.calls[1]);
+    assert(resultContext.includes('"signature":"()"'));
     assert(resultContext.includes('"notFound":["get_run_log"]'), resultContext);
     assert(
       resultContext.includes(
@@ -780,11 +782,22 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
       __vfRemoteToolSources: [{
         id: "outlook",
         listTools: () =>
-          Promise.resolve(["outlook__a", "outlook__b"].map((name) => ({
-            name,
-            description: "Read mail",
-            parameters: { type: "object", properties: {} },
-          }))),
+          Promise.resolve<ToolDefinition[]>([
+            {
+              name: "outlook__a",
+              description: "Read mail",
+              parameters: {
+                type: "object",
+                properties: { cursor: { type: "string" }, id: { type: "string" } },
+                required: ["id"],
+              },
+            },
+            {
+              name: "outlook__b",
+              description: "Read mail",
+              parameters: { type: "object", properties: { limit: { type: "integer" } } },
+            },
+          ]),
         executeTool: (name: string) => {
           executed.push(name);
           return Promise.resolve({ ok: true });
@@ -804,6 +817,146 @@ it("namespace group discovery loads and executes a deferred sibling without a sc
     (response.toolCalls[1]!.result as { nextStep: string }).nextStep,
     'Loaded tools: "outlook__b". Use the tool definitions supplied on the next model call. Call the matching loaded tool directly; no separate schema lookup is needed.',
   );
+  const group = response.toolCalls[1]!.result as {
+    matches: { name: string; signature?: string }[];
+  };
+  assertEquals(
+    Object.fromEntries(group.matches.map((match) => [match.name, match.signature])),
+    { outlook__a: "(id: string, cursor?: string)", outlook__b: "(limit?: integer)" },
+  );
   assertEquals(model.toolNames(2).includes("outlook__b"), true);
   assertEquals(executed, ["outlook__b"]);
+});
+
+it("the provider sees catalog resource groups in a hosted deferred inventory", async () => {
+  const model = scriptedModel([{ text: "Group available" }], {
+    modelId: "hosted/platform-resource-groups",
+    only: "generate",
+  });
+  const assistant = agent({
+    id: "resource-group-inventory",
+    model: "hosted/platform-resource-groups",
+    system: flattenSystemInstructions(
+      withRuntimeToolInventory("Use tools.", ["veryfront__tool_search"]),
+    ),
+    skills: false,
+    tools: {
+      list_project_members: tool({
+        id: "list_project_members",
+        description: "List project members",
+        discovery: { version: 1, type: "platform", domain: "projects", resource: "members" },
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({}),
+      }),
+    },
+    toolLoading: "deferred",
+    resolveModelTransport: () => ({ model }),
+  });
+  await assistant.generate({ input: "Which groups are available?" });
+  assert((model.systemPrompts()[0] ?? "").includes('query: "veryfront__projects__members__"'));
+});
+
+it("stream executes a bare platform call once and replays its canonical identity", async () => {
+  const model = scriptedModel([
+    { toolCalls: [{ id: "files-1", name: "list_files", input: {} }] },
+    { text: "Listed files." },
+  ], { modelId: "hosted/bare-platform-tool", only: "stream" });
+  let executionCount = 0;
+  const assistant = agent(
+    {
+      id: "bare-platform-tool-test",
+      model: "hosted/bare-platform-tool",
+      system: "List files.",
+      skills: false,
+      tools: { veryfront__list_files: true },
+      __vfAllowedRemoteTools: ["veryfront__list_files"],
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve([{
+            name: "veryfront__list_files",
+            description: "List files",
+            parameters: { type: "object", properties: {} },
+          }]),
+        executeTool: (name: string) => {
+          assertEquals(name, "veryfront__list_files");
+          executionCount++;
+          return Promise.resolve({ files: ["README.md"] });
+        },
+      })],
+      maxSteps: 2,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const output = await (await assistant.stream({ input: "List files" })).toDataStreamResponse()
+    .text();
+  assertEquals(executionCount, 1);
+  assertEquals(model.callCount, 2);
+  assert(output.includes("veryfront__list_files"));
+  assert(output.includes("Listed files."));
+  const replay = JSON.stringify(model.calls[1]);
+  assert(replay.includes('"toolName":"veryfront__list_files"'));
+  assertEquals(replay.includes('"toolName":"list_files"'), false);
+});
+
+it("stream does not route a deferred project name to an exposed platform tool", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "search",
+        name: "veryfront__tool_search",
+        input: { query: "veryfront__list_files" },
+      }],
+    },
+    { toolCalls: [{ id: "collision", name: "list_files", input: {} }] },
+    { toolCalls: [{ id: "canonical", name: "veryfront__list_files", input: {} }] },
+    { text: "Listed files." },
+  ], { modelId: "hosted/deferred-platform-collision", only: "stream" });
+  let platformExecutions = 0;
+  let projectExecutions = 0;
+  const assistant = agent(
+    {
+      id: "deferred-platform-collision",
+      model: "hosted/deferred-platform-collision",
+      system: "List files.",
+      skills: false,
+      tools: {
+        veryfront__list_files: true,
+        list_files: tool({
+          id: "list_files",
+          description: "List project files",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => {
+            projectExecutions++;
+            return {};
+          },
+        }),
+      },
+      __vfAllowedRemoteTools: ["veryfront__list_files"],
+      __vfToolLoadingMode: "deferred",
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve([{
+            name: "veryfront__list_files",
+            description: "List platform files",
+            parameters: { type: "object", properties: {} },
+          }]),
+        executeTool: () => {
+          platformExecutions++;
+          return Promise.resolve({ files: [] });
+        },
+      })],
+      maxSteps: 4,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const output = await (await assistant.stream({ input: "List files" })).toDataStreamResponse()
+    .text();
+  assert(model.toolNames(1).includes("veryfront__list_files"));
+  assertEquals(model.toolNames(1).includes("list_files"), false);
+  assertEquals(projectExecutions, 0);
+  assertEquals(platformExecutions, 1);
+  assertEquals(model.callCount, 4);
+  assert(output.includes("Listed files."));
 });

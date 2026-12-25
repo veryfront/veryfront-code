@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 import {
   createInstalledConfigurationRegistry,
@@ -5,6 +6,7 @@ import {
 } from "./installed-configuration-registry.ts";
 import type { CapturedProjectConfiguration } from "../project-env/captured-configuration.ts";
 import { dispatchAdmittedProjectRun } from "#veryfront/agent/service/admitted-project-run-dispatch.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { executeInstalledProjectRun } from "#veryfront/agent/hosted/installed-project-run-session.ts";
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
 import type { HostedExecutorSessionPool } from "#veryfront/agent/hosted/executor-session-pool.ts";
@@ -18,7 +20,14 @@ import {
 } from "#veryfront/security/http/ingress-credentials.ts";
 import type { HandlerContext } from "#veryfront/types";
 
-const headersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  Request.prototype,
+  "headers",
+  "Request",
+);
 const getHeader = Headers.prototype.get, apply = Reflect.apply, now = Date.now;
 const newId = crypto.randomUUID.bind(crypto);
 
@@ -35,7 +44,11 @@ export function createInstalledProjectRunDispatcher(options: {
   observeAttachment?: HostedExecutorSessionOptions["observeAttachment"];
   fetch?: typeof globalThis.fetch;
 }) {
-  const apiUrl = requireHostPrivateApiHttps(options.apiUrl);
+  const apiUrl = requireHostPrivateApiHttps(options.apiUrl).replace(/\/+$/, "");
+  const api = new URL(apiUrl);
+  if (api.username || api.password || api.search || api.hash) {
+    throw new TypeError("Run credential egress requires an unambiguous API base");
+  }
   const registry = createInstalledConfigurationRegistry(
     options.installations,
     options.configurationReferences,
@@ -54,7 +67,7 @@ export function createInstalledProjectRunDispatcher(options: {
     const eventToken = readIngressCredential(request, INGRESS_RUN_EVENT_TOKEN_HEADER);
     const inferenceToken = readIngressCredential(request, INGRESS_INFERENCE_TOKEN_HEADER);
     const stopToken = readIngressCredential(request, INGRESS_RUN_STOP_TOKEN_HEADER);
-    const signature = apply(getHeader, apply(headersGetter, request, []), [
+    const signature = apply(getHeader, readRequestHeaders(request), [
       "x-veryfront-control-plane-jws",
     ]);
     const credentials = snapshotExecutorProjectRunCredentials({
@@ -72,6 +85,13 @@ export function createInstalledProjectRunDispatcher(options: {
       fetch: transport,
       resolveSource(selection) {
         ownerSignal.throwIfAborted();
+        // Match the API admission receipt's PublicRunIdSchema before building stop routes.
+        if (
+          api.protocol === "https:" && stopToken !== null &&
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(selection.runId)
+        ) {
+          throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
+        }
         const source = registry.select(selection.runtimeConfiguration);
         if (source.configuration.projectSlug !== selection.projectSlug) {
           throw new TypeError("Installed source slug mismatch");
@@ -122,6 +142,36 @@ export function createInstalledProjectRunDispatcher(options: {
           },
           configuration: source.configuration,
           credentials,
+          // Operator-approved HTTP retains legacy dispatch until the HTTPS-only hop is enabled.
+          credentialEgress: api.protocol === "https:"
+            ? {
+              allowedOrigins: [api.origin],
+              routes: [
+                {
+                  id: "run.events",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/events`,
+                  credential: "eventToken",
+                },
+                {
+                  id: "run.cancellation-status",
+                  method: "GET",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-status`,
+                  credential: "stopToken",
+                },
+                {
+                  id: "run.cancellation-ack",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-ack`,
+                  credential: "stopToken",
+                },
+                {
+                  id: "run.pause-ack",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/pause-ack`,
+                  credential: "stopToken",
+                },
+              ],
+              fetch: transport,
+            }
+            : undefined,
           rawBody: selection.rawBody,
         });
       },

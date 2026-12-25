@@ -19,6 +19,11 @@ forEachPrivateArray(connectors, (connector) => {
   });
 });
 
+// Only payment tools need a policy lookup when the agent has no rules of its own.
+export function isCatalogPaymentTool(toolName: string): boolean {
+  return catalog.get(toolName)?.kind === "payment";
+}
+
 /**
  * Return credential-free catalog inputs for a declared integration tool.
  * The API owns execution and connection checks, including adapter-backed tools without endpoints.

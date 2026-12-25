@@ -214,7 +214,7 @@ export interface paths {
         put?: never;
         /**
          * Create run
-         * @description Creates a run of type agent, workflow or task.
+         * @description Creates a run of type agent, workflow, task or tool.
          */
         post: operations["createRun"];
         delete?: never;
@@ -2130,7 +2130,7 @@ export interface components {
              * @description Execution definition type.
              * @enum {string}
              */
-            type: "agent" | "task" | "workflow" | "eval";
+            type: "agent" | "task" | "workflow" | "eval" | "tool";
         };
         InputRequest: {
             /** @description On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for. */
@@ -6978,7 +6978,7 @@ export interface components {
              * @description Kind of execution definition.
              * @enum {string}
              */
-            type: "agent" | "task" | "workflow";
+            type: "agent" | "task" | "workflow" | "tool";
         };
         RuntimeEventRecordedPayload: {
             kind: string;

@@ -18,7 +18,7 @@ const getSelection = defineSchema((v) =>
     canonicalRunId: v.string().uuid(),
     executionAttemptId: v.string().uuid(),
     projectId: v.string().uuid(),
-    kind: v.enum(["task", "workflow"]),
+    kind: v.enum(["task", "workflow", "tool"]),
     target: v.string().min(1).max(512),
     runtimeTargetKind: v.literal("environment"),
     runtimeTargetEnvironmentId: v.string().uuid(),

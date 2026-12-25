@@ -8,6 +8,7 @@ import {
   type RemoteToolSource,
   type ToolExecutionContext,
 } from "#veryfront/tool";
+import { createLiveMcpToolExecute } from "../mcp-tool-policy.ts";
 import { clientAllowsStudioMcp, type RuntimeClientProfile } from "../runtime/client-profile.ts";
 import {
   bindToolExecutionIdentityContext,
@@ -279,7 +280,7 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
 
     wrappedTools[toolName] = {
       ...toolDefinition,
-      execute: async (toolInput: unknown, execOptions?: ToolExecutionContext) => {
+      execute: createLiveMcpToolExecute(async (execOptions) => {
         const identity = resolveToolExecutionIdentity(
           execOptions,
           input.authToken,
@@ -295,15 +296,15 @@ export async function createLiveStudioMcpTools(input: LiveStudioMcpToolsOptions)
           });
         }
 
-        return liveTool.execute(
-          toolInput,
-          bindToolExecutionIdentityContext(
-            execOptions,
-            identity,
-            "Studio execution context",
-          ),
-        );
-      },
+        return {
+          definition: liveTool,
+          run: (toolInput) =>
+            liveTool.execute!(
+              toolInput,
+              bindToolExecutionIdentityContext(execOptions, identity, "Studio execution context"),
+            ),
+        };
+      }),
     };
   }
 

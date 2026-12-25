@@ -359,6 +359,64 @@ Deno.test("getRuntimeProjectInstructions rejects untrusted custom loader respons
   );
 });
 
+it("lists skill roots together and keeps priority when the first root answers last", async () => {
+  const first = Promise.withResolvers<RuntimeProjectFileListItem[]>();
+  const requests: RuntimeProjectFilesApiOptions[] = [];
+  const reads: string[] = [];
+  const catalog = getRuntimeProjectSkillCatalog({
+    ...PROJECT_CONTEXT,
+    builtinSkills: [],
+    getProjectFiles: (options) => {
+      requests.push(options);
+      if (options.pathPrefix === "skills") return first.promise;
+      return Promise.resolve(
+        options.pathPrefix === ".veryfront/skills" ? [{ path: ".veryfront/skills/plan.md" }] : [],
+      );
+    },
+    getProjectFile: async ({ path }) => {
+      reads.push(path);
+      return { path, content: "---\ndescription: Plan work\n---\n\n# Plan" };
+    },
+  });
+
+  const dispatched = requests.map(({ pathPrefix }) => pathPrefix);
+  first.resolve([{ path: "skills/plan.md" }]);
+  const skills = await catalog;
+  assertEquals(dispatched, ["skills", ".veryfront/skills", "agents"]);
+  const budget = requests[0]?.listingBudget;
+  assertExists(budget);
+  assertEquals(requests.every((request) => request.listingBudget === budget), true);
+  assertEquals(reads, ["skills/plan.md"]);
+  assertEquals(skills.map(({ id }) => id), ["plan"]);
+});
+
+it("bounds custom skill listings and stops discovery when a prefix fails", async () => {
+  const started: string[] = [];
+  const reads: string[] = [];
+  await assertRejects(
+    () =>
+      getRuntimeProjectSkillCatalog({
+        ...PROJECT_CONTEXT,
+        builtinSkills: [],
+        steeringPaths: { skills: ["one", "two", "three", "four"] },
+        getProjectFiles: async ({ pathPrefix }) => {
+          assertExists(pathPrefix);
+          started.push(pathPrefix);
+          if (pathPrefix === "one") throw new Error("listing failed");
+          return [{ path: `${pathPrefix}/plan.md` }];
+        },
+        getProjectFile: async ({ path }) => {
+          reads.push(path);
+          return null;
+        },
+      }),
+    Error,
+    "listing failed",
+  );
+  assertEquals(started, ["one", "two", "three"]);
+  assertEquals(reads, []);
+});
+
 Deno.test("project catalog deadlines settle non-cooperative listing clients", async () => {
   await assertRejects(
     () =>

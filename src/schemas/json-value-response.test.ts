@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   boundedJsonByteLength,
   snapshotBoundedJsonValue,
+  snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
 } from "./json-value.ts";
 
@@ -79,5 +80,106 @@ describe("byte-bounded parsed JSON snapshots", () => {
       assertEquals(snapshotBoundedParsedJsonValue({}, budget).success, false);
     }
     assertEquals(snapshotBoundedParsedJsonValue({ data: "a".repeat(100) }, 50).success, false);
+  });
+});
+
+describe("snapshots that report their own serialized size", () => {
+  const encoder = new TextEncoder();
+
+  it("reports the size a caller would have measured by reserializing the snapshot", () => {
+    const values: unknown[] = [
+      {},
+      [],
+      null,
+      0,
+      "",
+      { type: "object", properties: { id: { type: "string" }, tags: { type: "array" } } },
+      [1, "two", true, null, { nested: { deep: ["é中😀"] } }],
+      { 'key with "quotes" and \\ escapes': "value\nwith\tcontrolcharacters" },
+      { unicode: "é中😀􏿿" },
+    ];
+    for (const value of values) {
+      const snapshot = snapshotBoundedJsonValueWithByteLength(value);
+      const plain = snapshotBoundedJsonValue(value);
+      assertEquals(snapshot.success, true);
+      assertEquals(plain.success, true);
+      if (!snapshot.success || !plain.success) continue;
+      assertEquals(
+        snapshot.serializedBytes,
+        encoder.encode(JSON.stringify(snapshot.value)).byteLength,
+      );
+      assertEquals(snapshot.value, plain.value);
+      assertEquals(snapshot.serializedBytes, boundedJsonByteLength(value));
+    }
+  });
+
+  it("rejects exactly what the plain snapshot rejects, with the same path", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const invalid: unknown[] = [
+      cyclic,
+      { value: Infinity },
+      Object.create({ inherited: true }),
+      { nested: { data: "a".repeat(1400000) } },
+    ];
+    for (const value of invalid) {
+      const plain = snapshotBoundedJsonValue(value);
+      const sized = snapshotBoundedJsonValueWithByteLength(value);
+      assertEquals(sized.success, false);
+      assertEquals(plain.success, false);
+      if (sized.success || plain.success) continue;
+      assertEquals(sized.path, plain.path);
+    }
+  });
+
+  it("copies keys the prototype chain answers to as plain own data properties", () => {
+    // `__proto__` is the native instance of the hazard a plain write carries:
+    // on a runtime that keeps Object.prototype's accessor, assigning it would
+    // reparent the copy instead of creating the property. `toString` and
+    // `constructor` are inherited data properties, which must be shadowed by
+    // own ones rather than read through. This test deliberately pollutes
+    // nothing: a unit test that mutates a shared intrinsic is not hermetic.
+    const source = '{"__proto__":{"polluted":true},"toString":"own","constructor":1,"kept":[2,3]}';
+    const parsed = JSON.parse(source) as Record<string, unknown>;
+    const snapshot = snapshotBoundedJsonValue(parsed);
+    assertEquals(snapshot.success, true);
+    if (!snapshot.success) return;
+    const copy = snapshot.value as Record<string, unknown>;
+    assertEquals(Object.getPrototypeOf(copy), Object.prototype);
+    assertEquals(Object.keys(copy), ["__proto__", "toString", "constructor", "kept"]);
+    for (const key of ["__proto__", "toString", "constructor", "kept"]) {
+      assertEquals(Object.getOwnPropertyDescriptor(copy, key), {
+        value: parsed[key],
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    }
+    // Array elements are always defined rather than written, since
+    // Array.prototype can be reparented, and must look the same either way.
+    assertEquals(Object.getOwnPropertyDescriptor(copy.kept as unknown[], "0"), {
+      value: 2,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    assertEquals(({} as Record<string, unknown>).polluted, undefined);
+    assertEquals(JSON.stringify(copy), JSON.stringify(parsed));
+  });
+
+  it("rejects invalid ceilings without walking the value", () => {
+    let access = 0;
+    const accessor = Object.defineProperty({}, "secret", {
+      enumerable: true,
+      get() {
+        access++;
+        return "private";
+      },
+    });
+    for (const limit of [0, -1, Infinity, NaN, 1.5]) {
+      assertEquals(snapshotBoundedJsonValueWithByteLength(accessor, limit).success, false);
+      assertEquals(snapshotBoundedJsonValueWithByteLength(accessor, 1024, limit).success, false);
+    }
+    assertEquals(access, 0);
   });
 });

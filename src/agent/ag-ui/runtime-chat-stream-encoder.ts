@@ -7,6 +7,7 @@ import type { AgUiRuntimeStreamEvent } from "./encoder.ts";
 import type { ChatFinishReason, ChatStreamEvent } from "#veryfront/chat/protocol.ts";
 import { mapFinishReason, toRenderableCustomChunk } from "../../chat/ag-ui-helpers.ts";
 import { readCacheWrite1hShare, readRuntimeTokenCount } from "#veryfront/provider/runtime-usage.ts";
+import { normalizeToolDisplay, type ToolDisplay } from "#veryfront/tool/display.ts";
 
 /** Usage metadata captured from an AG-UI runtime finish event. */
 export type AgUiRuntimeChatStreamUsage = {
@@ -65,6 +66,7 @@ type ToolPart = {
   inputText: string;
   input: Record<string, unknown>;
   providerExecuted?: boolean;
+  display?: Readonly<ToolDisplay>;
 };
 
 type PendingToolDelta = {
@@ -422,6 +424,10 @@ export function createAgUiRuntimeChatStreamEncoder(
             return events;
           }
           const providerExecuted = getBooleanField(event, "providerExecuted");
+          // This converter rebuilds the event rather than forwarding it, so a
+          // declared label that is not copied here is lost for every hosted and
+          // deployed client, whatever the runtime resolved.
+          const display = normalizeToolDisplay(event.display);
           const toolPart = toolParts.get(toolCallId);
           if (!toolPart) {
             toolParts.set(toolCallId, {
@@ -429,9 +435,15 @@ export function createAgUiRuntimeChatStreamEncoder(
               inputText: "",
               input: {},
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
+              ...(display ? { display } : {}),
             });
-          } else if (providerExecuted !== undefined) {
-            toolPart.providerExecuted = providerExecuted;
+          } else {
+            if (providerExecuted !== undefined) {
+              toolPart.providerExecuted = providerExecuted;
+            }
+            if (display) {
+              toolPart.display = display;
+            }
           }
           if (!emittedToolInputStartIds.has(toolCallId)) {
             emittedToolInputStartIds.add(toolCallId);
@@ -440,6 +452,7 @@ export function createAgUiRuntimeChatStreamEncoder(
               toolCallId,
               toolName,
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
+              ...(display ? { display } : {}),
             });
           }
           const pendingEvents = flushPendingToolDeltas(toolCallId);
@@ -523,11 +536,13 @@ export function createAgUiRuntimeChatStreamEncoder(
 
           if (!emittedToolInputStartIds.has(toolCallId)) {
             emittedToolInputStartIds.add(toolCallId);
+            const display = toolParts.get(toolCallId)?.display;
             events.push({
               type: "tool-input-start",
               toolCallId,
               toolName,
               ...(providerExecuted !== undefined ? { providerExecuted } : {}),
+              ...(display ? { display } : {}),
             });
           }
           events.push(...flushPendingToolDeltas(toolCallId));

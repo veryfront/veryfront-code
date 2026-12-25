@@ -7,6 +7,7 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -283,6 +284,53 @@ afterEach(async () => {
 });
 
 describe("agent-backed API routes in project workers", () => {
+  it("authorizes a visitor form in the worker and forwards it once from the host", async () => {
+    await enableApiIsolation();
+    const { handler, ctx } = await createRouteHandler({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(
+        `createAgUiHandler({ authorize: (request) => request.headers.get("x-visitor") === "allowed" })`,
+      ),
+      hostModule: {},
+    });
+    const id = crypto.randomUUID();
+    const answer = {
+      conversation_id: crypto.randomUUID(),
+      run_id: crypto.randomUUID(),
+      answer_token: "fixture-answer",
+      values: { city: "Tokyo" },
+    };
+    const submit = (visitor: string) => {
+      const request = agUiRequest({ input_request_id: id, ...answer });
+      request.headers.set("x-agent-form-answer", "1");
+      request.headers.set("x-visitor", visitor);
+      return handleIn("project-a", handler, ctx, request);
+    };
+    const sent: Request[] = [];
+    await withMockHostTransport((input, init) => {
+      sent.push(new Request(input, init));
+      return Promise.resolve(Response.json({ accepted: true }));
+    }, async () => {
+      const denied = await submit("denied");
+      assertEquals(denied?.status, 401);
+      await denied?.body?.cancel();
+      assertEquals(sent.length, 0);
+
+      const result = await submit("allowed");
+      assertEquals(result?.status, 200);
+      assertEquals(result?.headers.get("cache-control"), "no-store");
+      assertEquals(await result?.json(), { accepted: true });
+    });
+    assertEquals(sent.length, 1);
+    const upstream = sent[0]!;
+    assertEquals(upstream.method, "POST");
+    assertEquals(new URL(upstream.url).pathname, `/input-requests/${id}/public-responses`);
+    assertEquals(upstream.headers.has("x-visitor"), false);
+    assertEquals(await upstream.json(), answer);
+  });
+
   it("streams a project agent's AG-UI response from an isolated App Router route as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "hello from project a").agent);
 

@@ -55,6 +55,41 @@ describe("host HTTP API origin at process boot", () => {
     );
     assertEquals(result, [true, false]);
   });
+  it("preserves boot-approved HTTP dispatch without credential egress", async () => {
+    const result = await boot(
+      origin,
+      `
+      const { fixture } = await import('#veryfront/server/isolated-http/installed-project-run-dispatcher.test-helpers.ts');
+      const { createInstalledProjectRunDispatcher } = await import('#veryfront/server/isolated-http/installed-project-run-dispatcher.ts');
+      const { assertEquals, assertThrows } = await import('#veryfront/testing/assert.ts');
+      const f = await fixture("ok", { result: "done" }, false, { apiUrl: '${origin}' });
+      for (const suffix of ["?redirect=foreign", "#fragment"]) {
+        assertThrows(() => createInstalledProjectRunDispatcher({
+          ...f.options, apiUrl: '${origin}' + suffix,
+        }), TypeError, "unambiguous API base");
+      }
+      assertEquals(f.order, []);
+      const response = await f.call();
+      assertEquals(f.outbound, []);
+      console.log(JSON.stringify({ response, order: f.order }));
+    `,
+    );
+    assertEquals(result, {
+      response: {
+        status: 200,
+        headers: [["x-veryfront-runtime-name", "captured-runtime"]],
+        body: { result: "done" },
+      },
+      order: [
+        "admission",
+        "allocate",
+        "runtime.install",
+        "accept",
+        "project.run.execute",
+        "release",
+      ],
+    });
+  });
   it("uses only the boot-configured HTTP API for platform MCP mutation authority", async () => {
     const sourceUrl = new URL(
       "../../../src/server/handlers/request/run-terminal-tool-source.ts",

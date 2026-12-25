@@ -44,7 +44,8 @@ export interface WorkflowHandlerOptions {
   /**
    * Authorize a request and return the authenticated approver identity.
    * Return null to deny access. The handler uses this server-derived identity
-   * for approval decisions instead of trusting the request body. This callback
+   * for approval decisions instead of trusting the request body, and records it
+   * as the starter of runs started here, who then cannot approve them. This callback
    * does not add per-run ownership filtering. Only authorize identities allowed
    * to read every run summary and approval payload visible to this client.
    */
@@ -486,7 +487,13 @@ export function createWorkflowHandler(
 
       if (segments.length === 2 && first && first !== "runs" && second === "start") {
         const body = await readJson(request);
-        const handle = await client.start(first, body.input);
+        // The authorized identity starts the run, so it can never approve the run's own approvals.
+        // The empty identity names nobody, so its runs record no starter.
+        const handle = await client.start(
+          first,
+          body.input,
+          authorizedApprover.trim() === "" ? {} : { startedBy: authorizedApprover },
+        );
         return Response.json({ runId: handle.runId });
       }
 

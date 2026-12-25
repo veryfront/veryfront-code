@@ -133,6 +133,18 @@ export type { TerminalRunRetentionOptions, TerminalRunRetentionResult } from "./
 
 export { MemoryBackend } from "./backends/memory.ts";
 
+// =============================================================================
+// Tool approvals on a workflow store
+// =============================================================================
+export { createWorkflowApprovalGate } from "./tool-approval-gate.ts";
+export type {
+  PendingWorkflowToolApproval,
+  WorkflowApprovalGate,
+  WorkflowApprovalGateOptions,
+  WorkflowToolApprovalCall,
+  WorkflowToolApprovalDecision,
+} from "./tool-approval-gate.ts";
+
 export { RedisBackend } from "./backends/redis.ts";
 export type { RedisAdapter, RedisBackendConfig } from "./backends/redis.ts";
 
@@ -185,6 +197,7 @@ export {
   WorkflowExecutor,
   type WorkflowExecutorConfig,
   type WorkflowHandle,
+  type WorkflowStartOptions,
 } from "./executor/workflow-executor.ts";
 export { getWorkflowTenant } from "./executor/step-executor.ts";
 

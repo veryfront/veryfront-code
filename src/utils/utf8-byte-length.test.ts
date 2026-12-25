@@ -9,6 +9,16 @@ describe("utils/utf8-byte-length", () => {
     }
   });
 
+  it("matches TextEncoder for every code unit in the basic multilingual plane", () => {
+    const encoder = new TextEncoder();
+    const verify = (value: string) =>
+      assertEquals(utf8ByteLength(value), encoder.encode(value).byteLength);
+    for (let code = 0; code <= 0xffff; code++) verify(String.fromCharCode(code));
+    for (const value of ["", "ascii", "é中😀", "\ud800𐀀", "\udc00\ud800", "􏿿"]) {
+      verify(value);
+    }
+  });
+
   it("stops immediately beyond a caller boundary", () => {
     assertEquals(utf8ByteLength("ééé", 4), 5);
     assertEquals(utf8ByteLength("test", 4), 4);

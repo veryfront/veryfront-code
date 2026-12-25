@@ -86,6 +86,7 @@ import {
   type DeployRelease,
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
+import { DEPENDENCY_LOCKFILE_PATH, serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { DeployResult, LiveSourceResult, SourceMatch } from "./result.ts";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
@@ -143,16 +144,6 @@ export interface DeployProjectRequest {
        * stale source reaches {@link validatePushReceipt} as a refusal.
        */
       refreshStaleSource?: boolean;
-      /**
-       * Let the source push accept dependencies the platform's resolver added
-       * to `package.json` or moved out of `devDependencies`.
-       *
-       * That push runs quiet, so it can never ask, and left off it refuses
-       * those changes and reports the conflict. Only an explicit operator
-       * opt-in (`--adopt-new-deps`) may set this: it writes a server-chosen
-       * package into the checkout.
-       */
-      adoptNewDeps?: boolean;
     }
     | {
       kind: "already-pushed";
@@ -814,18 +805,6 @@ function formatSourceReference(commitSha: string | null): string {
   return commitSha ? `pushed commit ${commitSha}` : "pushed source digest";
 }
 
-async function getReleaseSourceDigest(
-  controlPlane: DeployControlPlane,
-  projectReference: string,
-  releaseId: string,
-): Promise<string> {
-  const files = [];
-  for await (const file of controlPlane.listReleaseFiles(projectReference, releaseId)) {
-    files.push(file);
-  }
-  return computeSourceDigest(files);
-}
-
 function boundedReleaseSourceVerificationOptions(
   options: VerificationRetryOptions,
 ): Required<VerificationRetryOptions> {
@@ -873,7 +852,11 @@ export async function verifyReleaseSource(
   let sourceDigest = "";
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    sourceDigest = await getReleaseSourceDigest(controlPlane, projectReference, expected.releaseId);
+    const files = [];
+    for await (const file of controlPlane.listReleaseFiles(projectReference, expected.releaseId)) {
+      files.push(file);
+    }
+    sourceDigest = await computeSourceDigest(files);
     if (sourceDigest === expected.sourceDigest) {
       return {
         projectId: expected.projectId,
@@ -882,6 +865,20 @@ export async function verifyReleaseSource(
         commitSha: expected.commitSha,
         sourceDigest,
       };
+    }
+
+    // Only diagnose the final listing. Pins affect the served release, so a
+    // match without them can explain the mismatch but cannot authorize it.
+    if (
+      attempt === attempts - 1 &&
+      await serverOwnedOmittedSourceDigest(files, computeSourceDigest) === expected.sourceDigest
+    ) {
+      throw SOURCE_DIGEST_MISMATCH.create({
+        detail:
+          `Release ${expected.releaseId} includes ${DEPENDENCY_LOCKFILE_PATH} added after your push. ` +
+          "Preview can add this file when it resolves dependencies. Review the pins, then run " +
+          "veryfront push --branch <branch> for the release branch before deploying again.",
+      });
     }
 
     if (attempt < attempts - 1 && delayMs > 0) await wait(delayMs);
@@ -1914,9 +1911,11 @@ const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
 
 /**
  * Capture a served fingerprint only when the branch still describes this receipt.
- * The control plane reverses only proven API dependency pin writes before
- * comparing the upload digest. A foreign edit stays a mismatch, including when
- * this invocation reuses an existing receipt instead of pushing.
+ * Nothing in the branch digest is reversed: the control plane only sets aside
+ * the dependency lockfile the API owns before comparing the upload digest.
+ * Whether the API created that file or rewrote one the push preserved, the
+ * comparison accepts it and nothing else: a foreign edit stays a mismatch,
+ * including when this invocation reuses an existing receipt instead of pushing.
  */
 async function captureBranchSourceSnapshot(input: {
   controlPlane: DeployControlPlane;
@@ -1939,27 +1938,35 @@ async function captureBranchSourceSnapshot(input: {
     }, timeoutMs);
   });
   try {
-    const branchSource = await Promise.race([
+    const { branchSource, receiptOmittedDigest } = await Promise.race([
       (async () => {
-        // Only use a local manifest as the upload preimage when its complete
-        // file set still matches the receipt. Older receipts can prove this
-        // only when the upload had no preserved remote-only files.
         const receipt = await readPushReceipt(input.projectDir);
-        const local = await capturePushSourceDigest(input.projectDir);
-        const uploadedPackageJson = local.sourceDigest ===
-            (receipt?.localSourceDigest ?? receipt?.sourceDigest)
-          ? local.files.find((file) => file.path === "package.json")?.content
-          : undefined;
-        return await input.controlPlane.getBranchSourceSnapshot!(
-          input.project,
-          input.branch,
-          abort.signal,
-          uploadedPackageJson,
-        );
+        return {
+          branchSource: await input.controlPlane.getBranchSourceSnapshot!(
+            input.project,
+            input.branch,
+            abort.signal,
+          ),
+          // Only the receipt this comparison is about can contribute the
+          // omission; a directory holding some other receipt proves nothing.
+          receiptOmittedDigest: receipt?.sourceDigest === input.sourceDigest
+            ? receipt.serverOwnedOmittedSourceDigest
+            : undefined,
+        };
       })(),
       timedOut,
     ]);
-    return branchSource.sourceDigest === input.sourceDigest ? branchSource.snapshot : null;
+    // Three ways the branch can describe this receipt, and nothing else: it
+    // lists what the push recorded; it lists that plus the dependency lockfile
+    // the API wrote for a push that uploaded none; or the push preserved a
+    // lockfile and the API has since rewritten it, which both sides see once
+    // that one file is set aside. A foreign edit changes a file no omission
+    // covers, so it reaches none of the three.
+    const describesReceipt = branchSource.sourceDigest === input.sourceDigest ||
+      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest ||
+      (receiptOmittedDigest !== undefined &&
+        branchSource.serverOwnedOmittedSourceDigest === receiptOmittedDigest);
+    return describesReceipt ? branchSource.snapshot : null;
   } catch {
     return undefined;
   } finally {
@@ -2055,9 +2062,10 @@ export async function waitForServedSource(
         answered && served !== null && served !== expected &&
         !reconciledSnapshots.has(served) && options.refreshExpectedSnapshot
       ) {
-        // The API can pin dependencies after the initial branch read. Only a
-        // fresh branch that still validates against the receipt may replace
-        // that expectation; a served header alone never proves provenance.
+        // The API can write its resolved pins to `veryfront.dependencies.lock`
+        // after the initial branch read. Only a fresh branch that still
+        // validates against the receipt may replace that expectation; a served
+        // header alone never proves provenance.
         // A completed read can still precede pin or provenance publication.
         // Only a read that validates the served fingerprint reconciles it.
         const remainingMs = deadline - Date.now();
@@ -2488,10 +2496,6 @@ export function createDeployProject(options: {
               : undefined,
             dryRun: request.mode === "dry-run",
             quiet: true,
-            // Quiet means this push cannot ask, so without the operator's
-            // opt-in it keeps refusing a dependency the resolver added or moved.
-            adoptNewDeps: request.source.kind === "ensure-pushed" &&
-              request.source.adoptNewDeps === true,
             // This deploy already settled the inferred reference (created,
             // confirmed, or linked it). A dry run links nothing, so the push
             // would otherwise meet the same folder name and refuse it.

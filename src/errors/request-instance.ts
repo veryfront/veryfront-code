@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { ERROR_DIAGNOSTIC_MAX_LENGTH_CHARS } from "./diagnostic-policy.ts";
 import { isProxyWithoutHooks } from "#veryfront/platform/compat/error-introspection.ts";
 
@@ -7,7 +8,7 @@ const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const NativeURL = URL;
 const trimString = String.prototype.trim;
 const requestUrlGetter = typeof Request === "function"
-  ? getOwnPropertyDescriptor(Request.prototype, "url")?.get
+  ? (resolveInheritedGetter(Request.prototype, "url"))
   : undefined;
 const urlPathnameGetter = getOwnPropertyDescriptor(
   NativeURL.prototype,

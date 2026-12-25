@@ -13,6 +13,8 @@ import {
   type ProjectKnowledgeScopeSelector,
 } from "#veryfront/knowledge/index.ts";
 import { runWithHostedKnowledgeSource } from "#veryfront/knowledge/hosted-source-scope.ts";
+import { logger } from "#veryfront/utils/logger/logger.ts";
+import { redactSensitive } from "#veryfront/utils/logger/redact.ts";
 import { prepareHostedKnowledgeLookup } from "#veryfront/knowledge/hosted-runtime-lookup.ts";
 import { runWithWorkerHelper } from "#veryfront/agent/runtime/worker-helper-credential.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
@@ -140,6 +142,34 @@ function tool() {
   const result = createAgentKnowledgeTool({ id: "agent-1", system: "Test", knowledge: true });
   if (!result) throw new Error("Missing framework tool");
   return result;
+}
+
+/** Every credential receipt one hosted knowledge action recorded, at either severity. */
+async function credentialReceipts(
+  action: () => Promise<unknown>,
+): Promise<{ info: unknown[]; debug: unknown[] }> {
+  const info: unknown[] = [];
+  const debug: unknown[] = [];
+  const originalInfo = logger.info;
+  const originalDebug = logger.debug;
+  logger.info = (_message: string, fields?: unknown) => {
+    info.push(fields);
+  };
+  logger.debug = (_message: string, fields?: unknown) => {
+    debug.push(fields);
+  };
+  try {
+    await action();
+  } finally {
+    logger.info = originalInfo;
+    logger.debug = originalDebug;
+  }
+  // Receipts pass through redaction before anyone reads them, so assert what survives it.
+  const receipts = (entries: unknown[]) =>
+    entries.filter((fields) =>
+      typeof fields === "object" && fields !== null && "requestAuthority" in fields
+    ).map((fields) => redactSensitive(fields));
+  return { info: receipts(info), debug: receipts(debug) };
 }
 
 describe("verified hosted framework knowledge", () => {
@@ -395,6 +425,94 @@ describe("verified hosted framework knowledge", () => {
     });
     assertEquals(usedHelper, true);
   });
+  // Without a receipt the swap is invisible on a deployment: this consumer recorded nothing
+  // about which credential it carried, so a lookup that used the scoped helper and one that
+  // fell back to the run credential read the same from outside (veryfront-issue-inbox#4019).
+  // The class must also survive redaction, which masks every key containing "credential".
+  it("records a readable receipt naming the credential class of each knowledge request", async () => {
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    const search = (helperToken?: string) =>
+      credentialReceipts(() =>
+        withMockFetch(() => Promise.resolve(Response.json(response)), async () => {
+          const claims = await verified(run, {}, "run-1", helperToken);
+          await runWithVerifiedHostedKnowledge(
+            claims,
+            () => tool().execute({ query: "returns" }),
+          );
+        })
+      );
+
+    const swapped = await search(token({ scope: ["projects:read", "files:read"] }));
+    assertEquals(swapped.info, [{
+      requestAuthority: "scoped-helper",
+      phase: "search",
+      projectSlug: "demo-project",
+    }]);
+    assertEquals(swapped.debug, []);
+
+    // The legacy credential is a debug receipt, so a quiet info log is unambiguous.
+    const legacy = await search();
+    assertEquals(legacy.info, []);
+    assertEquals(legacy.debug, [{
+      requestAuthority: "run",
+      phase: "search",
+      projectSlug: "demo-project",
+    }]);
+  });
+
+  it("names the worker helper class when a connected child dispatches the request", async () => {
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    const helper = token({ scope: ["projects:read", "files:read"] });
+    const child = {
+      baseUrl: "https://child.example.test",
+      inheritedToken: run,
+      runToken: "child-invocation",
+      token: "child-helper",
+    };
+    const receipts = await credentialReceipts(() =>
+      withMockFetch(() => Promise.resolve(Response.json(response)), async () => {
+        const claims = await verified(run, {}, "run-1", helper);
+        await runWithVerifiedHostedKnowledge(
+          claims,
+          () => runWithWorkerHelper(() => child, () => tool().execute({ query: "returns" })),
+        );
+      })
+    );
+    assertEquals(receipts.info, [{
+      requestAuthority: "worker-helper",
+      phase: "search",
+      projectSlug: "demo-project",
+    }]);
+    assertEquals(receipts.debug, []);
+  });
+
+  // A receipt counts requests that went out, not credentials that were selected: an input
+  // the binding refuses never reaches the API, so it must leave no receipt behind.
+  it("records nothing for a lookup the binding refuses before it sends", async () => {
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    const helper = token({ scope: ["projects:read", "files:read"] });
+    let requests = 0;
+    const receipts = await credentialReceipts(() =>
+      withMockFetch(() => {
+        requests++;
+        return Promise.resolve(Response.json(response));
+      }, async () => {
+        const claims = await verified(run, {}, "run-1", helper);
+        await assertRejects(() =>
+          runWithVerifiedHostedKnowledge(
+            claims,
+            () => tool().execute({ query: "returns", shard_count: 1, shard_index: 1 }),
+          )
+        );
+      })
+    );
+    assertEquals({ requests, info: receipts.info, debug: receipts.debug }, {
+      requests: 0,
+      info: [],
+      debug: [],
+    });
+  });
+
   it("keeps the signed knowledge search bounded and dispatches with child authority", async () => {
     const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
     const helper = token({ scope: ["projects:read", "files:read"] });
@@ -1180,6 +1298,45 @@ describe("bounded native custom knowledge", () => {
       assertEquals(result, withoutNextPage(document));
     });
   });
+  // The exact-document lookup is its own request against its own endpoint, so its receipt
+  // names that phase rather than the search it is not (veryfront-issue-inbox#4019).
+  it("names the document phase in the credential receipt of an exact lookup", async () => {
+    const path = "knowledge/allowed/policy.md";
+    const run = token({ scope: ["projects:read", "files:read", "runs:read"] });
+    const helper = token({ scope: ["projects:read", "files:read"] });
+    const document = {
+      query: path,
+      mode: "search",
+      data: [{ ...response.data[0], matched_fields: ["path"], content: "# Exact document" }],
+      returned: 1,
+      total_matches: 1,
+      page_info: response.page_info,
+      shard: { shard_index: 0, shard_count: 1, total_items: 180 },
+    };
+    const receipts = await credentialReceipts(() =>
+      withMockFetch(
+        () => Promise.resolve(Response.json(document)),
+        async () => {
+          const claims = await verified(
+            run,
+            { agentConfig: { knowledge: selector } },
+            "run-1",
+            helper,
+          );
+          await runWithVerifiedHostedKnowledge(
+            claims,
+            () => customTool().execute({ lookup_target: { path } }),
+          );
+        },
+      )
+    );
+    assertEquals(receipts.info, [{
+      requestAuthority: "scoped-helper",
+      phase: "document",
+      projectSlug: "demo-project",
+    }]);
+    assertEquals(receipts.debug, []);
+  });
 });
 
 describe("native custom document refusal and compatibility", () => {
@@ -1471,6 +1628,13 @@ async function withSharedHost<T>(fn: () => T | Promise<T>): Promise<T> {
 }
 
 describe("dual-authority shared framework knowledge", () => {
+  it("matches the source issuer to the host API origin even with an API path", async () => {
+    await withSharedHost(async () => {
+      Deno.env.set("VERYFRONT_PUBLIC_API_BASE_URL", "https://sdk-shared.example.test/api");
+      const source = sharedSourceToken({ iss: "https://sdk-shared.example.test" });
+      assertEquals(typeof await prepareShared(sharedBody(undefined, source)), "function");
+    });
+  });
   it("keeps source authority separate when the helper carries the worker generation", async () => {
     await withSharedHost(async () => {
       const actor = {
@@ -1576,6 +1740,16 @@ describe("dual-authority shared framework knowledge", () => {
         const source of [
           sharedSourceToken(),
           sharedSourceToken({ aud: "veryfront-api/source-read" }, "vf-source-read+jwt"),
+          sharedSourceToken({
+            aud: "veryfront-api/source-read",
+            iss: "https://sdk-shared.example.test",
+          }, "vf-source-read+jwt"),
+          sharedSourceToken({
+            tokenUse: "published_source_read",
+            iss: "https://sdk-shared.example.test",
+            runId: "run-1",
+            agentId: "agent-1",
+          }),
           sharedSourceToken({
             tokenUse: "published_source_read",
             runId: "run-1",
@@ -1685,6 +1859,9 @@ describe("shared credential and source boundaries", () => {
           const changes of [
             { tokenUse: "project_scoped_service_account" },
             { extra: "unaccepted" },
+            { iss: "https://other.example.test" },
+            { iss: "https://sdk-shared.example.test/path" },
+            { iss: null },
             { scope: ["files:read", "files:read"] },
             { scope: ["projects:read"] },
             { iat: now - 3601, exp: now + 60 },

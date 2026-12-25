@@ -3011,8 +3011,10 @@ describe("runtime-bridge", () => {
           stream: textDeltasFromProviderBody(
             await requestStream({
               url: "https://provider.test/v1/messages",
-              fetchImpl: (input, init) => {
-                requestSignal = new Request(input, init).signal;
+              fetchImpl: (_input, init) => {
+                // Observe the signal fetch receives. Node can collect a temporary
+                // Request's dependent controller before the deadline fires.
+                requestSignal = init?.signal ?? undefined;
                 return Promise.resolve(new Response(stalledAfterFirstChunkBody()));
               },
               init: { method: "POST" },

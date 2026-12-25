@@ -1,0 +1,57 @@
+{
+  "contractId": "veryfront.delegated-user-unattended-grant.claims.v1",
+  "producer": "veryfront-api/src/lib/auth/delegated-user-contract.ts",
+  "notes": [
+    "An unattended delegated grant (step 4 of the delegated actions plan): the attended grant's claims without sid, plus anchor naming the person's standing consent, under tokenUse delegated_user_unattended.",
+    "A verifier that predates it must refuse it: its tokenUse is not delegated_user, and a strict attended schema refuses the anchor claim and the missing sid.",
+    "A runtime reads only exp, cnf.jkt and authorization_details[0].actions; it never needs sid or anchor.",
+    "iat and exp are fixed sample values 900 seconds apart; the payload digest is SHA-256 over the canonical JSON of payload (sorted keys)."
+  ],
+  "attended": {
+    "payload": {
+      "sub": "22222222-2222-4222-8222-222222222222",
+      "act": {
+        "sub": "veryfront-agent-run:33333333-3333-4333-8333-333333333333",
+        "sub_profile": "ai_agent",
+        "run_id": "33333333-3333-4333-8333-333333333333",
+        "agent_id": "veryfront"
+      },
+      "aud": "veryfront-api",
+      "tokenUse": "delegated_user",
+      "jti": "44444444-4444-4444-8444-444444444444",
+      "sid": "session-jti-1",
+      "account": "55555555-5555-4555-8555-555555555555",
+      "project": "66666666-6666-4666-8666-666666666666",
+      "authorization_details": [
+        { "type": "veryfront_delegated_actions", "actions": ["projects.search", "projects.create"] }
+      ],
+      "iat": 1798128000,
+      "exp": 1798128900,
+      "cnf": { "jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" }
+    }
+  },
+  "unattended": {
+    "payloadSha256": "0e772b9e3c357e8bf1912e4f888b5417db58ce205f2e7ea0f9fc5fc94cbcac7d",
+    "payload": {
+      "sub": "22222222-2222-4222-8222-222222222222",
+      "act": {
+        "sub": "veryfront-agent-run:33333333-3333-4333-8333-333333333333",
+        "sub_profile": "ai_agent",
+        "run_id": "33333333-3333-4333-8333-333333333333",
+        "agent_id": "veryfront"
+      },
+      "aud": "veryfront-api",
+      "tokenUse": "delegated_user_unattended",
+      "jti": "44444444-4444-4444-8444-444444444444",
+      "anchor": { "typ": "standing_consent", "id": "77777777-7777-4777-8777-777777777777" },
+      "account": "55555555-5555-4555-8555-555555555555",
+      "project": "66666666-6666-4666-8666-666666666666",
+      "authorization_details": [
+        { "type": "veryfront_delegated_actions", "actions": ["projects.search", "projects.create"] }
+      ],
+      "iat": 1798128000,
+      "exp": 1798128900,
+      "cnf": { "jkt": "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I" }
+    }
+  }
+}

@@ -1101,6 +1101,32 @@ Deno.test("createHostedProjectRemoteToolSources applies API and Studio policies 
   );
 });
 
+it("uses the active name gate without consulting the fallback for custom MCP servers", async () => {
+  const active = new Set(["read_issue"]);
+  const createSource = (activation: Set<string> | null) =>
+    createHostedProjectRemoteToolSources({
+      authToken: "test",
+      apiMcpUrl: "https://api.example/mcp",
+      mcpServers: [{ id: "issues", endpoint: "https://issues.example/mcp" }],
+      getProjectId: () => "project-1",
+      activatedRemoteToolNames: activation,
+      get allowedToolNames(): Set<string> {
+        throw new Error("The activation override takes precedence");
+      },
+      createRemoteToolSource: () =>
+        createRemoteSource({ tools: [simpleTool("read_issue"), simpleTool("write_issue")] }),
+    })[0]!;
+  const source = createSource(active);
+  assertEquals((await source.listTools()).map(({ name }) => name), ["read_issue"]);
+  await assertRejects(() => source.executeTool("write_issue", {}));
+  active.add("write_issue");
+  assertEquals(await source.executeTool("write_issue", {}), { ok: true });
+  assertEquals((await createSource(null).listTools()).map(({ name }) => name), [
+    "read_issue",
+    "write_issue",
+  ]);
+});
+
 Deno.test("createHostedProjectRemoteToolSources builds explicit MCP server lists", async () => {
   const configs: RemoteMCPToolSourceConfig[] = [];
   let activeProjectId = "project-1";
@@ -1409,6 +1435,79 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
   await assertRejects(() =>
     sources[0]!.executeTool("veryfront__create_server", {}, { projectId: "project-1" })
   );
+});
+
+it("snapshots API schemas once per fetch and isolates every listing", async () => {
+  const definition = projectFileTool("get_file");
+  definition.outputSchema = { type: "object", required: ["content"] };
+  definition.display = { running: "Reading" };
+  definition.discovery = { version: 1, type: "platform", domain: "files" };
+  const phases: string[] = [];
+  let branch = "first";
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    getActiveBranchId: () => branch,
+    createRemoteToolSource: () => createRemoteSource({ tools: [definition] }),
+    traceRemoteTools: (name, operation) => {
+      phases.push(name);
+      return operation();
+    },
+  });
+  const list = async () => (await hosted!.listTools())[0]!;
+  const [first, second] = await Promise.all([list(), list()]);
+  first.parameters.required = ["injected"];
+  first.outputSchema!.required = ["injected"];
+  first.discovery!.domain = "changed";
+  definition.parameters.required = [...definition.parameters.required!, "next"];
+  for (const copy of [second, await list()]) {
+    assertEquals(copy.parameters.required, ["project_reference", "path"]);
+    assertEquals(copy.outputSchema!.required, ["content"]);
+    assertEquals(copy.discovery!.domain, "files");
+    assertEquals(Object.getPrototypeOf(copy.discovery!), null);
+    assertEquals(Object.isFrozen(copy.display), true);
+  }
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 1);
+  branch = "second";
+  assertEquals((await list()).parameters.required, ["project_reference", "path", "next"]);
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 2);
+});
+
+it("keeps hosted schemas detached and checks custom filter output", async () => {
+  const definition = simpleTool("get_file");
+  const source = createRemoteSource({ tools: [definition] });
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () => source,
+  });
+  const [first] = await hosted!.listTools();
+  first!.parameters.required = ["injected"];
+  const [second] = await hosted!.listTools();
+  assertEquals(second!.parameters, { type: "object", properties: {} });
+  assertEquals(definition.parameters, second!.parameters);
+
+  let reads = 0;
+  const custom = createHostedProjectRemoteToolSource({
+    source,
+    filterToolDefinitions: ({ toolDefinitions }) => {
+      Object.defineProperty(toolDefinitions[0]!, "outputSchema", {
+        get() {
+          reads++;
+          return {};
+        },
+      });
+      return [...toolDefinitions];
+    },
+  });
+  await assertRejects(() => custom.listTools(), TypeError, "accessor output schema");
+  assertEquals(reads, 0);
 });
 
 Deno.test("hosted platform aliases preserve exact ceilings, live activation, and access filtering", async () => {
