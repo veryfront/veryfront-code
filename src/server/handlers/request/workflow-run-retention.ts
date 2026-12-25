@@ -80,7 +80,8 @@ export async function sweepExpiredWorkflowRuns(
   }
   const result = { stores: prefixes.length, deleted };
   if (!failed && deleted === 0) {
-    serverLogger.info("[workflow-run-retention] Sweep completed", result);
+    // A busy repair lock or the per-store call limit can leave work for the next sweep.
+    serverLogger.info("[workflow-run-retention] Sweep returned without step errors", result);
   }
   return result;
 }
@@ -99,6 +100,11 @@ const REDIS_FAILURE_CODES = new Set([
   "CERT_HAS_EXPIRED",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
   "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "MOVED",
+  "CROSSSLOT",
+  "CLUSTERDOWN",
   "NOPERM",
   "NOAUTH",
   "WRONGPASS",
@@ -113,7 +119,7 @@ function logSweepFailure(step: string, error: unknown): void {
   let errorCode = "unknown";
   try {
     if (error instanceof Error) {
-      errorName = "Error";
+      errorName = error instanceof TypeError ? "TypeError" : "Error";
       const code = "code" in error ? error.code : undefined;
       const message = error.message;
       if (typeof code === "string" && REDIS_FAILURE_CODES.has(code)) {

@@ -3205,7 +3205,10 @@ export class RedisBackend implements WorkflowBackend {
       TERMINAL_RETENTION_REPAIR_PAGE_LIMIT,
     );
     // Another process is repairing this store: stop until the next scheduled sweep.
-    if (repair === "busy") return { candidates: [], hasMore: false };
+    if (repair === "busy") {
+      logger.debug("[workflow-run-retention] Deferred store repair because the lock is busy");
+      return { candidates: [], hasMore: false };
+    }
     if (repair === "incomplete") return { candidates: [], hasMore: true };
     await this.requeueAbandonedDeliveries(client);
     const raw = await client.eval(
