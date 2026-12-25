@@ -243,6 +243,13 @@ a startup tool removed by those restrictions is unavailable on that step. Other
 authorized tools remain discoverable. Omit `eagerTools` to keep the default
 startup set.
 
+In a deferred catalog, the model gets compact definitions for supported Veryfront
+startup tools that work with files, agents, runs, members, uploads, knowledge and
+integrations. These definitions omit deprecated aliases. Use `file_path` for
+`veryfront__get_file` and `veryfront__update_file`, and `path` for
+`veryfront__create_file`. The runtime keeps the full catalog for schema lookup and
+execution. Project tools and tools loaded through search keep their original definitions.
+
 ```ts
 import { agent } from "veryfront/agent";
 import { tool } from "veryfront/tool";

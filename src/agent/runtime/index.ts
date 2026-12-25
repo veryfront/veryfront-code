@@ -491,6 +491,7 @@ import {
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
+import { startupModelTools } from "./startup-model-tools.ts";
 import { withToolSignatures } from "./tool-signature.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
@@ -2581,7 +2582,8 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       !input.agentWriteFinalResponseToolGuardEnabled
     ? filterVisibleProviderTools(input.providerTools, visibleToolNames)
     : [];
-  const runtimeTools = convertToolsToRuntimeTools(tools, {
+  const modelTools = startupModelTools(tools, input.plan.bootstrapToolNames);
+  const runtimeTools = convertToolsToRuntimeTools(modelTools, {
     model: input.model,
     ...input.toolSchemaOptions,
     providerTools: stepProviderTools,
