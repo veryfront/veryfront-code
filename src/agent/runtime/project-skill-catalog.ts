@@ -57,6 +57,7 @@ const ObjectFreeze = Object.freeze;
 const ObjectKeys = Object.keys;
 const ReflectApply = Reflect.apply;
 
+const PROJECT_SKILL_LIST_CONCURRENCY = 3;
 const PROJECT_SKILL_FETCH_CONCURRENCY = 16;
 
 class RuntimeSkillCatalogBudget {
@@ -654,7 +655,10 @@ export async function getRuntimeProjectSkillCatalog(
   const filesByPath = new Map<string, RuntimeProjectFileListItem>();
   const listingBudget = createRuntimeProjectFileListingBudget();
   let hasAvailableListing = false;
-  for (const prefix of new Set([...skillPrefixes, "agents"])) {
+  const prefixes = [...new Set([...skillPrefixes, "agents"])];
+  // The listings share one page and byte budget. Retain each path as it
+  // arrives, then apply skill precedence in configured prefix order below.
+  await mapWithConcurrency(prefixes, PROJECT_SKILL_LIST_CONCURRENCY, async (prefix) => {
     const prefixWithSlash = `${prefix}/`;
     const files = snapshotProjectFileList(
       await budget.run((abortSignal) =>
@@ -671,7 +675,7 @@ export async function getRuntimeProjectSkillCatalog(
         })
       ),
     );
-    if (!files) continue;
+    if (!files) return;
     hasAvailableListing = true;
     for (const file of files) {
       // Custom clients may ignore the server-side catalog filter.
@@ -679,7 +683,7 @@ export async function getRuntimeProjectSkillCatalog(
       if (!filesByPath.has(file.path)) catalogBudget.retainPath();
       filesByPath.set(file.path, file);
     }
-  }
+  });
   if (!hasAvailableListing) {
     return sortSkillsById(builtinSkills);
   }
