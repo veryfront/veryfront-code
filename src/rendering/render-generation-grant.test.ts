@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { FakeTime } from "#std/testing/time";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exportSPKI, generateKeyPair, SignJWT } from "npm:jose@5.9.6";
@@ -105,6 +106,49 @@ describe("renderer generation grant consumption", () => {
   });
 
   for (const phase of ["publication", "readiness"]) {
+    it(`rejects expiry during shared ${phase} without retiring the owner`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      const longer = await fixture.sign({ exp: fixture.now + 120 });
+      using time = new FakeTime(fixture.now * 1000);
+      const dispatch = {
+        ...input.dispatch,
+        createArtifacts() {
+          const owner = input.dispatch.createArtifacts();
+          return {
+            ...owner,
+            async prepare() {
+              const publication = await owner.prepare();
+              if (phase === "publication") time.tick(60_000);
+              return publication;
+            },
+          };
+        },
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          async start() {
+            events.push("launch");
+            if (phase === "readiness") time.tick(60_000);
+          },
+        }),
+      };
+      try {
+        await assertRejects(
+          () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+          Error,
+          "Invalid render generation grant",
+        );
+        assertEquals(
+          events,
+          phase === "publication" ? ["prepare", "start"] : ["prepare", "start", "launch"],
+        );
+        const response = await renderPreparedGenerationWithGrant({ ...input, token: longer });
+        assertEquals(await response.text(), "rendered");
+      } finally {
+        await input.pool.close();
+      }
+      assertEquals(events, ["prepare", "start", "launch", "render", "stop", "release"]);
+    });
+
     it(`frees a cancelled request slot during shared ${phase}`, async () => {
       const { input, events } = await preparedFixture(1);
       const waiting = Promise.withResolvers<void>();
@@ -547,5 +591,5 @@ async function preparedFixture(maxConcurrentRenders = 2) {
       },
     },
   };
-  return { input, events };
+  return { input, events, fixture };
 }

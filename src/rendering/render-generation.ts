@@ -4,7 +4,8 @@ import { completeOnResponseBodyConsumption } from "#veryfront/platform/compat/ht
 
 /** A renderer already bound to one immutable artifact generation. */
 export interface RenderGenerationExecutor {
-  render(request: Request): Promise<Response>;
+  /** Recheck this request's authority after any shared startup waits. */
+  render(request: Request, assertAuthorized?: () => void): Promise<Response>;
   /**
    * Stop execution and settle only when no executor can access the artifacts.
    * Sending a termination signal or closing a listener alone is insufficient.
@@ -64,7 +65,11 @@ export class RenderGeneration {
   }
 
   /** Completion callback errors do not change rendering or admission settlement. */
-  async render(request: Request, onComplete?: () => void): Promise<Response> {
+  async render(
+    request: Request,
+    onComplete?: () => void,
+    assertAuthorized?: () => void,
+  ): Promise<Response> {
     request.signal.throwIfAborted();
     if (!this.#accepting) {
       throw SERVICE_OVERLOADED.create({ detail: "Render generation is draining" });
@@ -83,7 +88,8 @@ export class RenderGeneration {
     };
     this.#active.add(finish);
     try {
-      const response = await this.#render(request);
+      assertAuthorized?.();
+      const response = await this.#render(request, assertAuthorized);
       return completeOnResponseBodyConsumption(
         response,
         finish,
