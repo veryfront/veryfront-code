@@ -3176,14 +3176,16 @@ it("uses the original pinned Node only on an RC diagnostic mirror miss", async (
       esac
     }
   `;
-  for (const [failure, expected] of [
-    ["", mirror],
-    ["manifest unknown: Failed to fetch", pin],
-    [`failed to resolve reference "${mirror}": not found`, pin],
-    ["unauthorized: authentication required", null],
-    ["digest mismatch", null],
-    ["connection refused", null],
-  ] as const) {
+  for (
+    const [failure, expected] of [
+      ["", mirror],
+      ["manifest unknown: Failed to fetch", pin],
+      [`failed to resolve reference "${mirror}": not found`, pin],
+      ["unauthorized: authentication required", null],
+      ["digest mismatch", null],
+      ["connection refused", null],
+    ] as const
+  ) {
     const result = await new Deno.Command("bash", {
       args: ["-c", fixture + run],
       env: {
@@ -3194,7 +3196,9 @@ it("uses the original pinned Node only on an RC diagnostic mirror miss", async (
       },
     }).output();
     assertEquals(result.code, expected ? 23 : 1);
-    const calls = decoder.decode(result.stdout).split("\n").filter((line) => line.startsWith("RUN "));
+    const calls = decoder.decode(result.stdout).split("\n").filter((line) =>
+      line.startsWith("RUN ")
+    );
     assertEquals(calls, expected ? [`RUN ${expected}`] : []);
   }
 });
