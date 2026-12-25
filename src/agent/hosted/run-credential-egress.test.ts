@@ -84,14 +84,16 @@ describe("host run credential egress", () => {
   it("allows only the host to select a bodyless GET", async () => {
     const { operation, context, requests, routes, vault, owner } = setup();
     const status = routes[1]!;
-    assertThrows(() =>
-      createRunCredentialEgressOperation({
-        vault,
-        signal: owner.signal,
-        allowedOrigins: ["https://api.example.test"],
-        routes: [{ ...status, method: "DELETE" as never }],
-      })
-    );
+    for (const method of ["DELETE", null]) {
+      assertThrows(() =>
+        createRunCredentialEgressOperation({
+          vault,
+          signal: owner.signal,
+          allowedOrigins: ["https://api.example.test"],
+          routes: [{ ...status, method: method as never }],
+        })
+      );
+    }
     for (const body of ["", "{}"]) {
       await assertRejects(() => collect(operation, { routeId: "status", body }, context));
     }

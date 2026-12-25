@@ -63,7 +63,7 @@ export function createRunCredentialEgressOperation(options: {
   if (!origins.size || options.routes.length > 64) throw unavailable();
   for (const route of options.routes) {
     const url = new URL(route.url);
-    const method = route.method === undefined ? "POST" : route.method;
+    const { method = "POST" } = route;
     if (
       !/^[a-z][a-z0-9.-]{0,127}$/.test(route.id) || routes.has(route.id) ||
       (method !== "POST" && method !== "GET") ||

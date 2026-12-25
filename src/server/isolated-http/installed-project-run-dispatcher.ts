@@ -6,6 +6,7 @@ import {
 } from "./installed-configuration-registry.ts";
 import type { CapturedProjectConfiguration } from "../project-env/captured-configuration.ts";
 import { dispatchAdmittedProjectRun } from "#veryfront/agent/service/admitted-project-run-dispatch.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { executeInstalledProjectRun } from "#veryfront/agent/hosted/installed-project-run-session.ts";
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
 import type { HostedExecutorSessionPool } from "#veryfront/agent/hosted/executor-session-pool.ts";
@@ -84,12 +85,12 @@ export function createInstalledProjectRunDispatcher(options: {
       fetch: transport,
       resolveSource(selection) {
         ownerSignal.throwIfAborted();
-        // The API binds stop authority to a public run ID, which must be one path segment.
+        // Match the API admission receipt's PublicRunIdSchema before building stop routes.
         if (
           api.protocol === "https:" && stopToken !== null &&
           !/^[a-zA-Z0-9_-]{1,128}$/.test(selection.runId)
         ) {
-          throw new TypeError("Invalid public run ID");
+          throw new BrokerIngressError(400, "BROKER_INGRESS_INVALID_BODY");
         }
         const source = registry.select(selection.runtimeConfiguration);
         if (source.configuration.projectSlug !== selection.projectSlug) {

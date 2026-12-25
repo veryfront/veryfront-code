@@ -1,5 +1,6 @@
 import { createInstalledProjectRunBroker } from "./installed-project-run-broker.ts";
-import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createInstalledProjectRunDispatcher } from "./installed-project-run-dispatcher.ts";
 import { fixture, projectId } from "./installed-project-run-dispatcher.test-helpers.ts";
@@ -65,7 +66,21 @@ describe("installed project-run dispatcher", () => {
   it("rejects invalid public stop IDs before admission", async () => {
     for (const runId of ["run%2Fother", "x".repeat(129)]) {
       const f = await fixture("ok", { result: "done" }, true, { runId });
-      await assertRejects(f.call, TypeError, "Invalid public run ID");
+      const error = await assertRejects(f.call, BrokerIngressError);
+      assert(error instanceof BrokerIngressError);
+      assertEquals(error.status, 400);
+      assertEquals(error.errorCode, "BROKER_INGRESS_INVALID_BODY");
+      assertEquals(f.order, []);
+      assertEquals(f.outbound, []);
+    }
+  });
+  it("rejects normalized dot segments at ingress before admission", async () => {
+    for (const runId of [".", ".."]) {
+      const f = await fixture("ok", { result: "done" }, true, { runId });
+      const error = await assertRejects(f.call, BrokerIngressError);
+      assert(error instanceof BrokerIngressError);
+      assertEquals(error.status, 403);
+      assertEquals(error.errorCode, "BROKER_INGRESS_SCOPE_DENIED");
       assertEquals(f.order, []);
       assertEquals(f.outbound, []);
     }
