@@ -1664,6 +1664,63 @@ describe("agent/agent-service-auth", () => {
     }
   });
 
+  it("requires an independent call for a gated payment even under an admitted wrapper", async () => {
+    const platformToolDependencies = [{
+      toolId: "intake",
+      platformTools: ["mollie__create_refund"],
+    }];
+    const fixture = await createRs256JwtFixture({
+      ...apiRunEventWriterContract.payload,
+      agentId: "ingestion-agent",
+      platformToolDependencies,
+    });
+    pinHostedWriterFixture(fixture);
+    const auth = createHostedServiceAuth({
+      authProvider: webCryptoAuthProvider,
+      getConfig: () => ({
+        OAUTH_PUBLIC_KEY: fixture.publicKeyPem,
+        SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: apiRunEventWriterContract.payload.serviceAccountId,
+        NODE_ENV: "production",
+        VERYFRONT_API_URL: "https://api.example.test",
+      }),
+    });
+    const scope = {
+      projectId: "11111111-1111-4111-8111-111111111111",
+      runId: "run_1",
+      agentId: "ingestion-agent",
+    };
+    const verification = await auth.verifyRunEventAppendToken({ token: fixture.token, ...scope });
+    const name = "mollie__create_refund";
+    let sent = false;
+    const source = markTrustedPlatformSource({
+      id: "platform",
+      listTools: async () => [{
+        name,
+        description: "Refund",
+        parameters: { type: "object" as const, "x-veryfront-payment-approval": true },
+      }],
+      executeTool: async () => {
+        sent = true;
+        return {};
+      },
+    });
+    const intake = dynamicTool({
+      id: "intake",
+      description: "Intake",
+      inputSchema: {},
+      delegatedPlatformTools: [name],
+      execute: async (_, context) => await context!.executePlatformTool!(name, {}),
+    });
+    await runWithVerifiedPlatformToolDependencies(verification, scope, async () => {
+      await assertRejects(
+        () => executeConfiguredTool("intake", {}, { intake }, scope, [], [source]),
+        Error,
+        "directly",
+      );
+    });
+    assertEquals(sent, false);
+  });
+
   it("executes only the signed wrapper dependency during its exact active invocation", async () => {
     const platformToolDependencies = [{
       toolId: "intake",
