@@ -108,6 +108,13 @@ export type {
 } from "./approval.ts";
 export { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 export type { InputRequestApprovalGateOptions } from "./approval-input-request-gate.ts";
+export { assertFourEyes, createCallbackApprovalGate } from "./approval-callback-gate.ts";
+export type {
+  CallbackApprovalAnswer,
+  CallbackApprovalGateOptions,
+  CallbackApprovalTicket,
+  FourEyesParties,
+} from "./approval-callback-gate.ts";
 export type { DynamicToolConfig } from "./factory.ts";
 export type {
   ActsForPeopleDeclaration,

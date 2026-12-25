@@ -12,6 +12,7 @@ import {
 } from "./mcp-tool-policy.ts";
 import {
   type HostToolSet,
+  list,
   type RemoteToolSource,
   role,
   type ToolApprovalDecision,
@@ -661,7 +662,13 @@ describe("agent/mcp-tool-policy approval", () => {
     const requests: ToolApprovalRequest[] = [];
     const wrapped = wrapRemoteToolSourceWithMcpPolicy(recordingSource([]), {
       approval: "always",
-      approvalPolicy: { approvers: [role("admin")], stepUpSeconds: 300, expiresInSeconds: 600 },
+      approvalPolicy: {
+        approvers: [role("admin")],
+        stepUpSeconds: 300,
+        quorum: 2,
+        expiresInSeconds: 600,
+        escalation: { afterSeconds: 300, approvers: [list("on-call")] },
+      },
     });
 
     await wrapped.executeTool(
@@ -672,7 +679,9 @@ describe("agent/mcp-tool-policy approval", () => {
     assertEquals(requests[0]?.policy, {
       approvers: [{ kind: "role", role: "admin" }],
       stepUpSeconds: 300,
+      quorum: 2,
       expiresInSeconds: 600,
+      escalation: { afterSeconds: 300, approvers: [{ kind: "list", name: "on-call" }] },
     });
   });
 
@@ -683,6 +692,15 @@ describe("agent/mcp-tool-policy approval", () => {
         { approval: "always", approvalPolicy: { stepUpSeconds: 0 } },
         { approval: "always", approvalPolicy: { approvers: [] } },
         { approval: "always", approvalPolicy: { summary: "Delete {id}" } },
+        { approval: "always", approvalPolicy: { quorum: 2 } },
+        {
+          approval: "always",
+          approvalPolicy: {
+            approvers: [role("admin")],
+            expiresInSeconds: 600,
+            escalation: { afterSeconds: 600, approvers: [role("owner")] },
+          },
+        },
         { approvalPolicy: { stepUpSeconds: 60 } },
         { approval: "sometimes" },
         { approval: { tools: "delete_contact" } },

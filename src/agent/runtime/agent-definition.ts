@@ -48,32 +48,41 @@ export const getRuntimeAgentMcpToolApprovalSchema = defineSchema((v) =>
   ])
 );
 
+const getMcpApproversSchema = defineSchema((v) =>
+  v.array(
+    v.union([
+      v.object({
+        kind: v.literal("user"),
+        userId: v.string().regex(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+        ),
+      }).strict(),
+      v.object({
+        kind: v.literal("role"),
+        role: v.enum(["owner", "admin", "developer", "member"] as const),
+      }).strict(),
+      v.object({
+        kind: v.literal("list"),
+        name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+      }).strict(),
+    ]),
+  ).min(1).max(20)
+);
+
 /**
  * Schema for approver settings of gated MCP tool calls. It mirrors a local tool's `approval` policy
  * without `summary`; the runtime re-validates it with the same rules when the server is configured.
  */
 export const getRuntimeAgentMcpToolApprovalPolicySchema = defineSchema((v) =>
   v.object({
-    approvers: v.array(
-      v.union([
-        v.object({
-          kind: v.literal("user"),
-          userId: v.string().regex(
-            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-          ),
-        }).strict(),
-        v.object({
-          kind: v.literal("role"),
-          role: v.enum(["owner", "admin", "developer", "member"] as const),
-        }).strict(),
-        v.object({
-          kind: v.literal("list"),
-          name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
-        }).strict(),
-      ]),
-    ).min(1).max(20).optional(),
+    approvers: getMcpApproversSchema().optional(),
     stepUpSeconds: v.number().int().min(1).max(86_400).optional(),
+    quorum: v.number().int().min(1).max(10).optional(),
     expiresInSeconds: v.number().int().min(1).max(7 * 86_400).optional(),
+    escalation: v.object({
+      afterSeconds: v.number().int().min(60).max(7 * 86_400),
+      approvers: getMcpApproversSchema(),
+    }).strict().optional(),
   }).strict()
 );
 

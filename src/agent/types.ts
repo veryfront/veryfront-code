@@ -131,7 +131,7 @@ export type AgentMcpToolApproval = "never" | "always" | { tools: string[] };
  */
 export type AgentMcpToolApprovalPolicy = Pick<
   ToolApprovalPolicy,
-  "approvers" | "stepUpSeconds" | "expiresInSeconds"
+  "approvers" | "stepUpSeconds" | "quorum" | "expiresInSeconds" | "escalation"
 >;
 
 /** Policy for tools exposed by one MCP server. */

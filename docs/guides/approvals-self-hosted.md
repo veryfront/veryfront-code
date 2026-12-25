@@ -93,7 +93,41 @@ The channel fails closed. A gated call returns a `not_approved` result, and neve
 - The policy asks for a `quorum` above 1 or a `stepUpSeconds` sign-in check, which this channel cannot prove.
 - The store fails, the call expires, or its run is cancelled before anyone decides.
 
+A policy's `escalation` asks nobody else on this channel: the call waits for its named approvers until it expires.
+
 A runtime with no approval channel at all refuses every gated call with a `PERMISSION_DENIED` error.
+
+## Use your own store
+
+When approvals live in a database or service of your own, build the channel with `createCallbackApprovalGate()` from `veryfront/tool`. `open` records the call and asks its approvers, and `wait` resolves with the answer. Create one gate per run:
+
+```ts
+import { createCallbackApprovalGate } from "veryfront/tool";
+import { approvalStore } from "./approval-store.ts";
+
+export const approvalGateFor = (requester: string) =>
+  createCallbackApprovalGate({
+    requester,
+    resolveApprovers: () => ["alice@example.com", "bob@example.com"],
+    open: (ticket) => approvalStore.create(ticket),
+    wait: (id, signal) => approvalStore.waitForAnswer(id, signal),
+    close: (id, outcome) => approvalStore.close(id, outcome),
+  });
+```
+
+The gate accepts an answer only from an approver on the ticket who is neither the requester nor a maker, and refuses the call when a callback throws or never answers. It takes a `stepUpSeconds` policy when each answer carries `signedInAt`. It refuses a `quorum` above 1.
+
+Your approver UI can refuse a wrong answer before it is stored. `assertFourEyes` throws `PERMISSION_DENIED` when the responder started the run or made the change:
+
+```ts
+import { assertFourEyes } from "veryfront/tool";
+
+assertFourEyes({
+  requester: "alice@example.com",
+  responder: "bob@example.com",
+  makers: ["carol@example.com"],
+});
+```
 
 ## Approvals inside workflows
 

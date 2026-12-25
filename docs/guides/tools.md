@@ -902,8 +902,8 @@ function.
 
 Tools from an agent's `mcpServers` use the same approval flow. Set
 `toolPolicy.approval` on the server to `"always"` or `{ tools: [...] }`, and
-optionally `toolPolicy.approvalPolicy` with `approvers`, `stepUpSeconds`, and
-`expiresInSeconds`. The checker sees `Approve <tool> on <server>`, and the
+name who approves in `toolPolicy.approvalPolicy`: `approvers`, and optionally
+`stepUpSeconds`, `quorum`, `expiresInSeconds`, and `escalation`. The checker sees `Approve <tool> on <server>`, and the
 approval request carries the server id in `request.mcpServerId`. A denied call
 never reaches the MCP server, and a host without `requestToolApproval` refuses
 every gated call. See
