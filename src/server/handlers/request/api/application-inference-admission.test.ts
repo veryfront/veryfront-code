@@ -69,10 +69,13 @@ function sealedRunEventToken(body: Record<string, unknown>, use?: "run_event") {
   });
 }
 
-function admitWith(respond: (request: Request) => Promise<Response>) {
+function admitWith(
+  respond: (request: Request) => Promise<Response>,
+  proxyToken?: string,
+) {
   const admit = createHostApplicationInferenceAdmission(
     new Request("https://synthetic.example.test/api/ag-ui"),
-    context(),
+    { ...context(), proxyToken },
     {
       getHostEnv: hostEnv(HOST_ENV),
       createOriginBoundFetch: () => (input, init) => respond(new Request(input, init)),
@@ -231,18 +234,31 @@ describe("host application inference admission", () => {
     );
   });
 
+  it("sends no project token when the request has none", async () => {
+    let sent: boolean | undefined;
+    await admitWith(async (request) => {
+      sent = request.headers.has("x-token");
+      return Response.json(encryptedAdmission(await readJsonBody(request)));
+    })("assistant");
+
+    assertEquals(sent, false);
+  });
+
   it("asks once more without the event token when the API refuses the field", async () => {
     const bodies: Record<string, unknown>[] = [];
+    const projectTokens: Array<string | null> = [];
     const admission = await admitWith(async (request) => {
+      projectTokens.push(request.headers.get("x-token"));
       const body = await readJsonBody(request);
       bodies.push(body);
       if (body.runEventToken === true) {
         return Response.json({ detail: "Unrecognized key: runEventToken" }, { status: 400 });
       }
       return Response.json(encryptedAdmission(body));
-    })("assistant");
+    }, "synthetic-project-token")("assistant");
 
     assertEquals(bodies.map((body) => body.runEventToken), [true, undefined]);
+    assertEquals(projectTokens, ["synthetic-project-token", "synthetic-project-token"]);
     assertEquals(bodies[0]!.requestId === bodies[1]!.requestId, false);
     assertEquals(admission.inferenceToken, INFERENCE_TOKEN);
     assertEquals(admission.runEventToken, undefined);
