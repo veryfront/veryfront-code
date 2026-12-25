@@ -129,7 +129,7 @@ describe("host application inference admission", () => {
     const requests: Request[] = [];
     const admit = createHostApplicationInferenceAdmission(
       new Request("https://synthetic.example.test/api/ag-ui"),
-      context(),
+      { ...context(), proxyToken: "synthetic-project-token" },
       {
         getHostEnv: hostEnv(HOST_ENV),
         createOriginBoundFetch: (origin) => async (input, init) => {
@@ -167,6 +167,7 @@ describe("host application inference admission", () => {
       "/internal/application-agui-inference/admissions",
     );
     assertEquals(admissionRequest.headers.get("authorization"), BASIC_AUTH);
+    assertEquals(admissionRequest.headers.get("x-token"), "synthetic-project-token");
     assertEquals(admissionRequest.headers.get("content-type"), "application/json");
     const admissionBody = await readJsonBody(admissionRequest);
     assertEquals({
@@ -195,6 +196,7 @@ describe("host application inference admission", () => {
       `/internal/application-agui-inference/runs/${RUN_ID}/finalize`,
     );
     assertEquals(finalizeRequest.headers.get("authorization"), BASIC_AUTH);
+    assertEquals(finalizeRequest.headers.has("x-token"), false);
     assertEquals(await readJsonBody(finalizeRequest), {
       status: "completed",
       inferenceToken: INFERENCE_TOKEN,
