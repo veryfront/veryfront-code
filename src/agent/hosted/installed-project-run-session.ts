@@ -1,3 +1,5 @@
+import { readRunStopObserverExpiry } from "#veryfront/server/handlers/request/project-run-cancellation-observer.ts";
+import { requireInferenceProviderCredential } from "#veryfront/provider/runtime-loader/provider-request-init.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import { decodeProjectRunOutput } from "./project-run-output-stream.ts";
@@ -32,7 +34,7 @@ export async function executeInstalledProjectRun(options: {
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
-  /** Trusted host routes only. Does not switch the legacy executor bootstrap to credential-free mode. */
+  /** Trusted host routes only. A supplied stop capability stays in the host vault. */
   credentialEgress?: Omit<
     Parameters<typeof createRunCredentialEgressOperation>[0],
     "vault" | "signal"
@@ -71,6 +73,20 @@ export async function executeInstalledProjectRun(options: {
     installation.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
+  const { stopToken, ...withoutStop } = credentials;
+  const hostStop = credentialEgress && stopToken !== undefined;
+  let hostStopExpiresAt: number | null | undefined;
+  if (hostStop) {
+    requireInferenceProviderCredential(stopToken, "Run stop token header");
+    for (const id of ["run.cancellation-status", "run.cancellation-ack", "run.pause-ack"]) {
+      const expectedMethod = id === "run.cancellation-status" ? "GET" : "POST";
+      const route = credentialEgress.routes.find((candidate) => candidate.id === id);
+      if (route?.credential !== "stopToken" || (route.method ?? "POST") !== expectedMethod) {
+        throw new TypeError("Incomplete host stop routes");
+      }
+    }
+    hostStopExpiresAt = readRunStopObserverExpiry(stopToken) ?? null;
+  }
   if (await computeHash(rawBody) !== installation.requestSha256) {
     throw new TypeError("Installed run request digest mismatch");
   }
@@ -100,7 +116,12 @@ export async function executeInstalledProjectRun(options: {
       const operations = new Map<string, ExecutorOperation>();
       operations.set(
         "project.run.context",
-        createExecutorProjectRunContextOperation(bound, configuration, credentials),
+        createExecutorProjectRunContextOperation(
+          bound,
+          configuration,
+          hostStop ? withoutStop : credentials,
+          hostStopExpiresAt,
+        ),
       );
       const vault = credentialEgress
         ? createRunCredentialVault({

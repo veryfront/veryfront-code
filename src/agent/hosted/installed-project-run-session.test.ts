@@ -195,6 +195,24 @@ describe("installed project run session", () => {
 });
 
 describe("installed project run host egress", () => {
+  it("rejects incomplete stop egress before allocating instead of sending a stop token", async () => {
+    const value = await fixture(undefined, {
+      admission: { allowedOrigins: ["https://api.example.test"], routes: [] },
+      observe() {
+        throw new Error("Unexpected allocation");
+      },
+    });
+    await assertRejects(
+      () =>
+        executeInstalledProjectRun({
+          ...value.input,
+          credentials: { ...value.input.credentials, stopToken: "synthetic-stop" },
+        }),
+      TypeError,
+      "Incomplete host stop routes",
+    );
+    assertEquals(value.order, []);
+  });
   it("refuses an unallowlisted host route without installing or executing project code", async () => {
     const value = await fixture(undefined, {
       admission: {

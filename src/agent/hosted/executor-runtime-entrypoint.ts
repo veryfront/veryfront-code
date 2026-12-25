@@ -122,8 +122,9 @@ export async function startExecutorRuntimeEntrypoint(
   signal.throwIfAborted();
   const channel = Promise.withResolvers<ExecutorChannel>();
   void channel.promise.catch(() => {});
-  const installation = mode === "http"
-    ? createExecutorRuntimeInstallation({
+  let installation: ReturnType<typeof createExecutorRuntimeInstallation>;
+  if (mode === "http") {
+    installation = createExecutorRuntimeInstallation({
       mode: "http",
       binding,
       artifact: artifact.manifest,
@@ -177,9 +178,9 @@ export async function startExecutorRuntimeEntrypoint(
           settled: runtime.settled,
         };
       },
-    })
-    : mode === "project-runs"
-    ? createExecutorRuntimeInstallation({
+    });
+  } else if (mode === "project-runs") {
+    installation = createExecutorRuntimeInstallation({
       mode: "project-runs",
       binding,
       artifact: artifact.manifest,
@@ -200,7 +201,15 @@ export async function startExecutorRuntimeEntrypoint(
         const { createExecutorProjectRunApplicationRuntime } = await import(
           "#veryfront/server/isolated-http/project-run-application-runtime.ts"
         );
+        const hostStop = admitted.hostStopExpiresAt === undefined
+          ? undefined
+          : (await import("./run-credential-egress-client.ts")).createExecutorRunStopTransport(
+            connected,
+            admitted.hostStopExpiresAt,
+          );
+        runtimeSignal.throwIfAborted();
         return createExecutorProjectRunApplicationRuntime({
+          hostStop,
           installation: input,
           configuration: admitted.configuration,
           credentials: admitted.credentials,
@@ -208,9 +217,9 @@ export async function startExecutorRuntimeEntrypoint(
           signal: runtimeSignal,
         });
       },
-    })
-    : mode === "project-tools"
-    ? createExecutorRuntimeInstallation({
+    });
+  } else if (mode === "project-tools") {
+    installation = createExecutorRuntimeInstallation({
       mode: "project-tools",
       binding,
       artifact: artifact.manifest,
@@ -273,8 +282,9 @@ export async function startExecutorRuntimeEntrypoint(
           })
         );
       },
-    })
-    : createExecutorRuntimeInstallation({
+    });
+  } else {
+    installation = createExecutorRuntimeInstallation({
       binding,
       artifact: artifact.manifest,
       signal,
@@ -319,6 +329,7 @@ export async function startExecutorRuntimeEntrypoint(
         }
       },
     });
+  }
   try {
     const bootstrap = await startExecutorNodeBootstrap({
       ...options,

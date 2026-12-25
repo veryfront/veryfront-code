@@ -62,8 +62,9 @@ export function snapshotExecutorProjectRunContext(
     throw new TypeError("Invalid project run context");
   }
   const input = snapshot.value;
+  const hostStop = Object.hasOwn(input, "hostStopExpiresAt");
   if (
-    Object.keys(input).length !== 3 || !Object.hasOwn(input, "installation") ||
+    Object.keys(input).length !== (hostStop ? 4 : 3) || !Object.hasOwn(input, "installation") ||
     !Object.hasOwn(input, "configuration") || !Object.hasOwn(input, "credentials")
   ) {
     throw new TypeError("Invalid project run context");
@@ -80,18 +81,37 @@ export function snapshotExecutorProjectRunContext(
     expected.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(input.credentials);
-  return Object.freeze({ installation: expected, configuration, credentials });
+  // An opaque capability can acknowledge stops but carries no polling expiry.
+  let hostStopExpiresAt: number | null | undefined;
+  if (hostStop) {
+    const expiry = input.hostStopExpiresAt;
+    if (
+      credentials.stopToken !== undefined ||
+      (expiry !== null && (typeof expiry !== "number" || !Number.isSafeInteger(expiry)))
+    ) {
+      throw new TypeError("Invalid host stop capability");
+    }
+    hostStopExpiresAt = expiry;
+  }
+  return Object.freeze({
+    installation: expected,
+    configuration,
+    credentials,
+    ...(hostStopExpiresAt === undefined ? {} : { hostStopExpiresAt }),
+  });
 }
 /** Broker-side reverse operation, authenticated to the allocation before any context bytes are sent. */
 export function createExecutorProjectRunContextOperation(
   input: ExecutorProjectRunInstall,
   configuration: CapturedProjectConfiguration,
   credentials: ExecutorProjectRunCredentials,
+  hostStopExpiresAt?: number | null,
 ) {
   const context = snapshotExecutorProjectRunContext({
     installation: input,
     configuration,
     credentials,
+    ...(hostStopExpiresAt === undefined ? {} : { hostStopExpiresAt }),
   }, input);
   const operation = createExecutorConfigurationOperation(
     context.installation.binding,

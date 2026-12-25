@@ -91,6 +91,33 @@ describe("allocation-bound project run context", () => {
       "already consumed",
     );
   });
+  it("accepts only a polling expiry hint without a second stop credential", () => {
+    const expected = installation();
+    const context = {
+      installation: expected,
+      configuration: configuration(),
+      credentials: credentials(),
+    };
+    for (const hostStopExpiresAt of [null, 123000]) {
+      const admitted = snapshotExecutorProjectRunContext(
+        { ...context, hostStopExpiresAt },
+        expected,
+      );
+      assertEquals(admitted.hostStopExpiresAt, hostStopExpiresAt);
+      assertThrows(() =>
+        snapshotExecutorProjectRunContext({
+          ...context,
+          hostStopExpiresAt,
+          credentials: { ...credentials(), stopToken: "ambiguous" },
+        }, expected)
+      );
+    }
+    for (const hostStopExpiresAt of ["123", false, {}, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      assertThrows(() =>
+        snapshotExecutorProjectRunContext({ ...context, hostStopExpiresAt }, expected)
+      );
+    }
+  });
   it("refuses another allocation before yielding context bytes", async () => {
     const expected = installation(),
       op = createExecutorProjectRunContextOperation(expected, configuration(), credentials());

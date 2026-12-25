@@ -166,7 +166,23 @@ Deno.test("installed captured project executes its source-file task with exact c
     await withEnv(
       { PROXY_MODE: "0", CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY: signature.publicKeyPem },
       async () => {
+        const stopCalls: string[] = [];
         runtime = await createExecutorProjectRunApplicationRuntime({
+          hostStop: {
+            expiresAt: Date.now() + 60_000,
+            readStatus: async () => {
+              stopCalls.push("status");
+              return Response.json({ stop_requested: false });
+            },
+            acknowledgeCancellation: async () => {
+              stopCalls.push("cancel");
+              return new Response(null, { status: 204 });
+            },
+            acknowledgePause: async () => {
+              stopCalls.push("pause");
+              return Response.json({ paused: false });
+            },
+          },
           installation,
           configuration,
           credentials: { ...credentials, signature: signature.jws, eventToken },
@@ -235,6 +251,8 @@ Deno.test("installed captured project executes its source-file task with exact c
           encodeURIComponent(getServiceRuntimeIdentity().name),
         );
         assertEquals(response.body.success, true);
+        assertEquals(stopCalls[0], "status");
+        assertEquals(stopCalls.every((call) => call === "status"), true);
         assertEquals(response.body.result, { setting: "A", hostPathVisible: false });
         const httpOnly = await createExecutorHttpApplicationRuntime({
           installation: {

@@ -1,6 +1,29 @@
 import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 
+export interface RunStopTransport {
+  readonly expiresAt: number | undefined;
+  readStatus(signal: AbortSignal): Promise<Response>;
+  acknowledgeCancellation(signal: AbortSignal): Promise<Response>;
+  acknowledgePause(signal: AbortSignal): Promise<Response>;
+}
+
+/** Only fixed operations cross the installed application boundary. */
+export function createExecutorRunStopTransport(
+  channel: Pick<ExecutorChannel, "stream">,
+  expiresAt: number | null,
+): RunStopTransport {
+  return Object.freeze({
+    expiresAt: expiresAt ?? undefined,
+    readStatus: (signal: AbortSignal) =>
+      requestRunCredentialEgress(channel, "run.cancellation-status", { signal }),
+    acknowledgeCancellation: (signal: AbortSignal) =>
+      requestRunCredentialEgress(channel, "run.cancellation-ack", { signal }),
+    acknowledgePause: (signal: AbortSignal) =>
+      requestRunCredentialEgress(channel, "run.pause-ack", { signal }),
+  });
+}
+
 const headSchema = defineSchema((v) =>
   v.object({
     type: v.literal("head"),

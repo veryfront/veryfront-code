@@ -52,18 +52,33 @@ export function readRunStopObserverExpiry(token: string): number | undefined {
   }
 }
 
+export function createCancellationStatusReader(
+  transport: typeof fetch,
+  url: string,
+  token: string,
+) {
+  return (signal: AbortSignal) =>
+    transport(
+      url,
+      createNativeRequestInit(undefined, {
+        method: "GET",
+        redirect: "error",
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+      }),
+    );
+}
+
 /** Observe one retained attempt capability; never publish stop-settlement evidence. */
 export function observeProjectRunCancellation(input: {
-  fetch: typeof fetch;
-  url: string;
-  token: string;
+  readStatus(signal: AbortSignal): Promise<Response>;
   expiresAt: number;
   onStopRequested: () => void;
   pollIntervalMs?: number;
   requestTimeoutMs?: number;
 }): () => void {
   // Retain every authority-bearing value before any project code can run.
-  const { fetch: transport, url, token, expiresAt, onStopRequested } = input;
+  const { readStatus, expiresAt, onStopRequested } = input;
   const intervalMs = input.pollIntervalMs ?? 1_000;
   const timeoutMs = input.requestTimeoutMs ?? 1_000;
   let active = safeInteger(expiresAt) && expiresAt > now();
@@ -97,15 +112,7 @@ export function observeProjectRunCancellation(input: {
       cancelRead?.();
     }, min(timeoutMs, expiresAt - now()));
     try {
-      const response = await transport(
-        url,
-        createNativeRequestInit(undefined, {
-          method: "GET",
-          redirect: "error",
-          headers: { Authorization: `Bearer ${token}` },
-          signal,
-        }),
-      );
+      const response = await readStatus(signal);
       const body = readResponseValue<ReadableStream<Uint8Array> | null>(response, ResponseBodyGet);
       const status = readResponseValue<number>(response, ResponseStatusGet);
       if (!live() || expired || status !== 200 || !body) {

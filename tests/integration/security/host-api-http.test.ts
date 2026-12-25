@@ -71,6 +71,9 @@ describe("host HTTP API origin at process boot", () => {
       assertEquals(f.order, []);
       const response = await f.call();
       assertEquals(f.outbound, []);
+      const context = JSON.parse(f.contextText);
+      assertEquals(context.credentials.stopToken, "private-stop");
+      assertEquals(Object.hasOwn(context, "hostStopExpiresAt"), false);
       console.log(JSON.stringify({ response, order: f.order }));
     `,
     );

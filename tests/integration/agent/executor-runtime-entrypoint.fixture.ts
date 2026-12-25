@@ -620,15 +620,20 @@ export function registerExecutorRuntimeEntrypointTests(): void {
           runtimeConfiguration: reference,
         });
         const selectedContext = borrowed ? { ...input, attemptId: randomUUID() } : input;
-        const contextOperation = createExecutorProjectRunContextOperation(selectedContext, {
-          projectId: reference.projectId,
-          projectSlug: "example-project",
-          environmentId: reference.environmentId,
-          environmentName: "production",
-          releaseId: reference.releaseId,
-          configurationId: reference.configurationId,
-          variables: { CAPTURED_SETTING: "A" },
-        }, { signature: signature.jws, invocationToken: "synthetic", eventToken });
+        const contextOperation = createExecutorProjectRunContextOperation(
+          selectedContext,
+          {
+            projectId: reference.projectId,
+            projectSlug: "example-project",
+            environmentId: reference.environmentId,
+            environmentName: "production",
+            releaseId: reference.releaseId,
+            configurationId: reference.configurationId,
+            variables: { CAPTURED_SETTING: "A" },
+          },
+          { signature: signature.jws, invocationToken: "synthetic", eventToken },
+          Date.now() + 60_000,
+        );
         const child = spawn(process.execPath, [
           "--enable-source-maps",
           "--import",
@@ -684,6 +689,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
         child.stdin.end(key);
         const timer = setTimeout(() => child.kill("SIGKILL"), 40000);
         let channel: ReturnType<typeof createExecutorChannel> | undefined;
+        const stopRequests: JsonValue[] = [];
         let contextReads = 0, observedRequest: JsonValue | undefined;
         try {
           const endpoint = await ready;
@@ -705,6 +711,12 @@ export function registerExecutorRuntimeEntrypointTests(): void {
                 return contextOperation.handle({
                   configurationId: executorProjectRunContextId(selectedContext),
                 }, context);
+              },
+            }], ["vf.egress", {
+              mode: "stream",
+              async *handle(value) {
+                stopRequests.push(value);
+                yield { type: "head", status: 404, contentType: null };
               },
             }]]),
           });
@@ -736,6 +748,7 @@ export function registerExecutorRuntimeEntrypointTests(): void {
             assertEquals(result.status, 200);
             assertEquals(result.body.success, true, JSON.stringify(result));
             assertEquals(result.body.result, { setting: "A", host: null });
+            assertEquals(stopRequests, [{ routeId: "run.cancellation-status" }]);
             assertEquals(existsSync(executionMarker), true);
             assertEquals(
               api.acknowledgements.some((row) => row.schema && !row.taskExecuted),

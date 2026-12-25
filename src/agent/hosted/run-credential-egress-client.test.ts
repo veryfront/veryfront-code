@@ -5,9 +5,31 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { createExecutorChannel } from "../executor/channel.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
-import { requestRunCredentialEgress } from "./run-credential-egress-client.ts";
+import {
+  createExecutorRunStopTransport,
+  requestRunCredentialEgress,
+} from "./run-credential-egress-client.ts";
 
 describe("executor run credential egress client", () => {
+  it("requests only the three stop operations and never falls back on channel failure", async () => {
+    const calls: unknown[] = [];
+    const stop = createExecutorRunStopTransport({
+      stream(name, input) {
+        calls.push([name, input]);
+        throw new Error("disconnected");
+      },
+    }, null);
+    assertEquals(stop.expiresAt, undefined);
+    const signal = new AbortController().signal;
+    for (const call of [stop.readStatus, stop.acknowledgeCancellation, stop.acknowledgePause]) {
+      await assertRejects(() => call(signal), Error, "Run credential egress unavailable");
+    }
+    assertEquals(calls, [
+      ["vf.egress", { routeId: "run.cancellation-status" }],
+      ["vf.egress", { routeId: "run.cancellation-ack" }],
+      ["vf.egress", { routeId: "run.pause-ack" }],
+    ]);
+  });
   it("round trips through the channel with credentials held only by the host", async () => {
     const binding = {
       allocationId: "allocation-test",

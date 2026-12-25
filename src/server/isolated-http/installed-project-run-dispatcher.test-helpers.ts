@@ -1,3 +1,5 @@
+import { executorProjectRunContextId } from "#veryfront/agent/hosted/executor-project-run-context.ts";
+import type { ExecutorProjectRunInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { encodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
 import "#veryfront/schemas/_test-setup.ts";
@@ -17,7 +19,8 @@ export async function fixture(
   mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
   outputResult: JsonValue = { result: "done" },
   probeEgress = false,
-  config: { apiUrl?: string; stopToken?: boolean; probeStatus?: boolean; runId?: string } = {},
+  config: { apiUrl?: string; stopToken?: false | string; probeStatus?: boolean; runId?: string } =
+    {},
 ) {
   const reference = {
     version: 1 as const,
@@ -64,10 +67,13 @@ export async function fixture(
         "x-token": "private-invocation",
         "x-veryfront-run-event-token": "private-writer",
         "x-veryfront-source-token": "private-source",
-        ...(config.stopToken === false ? {} : { "x-veryfront-run-stop-token": "private-stop" }),
+        ...(config.stopToken === false
+          ? {}
+          : { "x-veryfront-run-stop-token": config.stopToken ?? "private-stop" }),
       },
     }),
   );
+  let contextText = "";
   const outbound: Request[] = [];
   const outboundCredentials: RequestInit["credentials"][] = [];
   const sessions: Pick<HostedExecutorSessionPool, "start"> = {
@@ -99,6 +105,15 @@ export async function fixture(
                 (body as { runtimeConfiguration: unknown }).runtimeConfiguration,
                 reference,
               );
+              const context = operations.operations.get("project.run.context");
+              if (context?.mode !== "stream") throw new Error("Missing context");
+              for await (
+                const chunk of context.handle({
+                  configurationId: executorProjectRunContextId(body as ExecutorProjectRunInstall),
+                }, { binding, deadline: Date.now() + 10000, signal: owner.signal })
+              ) {
+                contextText += (chunk as { text: string }).text;
+              }
               if (probeEgress) {
                 const operation = operations.operations.get("vf.egress")!;
                 if (operation.mode !== "stream") throw new Error("Expected stream operation");
@@ -215,6 +230,9 @@ export async function fixture(
   const dispatch = createInstalledProjectRunDispatcher(options);
   return {
     options,
+    get contextText() {
+      return contextText;
+    },
     outbound,
     outboundCredentials,
     request,
