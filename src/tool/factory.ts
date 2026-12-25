@@ -331,7 +331,7 @@ function snapshotToolEnv(env: ToolConfig["env"], id: string): ToolConfig["env"] 
   return Object.freeze(env.map((entry) => {
     const { name, required, secret } = entry ?? {};
     if (
-      typeof name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+      typeof name !== "string" || !/^[A-Za-z_]\w*$/.test(name) ||
       typeof required !== "boolean" || typeof secret !== "boolean" ||
       Object.keys(entry).some((key) => key !== "name" && key !== "required" && key !== "secret")
     ) {
