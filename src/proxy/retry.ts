@@ -171,6 +171,11 @@ export function isControlPlaneRunExecutePost(request: Request, pathname: string)
     CONTROL_PLANE_RUN_EXECUTE_PATH.test(pathname);
 }
 
+export function isControlPlaneRunDispatchPost(request: Request, pathname: string): boolean {
+  return isControlPlaneRunExecutePost(request, pathname) ||
+    isControlPlaneRunStreamPost(request, pathname);
+}
+
 /**
  * A run dispatch (execute, or a resumed stream) refused at connect time on
  * every attempt never reached a runtime, so its caller may dispatch it again.
@@ -184,8 +189,7 @@ export function isRefusedRunDispatch(
   pathname: string,
   attemptErrors: readonly unknown[],
 ): boolean {
-  return (isControlPlaneRunExecutePost(request, pathname) ||
-    isControlPlaneRunStreamPost(request, pathname)) &&
+  return isControlPlaneRunDispatchPost(request, pathname) &&
     attemptErrors.length > 0 &&
     attemptErrors.every(isConnectionRefusedError);
 }

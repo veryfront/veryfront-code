@@ -34,7 +34,8 @@ describe("split proxy forward request", () => {
       const request of [
         new Request(execute),
         new Request(execute + "/extra", { method: "POST" }),
-        new Request("https://proxy.test/api/control-plane/runs/run_1/stream", { method: "POST" }),
+        new Request("https://proxy.test/api/control-plane/runs/run_1/stream"),
+        new Request("https://proxy.test/api/control-plane/runs/run_1/events", { method: "POST" }),
       ]
     ) {
       const init = createSplitForwardRequestInit(request, previewContext(), null, request.signal);

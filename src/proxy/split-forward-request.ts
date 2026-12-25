@@ -1,17 +1,16 @@
 import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
 import { type ProxyRequestInit, withProxyStreamingBodyDuplex } from "./request-init.ts";
-import { isControlPlaneRunExecutePost } from "./retry.ts";
+import { isControlPlaneRunDispatchPost } from "./retry.ts";
 import { injectContext } from "./tracing.ts";
 
-// A server can close an idle connection just as the proxy reuses it. Once
-// written, an execute POST cannot safely be replayed, even if fetch reports
-// "connection closed before message completed". Keep the default pool for
-// other traffic and never retain idle sockets for these dispatches.
-let runExecuteClient: Deno.HttpClient | undefined;
+// A server can close an idle socket as the proxy reuses it. Losing the
+// response does not prove that the runtime missed the POST. Pay for a fresh
+// connection per execute or stream dispatch and keep other traffic pooled.
+let runDispatchClient: Deno.HttpClient | undefined;
 
-export function closeRunExecuteClient(): void {
-  runExecuteClient?.close();
-  runExecuteClient = undefined;
+export function closeRunDispatchClient(): void {
+  runDispatchClient?.close();
+  runDispatchClient = undefined;
 }
 
 /**
@@ -40,11 +39,23 @@ export function createSplitForwardRequestInit(
     signal: AbortSignal.any([signal, request.signal]),
   });
   if (
-    isControlPlaneRunExecutePost(request, pathname) &&
+    isControlPlaneRunDispatchPost(request, pathname) &&
     typeof Deno !== "undefined" && typeof Deno.createHttpClient === "function"
   ) {
-    runExecuteClient ??= Deno.createHttpClient({ poolMaxIdlePerHost: 0 });
-    return { ...init, client: runExecuteClient };
+    runDispatchClient ??= Deno.createHttpClient({ poolMaxIdlePerHost: 0 });
+    return { ...init, client: runDispatchClient };
   }
   return init;
+}
+
+/** Forward one attempt using the resolved upstream path for client selection. */
+export function fetchSplitForwardRequest(
+  serverUrl: URL,
+  request: Request,
+  context: ProxyContext,
+  body: ReadableStream<Uint8Array> | null,
+  signal: AbortSignal,
+): Promise<Response> {
+  const init = createSplitForwardRequestInit(request, context, body, signal, serverUrl.pathname);
+  return fetch(serverUrl.toString(), init);
 }
