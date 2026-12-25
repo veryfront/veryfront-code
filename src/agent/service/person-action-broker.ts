@@ -160,8 +160,8 @@ type OpenedApproval = { approvalId: string; expiresAtMs: number | undefined };
  * card a sensitive request opened instead of being sent.
  */
 type DelegatedAnswer =
-  | { outcome: PersonActionOutcome; approval?: undefined }
-  | { approval: OpenedApproval; outcome?: undefined };
+  | { kind: "outcome"; outcome: PersonActionOutcome }
+  | { kind: "approval"; approval: OpenedApproval };
 
 /**
  * The approval a sensitive delegated request opened: the API's own refusal (never the audience's
@@ -197,11 +197,14 @@ async function readDelegatedAnswer(
 ): Promise<DelegatedAnswer> {
   const value = await readAnswer(response, signal);
   if (value === undefined) {
-    return { outcome: unavailable("The Veryfront API answer is too large for the tool.") };
+    return {
+      kind: "outcome",
+      outcome: unavailable("The Veryfront API answer is too large for the tool."),
+    };
   }
   const approval = openedDelegatedApproval(response.status, value);
-  if (approval) return { approval };
-  return { outcome: delegatedOutcome(response.status, value) };
+  if (approval) return { kind: "approval", approval };
+  return { kind: "outcome", outcome: delegatedOutcome(response.status, value) };
 }
 
 function delegatedOutcome(status: number, value: unknown): PersonActionOutcome {
@@ -586,7 +589,7 @@ export function registerHostedPersonActionCapability(
         body,
       });
       const answer = await readDelegatedAnswer(response, signal);
-      if (answer.approval) {
+      if (answer.kind === "approval") {
         // Never a second wait: the approval is still open, so nothing was sent.
         return {
           ok: false,
@@ -666,7 +669,7 @@ export function registerHostedPersonActionCapability(
         });
         const answer = await readDelegatedAnswer(response, signal);
         clearTimeout(timer);
-        if (!answer.approval) return answer.outcome;
+        if (answer.kind === "outcome") return answer.outcome;
         return await settleDelegatedApproval(
           approvals,
           answer.approval,

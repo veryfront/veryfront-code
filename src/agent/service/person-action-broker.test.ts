@@ -48,6 +48,17 @@ const delegatedEndpoint = `https://api.example.test/runs/${canonicalRunId}/deleg
 
 type Call = { url: string; init: RequestInit };
 
+/** Reads of one approval's status route: `status(value, result)` answers `value`. */
+function approvalStatusOf(approvalId: string) {
+  return (value: string, result: unknown = null) => () =>
+    Response.json({
+      approval_id: approvalId,
+      status: value,
+      expires_at: "2026-12-21T10:10:00.000Z",
+      result,
+    });
+}
+
 function fixture(input: {
   respond?: (call: Call) => Response;
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
@@ -252,13 +263,7 @@ describe("managed broker person actions", () => {
         },
       });
     }
-    const status = (value: string, result: unknown = null) => () =>
-      Response.json({
-        approval_id: approvalId,
-        status: value,
-        expires_at: "2026-12-21T10:10:00.000Z",
-        result,
-      });
+    const status = approvalStatusOf(approvalId);
 
     it("waits for the decision, then answers with what the approved request's route answered", async () => {
       const f = waiting([
@@ -571,13 +576,7 @@ describe("managed broker delegated requests", () => {
         approval_id: approvalId,
         expires_at: "2026-12-21T10:10:00.000Z",
       }, { status: 403, headers: { "content-type": "application/problem+json" } });
-    const status = (value: string, result: unknown = null) => () =>
-      Response.json({
-        approval_id: approvalId,
-        status: value,
-        expires_at: "2026-12-21T10:10:00.000Z",
-        result,
-      });
+    const status = approvalStatusOf(approvalId);
     /**
      * The first request answers approval-required, each status read the next of `reads`, and a
      * request sent again `resent`.
