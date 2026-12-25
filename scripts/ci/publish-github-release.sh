@@ -100,15 +100,14 @@ if ! [[ "$retry_delay_seconds" =~ ^[0-9]+$ ]]; then
 fi
 
 run_with_retry() {
-  local description="$1"
-  shift
-  local fatal_status=""
-  if [[ "${1:-}" == "--fatal-status" ]]; then
-    fatal_status="$2"
-    shift 2
+  local description="$1" phase="$2"
+  shift 2
+  local attempt=1 status delay deadline
+  local attempts="$retry_attempts"
+  if [[ "$phase" == draft ]]; then
+    attempts="${GH_RELEASE_RETRY_ATTEMPTS:-5}"
+    if (( attempts > 5 )); then attempts=5; fi
   fi
-  local attempt=1
-  local status
 
   while true; do
     if "$@"; then
@@ -116,17 +115,30 @@ run_with_retry() {
     else
       status="$?"
     fi
-    if [[ -n "$fatal_status" && "$status" -eq "$fatal_status" ]]; then
+    if [[ "$phase" == draft && "$status" -eq "$retry_fatal_status" ]]; then
       return 1
     fi
-    if [[ "$attempt" -ge "$retry_attempts" ]]; then
-      echo "::error::${description} failed after ${retry_attempts} attempts." >&2
+    if (( attempt >= attempts )); then
+      echo "::error::${description} failed after ${attempts} attempts." >&2
       return 1
     fi
 
-    echo "::warning::${description} failed on attempt ${attempt}/${retry_attempts}. Retrying." >&2
-    if [[ "$retry_delay_seconds" -gt 0 ]]; then
-      sleep "$((retry_delay_seconds * attempt))"
+    if [[ "$phase" == draft ]]; then
+      # Bound retries from the first 5xx without timing out a healthy transfer.
+      if (( attempt == 1 )); then deadline=$((SECONDS + 180)); fi
+      delay=$((retry_delay_seconds * 2 ** (attempt - 1)))
+      if (( SECONDS + delay >= deadline )); then
+        echo "::error::${description} would exceed the retry deadline." >&2
+        return 1
+      fi
+    else
+      delay=$((retry_delay_seconds * attempt))
+    fi
+    echo "::warning::${description} failed on attempt ${attempt}/${attempts}. Retrying in ${delay}s." >&2
+    if (( delay > 0 )); then sleep "$delay"; fi
+    if [[ "$phase" == draft ]] && (( SECONDS >= deadline )); then
+      echo "::error::${description} reached the retry deadline." >&2
+      return 1
     fi
     attempt=$((attempt + 1))
   done
@@ -141,10 +153,12 @@ write_draft() {
     return 0
   fi
   printf '%s\n' "$output" >&2
-  if [[ "$output" =~ (^|[[:space:]])HTTP[[:space:]]+([0-9]{3})([^0-9]|$) ]]; then
-    if [[ "${BASH_REMATCH[2]}" == 5?? ]]; then
-      return 1
-    fi
+  local http_status='(^|[[:space:](])HTTP[[:space:]]+'
+  # A batch may report several errors. A refusal always wins.
+  if [[ "$output" =~ ${http_status}[0-46-9][0-9]{2}([^0-9]|$) ]]; then
+    return "$retry_fatal_status"
+  elif [[ "$output" =~ ${http_status}5[0-9]{2}([^0-9]|$) ]]; then
+    return 1
   elif [[ "$2" == create ]]; then
     # A lost response can hide a completed create. Confirm it without another POST.
     local is_draft
@@ -245,7 +259,7 @@ trap cleanup_failed_release EXIT
 
 run_with_retry \
   "GitHub release draft creation" \
-  --fatal-status "$retry_fatal_status" \
+  draft \
   create_draft_release
 if [[ "$existing_public_release_verified" == true ]]; then
   trap - EXIT
@@ -275,7 +289,7 @@ done
 # GitHub CLI uploads the complete asset batch with five concurrent workers.
 run_with_retry \
   "GitHub release assets upload" \
-  --fatal-status "$retry_fatal_status" \
+  draft \
   write_draft release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
 incomplete_draft_created=false
 
@@ -285,6 +299,6 @@ if [[ "$prerelease" == true ]]; then
 elif [[ "$latest" == true ]]; then
   publish_args+=(--prerelease=false --latest)
 fi
-run_with_retry "GitHub release publication" gh "${publish_args[@]}"
+run_with_retry "GitHub release publication" publish gh "${publish_args[@]}"
 
 trap - EXIT
