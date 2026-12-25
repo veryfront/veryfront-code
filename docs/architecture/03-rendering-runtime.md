@@ -64,10 +64,17 @@ On the first admitted render, the owner publishes its replica-local graph.
 It compares the publication ID with the artifact ID captured during grant
 verification before handing any entrypoint to the executor factory. Concurrent
 requests share that startup. Executors that launch a process implement
-`start()` and resolve it only when the process can receive requests. A failed
-publication, mismatched graph or failed launch retires the owner. An individual
-request error leaves the ready executor available. If cleanup fails, the pool
-keeps the reservation until retirement succeeds.
+`start(onExit)` and resolve it only when the process can receive requests.
+The supervisor reports unexpected process exit through that launch's
+`onExit()` callback. This retires the failed owner even when idle. A delayed
+report cannot retire a replacement for the same generation. Observe the
+returned retirement promise independently of `start()` and `stop()`, since
+retirement itself waits for requests to drain and the executor to stop.
+
+A failed publication, mismatched graph or failed launch also retires the
+owner. An individual request error leaves the ready executor available.
+If cleanup fails, the pool keeps the reservation until the supervisor
+successfully retires the owner.
 
 The host supplies a fresh artifact owner, a lazy executor and an application
 request safe for project execution. The executor must confirm process exit
