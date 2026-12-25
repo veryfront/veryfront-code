@@ -499,20 +499,21 @@ describe("metrics public SDK", () => {
       VERYFRONT_API_INTERNAL_USER: "internal-user",
       VERYFRONT_API_INTERNAL_PASS: "internal-pass",
     };
-    const originalFetch = globalThis.fetch;
     const urls: string[] = [];
     resetHostApiOriginSnapshot();
     for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
-    globalThis.fetch = ((url: string | URL | Request) => {
-      urls.push(String(url));
-      return Promise.resolve(new Response("{}", { status: 200 }));
-    }) as typeof fetch;
-
     try {
-      metrics.counter("vf_eval_result_total", 1, { project_id: "project-123" });
-      await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
+      await withMockFetch(
+        ((url: string | URL | Request) => {
+          urls.push(String(url));
+          return Promise.resolve(new Response("{}", { status: 200 }));
+        }) as typeof fetch,
+        async () => {
+          metrics.counter("vf_eval_result_total", 1, { project_id: "project-123" });
+          await (metrics as unknown as { __flushForTests(): Promise<void> }).__flushForTests();
+        },
+      );
     } finally {
-      globalThis.fetch = originalFetch;
       for (const name of Object.keys(env)) Deno.env.delete(name);
       resetHostApiOriginSnapshot();
     }
