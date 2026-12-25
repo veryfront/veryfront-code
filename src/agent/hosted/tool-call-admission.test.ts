@@ -550,15 +550,12 @@ describe("private tool-call admission", () => {
       const occurrenceId = crypto.randomUUID();
       const approved = await toolCallRequestSha256(name, args);
       const steps: string[] = [];
+      const owner = scenario === "other writer project" ? runId : projectId;
       const capability = createHostedRunEventWriterCapability({
         apiUrl,
         runId: "external-run",
         canonicalRunId: runId,
-        projectId: scenario === "mixed-case project"
-          ? projectId.toUpperCase()
-          : scenario === "other writer project"
-          ? runId
-          : projectId,
+        projectId: scenario === "mixed-case project" ? owner.toUpperCase() : owner,
         runEventAppendToken: "synthetic-append-token",
       });
       const admitted = {
@@ -686,14 +683,12 @@ describe("private tool-call admission", () => {
         if (previous === undefined) Deno.env.delete("VERYFRONT_API_BASE_URL");
         else Deno.env.set("VERYFRONT_API_BASE_URL", previous);
       }
-      assertEquals(
-        steps,
-        scenario === "missing location"
-          ? ["approval", "dispatch", "cancelled"]
-          : accepted || scenario === "redirect"
-          ? ["approval", "dispatch"]
-          : ["approval"],
-      );
+      const expected = ["approval"];
+      if (accepted || scenario === "redirect" || scenario === "missing location") {
+        expected.push("dispatch");
+      }
+      if (scenario === "missing location") expected.push("cancelled");
+      assertEquals(steps, expected);
     });
   }
 
