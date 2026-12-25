@@ -5277,6 +5277,12 @@ export async function uploadEvalReportToProjectFiles(
   );
   const encodedProject = encodeURIComponent(input.projectReference);
   const encodedPath = encodeURIComponent(input.reportPath);
+  const { runtimeTargetKind, runtimeTargetBranchId, runtimeTargetEnvironmentId } = input.request;
+  validateRuntimeTargetSelection(
+    runtimeTargetKind,
+    runtimeTargetEnvironmentId,
+    runtimeTargetBranchId,
+  );
   const response = await client.put<{ path?: string }>(
     `/projects/${encodedProject}/files/${encodedPath}`,
     // The native serializer must not invoke an inherited project toJSON hook.
@@ -5284,7 +5290,12 @@ export async function uploadEvalReportToProjectFiles(
       __proto__: null,
       content: input.content ?? serializeEvalReportFile(input.report, input.reportPath),
     },
-    { signal: input.signal },
+    {
+      signal: input.signal,
+      params: runtimeTargetKind === "preview_branch" && runtimeTargetBranchId
+        ? { branch_id: runtimeTargetBranchId }
+        : undefined,
+    },
   );
   input.signal?.throwIfAborted();
   return response.path ?? input.reportPath;
