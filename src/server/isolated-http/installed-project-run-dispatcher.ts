@@ -45,8 +45,8 @@ export function createInstalledProjectRunDispatcher(options: {
 }) {
   const apiUrl = requireHostPrivateApiHttps(options.apiUrl).replace(/\/+$/, "");
   const api = new URL(apiUrl);
-  if (api.protocol !== "https:" || api.username || api.password || api.search || api.hash) {
-    throw new TypeError("Run credential egress requires a trusted HTTPS API base");
+  if (api.username || api.password || api.search || api.hash) {
+    throw new TypeError("Run credential egress requires an unambiguous API base");
   }
   const registry = createInstalledConfigurationRegistry(
     options.installations,
@@ -134,29 +134,32 @@ export function createInstalledProjectRunDispatcher(options: {
           },
           configuration: source.configuration,
           credentials,
-          credentialEgress: {
-            allowedOrigins: [api.origin],
-            routes: [
-              {
-                id: "run.events",
-                url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/events`,
-                credential: "eventToken",
-              },
-              {
-                id: "run.cancellation-ack",
-                url: `${apiUrl}/runs/${
-                  encodeURIComponent(selection.canonicalRunId)
-                }/cancellation-ack`,
-                credential: "stopToken",
-              },
-              {
-                id: "run.pause-ack",
-                url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/pause-ack`,
-                credential: "stopToken",
-              },
-            ],
-            fetch: transport,
-          },
+          // Operator-approved HTTP retains legacy dispatch until the HTTPS-only hop is enabled.
+          credentialEgress: api.protocol === "https:"
+            ? {
+              allowedOrigins: [api.origin],
+              routes: [
+                {
+                  id: "run.events",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/events`,
+                  credential: "eventToken",
+                },
+                {
+                  id: "run.cancellation-ack",
+                  url: `${apiUrl}/runs/${
+                    encodeURIComponent(selection.canonicalRunId)
+                  }/cancellation-ack`,
+                  credential: "stopToken",
+                },
+                {
+                  id: "run.pause-ack",
+                  url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/pause-ack`,
+                  credential: "stopToken",
+                },
+              ],
+              fetch: transport,
+            }
+            : undefined,
           rawBody: selection.rawBody,
         });
       },
