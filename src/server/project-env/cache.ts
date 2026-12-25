@@ -37,7 +37,10 @@ export interface ProjectEnvironmentScope {
   /** Canonical project ID when the control plane supplied one. */
   projectId?: string;
   environmentId: string;
+  /** The credential that authorizes the read. Entries are kept apart by it. */
   token: string;
+  /** The project's own token, when `token` is a visitor's session. */
+  projectToken?: string;
 }
 
 interface CacheEntry {
@@ -168,6 +171,7 @@ function normalizeScope(scope: ProjectEnvironmentScope): ProjectEnvironmentScope
   const projectId = scope?.projectId;
   const environmentId = scope?.environmentId;
   const token = scope?.token;
+  const projectToken = scope?.projectToken || undefined;
 
   if (typeof projectSlug !== "string" || !projectSlug.trim()) {
     throw new TypeError("Project environment scope requires a slug");
@@ -182,7 +186,13 @@ function normalizeScope(scope: ProjectEnvironmentScope): ProjectEnvironmentScope
     throw new TypeError("Project environment scope requires a credential");
   }
 
-  return Object.freeze({ projectSlug, projectId, environmentId, token });
+  return Object.freeze({
+    projectSlug,
+    projectId,
+    environmentId,
+    token,
+    ...(projectToken && { projectToken }),
+  });
 }
 
 interface Epoch {

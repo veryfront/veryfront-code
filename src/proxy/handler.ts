@@ -54,6 +54,7 @@ import {
 
 export const INTERNAL_PROXY_HEADERS = [
   "x-token",
+  "x-veryfront-project-token",
   "x-project-slug",
   "x-environment",
   "x-environment-id",
@@ -169,6 +170,8 @@ export interface ProxyConfig {
 
 export interface ProxyContext {
   token?: string;
+  /** The proxy's own token for this project, set only when `token` is a visitor's session. */
+  projectToken?: string;
   projectSlug?: string;
   projectId?: string;
   releaseId?: string;
@@ -1145,6 +1148,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     let token: string | undefined;
     let tokenSource: "signed-internal" | "user" | "service" | "static" | undefined;
     let metadataToken: string | undefined;
+    let visitorProjectToken: string | undefined;
     let tokenFetchError: unknown;
 
     async function resolveProjectMetadataWithTokenRetry(
@@ -1553,6 +1557,21 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         }
         token = projectToken;
       }
+
+      // The visitor's session still authorizes the request. Without this token
+      // the runtime falls back to the session, so a failure does not end it.
+      if (
+        projectId && environmentId && tokenSource === "user" && metadataToken &&
+        metadataToken !== token
+      ) {
+        visitorProjectToken = await resolveServiceTokenForProject(
+          metadataToken,
+          projectId,
+          scope,
+          serviceTokenIdentity,
+          req.signal,
+        );
+      }
     }
 
     // Errors past this point still belong to the resolved project's traces.
@@ -1649,6 +1668,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
     return {
       token,
+      ...(visitorProjectToken && { projectToken: visitorProjectToken }),
       projectSlug,
       projectId,
       releaseId,
@@ -1820,6 +1840,7 @@ export function createProxyContextHeaders(
   // is harmless — the renderer rejects it.
 
   if (ctx.token) headers.set("x-token", ctx.token);
+  if (ctx.projectToken) headers.set("x-veryfront-project-token", ctx.projectToken);
   headers.set("x-project-slug", ctx.projectSlug ?? "");
   headers.set("x-environment", ctx.environment);
   headers.set("x-content-source-id", ctx.contentSourceId);

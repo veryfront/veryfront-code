@@ -2302,6 +2302,20 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.projectId, "proj-123");
         assertEquals(ctx.token, "user-cookie-token");
+        assertEquals(ctx.projectToken, PREVIEW_SERVICE_TOKEN);
+        const forwarded = injectContextHeaders(
+          new Request("http://my-project.preview.veryfront.com/page", {
+            headers: { "x-veryfront-project-token": "client-supplied" },
+          }),
+          ctx,
+        );
+        assertEquals(forwarded.headers.get("x-token"), "user-cookie-token");
+        assertEquals(forwarded.headers.get("x-veryfront-project-token"), PREVIEW_SERVICE_TOKEN);
+        assertEquals(
+          injectContextHeaders(forwarded, { ...ctx, projectToken: undefined }).headers
+            .has("x-veryfront-project-token"),
+          false,
+        );
         assertEquals(tokenRequests, 1);
         assertEquals(metadataAuthorizationHeaders, [
           `Bearer ${PREVIEW_SERVICE_TOKEN}`,
