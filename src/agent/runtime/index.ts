@@ -6818,6 +6818,7 @@ export class AgentRuntime {
             abortSignal: streamSignal,
           }),
         runtimeToolNames,
+        mapPrivateArray(effectiveToolExposurePlan.authorized, (tool) => tool.name),
       );
 
       let state = createStreamState();

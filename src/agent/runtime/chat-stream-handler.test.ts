@@ -109,6 +109,22 @@ describe("platform tool name resolution", () => {
     assertEquals(observed, parts);
   });
 
+  it("preserves a bare name owned by an authorized deferred tool", async () => {
+    const parts = [
+      { type: "tool-call", toolCallId: "collision", toolName: "list_files", input: {} },
+    ];
+    const source = createRuntimeStreamSource(
+      () => createMockResult(parts),
+      ["veryfront__list_files"],
+      ["list_files", "veryfront__list_files"],
+    );
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, parts);
+  });
+
   it("canonicalizes call and result names while preserving provider metadata and reasoning", async () => {
     const parts = [
       { type: "reasoning-end", id: "reason", signature: "fixture-signature" },

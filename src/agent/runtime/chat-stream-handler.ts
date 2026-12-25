@@ -873,12 +873,16 @@ export interface RuntimeStreamSource {
 export function createRuntimeStreamSource(
   open: (signal: AbortSignal) => RuntimeStreamResult,
   exposedToolNames: readonly string[] = [],
+  authorizedToolNames: readonly string[] = exposedToolNames,
 ): RuntimeStreamSource {
   const exposed = createPrivateSet(exposedToolNames);
+  const authorized = createPrivateSet(authorizedToolNames);
   const aliases = createPrivateMap<string, string>();
   for (const name of exposed) {
     const bareName = platformMcpLegacyName(name);
-    if (bareName !== name && !exposed.has(bareName)) aliases.set(bareName, name);
+    if (bareName !== name && !exposed.has(bareName) && !authorized.has(bareName)) {
+      aliases.set(bareName, name);
+    }
   }
   if (aliases.size === 0) return { open };
 

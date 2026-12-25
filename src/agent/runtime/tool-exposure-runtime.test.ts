@@ -898,3 +898,65 @@ it("stream executes a bare platform call once and replays its canonical identity
   assert(replay.includes('"toolName":"veryfront__list_files"'));
   assertEquals(replay.includes('"toolName":"list_files"'), false);
 });
+
+it("stream does not route a deferred project name to an exposed platform tool", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{
+        id: "search",
+        name: "veryfront__tool_search",
+        input: { query: "veryfront__list_files" },
+      }],
+    },
+    { toolCalls: [{ id: "collision", name: "list_files", input: {} }] },
+    { toolCalls: [{ id: "canonical", name: "veryfront__list_files", input: {} }] },
+    { text: "Listed files." },
+  ], { modelId: "hosted/deferred-platform-collision", only: "stream" });
+  let platformExecutions = 0;
+  let projectExecutions = 0;
+  const assistant = agent(
+    {
+      id: "deferred-platform-collision",
+      model: "hosted/deferred-platform-collision",
+      system: "List files.",
+      skills: false,
+      tools: {
+        veryfront__list_files: true,
+        list_files: tool({
+          id: "list_files",
+          description: "List project files",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: () => {
+            projectExecutions++;
+            return {};
+          },
+        }),
+      },
+      __vfAllowedRemoteTools: ["veryfront__list_files"],
+      __vfToolLoadingMode: "deferred",
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve([{
+            name: "veryfront__list_files",
+            description: "List platform files",
+            parameters: { type: "object", properties: {} },
+          }]),
+        executeTool: () => {
+          platformExecutions++;
+          return Promise.resolve({ files: [] });
+        },
+      })],
+      maxSteps: 4,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const output = await (await assistant.stream({ input: "List files" })).toDataStreamResponse()
+    .text();
+  assert(model.toolNames(1).includes("veryfront__list_files"));
+  assertEquals(model.toolNames(1).includes("list_files"), false);
+  assertEquals(projectExecutions, 0);
+  assertEquals(platformExecutions, 1);
+  assertEquals(model.callCount, 4);
+  assert(output.includes("Listed files."));
+});
