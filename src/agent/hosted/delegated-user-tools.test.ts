@@ -376,6 +376,89 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     ]);
   });
 
+  it("counts every matching project across pages when asked for a count", async () => {
+    const OTHER_ACCOUNT_ID = "20000000-2000-4000-8000-200000000002";
+    const project = (index: number, accountId: string) => ({
+      id: `project-${index}`,
+      slug: `project-${index}`,
+      name: `Project ${index}`,
+      account_id: accountId,
+      account_name: accountId === ACCOUNT_ID ? "Bright Co" : "Other Co",
+    });
+    const pages: Record<string, { data: unknown[]; page_info: { next: string | null } }> = {
+      first: {
+        data: Array.from({ length: 100 }, (_, index) => project(index, ACCOUNT_ID)),
+        page_info: { next: "page-2" },
+      },
+      "page-2": {
+        data: [
+          // A project the previous page already returned is counted once.
+          project(99, ACCOUNT_ID),
+          ...Array.from({ length: 35 }, (_, index) => project(100 + index, OTHER_ACCOUNT_ID)),
+        ],
+        page_info: { next: null },
+      },
+    };
+    const { calls, client } = delegatedApi((call) =>
+      Response.json(pages[call.url.searchParams.get("cursor") ?? "first"])
+    );
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      access: "owned",
+      count: true,
+    });
+    assertEquals(result, {
+      total: 135,
+      complete: true,
+      by_account: [
+        { account_id: ACCOUNT_ID, account_name: "Bright Co", count: 100 },
+        { account_id: OTHER_ACCOUNT_ID, account_name: "Other Co", count: 35 },
+      ],
+    });
+    assertEquals(calls.map((call) => `${call.url.pathname}${call.url.search}`), [
+      "/projects?access=owned&limit=100",
+      "/projects?access=owned&limit=100&cursor=page-2",
+    ]);
+  });
+
+  it("reports a partial count when the projects run past the pages it reads", async () => {
+    let served = 0;
+    const { calls, client } = delegatedApi(() => {
+      const page = served++;
+      return Response.json({
+        data: Array.from({ length: 100 }, (_, index) => ({
+          id: `project-${page}-${index}`,
+          account_id: ACCOUNT_ID,
+        })),
+        page_info: { next: `page-${page + 1}` },
+      });
+    });
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      account_id: ACCOUNT_ID,
+      count: true,
+    }) as Record<string, unknown>;
+    assertEquals(calls.length, 100);
+    assertEquals(result.total, 10_000);
+    assertEquals(result.complete, false);
+    assertEquals(result.by_account, [{ account_id: ACCOUNT_ID, count: 10_000 }]);
+    assert(String(result.detail).includes("at least"));
+  });
+
+  it("refuses a count that also names a page", async () => {
+    const { calls, client } = delegatedApi(() => Response.json({ data: [] }));
+    for (const page of [{ limit: 10 }, { cursor: "page-2" }]) {
+      await assertRejects(
+        () =>
+          execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+            count: true,
+            ...page,
+          }),
+        Error,
+        "leave out limit and cursor",
+      );
+    }
+    assertEquals(calls.length, 0);
+  });
+
   it("stops a read when the tool call is aborted", async () => {
     const abort = new AbortController();
     const { client } = delegatedApi((call) =>

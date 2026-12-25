@@ -201,6 +201,8 @@ const MAX_SEARCH_CHARS = 200;
 const MAX_CURSOR_CHARS = 2048;
 /** Pages of 100 read while looking for a project by its name. */
 const NAME_SEARCH_MAX_PAGES = 10;
+/** Pages of 100 a project count reads before it reports a partial count. */
+const PROJECT_COUNT_MAX_PAGES = 100;
 
 type QueryValue = string | number | boolean | readonly string[] | undefined;
 
@@ -301,6 +303,84 @@ function projectSearchSummary(body: unknown): unknown {
   };
 }
 
+type ProjectAccountCount = { account_id: string; account_name?: string; count: number };
+
+/** The running tally of a project count: each project once, and the count in each account. */
+type ProjectTally = {
+  ids: Set<string>;
+  accounts: Map<string, ProjectAccountCount>;
+  total: number;
+};
+
+/** Add one page of projects to the tally. A project an earlier page returned is counted once. */
+function tallyProjects(tally: ProjectTally, projects: readonly unknown[]): void {
+  for (const project of projects) {
+    const id = ownValue(project, "id");
+    if (typeof id === "string") {
+      if (tally.ids.has(id)) continue;
+      tally.ids.add(id);
+    }
+    tally.total++;
+    const accountId = ownValue(project, "account_id");
+    if (typeof accountId !== "string") continue;
+    const entry = tally.accounts.get(accountId) ?? { account_id: accountId, count: 0 };
+    const accountName = ownValue(project, "account_name");
+    if (entry.account_name === undefined && typeof accountName === "string") {
+      entry.account_name = accountName;
+    }
+    entry.count++;
+    tally.accounts.set(accountId, entry);
+  }
+}
+
+/**
+ * Count the projects a search matches by reading every page, so the model gets an exact total instead of adding up
+ * pages itself. The search API returns no total, and a model paging through hundreds of projects was slow and
+ * miscounted. After PROJECT_COUNT_MAX_PAGES pages it stops and says the count is partial.
+ */
+async function countProjects(
+  api: HostedDelegatedUserApi,
+  input: ProjectsSearchInput,
+  context: ToolExecutionContext | undefined,
+): Promise<Record<string, unknown>> {
+  if (input.cursor !== undefined || input.limit !== undefined) {
+    throw INVALID_ARGUMENT.create({
+      detail: "count reads every page itself; leave out limit and cursor",
+    });
+  }
+  const tally: ProjectTally = { ids: new Set(), accounts: new Map(), total: 0 };
+  let cursor: string | undefined;
+  for (let page = 0; page < PROJECT_COUNT_MAX_PAGES; page++) {
+    const body = await readJson(
+      api,
+      buildPath("/projects", {
+        search: input.search,
+        account_id: input.account_id,
+        access: input.access,
+        limit: MAX_PAGE_SIZE,
+        cursor,
+      }),
+      context,
+    );
+    const data = ownValue(body, "data");
+    if (!Array.isArray(data)) throw new Error("The project search returned no project list.");
+    tallyProjects(tally, data);
+    const next = ownValue(ownValue(body, "page_info"), "next");
+    if (typeof next !== "string" || next.length === 0 || next === cursor) {
+      return { total: tally.total, complete: true, by_account: [...tally.accounts.values()] };
+    }
+    cursor = next;
+  }
+  return {
+    total: tally.total,
+    complete: false,
+    by_account: [...tally.accounts.values()],
+    detail: `Counted the first ${
+      PROJECT_COUNT_MAX_PAGES * MAX_PAGE_SIZE
+    } projects only; there are more. Say the total is at least this number.`,
+  };
+}
+
 /**
  * Send one JSON change as the person and return the JSON body of a 2xx answer.
  * The change carries the tool call's `Idempotency-Key`, kept across the 401
@@ -337,6 +417,10 @@ const getProjectsSearchSchema = defineSchema((v) =>
     account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Only projects of this account."),
     access: v.enum(["all", "owned", "invited", "shared"]).optional(),
+    count: v.boolean().optional()
+      .describe(
+        "true to count every matching project instead of returning a page: the tool reads all pages itself and returns the exact total and the count in each account. Use it for any how-many question.",
+      ),
     ...pageFields(v),
   }).strict()
 );
@@ -568,6 +652,7 @@ type ProjectsSearchInput = PageInput & {
   search?: string;
   account_id?: string;
   access?: "all" | "owned" | "invited" | "shared";
+  count?: boolean;
 };
 type ProjectGetInput = { project_reference: string };
 type RunsListInput = PageInput & {
@@ -2272,10 +2357,10 @@ export function createHostedDelegatedUserTools(
     user_projects_search: tool<ProjectsSearchInput, unknown>({
       id: "user_projects_search",
       description:
-        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name, account, type and dates, and page_info.next for the next page; read one project in full with user_project_get.",
+        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name, account, type and dates, and page_info.next for the next page; read one project in full with user_project_get. To answer how many projects there are, pass count: true (with account_id for one account) and report its total; never add up pages yourself.",
       inputSchema: getProjectsSearchSchema(),
       execute: async (input, context) =>
-        projectSearchSummary(
+        input.count === true ? await countProjects(api, input, context) : projectSearchSummary(
           await readJson(
             api,
             buildPath("/projects", {
