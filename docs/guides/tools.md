@@ -231,6 +231,45 @@ The definition fails when:
   would let the agent approve its own requests;
 - a tool in the agent's `tools` map declares a capability the agent does not.
 
+### Declare delegated audience scopes
+
+A delegated audience is one of your own APIs that the account registers in
+Veryfront. To call it for the person, declare its scopes under
+`actsForPeople.audiences`, keyed by the audience URI and grouped by tier. A tool
+names each scope it uses in `actsForPerson` as `<audience URI>#<scope>`:
+
+```ts
+import { agent } from "veryfront/agent";
+import { tool } from "veryfront/tool";
+
+const listOrders = tool({
+  id: "list-orders",
+  description: "List the person's open orders",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  actsForPerson: ["https://orders.example.com#orders:read"],
+  execute: async () => ({ orders: [] }),
+});
+
+export default agent({
+  id: "orders-helper",
+  system: "You help people with their orders.",
+  actsForPeople: {
+    audiences: {
+      "https://orders.example.com": { read: ["orders:read"], write: ["orders:write"] },
+    },
+  },
+  tools: { "list-orders": listOrders },
+});
+```
+
+The audience URI must be an `https` URL with no credentials or fragment. Each
+scope is one OAuth scope token, in one group only. Veryfront compares URIs in
+canonical form, so `https://Orders.example.com/` and `https://orders.example.com`
+name the same audience; declaring both fails. Whether the account has the
+audience and the audience lists each scope is checked when the agent is
+published. The `sensitive` group is accepted, but Veryfront refuses requests
+under it for now.
+
 A tool selected by name, or through `tools: true`, is checked against the
 agent when the agent is published. An `agent.md` file declares the same field
 in its frontmatter as `actsForPeople` (or `acts-for-people`). Like
@@ -310,6 +349,64 @@ its route. Its `code` is one of:
 | `PERSON_ACTION_NOT_DECLARED` | The tool did not declare the capability in `actsForPerson`.                                                            |
 | `PERSON_ACTION_REFUSED`      | Veryfront refused to act for the person. `status` holds the API status.                                                |
 | `PERSON_ACTION_UNAVAILABLE`  | Veryfront is busy or unreachable (`status` set for 429 and 5xx), or the tool call has ended. Worth trying again later. |
+
+### Call a delegated audience with `delegatedRequest`
+
+Use `context.asPerson.delegatedRequest` to call a delegated audience for the
+person, under one of the tool's declared audience scopes:
+
+```ts
+import { tool } from "veryfront/tool";
+
+export default tool({
+  id: "list-orders",
+  description: "List the person's open orders",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  actsForPerson: ["https://orders.example.com#orders:read"],
+  async execute(_args, context) {
+    if (!context?.asPerson) {
+      return { error: "This runtime cannot act for the person." };
+    }
+    const response = await context.asPerson.delegatedRequest({
+      audience: "https://orders.example.com",
+      scope: "orders:read",
+      method: "GET",
+      url: "https://orders.example.com/v1/orders?status=open",
+      headers: { accept: "application/json" },
+    });
+    return { status: response.status, orders: response.body };
+  },
+});
+```
+
+`delegatedRequest` takes the `audience` URI, one `scope` of it, the `method`
+(`GET`, `POST`, `PUT`, `PATCH` or `DELETE`), the absolute `https` `url`, optional
+`headers` and a `body` for `POST`, `PUT` and `PATCH`. The URL must be under the
+audience's base URL, which the account sets on the audience. Only the `accept`,
+`content-type`, `if-match`, `if-none-match`, `idempotency-key` and
+`x-request-id` headers are sent. A string body is sent as text; any other JSON
+value is sent as JSON. A `null` body, like no body, sends none, as the API does.
+
+It resolves with the audience's own `status`, its `content-type`,
+`retry-after` and `etag` `headers`, and its `body`: parsed JSON for a JSON
+answer, otherwise text, or `null`. An audience that refuses the person answers
+with its own error status rather than an exception.
+
+Veryfront gets a token for the person for the audience and attaches it as
+`Authorization` itself. The tool never sees the token, and a tool that sends
+`Authorization` is refused. As with `request`, one tool call sends each change
+(a method other than `GET` on one URL) once, unless each change sends its own
+`idempotency-key`.
+
+`delegatedRequest` rejects with a `PersonActionError` when the request does not
+reach the audience. It uses the same codes as `request`, with `status` set to
+the API status: `400` or `403` for a refusal, `429` when a rate limit is
+reached, and `502` or `504` when the audience or its authorization server fails
+or does not answer. One more code applies:
+
+| Code                        | Meaning                                                                            |
+| --------------------------- | ---------------------------------------------------------------------------------- |
+| `PERSON_ACTION_NOT_ENABLED` | Veryfront does not serve delegated requests for this account yet. `status` is 404. |
 
 `context.asPerson` is absent in every other runtime, including the shared
 runtime, project runs, connected local runtimes and workers, and for a tool

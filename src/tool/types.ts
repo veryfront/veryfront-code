@@ -9,7 +9,7 @@ import type {
   ToolApprovalMetadata,
   ToolApprovalPolicy,
 } from "./approval.ts";
-import type { ActsForPersonCapability } from "./acts-for-person.ts";
+import type { ActsForPersonName } from "./acts-for-person.ts";
 import type { PersonActions } from "./as-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
@@ -46,10 +46,11 @@ export interface ToolConfig<TInput = any, TOutput = any> {
 
   /**
    * Preview, not yet active: the delegated capabilities this tool may use to act for the person
-   * the run acts for. Must be a subset of its agent's `actsForPeople`. Declarations do not grant
-   * authority; an account admin and the person still have to allow them.
+   * the run acts for, and the delegated audience scopes it may call, each as
+   * `<audience URI>#<scope>`. Must be a subset of its agent's `actsForPeople`. Declarations do not
+   * grant authority; an account admin and the person still have to allow them.
    */
-  actsForPerson?: readonly ActsForPersonCapability[];
+  actsForPerson?: readonly ActsForPersonName[];
 
   /**
    * Require a person other than the run's initiator to approve each call before it runs
@@ -230,7 +231,7 @@ export interface Tool<TInput = any, TOutput = any> {
   /** Platform operations requested by this wrapper; declarations do not grant authority. */
   readonly delegatedPlatformTools?: readonly string[];
   /** Preview, not yet active: delegated capabilities this tool declares; grants nothing. */
-  readonly actsForPerson?: readonly ActsForPersonCapability[];
+  readonly actsForPerson?: readonly ActsForPersonName[];
   /** Approval policy; when set, every call waits for a checker. */
   readonly approval?: ToolApprovalPolicy;
 

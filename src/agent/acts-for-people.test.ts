@@ -296,6 +296,143 @@ describe("agent actsForPeople", () => {
   });
 });
 
+describe("delegated audience scopes", () => {
+  const audiences = {
+    "https://orders.example.com": { read: ["orders:read"], write: ["orders:write"] },
+  };
+
+  it("keeps a tool's audience scopes in canonical form, once each", () => {
+    const created = personTool("afp-audience", [
+      "HTTPS://Orders.Example.com/#orders:read",
+      "https://orders.example.com#orders:read",
+      "projects.search",
+    ]);
+    assertEquals(created.actsForPerson, [
+      "https://orders.example.com#orders:read",
+      "projects.search",
+    ]);
+  });
+
+  it("refuses a tool's audience scope that is not <https audience URI>#<scope>", () => {
+    for (
+      const name of [
+        "http://orders.example.com#orders:read",
+        "#orders:read",
+        "https://orders.example.com#",
+        "https://orders.example.com#orders read",
+        "https://user:pass@orders.example.com#orders:read",
+      ]
+    ) {
+      assertThrows(
+        () => personTool("afp-bad-audience", [name]),
+        Error,
+        "is not <https audience URI>#<scope>",
+      );
+    }
+  });
+
+  it("keeps an agent's audiences keyed by canonical URI and accepts tools within them", () => {
+    const assistant = agent({
+      id: "afp-audiences",
+      system: "Help.",
+      actsForPeople: {
+        read: ["projects.search"],
+        audiences: { "HTTPS://Orders.Example.com/": audiences["https://orders.example.com"] },
+      },
+      tools: {
+        orders: personTool("afp-orders", ["https://orders.example.com#orders:write"]),
+      },
+    });
+    assertEquals(assistant.config.actsForPeople, {
+      read: ["projects.search"],
+      audiences: {
+        "https://orders.example.com": { read: ["orders:read"], write: ["orders:write"] },
+      },
+    });
+    assertEquals(Object.isFrozen(assistant.config.actsForPeople?.audiences), true);
+  });
+
+  it("refuses a tool's audience scope its agent does not declare", () => {
+    assertThrows(
+      () =>
+        agent({
+          id: "afp-audience-subset",
+          system: "Help.",
+          actsForPeople: { audiences },
+          tools: {
+            orders: personTool("afp-orders-admin", ["https://orders.example.com#orders:admin"]),
+          },
+        }),
+      Error,
+      `declares actsForPerson "https://orders.example.com#orders:admin"`,
+    );
+  });
+
+  it("refuses malformed audience declarations", () => {
+    const declare = (value: unknown) => () =>
+      agent({
+        id: "afp-bad-audiences",
+        system: "Help.",
+        actsForPeople: { audiences: value as never },
+      });
+    assertThrows(declare([]), Error, "must be an object keyed by audience URI");
+    assertThrows(
+      declare({ "http://orders.example.com": { read: ["orders:read"] } }),
+      Error,
+      "is not an https audience URI",
+    );
+    assertThrows(
+      declare({
+        "https://orders.example.com": { read: ["orders:read"] },
+        "https://ORDERS.example.com/": { read: ["orders:list"] },
+      }),
+      Error,
+      "the same audience",
+    );
+    assertThrows(
+      declare({ "https://orders.example.com": { admin: ["orders:read"] } }),
+      Error,
+      `unknown group "admin"`,
+    );
+    assertThrows(
+      declare({ "https://orders.example.com": { read: ["orders read"] } }),
+      Error,
+      "must be OAuth scope tokens",
+    );
+    assertThrows(
+      declare({ "https://orders.example.com": { read: ["orders"], write: ["orders"] } }),
+      Error,
+      `names "orders" in both "read" and "write"`,
+    );
+    assertThrows(
+      () =>
+        agent({
+          id: "afp-audience-in-group",
+          system: "Help.",
+          actsForPeople: { read: ["https://orders.example.com#orders:read" as never] },
+        }),
+      Error,
+      `declare it under "actsForPeople.audiences"`,
+    );
+  });
+
+  it("serializes audiences into the agent definition and reads them from frontmatter", async () => {
+    const assistant = agent({
+      id: "afp-audiences-serialized",
+      system: "Help.",
+      actsForPeople: { audiences },
+    });
+    const definition = await createRuntimeAgentDefinitionFromAgent(assistant);
+    assertEquals(definition.actsForPeople, { audiences });
+    const parsed = parseMarkdown(
+      "actsForPeople:\n  audiences:\n    https://orders.example.com:\n      read: [orders:read]\n",
+    );
+    assertEquals(parsed.actsForPeople, {
+      audiences: { "https://orders.example.com": { read: ["orders:read"] } },
+    });
+  });
+});
+
 describe("agent.md actsForPeople", () => {
   it("reads the declaration from frontmatter under either name", () => {
     const camel = parseMarkdown(

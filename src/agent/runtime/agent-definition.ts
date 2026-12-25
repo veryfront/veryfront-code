@@ -221,6 +221,15 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
       read: v.array(v.string().min(1).max(128)).max(64).optional(),
       write: v.array(v.string().min(1).max(128)).max(64).optional(),
       sensitive: v.array(v.string().min(1).max(128)).max(64).optional(),
+      /** Scopes of the account's delegated audiences, keyed by audience URI, in the same tiers. */
+      audiences: v.record(
+        v.string().min(1).max(2048),
+        v.object({
+          read: v.array(v.string().min(1).max(128)).max(64).optional(),
+          write: v.array(v.string().min(1).max(128)).max(64).optional(),
+          sensitive: v.array(v.string().min(1).max(128)).max(64).optional(),
+        }).strict(),
+      ).optional(),
     }).strict().optional(),
   })
 );

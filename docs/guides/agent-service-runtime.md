@@ -900,7 +900,11 @@ A publication run's tools can act for its person through `context.asPerson`
 stream. The broker refuses a capability the tool did not declare, then calls
 `POST /runs/{run_id}/delegated-actions` with the run's writer token, its workload
 credential and the tool call's admission receipt, and returns only the route's
-status and body to the tool. No credential reaches the executor. Project runs,
+status and body to the tool. A delegated request (`asPerson.delegatedRequest`)
+goes the same way to `POST /runs/{run_id}/delegated-requests`, where the API
+attaches the person's token for the audience; the broker returns only the
+audience's status, its `content-type`, `retry-after` and `etag` headers, and its
+body. No credential or token reaches the executor. Project runs,
 and brokers without the credential or tool-call admissions, give tools no
 `asPerson`.
 

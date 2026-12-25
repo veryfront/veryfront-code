@@ -12,6 +12,11 @@
  * (`agent()`, `tool()`, `agent.md`), so an agent never runs with a declaration the runtime cannot
  * check. A capability the API adds is added here in the same change that lets agents declare it.
  *
+ * Scopes of the account's delegated audiences (the customer's own APIs) are open instead: an agent
+ * declares them by audience URI in `actsForPeople.audiences`, and a tool names one in its
+ * `actsForPerson` as `<audience URI>#<scope>`. Only their shape is checked here; whether the
+ * account has the audience and it lists the scope is decided when the agent is published.
+ *
  * @module
  */
 import { CONFIG_INVALID } from "#veryfront/errors";
@@ -92,6 +97,88 @@ export type ActsForPersonCapability =
   | ActsForPeopleSensitiveCapability;
 
 /**
+ * One scope of a delegated audience as a tool's `actsForPerson` names it: `<audience URI>#<scope>`,
+ * such as `"https://orders.example.com#orders:read"`. Its agent declares the scope under
+ * `actsForPeople.audiences`.
+ */
+export type AudienceScopeReference = `https://${string}#${string}`;
+
+/** One entry of a tool's `actsForPerson`: a delegated capability or an audience scope. */
+export type ActsForPersonName = ActsForPersonCapability | AudienceScopeReference;
+
+/**
+ * The scopes of one delegated audience an agent may use for the person, grouped by tier. Each
+ * scope is one OAuth scope token the account's audience lists, in one group only.
+ */
+export interface ActsForPeopleAudienceDeclaration {
+  /** Scopes that only read. */
+  read?: readonly string[];
+  /** Scopes that change something and run directly. */
+  write?: readonly string[];
+  /** Scopes that need the person's approval. Veryfront refuses requests under them for now. */
+  sensitive?: readonly string[];
+}
+
+/** Longest audience URI, as the account's audience registry holds it. */
+const AUDIENCE_URI_MAX_LENGTH = 2048;
+/** Most audiences one `actsForPeople.audiences` may name. */
+const AUDIENCES_MAX = 100;
+/** Most names one group or one tool's `actsForPerson` may hold. */
+const NAMES_MAX = 64;
+/** One OAuth scope token (RFC 6749 section 3.3): printable ASCII without space, quote or backslash. */
+const AUDIENCE_SCOPE_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]{1,128}$/;
+
+/**
+ * The canonical form of an audience URI, as the Veryfront API compares it, or undefined when it is
+ * not one: an absolute `https` URL with a host, no credentials and no fragment. Scheme and host are
+ * lower-cased and a bare `/` path is dropped.
+ * @internal
+ */
+export function normalizeAudienceUri(value: string): string | undefined {
+  if (value.length > AUDIENCE_URI_MAX_LENGTH || /\s/.test(value) || value.includes("#")) {
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.hash) {
+    return undefined;
+  }
+  const path = url.pathname === "/" ? "" : url.pathname;
+  const canonical = `https://${url.host}${path}${url.search}`;
+  return canonical.length > AUDIENCE_URI_MAX_LENGTH ? undefined : canonical;
+}
+
+/** Whether `value` is one OAuth scope token an audience can list. @internal */
+export function isAudienceScopeToken(value: string): boolean {
+  return AUDIENCE_SCOPE_PATTERN.test(value);
+}
+
+/**
+ * The canonical `<audience URI>#<scope>` of an audience scope, or undefined when `audience` is not
+ * an https audience URI or `scope` is not one scope token.
+ * @internal
+ */
+export function formatAudienceScopeReference(
+  audience: string,
+  scope: string,
+): AudienceScopeReference | undefined {
+  const canonical = normalizeAudienceUri(audience);
+  if (!canonical || !isAudienceScopeToken(scope)) return undefined;
+  return `${canonical}#${scope}` as AudienceScopeReference;
+}
+
+/** The canonical form of `<audience URI>#<scope>`, or undefined when `value` is not one. */
+function parseAudienceScopeReference(value: string): AudienceScopeReference | undefined {
+  const hash = value.indexOf("#");
+  if (hash <= 0) return undefined;
+  return formatAudienceScopeReference(value.slice(0, hash), value.slice(hash + 1));
+}
+
+/**
  * What an agent may do for the person it acts for, grouped by tier (preview, not yet active).
  * Each capability sits in the group of its tier, and in one group only.
  */
@@ -102,9 +189,16 @@ export interface ActsForPeopleDeclaration {
   write?: readonly ActsForPeopleWriteCapability[];
   /** Capabilities that run only after the person approves the request on a card. */
   sensitive?: readonly ActsForPeopleSensitiveCapability[];
+  /**
+   * Scopes of the account's delegated audiences, keyed by audience URI and grouped by tier. A tool
+   * names one as `<audience URI>#<scope>` in its `actsForPerson` and calls the audience with
+   * `context.asPerson.delegatedRequest()`.
+   * `{ "https://orders.example.com": { read: ["orders:read"] } }`.
+   */
+  audiences?: Readonly<Record<string, Readonly<ActsForPeopleAudienceDeclaration>>>;
 }
 
-type ActsForPeopleGroup = keyof ActsForPeopleDeclaration;
+type ActsForPeopleGroup = "read" | "write" | "sensitive";
 
 const GROUPS: Readonly<Record<ActsForPeopleGroup, readonly string[]>> = objectFreeze({
   read: ACTS_FOR_PEOPLE_READ_CAPABILITIES,
@@ -127,6 +221,12 @@ function invalid(owner: string, detail: string): never {
 function readCapability(owner: string, field: string, value: unknown): ActsForPersonCapability {
   if (typeof value !== "string" || value.length === 0) {
     invalid(owner, `"${field}" entries must be delegated capability ids.`);
+  }
+  if (value.includes("#")) {
+    invalid(
+      owner,
+      `"${field}" cannot name the audience scope "${value}"; declare it under "actsForPeople.audiences".`,
+    );
   }
   if (FORBIDDEN.has(value)) {
     invalid(
@@ -161,15 +261,141 @@ function readCapabilityList(
 }
 
 /**
- * Validate and freeze a tool's `actsForPerson` declaration. `undefined` stays unset.
+ * Validate and freeze a tool's `actsForPerson` declaration. `undefined` stays unset. An audience
+ * scope is kept in canonical form, so the host compares it as the Veryfront API does.
  * @internal
  */
 export function snapshotActsForPerson(
   value: unknown,
   toolId: string,
-): readonly ActsForPersonCapability[] | undefined {
+): readonly ActsForPersonName[] | undefined {
   if (value === undefined) return undefined;
-  return objectFreeze(readCapabilityList(`Tool "${toolId}"`, "actsForPerson", value));
+  const owner = `Tool "${toolId}"`;
+  const field = "actsForPerson";
+  if (!isArray(value)) invalid(owner, `"${field}" must be an array of delegated capability ids.`);
+  const entries = slicePrivateArray(value as readonly unknown[]);
+  if (entries.length > NAMES_MAX) {
+    invalid(owner, `"${field}" may name at most ${NAMES_MAX} entries.`);
+  }
+  const seen = new Set<string>();
+  const names: ActsForPersonName[] = [];
+  for (const entry of entries) {
+    let name: ActsForPersonName;
+    if (typeof entry === "string" && entry.includes("#")) {
+      const reference = parseAudienceScopeReference(entry);
+      if (!reference) {
+        invalid(
+          owner,
+          `"${field}" names "${entry}", which is not <https audience URI>#<scope>.`,
+        );
+      }
+      name = reference;
+    } else {
+      name = readCapability(owner, field, entry);
+    }
+    if (seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return objectFreeze(names);
+}
+
+/** Check one list of scopes of one audience. */
+function readAudienceScopeList(owner: string, field: string, value: unknown): string[] {
+  if (!isArray(value)) invalid(owner, `"${field}" must be an array of scopes.`);
+  const entries = slicePrivateArray(value as readonly unknown[]);
+  if (entries.length > NAMES_MAX) {
+    invalid(owner, `"${field}" may name at most ${NAMES_MAX} scopes.`);
+  }
+  const seen = new Set<string>();
+  const scopes: string[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string" || !isAudienceScopeToken(entry)) {
+      invalid(owner, `"${field}" entries must be OAuth scope tokens.`);
+    }
+    if (seen.has(entry)) continue;
+    seen.add(entry);
+    scopes.push(entry);
+  }
+  return scopes;
+}
+
+/** Validate and freeze the groups one `actsForPeople.audiences` entry declares. */
+function snapshotAudienceGroups(
+  owner: string,
+  uri: string,
+  groups: unknown,
+): Readonly<ActsForPeopleAudienceDeclaration> {
+  if (groups === null || typeof groups !== "object" || isArray(groups)) {
+    invalid(
+      owner,
+      `"actsForPeople.audiences" entry "${uri}" must have "read", "write" or "sensitive" lists.`,
+    );
+  }
+  const groupRecord = groups as Record<string, unknown>;
+  for (const key of objectKeys(groupRecord)) {
+    if (!objectHasOwn(GROUPS, key)) {
+      invalid(
+        owner,
+        `"actsForPeople.audiences" entry "${uri}" has an unknown group "${key}"; use "read", "write" or "sensitive".`,
+      );
+    }
+  }
+  const declaration: ActsForPeopleAudienceDeclaration = {};
+  const groupOf = new Map<string, ActsForPeopleGroup>();
+  for (const group of GROUP_NAMES) {
+    if (!objectHasOwn(groupRecord, group) || groupRecord[group] === undefined) continue;
+    const field = `actsForPeople.audiences["${uri}"].${group}`;
+    const scopes = readAudienceScopeList(owner, field, groupRecord[group]);
+    for (const scope of scopes) {
+      const other = groupOf.get(scope);
+      if (other !== undefined) {
+        invalid(
+          owner,
+          `"actsForPeople.audiences" entry "${uri}" names "${scope}" in both "${other}" and "${group}".`,
+        );
+      }
+      groupOf.set(scope, group);
+    }
+    declaration[group] = objectFreeze(scopes);
+  }
+  return objectFreeze(declaration);
+}
+
+/** Validate and freeze `actsForPeople.audiences`, keyed by canonical audience URI. */
+function snapshotAudiences(
+  owner: string,
+  value: unknown,
+): Readonly<Record<string, Readonly<ActsForPeopleAudienceDeclaration>>> {
+  if (value === null || typeof value !== "object" || isArray(value)) {
+    invalid(owner, `"actsForPeople.audiences" must be an object keyed by audience URI.`);
+  }
+  const record = value as Record<string, unknown>;
+  const uris = objectKeys(record);
+  if (uris.length > AUDIENCES_MAX) {
+    invalid(owner, `"actsForPeople.audiences" may name at most ${AUDIENCES_MAX} audiences.`);
+  }
+  const audiences: Record<string, Readonly<ActsForPeopleAudienceDeclaration>> = {};
+  const spelled = new Map<string, string>();
+  for (const uri of uris) {
+    const audience = normalizeAudienceUri(uri);
+    if (!audience) {
+      invalid(
+        owner,
+        `"actsForPeople.audiences" names "${uri}", which is not an https audience URI.`,
+      );
+    }
+    const previous = spelled.get(audience);
+    if (previous !== undefined) {
+      invalid(
+        owner,
+        `"actsForPeople.audiences" names "${uri}" and "${previous}", the same audience.`,
+      );
+    }
+    spelled.set(audience, uri);
+    audiences[audience] = snapshotAudienceGroups(owner, uri, record[uri]);
+  }
+  return objectFreeze(audiences);
 }
 
 /**
@@ -187,10 +413,10 @@ export function snapshotActsForPeople(
   }
   const record = value as Record<string, unknown>;
   for (const key of objectKeys(record)) {
-    if (!objectHasOwn(GROUPS, key)) {
+    if (!objectHasOwn(GROUPS, key) && key !== "audiences") {
       invalid(
         owner,
-        `"actsForPeople" has an unknown group "${key}"; use "read", "write" or "sensitive".`,
+        `"actsForPeople" has an unknown group "${key}"; use "read", "write", "sensitive" or "audiences".`,
       );
     }
   }
@@ -210,6 +436,9 @@ export function snapshotActsForPeople(
     }
     (declaration as Record<string, unknown>)[group] = objectFreeze(capabilities);
   }
+  if (objectHasOwn(record, "audiences") && record.audiences !== undefined) {
+    declaration.audiences = snapshotAudiences(owner, record.audiences);
+  }
   return objectFreeze(declaration);
 }
 
@@ -219,16 +448,43 @@ export function snapshotActsForPeople(
  */
 export function copyActsForPeopleDeclaration(
   declaration: Readonly<ActsForPeopleDeclaration>,
-): { read?: string[]; write?: string[]; sensitive?: string[] } {
-  const copy: { read?: string[]; write?: string[]; sensitive?: string[] } = {};
+): {
+  read?: string[];
+  write?: string[];
+  sensitive?: string[];
+  audiences?: Record<string, { read?: string[]; write?: string[]; sensitive?: string[] }>;
+} {
+  const copy: {
+    read?: string[];
+    write?: string[];
+    sensitive?: string[];
+    audiences?: Record<string, { read?: string[]; write?: string[]; sensitive?: string[] }>;
+  } = {};
   for (const group of GROUP_NAMES) {
     const capabilities = declaration[group];
     if (capabilities) copy[group] = slicePrivateArray<string>(capabilities);
   }
+  if (declaration.audiences) {
+    const audiences: Record<string, { read?: string[]; write?: string[]; sensitive?: string[] }> =
+      {};
+    for (const uri of objectKeys(declaration.audiences)) {
+      const groups = declaration.audiences[uri]!;
+      const groupCopy: { read?: string[]; write?: string[]; sensitive?: string[] } = {};
+      for (const group of GROUP_NAMES) {
+        const scopes = groups[group];
+        if (scopes) groupCopy[group] = slicePrivateArray<string>(scopes);
+      }
+      audiences[uri] = groupCopy;
+    }
+    copy.audiences = audiences;
+  }
   return copy;
 }
 
-/** Every capability an agent's `actsForPeople` declaration names. @internal */
+/**
+ * Every capability an agent's `actsForPeople` declaration names, and each audience scope it
+ * declares as `<audience URI>#<scope>`. @internal
+ */
 export function listActsForPeopleCapabilities(
   declaration: Readonly<ActsForPeopleDeclaration> | undefined,
 ): Set<string> {
@@ -236,6 +492,15 @@ export function listActsForPeopleCapabilities(
   if (!declaration) return capabilities;
   for (const group of GROUP_NAMES) {
     for (const capability of declaration[group] ?? []) capabilities.add(capability);
+  }
+  for (const uri of objectKeys(declaration.audiences ?? {})) {
+    const groups = declaration.audiences![uri]!;
+    for (const group of GROUP_NAMES) {
+      for (const scope of groups[group] ?? []) {
+        const reference = formatAudienceScopeReference(uri, scope);
+        if (reference) capabilities.add(reference);
+      }
+    }
   }
   return capabilities;
 }

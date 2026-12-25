@@ -369,6 +369,8 @@ export interface AgentConfig<TOutput = any> {
    * run acts for, grouped by tier. Each tool lists the ones it uses in its own `actsForPerson`.
    * Admin capabilities and `input_requests.answer` are refused. A declaration grants nothing: an
    * account admin and then the person still have to allow it.
+   * `audiences` declares scopes of the account's delegated audiences by audience URI, in the same
+   * tiers; a tool names one as `<audience URI>#<scope>`.
    * `{ read: ["projects.search"], write: ["schedules.pause"] }`.
    */
   actsForPeople?: ActsForPeopleDeclaration;

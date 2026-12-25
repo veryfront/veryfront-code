@@ -120,11 +120,14 @@ export { runWithRunEventSink } from "../runtime/run-event-sink-context.ts";
 export type { ToolResultContextLimits } from "./runtime/tool-result-context.ts";
 
 export type {
+  ActsForPeopleAudienceDeclaration,
   ActsForPeopleDeclaration,
   ActsForPeopleReadCapability,
   ActsForPeopleSensitiveCapability,
   ActsForPeopleWriteCapability,
   ActsForPersonCapability,
+  ActsForPersonName,
+  AudienceScopeReference,
 } from "../tool/acts-for-person.ts";
 
 export type {
