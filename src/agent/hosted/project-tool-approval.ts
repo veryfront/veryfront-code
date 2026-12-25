@@ -44,6 +44,25 @@ const randomUUID = crypto.randomUUID.bind(crypto);
 const now = Date.now;
 const objectHasOwn = Object.hasOwn;
 const ApprovalAbortController = AbortController;
+/** One approver target, as `user()`, `role()` and `list()` build it. */
+const getApproverTargetSchema = defineSchema((v) =>
+  v.union([
+    v.object({
+      kind: v.literal("user"),
+      userId: v.string().regex(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      ),
+    }).strict(),
+    v.object({
+      kind: v.literal("role"),
+      role: v.enum(["owner", "admin", "developer", "member"]),
+    }).strict(),
+    v.object({
+      kind: v.literal("list"),
+      name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+    }).strict(),
+  ])
+);
 const getRequestSchema = defineSchema((v) =>
   v.object({
     type: v.literal(REQUEST_EVENT),
@@ -52,27 +71,14 @@ const getRequestSchema = defineSchema((v) =>
     toolCallId: getExecutorToolIdSchema(),
     input: v.record(v.string(), getJsonValueSchema()),
     policy: v.object({
-      approvers: v.array(
-        v.union([
-          v.object({
-            kind: v.literal("user"),
-            userId: v.string().regex(
-              /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-            ),
-          }).strict(),
-          v.object({
-            kind: v.literal("role"),
-            role: v.enum(["owner", "admin", "developer", "member"]),
-          }).strict(),
-          v.object({
-            kind: v.literal("list"),
-            name: v.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
-          }).strict(),
-        ]),
-      ).min(1).max(MAX_TOOL_APPROVERS).optional(),
+      approvers: v.array(getApproverTargetSchema()).min(1).max(MAX_TOOL_APPROVERS).optional(),
       stepUpSeconds: v.number().int().positive().optional(),
       quorum: v.number().int().min(2).max(10).optional(),
       expiresInSeconds: v.number().int().positive().optional(),
+      escalation: v.object({
+        afterSeconds: v.number().int().min(60).max(7 * 86_400),
+        approvers: v.array(getApproverTargetSchema()).min(1).max(MAX_TOOL_APPROVERS),
+      }).strict().optional(),
       summary: v.string().min(1).max(MAX_TOOL_APPROVAL_SUMMARY_LENGTH).optional(),
     }).strict(),
     toolTitle: v.string().min(1).max(MAX_TOOL_APPROVAL_TITLE_LENGTH).optional(),

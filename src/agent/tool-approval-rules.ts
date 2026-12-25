@@ -3,7 +3,7 @@
  * project tools, MCP and other remote tools alike. A rule matches calls by tool name or pattern, or by the tool's
  * `destructiveHint` annotation, and requires approval under its policy. Rules only tighten: every matching rule and
  * the tool's own policy combine so each strictness wins (the shorter step-up and wait, only the approvers all of
- * them name), and the call asks once. Rules are plain data, so a host that only has the agent's description can
+ * them name, an escalation only to people all of them let decide by then), and the call asks once. Rules are plain data, so a host that only has the agent's description can
  * apply them.
  */
 import { INVALID_ARGUMENT } from "#veryfront/errors";
@@ -12,6 +12,7 @@ import {
   assertToolApprovalNamesApprovers,
   combineToolApprovalPolicies,
   snapshotToolApprovalPolicy,
+  type ToolApprovalEscalation,
   type ToolApprovalPolicy,
 } from "#veryfront/tool/approval.ts";
 
@@ -38,6 +39,12 @@ export interface AgentToolApprovalRule {
   quorum?: number;
   /** How long a matching call waits for a decision. */
   expiresInSeconds?: number;
+  /**
+   * Who else is asked when nobody decided a matching call in time; needs `approvers`. Checked as a tool's
+   * `approval.escalation` is. Combined with other rules and the tool's own escalation, it adds only people every one
+   * of them lets decide by then, at the latest of their times.
+   */
+  escalation?: ToolApprovalEscalation;
 }
 
 /** The most rules one agent may declare. */
@@ -92,6 +99,7 @@ const RULE_POLICY_KEYS: readonly string[] = [
   "stepUpSeconds",
   "expiresInSeconds",
   "quorum",
+  "escalation",
 ];
 
 /** The rule's approval settings, every key other than its matchers; an unknown key is refused. */
@@ -246,6 +254,7 @@ export interface DescribedAgentToolApprovalRule {
   stepUpSeconds?: number;
   quorum?: number;
   expiresInSeconds?: number;
+  escalation?: { afterSeconds: number; approvers: ApproverTarget[] };
 }
 
 /** The rules as plain data for the agent's description, so a host that runs the loop applies the same rules. */
@@ -269,6 +278,12 @@ export function describeAgentToolApprovalRules(
       ...(policy.expiresInSeconds === undefined
         ? {}
         : { expiresInSeconds: policy.expiresInSeconds }),
+      ...(policy.escalation === undefined ? {} : {
+        escalation: {
+          afterSeconds: policy.escalation.afterSeconds,
+          approvers: [...policy.escalation.approvers].map((target) => ({ ...target })),
+        },
+      }),
     };
   }
   return described;

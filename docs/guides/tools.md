@@ -822,7 +822,26 @@ approval: { approvers: [role("admin")], quorum: 2 }
 
 `quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
 
-When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A host gate that names no approvers leaves the other gate's list in charge.
+#### Escalate when nobody decides in time
+
+Set `escalation` to ask more people when nobody decided the call after `afterSeconds`. They join the approvers the tool names and decide alongside them, quorum included. The request keeps its expiry.
+
+```ts
+import { list, role } from "veryfront/tool";
+
+const approval = {
+  approvers: [list("finance")],
+  escalation: { afterSeconds: 1800, approvers: [role("admin")] },
+  expiresInSeconds: 7200,
+};
+```
+
+- `escalation` needs `approvers`. Its `approvers` take the same `user()`, `role()` and `list()` targets, 1 to 20.
+- `afterSeconds` is 60 to 604800 and must be less than `expiresInSeconds`, which is 30 minutes when unset. An escalation that breaks these rules fails when the tool is defined, or, from an approval function, refuses the call.
+- People the escalation names who already approve, or who started the run, are left out.
+- While `veryfront dev` runs, the local chat has no escalation and ignores it.
+
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A host gate that names no approvers leaves the other gate's list in charge. An escalation then adds only people both gates let decide by that time, and comes at the later of their `afterSeconds`.
 
 ### Decide per call
 
@@ -852,7 +871,7 @@ export default tool({
 `toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
 tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
 calls by tool name, where `*` matches any run of characters, or by `destructive: true`, names its approvers, and
-can set `stepUpSeconds`, `quorum` and `expiresInSeconds`. A rule that names no approvers fails when the agent is
+can set `stepUpSeconds`, `quorum`, `expiresInSeconds` and `escalation`. A rule that names no approvers fails when the agent is
 defined, as a tool's `approval` does:
 
 ```ts
@@ -873,7 +892,8 @@ export default agent({
 in MCP, a tool without annotations counts as destructive.
 
 Rules only tighten. When several rules match a call, and when the tool has its own `approval`, they combine:
-the shortest step-up and wait apply, and only approvers every one of them names may approve. A call matched by
+the shortest step-up and wait apply, and only approvers every one of them names may approve. An escalation adds
+only people every one of them lets decide by then, at the latest `afterSeconds`. A call matched by
 two rules that share no approver is refused. The call still asks once. Rules are plain data, so they apply the
 same way when the agent runs on Veryfront. To decide per call from the input, give the tool its own approval
 function.

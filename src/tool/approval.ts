@@ -30,6 +30,25 @@ export type ApproverTarget =
 /** The most approvers one tool may name. */
 export const MAX_TOOL_APPROVERS = 20;
 
+/**
+ * Who else is asked when nobody decided a gated call in time: `{ afterSeconds: 1800, approvers: [role("admin")] }`.
+ * Once `afterSeconds` pass with the request still open, the people `approvers` names join the approvers and decide
+ * alongside them, quorum included. The request keeps its expiry.
+ */
+export interface ToolApprovalEscalation {
+  /** How long after the request opens they are asked: 60 to 604800 seconds, and less than `expiresInSeconds`. */
+  readonly afterSeconds: number;
+  /** Who is asked then, as `approvers` names people: 1 to 20 targets from user(), role() or list(). */
+  readonly approvers: readonly ApproverTarget[];
+}
+
+/** The fewest seconds an escalation may wait. */
+export const MIN_TOOL_APPROVAL_ESCALATION_SECONDS = 60;
+/** The most seconds an escalation may wait (7 days). */
+export const MAX_TOOL_APPROVAL_ESCALATION_SECONDS = 7 * 86_400;
+/** How long a call waits for a decision when its policy names no `expiresInSeconds`: 30 minutes. */
+export const DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS = 30 * 60;
+
 /** How a tool asks for approval before it runs. */
 export interface ToolApprovalPolicy {
   /**
@@ -50,6 +69,12 @@ export interface ToolApprovalPolicy {
   quorum?: number;
   /** How long the call waits for a decision. The platform default is 30 minutes. */
   expiresInSeconds?: number;
+  /**
+   * Who else is asked when nobody decided the call in time: `{ afterSeconds: 1800, approvers: [role("admin")] }`.
+   * Needs `approvers`. `afterSeconds` is 60 to 604800 and must be less than `expiresInSeconds` (30 minutes when
+   * unset). The local dev approval channel has no escalation and ignores it.
+   */
+  escalation?: ToolApprovalEscalation;
   /**
    * One line the checker reads instead of `Approve <tool>`, filled from the call's arguments:
    * `"Transfer {amount} {currency} to {recipient}"`. Each `{name}` must be a top-level argument the
@@ -335,15 +360,22 @@ export function approverTargetKey(target: ApproverTarget): string {
   return target.kind === "role" ? `role:${target.role}` : `list:${target.name}`;
 }
 
-function snapshotApprovers(value: unknown, toolId: string): readonly ApproverTarget[] | undefined {
+function snapshotApprovers(
+  value: unknown,
+  toolId: string,
+  field = "approval.approvers",
+): readonly ApproverTarget[] | undefined {
   if (value === undefined) return undefined;
-  if (isArray(value) && value.length === 0 && apply(weakSetHas, approvesNobody, [value])) {
+  if (
+    field === "approval.approvers" && isArray(value) && value.length === 0 &&
+    apply(weakSetHas, approvesNobody, [value])
+  ) {
     return value as readonly ApproverTarget[];
   }
   if (!isArray(value) || value.length === 0 || value.length > MAX_TOOL_APPROVERS) {
     throw INVALID_ARGUMENT.create({
       detail:
-        `Tool "${toolId}" approval.approvers must list 1 to ${MAX_TOOL_APPROVERS} approvers from user(), role() or list()`,
+        `Tool "${toolId}" ${field} must list 1 to ${MAX_TOOL_APPROVERS} approvers from user(), role() or list()`,
     });
   }
   const approvers: ApproverTarget[] = [];
@@ -354,8 +386,7 @@ function snapshotApprovers(value: unknown, toolId: string): readonly ApproverTar
       target = snapshotApproverTarget(value[index]);
     } catch {
       throw INVALID_ARGUMENT.create({
-        detail:
-          `Tool "${toolId}" approval.approvers[${index}] must come from user(), role() or list()`,
+        detail: `Tool "${toolId}" ${field}[${index}] must come from user(), role() or list()`,
       });
     }
     const key = approverTargetKey(target);
@@ -407,7 +438,7 @@ export function snapshotToolApprovalPolicy(
     const key = keys[index];
     if (
       key !== "stepUpSeconds" && key !== "expiresInSeconds" && key !== "summary" &&
-      key !== "approvers" && key !== "quorum"
+      key !== "approvers" && key !== "quorum" && key !== "escalation"
     ) {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${toolId}" approval has unknown key "${key}"`,
@@ -430,13 +461,80 @@ export function snapshotToolApprovalPolicy(
   const summary = snapshotToolApprovalSummary(record.summary, toolId, inputSchemaJson);
   const approvers = snapshotApprovers(record.approvers, toolId);
   const quorum = snapshotQuorum(record.quorum, approvers, toolId);
+  const escalation = snapshotEscalation(record.escalation, approvers, expiresInSeconds, toolId);
   return objectFreeze({
     ...(approvers === undefined ? {} : { approvers }),
     ...(quorum === undefined ? {} : { quorum }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    ...(escalation === undefined ? {} : { escalation }),
     ...(summary === undefined ? {} : { summary }),
   });
+}
+
+/**
+ * An escalation, checked as the Runs API checks one: it needs approvers named in code, waits 60 seconds to 7 days, and
+ * comes before the request expires, so it can happen at all.
+ */
+function snapshotEscalation(
+  value: unknown,
+  approvers: readonly ApproverTarget[] | undefined,
+  expiresInSeconds: number | undefined,
+  toolId: string,
+): ToolApprovalEscalation | undefined {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value !== "object" || isArray(value)) {
+    throw INVALID_ARGUMENT.create({
+      detail: `Tool "${toolId}" approval.escalation must be { afterSeconds, approvers }`,
+    });
+  }
+  const record = value as Record<string, unknown>;
+  const keys = objectKeys(record);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (key !== "afterSeconds" && key !== "approvers") {
+      throw INVALID_ARGUMENT.create({
+        detail: `Tool "${toolId}" approval.escalation has unknown key "${key}"`,
+      });
+    }
+  }
+  if (approvers === undefined) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Tool "${toolId}" approval.escalation needs approvers: name who may approve first, for example ${NAME_APPROVERS_FIX}`,
+    });
+  }
+  const afterSeconds = record.afterSeconds;
+  if (
+    typeof afterSeconds !== "number" || !isInteger(afterSeconds) ||
+    afterSeconds < MIN_TOOL_APPROVAL_ESCALATION_SECONDS ||
+    afterSeconds > MAX_TOOL_APPROVAL_ESCALATION_SECONDS
+  ) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Tool "${toolId}" approval.escalation.afterSeconds must be a whole number of seconds from ${MIN_TOOL_APPROVAL_ESCALATION_SECONDS} to ${MAX_TOOL_APPROVAL_ESCALATION_SECONDS}`,
+    });
+  }
+  const expiry = expiresInSeconds ?? DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS;
+  if (afterSeconds >= expiry) {
+    throw INVALID_ARGUMENT.create({
+      detail: expiresInSeconds === undefined
+        ? `Tool "${toolId}" approval.escalation.afterSeconds must be less than the default wait of ${DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS} seconds; set approval.expiresInSeconds to wait longer`
+        : `Tool "${toolId}" approval.escalation.afterSeconds must be less than approval.expiresInSeconds`,
+    });
+  }
+  const escalationApprovers = snapshotApprovers(
+    record.approvers,
+    toolId,
+    "approval.escalation.approvers",
+  );
+  if (escalationApprovers === undefined) {
+    throw INVALID_ARGUMENT.create({
+      detail:
+        `Tool "${toolId}" approval.escalation.approvers must list 1 to ${MAX_TOOL_APPROVERS} approvers from user(), role() or list()`,
+    });
+  }
+  return objectFreeze({ afterSeconds, approvers: escalationApprovers });
 }
 
 /** The fix every "names no approvers" error shows. */
@@ -521,6 +619,15 @@ export function describeToolApproval(policy: ToolApprovalPolicy): ToolApprovalMe
     ...(policy.quorum === undefined ? {} : { quorum: policy.quorum }),
     ...(policy.stepUpSeconds === undefined ? {} : { stepUpSeconds: policy.stepUpSeconds }),
     ...(policy.expiresInSeconds === undefined ? {} : { expiresInSeconds: policy.expiresInSeconds }),
+    ...(policy.escalation === undefined ? {} : { escalation: copyEscalation(policy.escalation) }),
+  });
+}
+
+/** A frozen copy of an escalation. */
+function copyEscalation(escalation: ToolApprovalEscalation): ToolApprovalEscalation {
+  return objectFreeze({
+    afterSeconds: escalation.afterSeconds,
+    approvers: copyApprovers(escalation.approvers),
   });
 }
 
@@ -900,7 +1007,28 @@ interface GrantedToolCall {
   quorum: number;
   /** The approvers the grant was asked of, by key; undefined when the tool named none. */
   approvers: readonly string[] | undefined;
+  /** Who else the grant's request asked once its escalation came, by key, and when. */
+  escalation: { afterSeconds: number; approvers: readonly string[] } | undefined;
   input: string;
+}
+
+/** What an approval of this call under `policy` records, to compare a later ask of it with. */
+function grantOf(
+  toolName: string,
+  policy: ToolApprovalPolicy,
+  input: Record<string, unknown>,
+): GrantedToolCall {
+  return {
+    toolName,
+    stepUpSeconds: policy.stepUpSeconds,
+    quorum: policy.quorum ?? 1,
+    approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
+    escalation: policy.escalation === undefined ? undefined : {
+      afterSeconds: policy.escalation.afterSeconds,
+      approvers: approverKeys(policy.escalation.approvers),
+    },
+    input: privateJsonStringify(input)!,
+  };
 }
 
 /**
@@ -917,7 +1045,30 @@ const grantedToolCalls = createPrivateWeakStore<ToolCallReceiver, GrantedToolCal
 function grantCovers(granted: GrantedToolCall, policy: ToolApprovalPolicy): boolean {
   return stepUpCovers(granted.stepUpSeconds, policy) &&
     granted.quorum >= (policy.quorum ?? 1) &&
-    approversCover(granted.approvers, policy.approvers);
+    approversCover(granted.approvers, policy.approvers) &&
+    escalationCovers(granted.escalation, policy);
+}
+
+/**
+ * Whether everyone a grant's escalation could have added may decide under `policy`: someone `policy` names from the
+ * start, or someone its own escalation adds no later than the grant's did.
+ */
+function escalationCovers(
+  granted: GrantedToolCall["escalation"],
+  policy: ToolApprovalPolicy,
+): boolean {
+  if (granted === undefined || policy.approvers === undefined) return true;
+  const wantedKeys = approverKeySet(policy.approvers);
+  const wanted = policy.escalation;
+  if (wanted !== undefined && wanted.afterSeconds <= granted.afterSeconds) {
+    for (let index = 0; index < wanted.approvers.length; index++) {
+      apply(setAdd, wantedKeys, [approverTargetKey(wanted.approvers[index]!)]);
+    }
+  }
+  for (let index = 0; index < granted.approvers.length; index++) {
+    if (!apply(setHas, wantedKeys, [granted.approvers[index]!])) return false;
+  }
+  return true;
 }
 
 function stepUpCovers(granted: number | undefined, policy: ToolApprovalPolicy): boolean {
@@ -971,7 +1122,8 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
  * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
  * runs. Each strictness wins (the shorter step-up, the shorter wait and only the approvers both
  * name), so asking once under it satisfies both and the inner gate never opens a second request.
- * The outer summary is shown.
+ * An escalation adds only people both gates let decide by then, at the later of their times. The
+ * outer summary is shown.
  */
 export function combineToolApprovalPolicies(
   outer: ToolApprovalPolicy,
@@ -982,13 +1134,59 @@ export function combineToolApprovalPolicies(
   const quorum = maxDefined(outer.quorum, inner.quorum);
   const summary = outer.summary ?? inner.summary;
   const approvers = intersectApprovers(outer.approvers, inner.approvers);
+  const escalation = combineEscalations(outer, inner, approvers, expiresInSeconds);
   return objectFreeze({
     ...(approvers === undefined ? {} : { approvers }),
     ...(quorum === undefined ? {} : { quorum }),
     ...(stepUpSeconds === undefined ? {} : { stepUpSeconds }),
     ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    ...(escalation === undefined ? {} : { escalation }),
     ...(summary === undefined ? {} : { summary }),
   });
+}
+
+/** Everyone a gate lets decide once its escalation came; undefined when it names nobody, so anyone may. */
+function eventualApprovers(policy: ToolApprovalPolicy): readonly ApproverTarget[] | undefined {
+  if (policy.approvers === undefined || policy.escalation === undefined) return policy.approvers;
+  const eventual: ApproverTarget[] = [];
+  for (let index = 0; index < policy.approvers.length; index++) {
+    eventual[eventual.length] = policy.approvers[index]!;
+  }
+  for (let index = 0; index < policy.escalation.approvers.length; index++) {
+    eventual[eventual.length] = policy.escalation.approvers[index]!;
+  }
+  return eventual;
+}
+
+/**
+ * The escalation of a call two gates guard. Escalating only adds approvers, so it adds only people both gates let
+ * decide once their escalations came, and comes when the later of them does. None when it would add nobody, add
+ * more than one tool may name, or come only once the combined wait is over.
+ */
+function combineEscalations(
+  outer: ToolApprovalPolicy,
+  inner: ToolApprovalPolicy,
+  approvers: readonly ApproverTarget[] | undefined,
+  expiresInSeconds: number | undefined,
+): ToolApprovalEscalation | undefined {
+  if (outer.escalation === undefined && inner.escalation === undefined) return undefined;
+  if (approvers === undefined || approvers.length === 0) return undefined;
+  const eventual = intersectApprovers(eventualApprovers(outer), eventualApprovers(inner));
+  if (eventual === undefined) return undefined;
+  const already = approverKeySet(approvers);
+  const added: ApproverTarget[] = [];
+  for (let index = 0; index < eventual.length; index++) {
+    const key = approverTargetKey(eventual[index]!);
+    if (apply(setHas, already, [key])) continue;
+    apply(setAdd, already, [key]);
+    added[added.length] = eventual[index]!;
+  }
+  if (added.length === 0 || added.length > MAX_TOOL_APPROVERS) return undefined;
+  const afterSeconds = maxDefined(outer.escalation?.afterSeconds, inner.escalation?.afterSeconds)!;
+  if (afterSeconds >= (expiresInSeconds ?? DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS)) {
+    return undefined;
+  }
+  return objectFreeze({ afterSeconds, approvers: objectFreeze(added) });
 }
 
 /**
@@ -1002,13 +1200,7 @@ export function grantToolCallApproval(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
 ): void {
-  grantedToolCalls.set(receiver, {
-    toolName,
-    stepUpSeconds: policy.stepUpSeconds,
-    quorum: policy.quorum ?? 1,
-    approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
-    input: privateJsonStringify(input)!,
-  });
+  grantedToolCalls.set(receiver, grantOf(toolName, policy, input));
 }
 
 /**
@@ -1023,13 +1215,7 @@ export function coverToolApprovalGate(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
 ): ToolApprovalGate {
-  let granted: GrantedToolCall | undefined = {
-    toolName,
-    stepUpSeconds: policy.stepUpSeconds,
-    quorum: policy.quorum ?? 1,
-    approvers: policy.approvers === undefined ? undefined : approverKeys(policy.approvers),
-    input: privateJsonStringify(input)!,
-  };
+  let granted: GrantedToolCall | undefined = grantOf(toolName, policy, input);
   return (request, signal) => {
     const grant = granted;
     granted = undefined;

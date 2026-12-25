@@ -181,6 +181,16 @@ export const getRuntimeAgentMarkdownDefinitionSchema = defineSchema((v) =>
         stepUpSeconds: v.number().int().positive().optional(),
         quorum: v.number().int().min(1).max(10).optional(),
         expiresInSeconds: v.number().int().positive().optional(),
+        escalation: v.object({
+          afterSeconds: v.number().int().positive(),
+          approvers: v.array(
+            v.union([
+              v.object({ kind: v.literal("user"), userId: v.string().min(1).max(256) }).strict(),
+              v.object({ kind: v.literal("role"), role: v.string().min(1).max(64) }).strict(),
+              v.object({ kind: v.literal("list"), name: v.string().min(1).max(64) }).strict(),
+            ]),
+          ).max(100),
+        }).strict().optional(),
       }).strict(),
     ).min(1).max(50).optional(),
     /**
