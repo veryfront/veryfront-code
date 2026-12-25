@@ -9,7 +9,7 @@ metadata.
 Every service below needs its own communication arrangement in the customer
 tenant. A tool whose service is not enabled answers 403; nothing else breaks.
 
-## Shipped
+## Packaged connector
 
 | Service | Tools |
 | --- | --- |
@@ -47,22 +47,52 @@ order schedule line takes the (order, item) pair rather than the order alone.
 `to_BillingPlan`, `to_ProductSales` and `to_ProductStorage` are declared with
 cardinality one, so they are `get_` tools without paging or a filter.
 
-Releasing a blocked supplier invoice remains the only write. It is
-payment-adjacent and not reversible by the agent; the kind gating that governs
-it is [#5528](https://github.com/veryfront/veryfront-issue-inbox/issues/5528).
+The packaged tenant connector includes one write, `release_supplier_invoice`.
+Its default stays unchanged under
+[#5528](https://github.com/veryfront/veryfront-issue-inbox/issues/5528).
+The sandbox supports only listing and getting supplier invoices.
+
+## Hosted API
+
+The API adds the following tools to the tenant catalog. Check the deployed
+`GET /integrations/sap` response for availability. These tools use the
+tenant's Basic credentials and require write authority.
+
+| Service | Additional hosted tool IDs (after `sap__`) | Kind |
+| --- | --- | --- |
+| `API_SUPPLIERINVOICE_PROCESS_SRV` | `create_supplier_invoice` with purchase order or G/L lines | write |
+| `API_BUSINESS_PARTNER` | `create_business_partner`, `update_business_partner` | write |
+| `API_BUSINESS_PARTNER` | `create_business_partner_bank`, `update_business_partner_bank` | destructive |
+| `API_PURCHASEORDER_PROCESS_SRV` | `create_purchase_order`, `update_purchase_order` | write |
+| `API_SALES_ORDER_SRV` | `create_sales_order`, `update_sales_order` | write |
+| `API_PRODUCT_SRV` | `create_product`, `update_product` | write |
+
+Bank changes require the project's `allowed_tools` to name the specific bank
+tool. Ordinary partner writes accept only selected master data fields.
+Order creation accepts line items. Order updates change header fields only.
+
+For these writes, the communication user also needs read access. The API
+fetches the SAP CSRF token and session cookies from the service root before
+creation or from the target entity before an update. It passes the entity's
+ETag back with the update when SAP returns one.
 
 ## Not planned here
 
 | Gap | Reason |
 | --- | --- |
-| Create, update and reverse supplier invoices | Writes. This pass adds reads only; posting and reversal are the write and destructive kinds of #5528 and need their own approval policy. |
-| Business partner, purchase order, sales order and product writes | Same. Bank-detail changes are destructive and need the gating in #5528 before they ship. |
-| Purchase requisitions, contracts, scheduling agreements, supplier quotations | Medium and low priority, and every useful operation on them is an approve/reject/release action, which is a gated write. |
-| Sales quotations, sales contracts, credit and debit memo requests | Medium priority, and their approval actions are gated writes. |
-| Billing documents (including `GetPDF`) | Medium priority; the PDF function import returns binary content and needs its own response contract. |
-| Inbound and outbound deliveries, material documents | Goods issue, goods receipt and cancellation are destructive; the read half alone does not answer a shipping question. |
-| Cost centers, profit centers, banks, fixed assets, maintenance orders | Medium and low priority master data; no agent use case asks for them yet. |
-| Journal entry posting | A write, and the strictest one in finance. The read half of that row shipped once two service paths verified: `API_JOURNALENTRYITEMBASIC_SRV` (`A_JournalEntryItemBasic`) and `API_GLACCOUNTLINEITEM` (`GLAccountLineItem`), both declared as `_defaultServicePath` by the SAP Cloud SDK packages. |
+| Supplier invoice header and payment block updates | SAP's [supplier invoice request builder](https://unpkg.com/@sap/cloud-sdk-vdm-supplier-invoice-process-service@2.1.0/SupplierInvoiceRequestBuilder.d.ts) exposes no update operation. |
+| Supplier invoice reversal | Reversal changes a posted document. It needs a separate destructive tool with reversal reason and posting date validation. |
+| Purchase requisitions | Validation, discard and enable actions need state checks for each requisition. |
+| Purchase contracts and scheduling agreements | Approvals, rejection and release need separate grants for each action. |
+| Supplier quotations | Submission and cancellation need quotation lifecycle checks. |
+| Sales quotations, sales contracts, credit and debit memo requests | Each document type needs its own creation fields and approval rules. |
+| Billing documents and PDF | The PDF function returns binary content and needs a bounded download contract. |
+| Inbound and outbound deliveries | Picking, putaway and stock postings need item and quantity validation and separate reversal permissions. |
+| Material documents | Cancellation needs destructive permissions at both document and item level. Stock quantities are already available. |
+| Cost centers and profit centers | Separate master data services require additional communication arrangements. Invoice creation accepts cost center codes directly. |
+| Banks and fixed assets | These services use OData V4. The connector handles V2 entities. Bank master data is separate from partner bank details. |
+| Maintenance orders | Status actions require a maintenance workflow with transition checks. |
+| Journal entry posting | SAP documents [general journal posting](https://help.sap.com/docs/SAP_S4HANA_CLOUD/b978f98fc5884ff2aeb10c8fdeb8a43b/f5c8d0579212c525e10000000a4450e5.html) as an inbound SOAP service. No OData V2 posting path was verified. The two G/L reads above cover document and period queries. |
 | Supplier and customer open-item line items | The ledger-line question is answered by the two G/L reads above plus `$filter` on the account. A dedicated open-item service was not found in the SAP Cloud SDK package family. |
 | Business partner contacts, identification, industries, dunning, unloading points | `API_BUSINESS_PARTNER` sub-entities the audit's high row does not name. Additive: the tool is one row in `connector.json`. |
 | Purchase order and sales order item-level texts, partners and related objects | Same: the header equivalents ship, and the item variants are additive once an agent use case asks for them. |
@@ -72,5 +102,5 @@ it is [#5528](https://github.com/veryfront/veryfront-issue-inbox/issues/5528).
 | `$batch` | Medium priority, and a batch request can carry writes, so it cannot ship as a read tool. |
 | Payment runs, payment advice, bank statement posting | The `payment` kind of #5528, off by default and approved with the amount shown. |
 
-Reopening any row is additive: add the tool to `connector.json` and extend the
-SAP cases in `src/integrations/_data.test.ts`.
+Check the hosted catalog and its grant policy before adding a packaged tool
+with the same ID.

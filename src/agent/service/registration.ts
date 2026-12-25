@@ -46,6 +46,8 @@ export type ResolvedAgentServiceRegistrationInput = {
   scopeKind: "global" | "project";
   projectId?: string;
   agentId?: string;
+  /** Model from the loaded built-in Veryfront Agent definition, for discovery. */
+  agentModel?: string;
   baseUrl: string;
   invokeUrl: string;
   version?: string;
@@ -97,6 +99,8 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   runtime?: string;
   region?: string;
   capabilities?: AgentServiceRegistrationCapabilities;
+  /** The global Veryfront Agent advertises only its configured model ID. */
+  metadata?: { agent_model: string };
 };
 
 /**
@@ -189,6 +193,7 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
       scopeKind: v.enum(["global", "project"] as const),
       projectId: v.string().min(1).optional(),
       agentId: v.string().min(1).max(128).optional(),
+      agentModel: v.string().min(1).max(256).optional(),
       baseUrl: v.string().url(),
       invokeUrl: v.string().url(),
       version: v.string().min(1).max(128).optional(),
@@ -247,6 +252,7 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       version: v.string().optional(),
       runtime: v.string().optional(),
       region: v.string().optional(),
+      metadata: v.object({ agent_model: v.string().min(1).max(256) }).optional(),
       capabilities: v.object({
         [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
         [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
@@ -547,6 +553,10 @@ function buildRegistrationRequest(
     runtime: input.runtime,
     region: input.region,
     capabilities: AGENT_SERVICE_REGISTRATION_CAPABILITIES,
+    ...(input.scopeKind === "global" && input.serviceName === "veryfront-agent" &&
+        input.agentId === "veryfront" && input.agentModel
+      ? { metadata: { agent_model: input.agentModel } }
+      : {}),
   });
 }
 

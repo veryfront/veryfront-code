@@ -578,7 +578,12 @@ async function runShard(args: string[]): Promise<void> {
     );
   }
 
-  await clearEmptyCoverageProfileJson(coverageDir);
+  await writeShardReport(coverageDir);
+}
+
+export async function writeShardReport(coverageDir: string): Promise<void> {
+  // Deno validates every profile and names the broken file on stderr. Even
+  // a zero-byte profile can mean the writer lost the rest of its modules.
   const lcov = await captureDeno(buildCoverageCommandArgs([coverageDir]));
   await clearCoverageProfileJson(coverageDir);
   await Deno.writeTextFile(
@@ -714,20 +719,6 @@ async function clearCoverageProfileJson(path: string): Promise<void> {
     })
   ) {
     await Deno.remove(entry.path);
-  }
-}
-
-async function clearEmptyCoverageProfileJson(path: string): Promise<void> {
-  for await (
-    const entry of walk(path, {
-      includeDirs: false,
-      exts: [".json"],
-    })
-  ) {
-    const stat = await Deno.stat(entry.path);
-    if (stat.size === 0) {
-      await Deno.remove(entry.path);
-    }
   }
 }
 

@@ -2302,11 +2302,74 @@ describe("Proxy Handler", () => {
         assertEquals(ctx.projectSlug, "my-project");
         assertEquals(ctx.projectId, "proj-123");
         assertEquals(ctx.token, "user-cookie-token");
+        assertEquals(ctx.projectToken, PREVIEW_SERVICE_TOKEN);
+        const forwarded = injectContextHeaders(
+          new Request("http://my-project.preview.veryfront.com/page", {
+            headers: { "x-veryfront-project-token": "client-supplied" },
+          }),
+          ctx,
+        );
+        assertEquals(forwarded.headers.get("x-token"), "user-cookie-token");
+        assertEquals(forwarded.headers.get("x-veryfront-project-token"), PREVIEW_SERVICE_TOKEN);
+        assertEquals(
+          injectContextHeaders(forwarded, { ...ctx, projectToken: undefined }).headers
+            .has("x-veryfront-project-token"),
+          false,
+        );
         assertEquals(tokenRequests, 1);
         assertEquals(metadataAuthorizationHeaders, [
           `Bearer ${PREVIEW_SERVICE_TOKEN}`,
           `Bearer ${PREVIEW_SERVICE_TOKEN}`,
         ]);
+      } finally {
+        await handler?.close();
+        await server.shutdown();
+      }
+    });
+
+    it("serves a signed-in preview without a project token when the service token is for another project", async () => {
+      let routingRequests = 0;
+      const { server, port } = createMockServer((req: Request) => {
+        const { pathname } = new URL(req.url);
+
+        if (pathname === "/auth/token") {
+          return Response.json({
+            access_token: createTestServiceToken({ projectId: "proj-other" }, "other"),
+            token_type: "Bearer",
+            expires_in: 3600,
+          });
+        }
+        if (pathname.startsWith("/projects/")) {
+          if (pathname.startsWith("/projects/-/proxy-routing/")) routingRequests++;
+          return Response.json({
+            id: "proj-123",
+            slug: "my-project",
+            name: "My Project",
+            environments: [{ id: "env-1", name: "preview", protected: false }],
+          });
+        }
+
+        return createNotFoundResponse();
+      });
+
+      let handler: ReturnType<typeof createProxyHandler> | undefined;
+      try {
+        handler = createHandler(port);
+        for (const expectedRoutingRequests of [1, 2]) {
+          const ctx = await handler.processRequest(
+            new Request("http://my-project.preview.veryfront.com/page", {
+              headers: {
+                host: "my-project.preview.veryfront.com",
+                cookie: "authToken=user-cookie-token",
+              },
+            }),
+          );
+
+          assertEquals(ctx.error, undefined);
+          assertEquals(ctx.token, "user-cookie-token");
+          assertEquals(ctx.projectToken, undefined);
+          assertEquals(routingRequests, expectedRoutingRequests);
+        }
       } finally {
         await handler?.close();
         await server.shutdown();

@@ -43,6 +43,10 @@ interface GrantInput {
  * capture source contents, launch a sandbox, or authenticate the supervisor to the API.
  */
 export async function verifyRenderGenerationGrant(input: GrantInput) {
+  return (await authorizeRenderGeneration(input)).identity;
+}
+
+async function authorizeRenderGeneration(input: GrantInput) {
   try {
     const { token, binding, publicKey, auth } = input;
     if (typeof token !== "string" || token.length === 0 || token.length > 16_384 || !publicKey) {
@@ -66,7 +70,7 @@ export async function verifyRenderGenerationGrant(input: GrantInput) {
       claims.projectId !== projectId || claims.environmentId !== environmentId ||
       claims.scopeId !== identity.scopeId || claims.generationId !== identity.generationId
     ) throw new Error();
-    return identity;
+    return { identity, expiresAt: claims.exp };
   } catch {
     throw new Error("Invalid render generation grant");
   }
@@ -82,9 +86,11 @@ export async function renderWithGenerationGrant(
 ): Promise<Response> {
   const { request, pool, create } = input;
   request.signal.throwIfAborted();
-  const identity = await verifyRenderGenerationGrant(input);
+  const { identity, expiresAt } = await authorizeRenderGeneration(input);
   request.signal.throwIfAborted();
-  return await pool.render(request, identity, create);
+  return await pool.render(request, identity, create, () => {
+    if (Date.now() >= expiresAt * 1000) throw new Error("Invalid render generation grant");
+  });
 }
 
 interface PreparedExecutor extends RenderGenerationExecutor {
@@ -167,15 +173,19 @@ function preparedOwner(
     maxConcurrentRenders: dispatch.maxConcurrentRenders,
     drainTimeoutMs: dispatch.drainTimeoutMs,
     executor: {
-      async render(request) {
+      async render(request, assertAuthorized) {
+        if (!assertAuthorized) throw new Error("Invalid render generation grant");
         published ??= publish();
         const executor = await waitForSharedPromise(published, request.signal);
         request.signal.throwIfAborted();
         if (stopped) throw new Error("Render generation stopped before launch");
+        // Startup is shared, but each waiter brings its own grant lifetime.
+        assertAuthorized();
         readiness ??= start(executor);
         await waitForSharedPromise(readiness, request.signal);
         request.signal.throwIfAborted();
         if (stopped || exitRetirement) throw new Error("Render generation stopped before dispatch");
+        assertAuthorized();
         return await executor.render(request);
       },
       async stop() {

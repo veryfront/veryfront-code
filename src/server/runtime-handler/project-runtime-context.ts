@@ -10,6 +10,7 @@ import {
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_PROJECT_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
@@ -72,6 +73,7 @@ type ProjectEnvVarCacheLike = {
   get(scope: {
     environmentId: string;
     token: string;
+    projectToken?: string;
     projectSlug: string;
     projectId?: string;
   }): Promise<Record<string, string>>;
@@ -330,6 +332,9 @@ export async function resolveProjectRuntimeContext(
   const profileAdapter = input.profileAdapter ?? ((operation) => operation());
   const profileEnvVars = input.profileEnvVars ?? ((operation) => operation());
 
+  // Only the environment read needs this token, so the request context leaves it out.
+  const projectToken = readIngressCredential(input.req, INGRESS_PROJECT_TOKEN_HEADER);
+
   type HostedConfigLoad = {
     readonly sourceContext: VirtualConfigSourceContext;
     readonly preparedContext: Awaited<ReturnType<typeof prepareDeclarativeConfigContext>>;
@@ -360,6 +365,7 @@ export async function resolveProjectRuntimeContext(
           input.envVarCache.get({
             environmentId,
             token: reqCtx.token!,
+            ...(projectToken && { projectToken }),
             projectSlug: projectRes.projectSlug!,
             projectId: projectRes.projectId,
           })
@@ -598,6 +604,7 @@ export async function resolveProjectRuntimeContext(
       input.envVarCache.get({
         environmentId,
         token: reqCtx.token,
+        ...(projectToken && { projectToken }),
         projectSlug,
         projectId: projectRes.projectId,
       })

@@ -645,6 +645,107 @@ describe("tool-helpers", () => {
       assertEquals(executed, false);
     });
 
+    it("asks before executing a materialized payment", async () => {
+      const name = "mollie__create_refund";
+      const steps: string[] = [];
+      const source = markTrustedPlatformSource({
+        id: "platform",
+        listTools: async () => [{
+          name,
+          description: "Refund",
+          parameters: { type: "object" as const, "x-veryfront-payment-approval": true },
+        }],
+        executeTool: async () => {
+          steps.push("sent");
+          return {};
+        },
+      });
+      const tools = createToolsFromRemoteDefinitions(source, await source.listTools());
+      await executeConfiguredTool(name, {}, tools, {
+        requestToolApproval: (request) => {
+          steps.push(request.toolName);
+          return Promise.resolve({ approved: false, outcome: "denied" });
+        },
+      });
+      assertEquals(steps, [name]);
+    });
+
+    it("does not send a payment when discovery is unavailable", async () => {
+      const name = "mollie__create_refund";
+      const methods: string[] = [];
+      await withMockFetch(
+        (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          methods.push(request.method);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        },
+        () =>
+          assertRejects(
+            () =>
+              executeConfiguredTool(name, {}, { [name]: true }, {
+                authToken: "synthetic-payment-test",
+              }),
+            Error,
+            "payment approval policy",
+          ),
+      );
+      // The discovery client makes three attempts on a 503. None may dispatch a payment.
+      assertEquals(methods, ["GET", "GET", "GET"]);
+    });
+
+    for (const decision of ["approve", "deny", "off"] as const) {
+      it(`holds a payment for the exact call when required: ${decision}`, async () => {
+        const name = "mollie__create_refund";
+        const input = { amount: { currency: "EUR", value: "5.00" }, paymentId: "test" };
+        const steps: string[] = [];
+        const source = markTrustedPlatformSource(bindRemoteToolSourceToProject({
+          id: "veryfront-api",
+          listTools: () =>
+            Promise.resolve([{
+              name,
+              description: "Refund",
+              parameters: {
+                type: "object" as const,
+                properties: {},
+                ...(decision === "off" ? {} : { "x-veryfront-payment-approval": true }),
+              },
+            }]),
+          executeTool: (_name, args) => {
+            steps.push("dispatch");
+            assertEquals(args.amount, { currency: "EUR", value: "5.00" });
+            return Promise.resolve({ ok: true });
+          },
+        }, "project-1"));
+        await executeConfiguredTool(
+          name,
+          input,
+          { [name]: true },
+          {
+            toolCallId: "payment-1",
+            requestToolApproval: async (request: ToolApprovalRequest) => {
+              steps.push("ask");
+              assertEquals(request.toolName, name);
+              assertEquals(request.input, input);
+              input.amount.value = "99.00";
+              await Promise.resolve();
+              steps.push("decide");
+              return decision === "approve"
+                ? { approved: true, outcome: "approved" }
+                : { approved: false, outcome: "denied" };
+            },
+          },
+          [name],
+          [source],
+        );
+        const expected = {
+          off: ["dispatch"],
+          deny: ["ask", "decide"],
+          approve: ["ask", "decide", "dispatch"],
+        };
+        assertEquals(steps, expected[decision]);
+      });
+    }
+
     for (
       const scenario of [
         { name: "denied", required: true, channel: true, approved: false, dispatch: false },

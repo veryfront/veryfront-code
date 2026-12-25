@@ -216,6 +216,9 @@ function projectAuthorizationError(status: number): Error {
  * values. This prevents a tenant-controlled environment ID from turning the
  * runtime's internal credentials into a cross-project confused deputy.
  *
+ * `token` authorizes the read and may be a visitor's session. `projectToken`
+ * is the project's own token and names the project on the internal request.
+ *
  * Both requests go to the host-owned `VERYFRONT_API_INTERNAL_URL` origin when
  * it is set, otherwise to `apiBaseUrl`. Deployments that configure internal
  * credentials must expose the internal endpoint on that origin. There is
@@ -228,6 +231,7 @@ export async function fetchProjectEnvVars(
   environmentId: string,
   token: string,
   signal?: AbortSignal,
+  projectToken: string = token,
 ): Promise<Record<string, string>> {
   // The internal origin is host-owned. Project overlays and project env files
   // cannot redirect either the tenant credential or the host credential.
@@ -279,7 +283,8 @@ export async function fetchProjectEnvVars(
       projectSlug,
       environmentId,
       signal,
-      { "x-project-slug": projectSlug },
+      // Names the project the values are read for, so the API can check it too.
+      { "x-project-slug": projectSlug, "x-token": projectToken },
     );
   }
 

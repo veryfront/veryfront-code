@@ -1562,6 +1562,13 @@ describe("integration endpoint specs", () => {
     }
   });
 
+  it("keeps hosted SAP mutations behind the API grant policy", () => {
+    // The local connector cannot enforce project allowed_tools. Check actual
+    // methods too, so a mutation mislabeled as read cannot ship locally.
+    const mutations = getConnector("sap").tools.filter((tool) => tool.endpoint?.method !== "GET");
+    assertEquals(getLocalToolIds("sap", mutations), ["release_supplier_invoice"]);
+  });
+
   it("uses the documented SAP supplier invoice release function import", () => {
     const tool = getTool("sap", "release_supplier_invoice");
 
