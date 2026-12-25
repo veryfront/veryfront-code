@@ -3133,6 +3133,7 @@ it("diagnoses failed RC publishing without building or executing installed packa
   for (
     const required of [
       "diagnoseRegistryPackages",
+      "mirror.gcr.io/library/node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7",
       "--user 1000:1000",
       "--read-only",
       "--cap-drop ALL",
@@ -3151,6 +3152,51 @@ it("diagnoses failed RC publishing without building or executing installed packa
     asRecord(diagnostic.env, "diagnostic env").RC_VERSION,
     "${{ needs.prerelease.outputs.version }}",
   );
+});
+
+it("uses the original pinned Node only on an RC diagnostic mirror miss", async () => {
+  const jobs = await readJobs();
+  const registry = asRecord(jobs["npm-registry-validation-rc"], "npm RC registry job");
+  const run = String(namedStep(registry, "Diagnose failed RC publish").run);
+  const pin =
+    "node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7";
+  const mirror = `mirror.gcr.io/library/${pin}`;
+  const fixture = `
+    docker() {
+      case "$1" in
+        pull)
+          [[ "$2" == "${mirror}" ]] || return 2
+          if [[ -n "$PULL_ERROR" ]]; then echo "$PULL_ERROR" >&2; return 1; fi ;;
+        run)
+          for arg in "$@"; do
+            if [[ "$arg" == *node:*@sha256:* ]]; then echo "RUN $arg"; fi
+          done
+          return 23 ;;
+        rm) return 0 ;;
+      esac
+    }
+  `;
+  for (const [failure, expected] of [
+    ["", mirror],
+    ["manifest unknown: Failed to fetch", pin],
+    [`failed to resolve reference "${mirror}": not found`, pin],
+    ["unauthorized: authentication required", null],
+    ["digest mismatch", null],
+    ["connection refused", null],
+  ] as const) {
+    const result = await new Deno.Command("bash", {
+      args: ["-c", fixture + run],
+      env: {
+        PULL_ERROR: failure,
+        GITHUB_RUN_ID: "1",
+        GITHUB_RUN_ATTEMPT: "1",
+        GITHUB_WORKSPACE: "/source",
+      },
+    }).output();
+    assertEquals(result.code, expected ? 23 : 1);
+    const calls = decoder.decode(result.stdout).split("\n").filter((line) => line.startsWith("RUN "));
+    assertEquals(calls, expected ? [`RUN ${expected}`] : []);
+  }
 });
 
 it("reports failed RC diagnostics as a formatted failure without a stack trace", async () => {

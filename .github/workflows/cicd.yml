@@ -3021,13 +3021,24 @@ jobs:
           set -euo pipefail
           container_name="veryfront-registry-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$container_name" >/dev/null 2>&1 || true' EXIT INT TERM
+          # This failure-only path runs before Buildx. Match its mirror-first
+          # behavior without rerunning the diagnostic or ignoring pull refusals.
+          image=mirror.gcr.io/library/node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7
+          if ! pull_log="$(docker pull "$image" 2>&1)"; then
+            case "$pull_log" in
+              *"manifest unknown"*|*": not found")
+                echo "::warning::Node manifest missing from mirror.gcr.io. Using the original pinned image."
+                image="${image#mirror.gcr.io/library/}" ;;
+              *) echo "$pull_log" >&2; exit 1 ;;
+            esac
+          fi
           docker run --rm --init \
             --name "$container_name" \
             --user 1000:1000 --read-only --cap-drop ALL \
             --security-opt no-new-privileges=true --network=bridge \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --workdir /source --env RC_VERSION --env GITHUB_SHA \
-            node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7 \
+            "$image" \
             node --experimental-transform-types --input-type=module -e '
           import { readFileSync } from "node:fs";
           import { diagnoseRegistryPackages, formatRegistryReleaseFailure, REQUEST_TIMEOUT_MS } from "./scripts/ci/registry-release-integrity.ts";
