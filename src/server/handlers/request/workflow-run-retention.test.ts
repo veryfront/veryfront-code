@@ -1,6 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { MemoryBackend } from "#veryfront/workflow";
 import type { WorkflowRun, WorkflowStatus } from "#veryfront/workflow/types.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
@@ -85,6 +86,19 @@ describe("reapExpiredWorkflowRuns", () => {
   });
 });
 
+async function retentionLogs(sweep: () => Promise<unknown>) {
+  const entries: LogEntry[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+    if (entry.message.startsWith("[workflow-run-retention]")) entries.push(entry);
+  });
+  try {
+    await sweep();
+    return entries.map(({ message, context }) => ({ message, context }));
+  } finally {
+    unsubscribe();
+  }
+}
+
 describe("sweepExpiredWorkflowRuns", () => {
   it("reaps every listed store and closes each one", async () => {
     const stores = new Map([["a:", new MemoryBackend()], ["b:", new MemoryBackend()]]);
@@ -122,6 +136,82 @@ describe("sweepExpiredWorkflowRuns", () => {
     }, NOW);
 
     assertEquals(result, { stores: 2, deleted: 1 });
+  });
+
+  it("distinguishes connection failures from Redis refusals without exposing error data", async () => {
+    const unreadable = Object.defineProperty(new Error(), "code", {
+      get() {
+        throw new Error("private property");
+      },
+    });
+    const tlsError = (code: string) => Object.assign(new Error("private host"), { code });
+    const failures = [
+      [new Error("Connection timeout"), "Error", "ETIMEDOUT"],
+      [
+        Object.assign(new Error("private destination"), { code: "ECONNREFUSED" }),
+        "Error",
+        "ECONNREFUSED",
+      ],
+      [new Error("NOPERM cannot scan private-key"), "Error", "NOPERM"],
+      [
+        Object.assign(new Error("private message"), { name: "private name", code: "PRIVATE" }),
+        "Error",
+        "unknown",
+      ],
+      [unreadable, "Error", "unknown"],
+      [tlsError("DEPTH_ZERO_SELF_SIGNED_CERT"), "Error", "DEPTH_ZERO_SELF_SIGNED_CERT"],
+      [tlsError("UNABLE_TO_GET_ISSUER_CERT_LOCALLY"), "Error", "UNABLE_TO_GET_ISSUER_CERT_LOCALLY"],
+      [new Error("MOVED 1 private:6379"), "Error", "MOVED"],
+      [new Error("CROSSSLOT private keys"), "Error", "CROSSSLOT"],
+      [new Error("CLUSTERDOWN private"), "Error", "CLUSTERDOWN"],
+      [new TypeError("private"), "TypeError", "unknown"],
+    ] as const;
+    for (const [error, errorName, errorCode] of failures) {
+      const logs = await retentionLogs(() =>
+        sweepExpiredWorkflowRuns({
+          listPrefixes: () => Promise.reject(error),
+          open: () => new MemoryBackend(),
+        }, NOW)
+      );
+      assertEquals(logs, [{
+        message: "[workflow-run-retention] Sweep step failed",
+        context: { step: "list stores", errorName, errorCode },
+      }]);
+    }
+  });
+
+  it("reports zero deletions only when no step failed", async () => {
+    const backend = new MemoryBackend();
+    const stores = {
+      listPrefixes: () => Promise.resolve(["private-prefix:"]),
+      open: () => backend,
+    };
+    assertEquals(await retentionLogs(() => sweepExpiredWorkflowRuns(stores, NOW)), [{
+      message: "[workflow-run-retention] Sweep returned without step errors",
+      context: { stores: 1, deleted: 0 },
+    }]);
+
+    backend.listTerminalRunRetentionCandidates = () => Promise.reject(new Error("OOM private-key"));
+    assertEquals(await retentionLogs(() => sweepExpiredWorkflowRuns(stores, NOW)), [{
+      message: "[workflow-run-retention] Sweep step failed",
+      context: { step: "reap store", errorName: "Error", errorCode: "OOM" },
+    }]);
+  });
+
+  it("does not claim completion when repair still has work at the call limit", async () => {
+    const backend = new MemoryBackend();
+    backend.listTerminalRunRetentionCandidates = () =>
+      Promise.resolve({ candidates: [], hasMore: true });
+    const logs = await retentionLogs(() =>
+      sweepExpiredWorkflowRuns({
+        listPrefixes: () => Promise.resolve(["private-prefix:"]),
+        open: () => backend,
+      }, NOW)
+    );
+    assertEquals(logs, [{
+      message: "[workflow-run-retention] Sweep returned without step errors",
+      context: { stores: 1, deleted: 0 },
+    }]);
   });
 
   it("returns nothing when stores cannot be listed", async () => {
