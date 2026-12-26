@@ -4361,7 +4361,12 @@ export default { id: "probe", config: { id: "probe", system: "Probe" }, generate
         "tools/probe.ts": `${probe}
 export default { id: "probe", description: "Probe", execute: () => loaded };`,
         "pages/api/lazy.ts": `export async function GET() {
-  return Response.json(Object.keys(await import("veryfront/api/ai-gateway")).sort());
+  try {
+    await import("veryfront/nope");
+  } catch {
+    return Response.json(Object.keys(await import("veryfront/api/ai-gateway")).sort());
+  }
+  throw new Error("Unexpectedly loaded an unknown export");
 }`,
         "pages/api/probe.ts": `${probe}
 import { getAgent } from "veryfront/agent";

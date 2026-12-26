@@ -170,6 +170,16 @@ export async function resolveEsmUserDependenciesForRoute(
   return esmDeps;
 }
 
+function compiledShimName(specifier: string, index: number): string {
+  if (specifier === "veryfront") return "_vf_runtime.mjs";
+  const subpath = specifier.slice("veryfront/".length);
+  // Keep simple names readable and reserve a separate namespace for ambiguous ones.
+  if (subpath !== "runtime" && /^[a-z0-9.-]+(\/[a-z0-9.-]+)*$/.test(subpath)) {
+    return `_vf_${subpath.replaceAll("/", "_")}.mjs`;
+  }
+  return `_vf_$${index}.mjs`;
+}
+
 /** Keep the exact specifier with its sidecar. A filename is never a module identity. */
 export function rewriteCompiledVeryfrontImportsForRoute(
   code: string,
@@ -178,18 +188,17 @@ export function rewriteCompiledVeryfrontImportsForRoute(
   return replaceSpecifiers(code, (specifier, dynamic) => {
     if (specifier !== "veryfront" && !specifier.startsWith("veryfront/")) return;
     // A handler can first call import() after its temporary directory is gone.
-    if (dynamic) return import.meta.resolve(specifier);
+    if (dynamic) {
+      try {
+        return import.meta.resolve(specifier);
+      } catch {
+        // Let import() reject at the call site so the handler can catch it.
+        return;
+      }
+    }
     let file = shims.get(specifier);
     if (!file) {
-      const subpath = specifier.slice("veryfront/".length);
-      // Preserve familiar names for simple subpaths. Reserve a separate
-      // namespace for ambiguous names and never put arbitrary text in a path.
-      const name = specifier === "veryfront"
-        ? "runtime"
-        : subpath !== "runtime" && /^[a-z0-9.-]+(\/[a-z0-9.-]+)*$/.test(subpath)
-        ? subpath.replaceAll("/", "_")
-        : `$${shims.size}`;
-      file = `_vf_${name}.mjs`;
+      file = compiledShimName(specifier, shims.size);
       shims.set(specifier, file);
     }
     return `./${file}`;

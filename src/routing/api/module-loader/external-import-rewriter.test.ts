@@ -130,6 +130,11 @@ describe("external-import-rewriter", () => {
       assertStringIncludes(out, `import("${import.meta.resolve("veryfront/agent")}")`);
     });
 
+    it("leaves unknown dynamic imports for the handler to catch", async () => {
+      const code = `export const GET = () => import("veryfront/nope").catch(() => null);`;
+      assertEquals(await rewriteCompiledBinaryVeryfrontImports(code), code);
+    });
+
     it("leaves non-veryfront imports untouched", async () => {
       const code = `import React from "react";\nimport x from "./local.ts";`;
       assertEquals(await rewriteCompiledBinaryVeryfrontImports(code), code);

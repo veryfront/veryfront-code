@@ -3208,10 +3208,11 @@ function extractAPIRouteHandlers(module: unknown): APIRoute | null {
  * Imports are from embedded source (works in compiled binaries).
  */
 async function registerVfModules(specifiers: Iterable<string>): Promise<void> {
-  const modules = ((globalThis as Record<string, unknown>).__vfModules ??= {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
+  const globals = globalThis as typeof globalThis & {
+    __vfModules?: Record<string, Record<string, unknown>>;
+  };
+  globals.__vfModules ??= {};
+  const modules = globals.__vfModules;
 
   // __VERYFRONT_MODULES__ is populated by the discovery transpiler via hash
   // imports (#veryfront/...) which resolve correctly in compiled binaries.
