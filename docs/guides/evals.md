@@ -178,6 +178,11 @@ tool directly once per example and repetition. It does not start an agent.
 If the tool is missing, the run fails before grading. Each hosted tool output
 must fit the 1 MiB JSON run output limit. A larger output fails that case.
 
+Each hosted tool case has 25 seconds for input mapping, execution, and grading.
+If a case exceeds this limit, the runner marks it as failed and signals
+cancellation. A timeout during grading keeps the tool output. Tool code that
+ignores cancellation can continue running.
+
 When an `input` mapper is present, reports keep the original dataset example in
 `record.input` and write the actual tool input to `record.executionInput`.
 Direct tool execution is also recorded as a normalized entry in

@@ -1189,6 +1189,61 @@ describe("eval/runner", () => {
     assertEquals(executions, 0);
   });
 
+  for (const stage of ["mapper", "tool", "metric", "check"]) {
+    it(`fails a tool case when synchronous ${stage} work delays the timer`, async () => {
+      const originalNow = performance.now;
+      let clock = 0;
+      const steps: string[] = [];
+      let signal: AbortSignal | undefined;
+      const visit = (step: string) => {
+        steps.push(step);
+        if (step === stage) clock += 25_000;
+      };
+      const metric = metrics.answer.jsonMatch().gate();
+      metric.evaluate = () => {
+        visit("metric");
+        return { name: metric.name, family: metric.family, severity: "gate", pass: true };
+      };
+      const definition = evalTool({
+        id: "eval:late",
+        target: "tool:shout",
+        dataset: datasets.inline([{ id: "one", input: "one" }]),
+        input(example, context) {
+          signal = context?.signal;
+          visit("mapper");
+          return { text: example.input };
+        },
+        metrics: [metric],
+        check() {
+          visit("check");
+        },
+      });
+      try {
+        performance.now = () => clock;
+        const report = await runEval(definition, {
+          recordTimeoutMs: 25_000,
+          adapters: {
+            tool: () => {
+              visit("tool");
+              return { output: "ONE" };
+            },
+          },
+        });
+        const record = report.records[0];
+        assertExists(record);
+        assertEquals(record.error, 'Eval "eval:late" case "one" did not finish within 25s.');
+        assertEquals(record.completed, false);
+        assertEquals(signal?.aborted, true);
+        assertEquals(record.metrics, []);
+        assertEquals(record.output, stage === "mapper" || stage === "tool" ? undefined : "ONE");
+        const stages = ["mapper", "tool", "metric", "check"];
+        assertEquals(steps, stages.slice(0, stages.indexOf(stage) + 1));
+      } finally {
+        performance.now = originalNow;
+      }
+    });
+  }
+
   it("keeps the target duration when grading times out", async () => {
     let releaseMetric: (() => void) | undefined;
     const stalled = metrics.answer.exactMatch().gate();
