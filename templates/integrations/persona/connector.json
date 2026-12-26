@@ -34,6 +34,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "page[limit]": {
             "type": "number",
             "in": "query",
@@ -44,6 +52,42 @@
             "type": "string",
             "in": "query",
             "description": "Optional inquiry status filter"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Pass nextCursor from the previous result to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[reference-id]",
+            "description": "Reference ID associated with the inquiry's account"
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[account-id]",
+            "description": "Persona account ID (act_...)"
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-start]",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp"
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-end]",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp"
           }
         }
       }
@@ -57,6 +101,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -76,12 +128,38 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-sessions",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "query",
             "queryName": "filter[inquiry-id]",
-            "description": "Limit sessions to this Persona inquiry ID (inq_...)",
+            "description": "Limit sessions to this inquiry (inq_...). Omit to list sessions across the account.",
             "pattern": "^inq_[A-Za-z0-9_-]+$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
           }
         }
       }
@@ -96,6 +174,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-sessions/{inquirySessionId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquirySessionId": {
             "type": "string",
             "in": "path",
@@ -116,6 +202,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "pageSize": {
             "type": "number",
             "in": "query",
@@ -147,6 +241,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "path",
@@ -167,6 +269,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "query",
@@ -205,6 +315,14 @@
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/approve",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -223,6 +341,14 @@
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/decline",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",

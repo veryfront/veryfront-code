@@ -169,6 +169,20 @@ describe("Persona inquiry sessions", () => {
     );
   });
 
+  it("keeps the inquiry filter when paging through sessions in either direction", async () => {
+    const filter = { inquiryId: "inq_ABC123", pageSize: 1 };
+    const path = "inquiry-sessions?filter%5Binquiry-id%5D=inq_ABC123&page%5Bsize%5D=1";
+    const next = `${path}&page%5Bafter%5D=iqse_ABC123`;
+    const prev = `${path}&page%5Bbefore%5D=iqse_XYZ789`;
+    const first = { data: [session], links: { prev: null, next: `/api/v1/${next}` } };
+    await read(list, filter, path, first);
+    await read(list, { ...filter, pageAfter: session.id }, next, {
+      data: [{ ...session, id: "iqse_XYZ789" }],
+      links: { prev: `/api/v1/${prev}`, next: null },
+    });
+    await read(list, { ...filter, pageBefore: "iqse_XYZ789" }, prev, first);
+  });
+
   it("retrieves a session with device data and inquiry relationships", async () => {
     await read(get, { inquirySessionId: session.id }, "inquiry-sessions/iqse_ABC123", {
       data: session,

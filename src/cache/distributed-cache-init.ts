@@ -2,7 +2,11 @@ import { SpanNames } from "#veryfront/observability";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isRedisConfigured } from "#veryfront/utils/redis-client.ts";
-import { isApiCacheAvailable, isPersistentLocalCacheEnabled } from "./backend.ts";
+import {
+  isApiCacheAvailable,
+  isMemoryCacheConfigured,
+  isPersistentLocalCacheEnabled,
+} from "./backend.ts";
 
 const logger = baseLogger.component("distributed-cache");
 
@@ -33,6 +37,8 @@ export type DistributedCacheInitializers = {
 };
 
 function determineBackend(): DistributedCacheStatus["backend"] {
+  // An explicit choice of memory wins over every shared backend.
+  if (isMemoryCacheConfigured()) return "memory";
   if (isApiCacheAvailable()) return "api";
   if (isRedisConfigured()) return "redis";
   // A local dev server persists compiled code on disk, so its initializers must
