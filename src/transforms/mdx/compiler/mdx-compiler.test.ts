@@ -5,6 +5,7 @@ import {
   assertInstanceOf,
   assertRejects,
   assertStrictEquals,
+  assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
@@ -21,6 +22,13 @@ import {
   type YamlParserProvider,
   YamlParserProviderName,
 } from "#veryfront/extensions/parser/yaml-parser.ts";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  refreshLoggerConfig,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import { compileMDXRuntime } from "./mdx-compiler.ts";
 
 describe("transforms/mdx/compiler/mdx-compiler", () => {
@@ -167,6 +175,63 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
       assertEquals(typeof result.compiledCode, "string");
     });
 
+    for (
+      const { name, content, diagnostic, wrapped } of [
+        {
+          name: "an unclosed inline tag with frontmatter",
+          content: "---\ntitle: MetadataMarker\n---\nhello <SourceMarker>",
+          diagnostic: { rule: "end-tag-mismatch", line: 1, column: 1 },
+          wrapped: true,
+        },
+        {
+          name: "an unclosed tag without a parser position",
+          content: "<SourceMarker>",
+          diagnostic: { rule: "end-tag-mismatch" },
+          wrapped: false,
+        },
+        {
+          name: "malformed frontmatter",
+          content: "---\ntitle: [SourceMarker\n---\n# Content",
+          diagnostic: { rule: "frontmatter" },
+          wrapped: true,
+        },
+      ]
+    ) {
+      it(`logs only the source diagnostic for ${name}`, async () => {
+        const records: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+        setLogLevel(LogLevel.DEBUG);
+        try {
+          const error = await assertRejects(() =>
+            compileMDXRuntime(
+              "production",
+              "/project",
+              content,
+              undefined,
+              "/project/PathMarker.mdx",
+            )
+          );
+          if (!wrapped) {
+            assertInstanceOf(error, Error);
+            assertEquals(error instanceof VeryfrontError, false);
+            assertStringIncludes(error.message, "SourceMarker");
+          } else {
+            assertInstanceOf(error, VeryfrontError);
+            assertEquals(error.slug, "mdx-compile-error");
+            assertStringIncludes(error.detail ?? "", "SourceMarker");
+            assertInstanceOf(error.cause, Error);
+          }
+          assertEquals(JSON.stringify(records).includes("Marker"), false);
+          const failures = records.filter((entry) => entry.component === "mdx-compiler");
+          assertEquals(failures.map((entry) => entry.context), [diagnostic]);
+          assertEquals(failures[0]?.error, undefined);
+        } finally {
+          unsubscribe();
+          refreshLoggerConfig();
+        }
+      });
+    }
+
     it("classifies tenant MDX syntax failures explicitly", async () => {
       const error = await assertRejects(
         () =>
@@ -242,13 +307,16 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
       }
     });
 
-    it("preserves non-source processor failures", async () => {
+    it("logs sanitized processor failures and rethrows the original error", async () => {
       const previous = tryResolveContract<ContentProcessor>("ContentProcessor");
+      const failure = new Error("Expected ContentProcessor to initialize");
+      failure.stack =
+        "Error: initialization failed\n    at https://PrivateMarker@example.test/mod.js";
       registerContract(
         "ContentProcessor",
         {
           compileMdx() {
-            throw new Error("Expected ContentProcessor to initialize");
+            throw failure;
           },
           compileMarkdown() {
             throw new Error("not used");
@@ -262,6 +330,8 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
         } satisfies ContentProcessor,
       );
 
+      const records: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
       try {
         const error = await assertRejects(() =>
           compileMDXRuntime(
@@ -277,7 +347,15 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
         assertInstanceOf(error, Error);
         assertEquals(error instanceof VeryfrontError, false);
         assertEquals((error as Error).message, "Expected ContentProcessor to initialize");
+        assertStrictEquals(error, failure);
+        const record = records.find((entry) => entry.component === "mdx-compiler");
+        assertEquals(record?.error?.message, failure.message);
+        assertEquals(record?.error?.name, failure.name);
+        assertStringIncludes(record?.error?.stack ?? "", "example.test/mod.js");
+        assertEquals(JSON.stringify(records).includes("PrivateMarker"), false);
+        assertStringIncludes(failure.stack, "PrivateMarker");
       } finally {
+        unsubscribe();
         registerContract("ContentProcessor", previous);
       }
     });

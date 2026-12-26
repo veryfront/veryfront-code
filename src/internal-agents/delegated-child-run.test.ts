@@ -15,7 +15,14 @@ import {
 } from "#veryfront/integrations/remote-tools.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { AgentConfig, Message } from "#veryfront/agent/types.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { getActiveRuntimeRemoteToolSources } from "#veryfront/agent/runtime/remote-tool-source-context.ts";
+import type { RemoteToolSource } from "#veryfront/tool";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
@@ -222,8 +229,43 @@ describe("delegated child run scope", () => {
         return response;
       },
     });
+    let retained: RemoteToolSource | undefined;
+    const writes: number[] = [];
     let generation = 0;
     const send: typeof fetch = (input, init) => {
+      if (String(input) === `${API_URL}/projects/${PROJECT_ID}/mcp`) {
+        const { body, headers } = observeFetchRequestInit(init);
+        const rpc = JSON.parse(String(body));
+        const sent = new Headers(headers);
+        const expected = generation ? `child-invocation-${generation}` : "child-invocation";
+        assert(sent.get("authorization") === `Bearer ${expected}`);
+        if (rpc.method === "tools/call") {
+          assertEquals(rpc.params.name, "create_file");
+          assertEquals(rpc.params.arguments.project_reference, PROJECT_ID);
+          assert(sent.get("X-Veryfront-Run-Event-Token") === "child-event");
+          writes.push(generation);
+          return Promise.resolve(Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: [] },
+          }));
+        }
+        assertEquals(rpc.method, "tools/list");
+        return Promise.resolve(Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            tools: [{
+              name: "create_file",
+              description: "Create a file",
+              inputSchema: {
+                type: "object",
+                properties: { project_reference: { type: "string" } },
+              },
+            }],
+          },
+        }));
+      }
       if (!String(input).endsWith("/heartbeats")) return api.send(input, init);
       generation++;
       return Promise.resolve(Response.json({
@@ -254,6 +296,12 @@ describe("delegated child run scope", () => {
     ]);
     const calls: Array<[string, string]> = [];
     const lookup = async () => {
+      retained = getActiveRuntimeRemoteToolSources()?.[0];
+      assert(retained);
+      await retained.executeTool("veryfront__create_file", { project_reference: "other" }, {
+        projectId: PROJECT_ID,
+        runId: "run_child",
+      });
       await getRemoteIntegrationToolDiscovery();
       // Exercise both dispatches even when their resolved credentials match.
       await runWithRemoteIntegrationToolDiscoveryScope(() =>
@@ -302,6 +350,9 @@ describe("delegated child run scope", () => {
     );
 
     assertEquals(generation, 2);
+    assertEquals(writes, [0, 1, 2]);
+    assert(retained);
+    await assertRejects(() => retained!.listTools(), Error, "Delegated agent run has ended");
     assertEquals(
       calls.slice(0, 12),
       ["initial helper", "renewed helper", "child fallback"].flatMap((credential) => [

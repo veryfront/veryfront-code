@@ -508,10 +508,28 @@ function applyRemoteToolCeiling(
   return constrained;
 }
 
+const delegatedPlatformSources = createPrivateWeakStore<RemoteToolSource, true>();
+
+export function isDelegatedPlatformSource(source: RemoteToolSource): boolean {
+  return delegatedPlatformSources.get(source) === true;
+}
+
+/** Replace the coordinator's API binding, retaining the run's remote tool ceiling. */
+export function delegatedRuntimeRemoteToolSources(source: RemoteToolSource): RemoteToolSource[] {
+  const active = getActiveRuntimeRemoteToolSources() ?? [];
+  const ceiling = getRemoteToolSourcesCeiling(active);
+  const sources = filterPrivateArray(active, (entry) => entry.id !== source.id);
+  const child = applyRemoteToolCeiling(source, ceiling);
+  delegatedPlatformSources.set(child, true);
+  pushPrivateArray(sources, child);
+  return withRemoteToolSourceListCeiling(sources, ceiling);
+}
+
 function propagateBootstrapIdentity(
   input: RemoteToolSource,
   output: RemoteToolSource,
 ): RemoteToolSource {
+  if (isDelegatedPlatformSource(input)) delegatedPlatformSources.set(output, true);
   return inheritRemoteToolCeiling(
     input,
     inheritTrustedPlatformSource(
@@ -526,6 +544,7 @@ function propagateBootstrapIdentity(
 export function constrainRuntimeRemoteToolSources(
   sources: RemoteToolSource[] | undefined,
   allowedToolNames: string[] | undefined,
+  child?: { sourceLimit?: readonly string[]; allowlist?: readonly string[] },
 ): RemoteToolSource[] | undefined {
   if (allowedToolNames === undefined) {
     return sources;
@@ -537,31 +556,29 @@ export function constrainRuntimeRemoteToolSources(
   // renamed tool covers that one tool.
   const platformPolicy = { allow: withRenamedPlatformToolNames(allow) };
   const sourcesToConstrain = sources ?? getActiveRuntimeRemoteToolSources() ?? [];
-  // Deliberately no bootstrap-provenance propagation: `allowedToolNames` is a
-  // trusted ceiling stamped into `__vfAllowedRemoteTools` by a run (forwarded
-  // grants, `runtimeOverrides.toolAllowlist`, fork authorization, retirement
-  // limits), never a plain agent declaration. The wrapper must read as owned
-  // so an invoked child cannot rebuild the source from the bootstrap identity
-  // and reach a tool the run's grant excluded. The ceiling itself is recorded
-  // so a child that declares a first-party server under another id is held
-  // to it as well, on each source and on the list, which carries it even
-  // when the run has no remote source at all.
+  // Keep the coordinator's policy on every inherited source. A separately
+  // admitted child gets its own API binding, so only actual run restrictions
+  // follow it there. Forks and other callers retain the full filter as a cap.
+  const ceiling = child
+    ? intersectOptionalRemoteToolCeilings(child.sourceLimit, child.allowlist)
+    : allow;
+  // Do not propagate bootstrap identity through this wrapper. A nested agent
+  // cannot recreate an owned source to get around its policy. Record the cap
+  // on the list too, even when there are no sources to inherit.
   return withRemoteToolSourceListCeiling(
-    mapPrivateArray(
-      sourcesToConstrain,
-      (source) => {
-        const constrained = createMcpToolPolicySource(
-          source,
-          hasTrustedPlatformSource(source) ? platformPolicy : policy,
-        );
-        remoteToolCeilings.set(
-          constrained,
-          intersectRemoteToolCeilings(remoteToolCeilings.get(source), allow),
-        );
-        return constrained;
-      },
-    ),
-    intersectRemoteToolCeilings(getRemoteToolSourcesCeiling(sourcesToConstrain), allow),
+    mapPrivateArray(sourcesToConstrain, (source) => {
+      const constrained = createMcpToolPolicySource(
+        source,
+        hasTrustedPlatformSource(source) ? platformPolicy : policy,
+      );
+      const inherited = intersectOptionalRemoteToolCeilings(
+        remoteToolCeilings.get(source),
+        ceiling,
+      );
+      if (inherited !== undefined) remoteToolCeilings.set(constrained, inherited);
+      return constrained;
+    }),
+    intersectOptionalRemoteToolCeilings(getRemoteToolSourcesCeiling(sourcesToConstrain), ceiling),
   );
 }
 

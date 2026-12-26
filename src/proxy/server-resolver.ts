@@ -162,7 +162,7 @@ function requireCredential(
   return value;
 }
 
-function normalizeApiBaseUrl(value: unknown): string {
+export function normalizeApiBaseUrl(value: unknown): string {
   if (
     typeof value !== "string" ||
     value.length === 0 ||

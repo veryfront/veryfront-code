@@ -44,15 +44,9 @@ export function compileMarkdownRuntime(
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
 
-        logger.error("Compilation failed:", {
-          filePath,
-          error: err.message,
-          stack: err.stack,
-        });
-
-        if (err instanceof VeryfrontError || !isMarkdownSourceCompileError(err)) {
-          throw err;
-        }
+        const sourceError = isMarkdownSourceCompileError(err);
+        logger.error("Compilation failed:", sourceError ? { rule: "frontmatter" } : err);
+        if (!sourceError || err instanceof VeryfrontError) throw err;
 
         throw MARKDOWN_COMPILE_ERROR.create({
           detail: `Markdown compilation error: ${err.message} | file: ${filePath ?? "<memory>"}`,

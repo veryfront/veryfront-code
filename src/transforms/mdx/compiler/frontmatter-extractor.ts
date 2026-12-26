@@ -1,4 +1,3 @@
-import { rendererLogger as logger } from "#veryfront/utils/logger/logger.ts";
 import { extract } from "#veryfront/compat/std/front-matter-yaml.ts";
 
 export interface FrontmatterExtractionResult {
@@ -90,8 +89,6 @@ export function extractFrontmatter(
     ...(providedFrontmatter ?? {}),
     ...exports,
   };
-
-  logger.debug("Extracted frontmatter:", frontmatter);
 
   return { body, frontmatter };
 }

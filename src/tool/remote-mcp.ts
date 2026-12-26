@@ -2221,3 +2221,8 @@ function isTrustedDeploymentMcpEndpoint(
 
   return false;
 }
+
+/** @internal Return only the HTTP status, never the remote response body. */
+export function remoteMcpHttpStatus(error: unknown): number | undefined {
+  return error instanceof RemoteMCPHttpError ? error.status : undefined;
+}

@@ -12,6 +12,8 @@ import {
   isEvalRecord,
   normalizeEvalString,
 } from "./validation.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 
 type ToolBehaviorResult = Omit<EvalMetricResult, "name" | "family" | "severity">;
@@ -125,7 +127,13 @@ export function validateEvalToolCallCountOptions(options: EvalToolCallCountOptio
 
 export function findEvalToolCalls(record: EvalRecord, name: string): EvalToolCall[] {
   const normalizedName = normalizeEvalString(name, "Eval tool name");
-  return record.trace.toolCalls.filter((tool) => tool.name === normalizedName);
+  // Both reserved names of a renamed platform tool are one tool. A bare name may be a project tool's.
+  const counterpart = isReservedPlatformToolName(normalizedName)
+    ? renamedPlatformToolNameCounterpart(normalizedName)
+    : undefined;
+  return record.trace.toolCalls.filter((tool) =>
+    tool.name === normalizedName || (counterpart !== undefined && tool.name === counterpart)
+  );
 }
 
 export function isEvalToolFailed(toolCall: { status?: string; error?: string }): boolean {

@@ -120,6 +120,26 @@ describe("distributed cache init backend resolution", () => {
     );
   });
 
+  it("lets an explicit memory backend win over the hosted cache and redis", async () => {
+    await withEnv(
+      {
+        ...NEUTRAL_CACHE_ENV,
+        VERYFRONT_API_BASE_URL: "https://api.example.com",
+        NODE_ENV: "production",
+        REDIS_URL: "redis://localhost:6379",
+        VF_CACHE_BACKEND: "memory",
+      },
+      async () => {
+        const { calls, initializers } = createCountingInitializers();
+
+        const status = await initializeDistributedCaches(initializers);
+
+        assertEquals(status.backend, "memory");
+        assertEquals(Object.values(calls), [0, 0, 0, 0, 0]);
+      },
+    );
+  });
+
   it("runs the initializers for a persistent local cache", async () => {
     await withEnv({ ...NEUTRAL_CACHE_ENV, VF_CACHE_BACKEND: "disk" }, async () => {
       const { calls, initializers } = createCountingInitializers();
