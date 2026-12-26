@@ -36,6 +36,7 @@ const ACCOUNT_RULE_POLICY: ToolApprovalPolicy = objectFreeze({});
 
 /** Keyed by a run's approval gate, or by the host-owned input that starts a child agent for that run. */
 const readers = createPrivateWeakStore<object, ReadAccountApprovalRules>();
+type AccountRulesCarrier = Parameters<typeof readers.get>[0];
 
 /** @internal Record how the run behind `gate` reads its account's rules. */
 export function bindAccountApprovalRules(
@@ -46,9 +47,9 @@ export function bindAccountApprovalRules(
 }
 
 /** @internal `target` works for the same run as `source`, so it applies the same rules. */
-export function inheritAccountApprovalRules<T extends object>(
+export function inheritAccountApprovalRules<T extends AccountRulesCarrier>(
   target: T,
-  source: object | undefined,
+  source: AccountRulesCarrier | undefined,
 ): T {
   const read = source === undefined ? undefined : readers.get(source);
   if (read) readers.set(target, read);
@@ -60,7 +61,7 @@ export function inheritAccountApprovalRules<T extends object>(
  * does, and carries the rules of the run that started the child, so delegating a call never avoids them. Undefined
  * when `owner` has no rules to carry.
  */
-export function accountRulesOnlyGate(owner: object): ToolApprovalGate | undefined {
+export function accountRulesOnlyGate(owner: AccountRulesCarrier): ToolApprovalGate | undefined {
   if (!readers.get(owner)) return undefined;
   return inheritAccountApprovalRules<ToolApprovalGate>((request) => {
     throw PERMISSION_DENIED.create({
@@ -74,14 +75,12 @@ export function accountRulesOnlyGate(owner: object): ToolApprovalGate | undefine
  * @internal The account rules in force for the run behind `gate`; undefined when there are none, or when the gate
  * belongs to no platform run. Throws when they cannot be read, so the call does not run with the rules left out.
  */
-export async function readAccountApprovalRules(
+export function readAccountApprovalRules(
   gate: unknown,
-): Promise<readonly AccountApprovalRule[] | undefined> {
+): Promise<readonly AccountApprovalRule[] | undefined> | undefined {
   if (typeof gate !== "function") return undefined;
   const read = readers.get(gate);
-  if (!read) return undefined;
-  const rules = await read();
-  return rules.length > 0 ? rules : undefined;
+  return read?.().then((rules) => rules.length > 0 ? rules : undefined);
 }
 
 /**

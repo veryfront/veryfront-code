@@ -20,6 +20,9 @@ import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurre
 import { role, type ToolApproval, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
+import type { Agent } from "../types.ts";
+import { agentAsTool } from "../composition/index.ts";
+import { createProjectScopedRemoteToolCatalog } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import { executeConfiguredTool } from "./tool-helpers.ts";
 
 const RUN_ID = "33333333-3333-4333-a333-333333333333";
@@ -41,7 +44,7 @@ function platformRun(...answers: Array<() => Response>) {
     },
   });
   // As the hosts do: their own gate around the platform's, for the same run.
-  const requestToolApproval = inheritAccountApprovalRules((request) => {
+  const requestToolApproval = inheritAccountApprovalRules<ToolApprovalGate>((request) => {
     asked.push(request);
     return Promise.resolve({ approved: true, outcome: "approved" as const });
   }, platform);
@@ -252,6 +255,53 @@ describe("account approval rules on a call", () => {
       ["pay_hosted", [role("admin")]],
     ]);
     assertEquals(ran, ["pay_remote", "pay_hosted"]);
+  });
+
+  it("sees an MCP policy's approvers through the hosted catalog and a materialized tool", async () => {
+    const policy = { approval: "always" as const, approvalPolicy: admins };
+    const run = platformRun(rules(PAY_RULE));
+    const ran: string[] = [];
+    const source = createProjectScopedRemoteToolCatalog({
+      source: wrapRemoteToolSourceWithMcpPolicy(remoteSource("pay_remote", ran), policy),
+    });
+    const listed = await source.listTools();
+    assertEquals(listed[0]?.approval, admins);
+    const materialized = createToolsFromRemoteDefinitions(
+      wrapRemoteToolSourceWithMcpPolicy(remoteSource("pay_remote", ran), policy),
+      listed,
+    );
+    await executeConfiguredTool("pay_remote", {}, materialized, run.context);
+    assertEquals(run.asked.map(({ policy }) => policy.approvers), [[role("admin")]]);
+    assertEquals(ran, ["pay_remote"]);
+  });
+
+  it("matches a platform tool under either spelling of its name", async () => {
+    for (const [name, pattern] of [["veryfront__pay", "pay"], ["pay", "veryfront__pay"]] as const) {
+      const run = platformRun(rules({ match: { tools: [pattern] } }));
+      const { tools, ran } = payTool({ id: name });
+      markTrustedHostToolProvenance(tools[name]!);
+      await executeConfiguredTool(name, { amount: 5 }, tools, run.context);
+      assertEquals(ran, []);
+    }
+  });
+
+  it("carries the rules to an agent called as a tool without a run of its own", async () => {
+    const run = platformRun(rules(PAY_RULE));
+    let childContext: Record<string, unknown> | undefined;
+    const child = {
+      id: "child",
+      config: { id: "child", model: "test/child", system: "Pay." },
+      stream: (input: { context?: Record<string, unknown> }) => {
+        childContext = input.context;
+        return Promise.reject(new Error("The child is not run in this test"));
+      },
+    } as unknown as Agent;
+    await Promise.resolve(agentAsTool(child, "Pay").execute({ input: "Pay" }, run.context))
+      .catch(() => {});
+    const { tools, ran } = payTool();
+    const result = await executeConfiguredTool("pay_invoice", { amount: 5 }, tools, childContext);
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(ran, []);
   });
 
   it("leaves platform tools that change nothing out of a destructive rule, unless named", async () => {

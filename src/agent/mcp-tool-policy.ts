@@ -339,7 +339,10 @@ export function wrapRemoteToolSourceWithMcpPolicy(
         if (gated ? gated.has(definition.name) : approvalGates(approval, definition.name)) {
           definitions[index] = withPublishedApproval(
             withRefusalOutput(definition),
-            snapshotMcpApprovalPolicy(policy, serverId),
+            snapshotMcpApprovalPolicy(
+              { approval, approvalPolicy: policy?.approvalPolicy },
+              serverId,
+            ),
           );
         }
       }

@@ -114,6 +114,7 @@ const rest = async (value, init) => {
  }
  assertStringIncludes(url.pathname, "/runs/" + canonicalId);
  if (url.pathname.endsWith("/runtime/admission")) return Response.json({ version: 1, accepted: true, identity: { project_id: projectId, canonical_run_id: canonicalId, public_run_id: "run-1" }, generation: { worker_id: "worker", dispatch_nonce: "33333333-3333-4333-8333-333333333333", transport_recovery_attempt: 0 }, lease_remaining_ms: 5000, acknowledged_event_id: 0, acknowledged_external_sequence: 0 });
+ if (url.pathname.endsWith("/approval-requirements")) return Response.json({ data: [] });
  if (request.method === "GET") return Response.json({ id: canonicalId, status: "running" });
  if (url.pathname.endsWith("/delegated-actions")) {
   assertEquals(request.headers.get("authorization"), "Bearer " + data.token);

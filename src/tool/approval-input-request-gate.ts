@@ -377,7 +377,8 @@ export function createInputRequestApprovalGate(
     occurrence: string | undefined | null,
     signal?: AbortSignal,
   ) => {
-    const matches: InputRequestResource[] = [];
+    const exact: InputRequestResource[] = [];
+    const stricter: InputRequestResource[] = [];
     const seen = new NativeSet<string>();
     let cursor: string | undefined;
     // The whole run is read: the list has no tool call filter, and an older request still counts.
@@ -401,7 +402,9 @@ export function createInputRequestApprovalGate(
           withinWindow(item, windowMs) &&
           // Nor one another occurrence of a reused provider call id opened.
           (occurrence === null || item.metadata?.tool_call_occurrence === occurrence);
-        if (matchesCall) matches[matches.length] = item;
+        if (!matchesCall) continue;
+        const matches = sameRules(rules, item.responder_rules ?? {}) ? exact : stricter;
+        matches[matches.length] = item;
       }
       cursor = listed.page_info?.next ?? undefined;
       if (cursor && apply(setHas, seen, [cursor])) {
@@ -409,7 +412,8 @@ export function createInputRequestApprovalGate(
       }
       if (cursor) apply(setAdd, seen, [cursor]);
     } while (cursor);
-    return matches;
+    // A request asked under exactly these rules counts before one the platform tightened.
+    return exact.length > 0 ? exact : stricter;
   };
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -887,8 +891,8 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (wanted.step_up_seconds === undefined ||
-      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds) &&
+    ((wanted.step_up_seconds ?? null) === null ||
+      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds!) &&
     (stored?.quorum ?? 1) >= (wanted.quorum ?? 1) &&
     escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
 }

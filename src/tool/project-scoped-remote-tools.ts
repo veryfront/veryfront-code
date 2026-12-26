@@ -6,6 +6,7 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
+import { describeToolApproval, readToolApprovalMetadata } from "./approval.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
@@ -400,6 +401,10 @@ function normalizeToolDefinitions(
     if (display) normalized.display = display;
     const sensitiveArguments = readSensitiveArguments(definition, name);
     if (sensitiveArguments) normalized.sensitiveArguments = sensitiveArguments;
+    const approval = Object.getOwnPropertyDescriptor(definition, "approval")?.value;
+    if (approval !== undefined) {
+      normalized.approval = describeToolApproval(readToolApprovalMetadata(approval, name));
+    }
     copyToolDiscoveryMetadata(definition, normalized);
     const title = definition.title;
     if (title !== undefined) {

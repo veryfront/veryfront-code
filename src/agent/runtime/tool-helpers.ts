@@ -100,6 +100,8 @@ import {
   parseRegisteredMcpServerToolName,
   type SourceIntegrationPolicyManifest,
 } from "#veryfront/integrations/source-policy.ts";
+import { privateTextSlice, privateTextStartsWith } from "#veryfront/security/private-text.ts";
+import { isFrameworkChildRunTool } from "./agent-delegation.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   getRuntimeDefaultExposedMcpSelection,
@@ -266,8 +268,8 @@ async function executeLocalWrapper(
               if (accountRules) {
                 const definition = definitionNamed(await source.listTools(context), listedName);
                 const names = [name, listedName, renamedPlatformToolNameCounterpart(name)];
-                // An approved wrapper was approved as a call that may change things.
-                const hints = approved ? HARMLESS : definition?.annotations;
+                // An approval the account's rules asked for covers what the wrapper changes.
+                const hints = approved && byAccount ? HARMLESS : definition?.annotations;
                 if (accountRulesCover(accountRules, names, hints, true)) {
                   throw PERMISSION_DENIED.create({
                     detail: `An account approval rule covers "${name}", and "${toolName}" cannot ` +
@@ -350,6 +352,15 @@ const HARMLESS_PLATFORM_TOOLS = createPrivateSet([
   "veryfront__invoke_agent",
 ]);
 const HARMLESS: ToolHints = { readOnlyHint: true };
+/** The tools of an agent's `delegates`, which start a child agent as `invoke_agent` does. */
+const DELEGATE_TOOL_PREFIX = "agent_";
+const PLATFORM_TOOL_PREFIX = "veryfront__";
+
+function otherSpelling(name: string): string {
+  return privateTextStartsWith(name, PLATFORM_TOOL_PREFIX)
+    ? privateTextSlice(name, PLATFORM_TOOL_PREFIX.length)
+    : PLATFORM_TOOL_PREFIX + name;
+}
 
 /**
  * Whether an account rule covers a call to a tool known by any of `names`. The account's rules hold whatever the
@@ -365,8 +376,16 @@ function accountRulesCover(
   for (let index = 0; index < names.length; index++) {
     const name = names[index];
     if (name === undefined) continue;
-    const hints = trustedPlatformTool && HARMLESS_PLATFORM_TOOLS.has(name) ? HARMLESS : annotations;
+    const harmless = trustedPlatformTool &&
+      (HARMLESS_PLATFORM_TOOLS.has(name) || privateTextStartsWith(name, DELEGATE_TOOL_PREFIX));
+    const hints = harmless ? HARMLESS : annotations;
     if (agentToolApprovalPolicy(rules, { name, annotations: hints }) !== undefined) return true;
+    // A platform tool is the same tool with and without its prefix, so a rule may use either name.
+    if (
+      trustedPlatformTool &&
+      agentToolApprovalPolicy(rules, { name: otherSpelling(name), annotations: hints }) !==
+        undefined
+    ) return true;
   }
   return false;
 }
@@ -1184,7 +1203,8 @@ async function executeConfiguredToolImplementation(
 
   // The agent's and its account's tool approval rules, applied once on whichever path runs the call. Rules that cannot
   // be read throw here, so the call does not run with them left out.
-  const accountRules = await readAccountApprovalRules(context?.requestToolApproval);
+  const reading = readAccountApprovalRules(context?.requestToolApproval);
+  const accountRules = reading ? await reading : undefined;
   const rules = options?.toolApprovalRules;
   const otherToolName = rules === undefined && accountRules === undefined
     ? undefined
@@ -1204,11 +1224,17 @@ async function executeConfiguredToolImplementation(
     annotations: ToolHints | undefined,
     trusted: boolean,
     ownNames: readonly (string | undefined)[] = [],
+    startsChildAgent = false,
   ): RulePolicy => {
     const policy = rulePolicyFor(annotations, trusted);
     const names = [toolName, authorizationToolName, trusted ? otherToolName : undefined];
     for (let index = 0; index < ownNames.length; index++) names[names.length] = ownNames[index];
-    const byAccount = accountRulesCover(accountRules, names, annotations, trusted);
+    const byAccount = accountRulesCover(
+      accountRules,
+      names,
+      startsChildAgent ? HARMLESS : annotations,
+      trusted,
+    );
     return {
       policy: byAccount ? combineToolApprovalPolicies(policy ?? {}, {}) : policy,
       byAccount,
@@ -1218,7 +1244,12 @@ async function executeConfiguredToolImplementation(
   const localRulePolicy = (tool: Tool): RulePolicy => {
     const trusted = hasTrustedHostToolProvenance(tool);
     const provenance = getRemoteToolProvenance(tool);
-    const ruled = policyUnderRules(tool.mcp?.annotations, trusted, [tool.id, provenance]);
+    const ruled = policyUnderRules(
+      tool.mcp?.annotations,
+      trusted,
+      [tool.id, provenance],
+      isFrameworkChildRunTool(tool),
+    );
     const remoteName = trusted && provenance;
     if (
       !remoteName || !isCatalogPaymentTool(remoteName) ||
