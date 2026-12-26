@@ -36,11 +36,7 @@ export const DISCOVERY_GLOBAL_VERYFRONT_MODULES = [
   "veryfront/metrics",
   "veryfront/schemas",
   "veryfront/integrations",
-  // API-route middleware helpers (`import { MiddlewarePipeline, cors, … } from
-  // "veryfront/middleware"`). Without this, a compiled binary cannot register the
-  // module, so its per-subpath shim (`_vf_middleware.mjs`) is empty and any API
-  // route using the pipeline 500s with "does not provide an export named
-  // 'MiddlewarePipeline'".
+  // Reuse the middleware helpers already registered by discovery.
   "veryfront/middleware",
   // Server-side chat upload route handler (app/api/uploads/route.ts).
   "veryfront/chat/uploads",
@@ -158,10 +154,14 @@ export async function rewriteForDeno(
     const specifier = entry.n;
     if (specifier.startsWith("../")) {
       edits.push(specifierEdit(entry, `file://${pathHelper.resolve(fileDir, specifier)}`));
-    } else if (compiled && isVeryfrontSpecifier(specifier)) {
-      const edit = compiledBinding(code, entry);
-      if (edit) edits.push(edit);
     } else if (isVeryfrontSpecifier(specifier)) {
+      // Reuse bootstrapped globals where available. Other library entries
+      // must resolve from the framework, outside the temporary module.
+      const edit = compiled && compiledBinding(code, entry);
+      if (edit) {
+        edits.push(edit);
+        continue;
+      }
       const resolved = resolveRuntimeSpecifierToFileUrl(specifier, resolve);
       if (resolved) edits.push(specifierEdit(entry, resolved));
     } else if (isUnprefixedNpmSpecifier(specifier)) {

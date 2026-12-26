@@ -160,6 +160,17 @@ export interface GmailFilter extends GmailFilterInput {
   action: ModifyLabelsOptions & { forward?: string };
 }
 
+export interface GmailAutoForwarding {
+  enabled: boolean;
+  emailAddress?: string;
+  disposition?: "dispositionUnspecified" | "leaveInInbox" | "archive" | "trash" | "markRead";
+}
+
+export interface GmailForwardingAddress {
+  forwardingEmail: string;
+  verificationStatus: "verificationStatusUnspecified" | "accepted" | "pending";
+}
+
 export interface ListOptions {
   maxResults?: number;
   pageToken?: string;
@@ -191,6 +202,9 @@ export interface GmailClient {
   getUnreadEmails(maxResults?: number): Promise<GmailMessage[]>;
   markAsRead(messageId: string): Promise<void>;
   archiveEmail(messageId: string): Promise<void>;
+  getAutoForwarding(): Promise<GmailAutoForwarding>;
+  listForwardingAddresses(): Promise<{ forwardingAddresses?: GmailForwardingAddress[] }>;
+  getForwardingAddress(forwardingEmail: string): Promise<GmailForwardingAddress>;
   listFilters(): Promise<{ filter?: GmailFilter[] }>;
   getFilter(filterId: string): Promise<GmailFilter>;
   createFilter(filter: GmailFilterInput): Promise<GmailFilter>;
@@ -343,6 +357,20 @@ export function createGmailClient(userId: string): GmailClient {
 
     async archiveEmail(messageId: string): Promise<void> {
       await this.modifyMessageLabels(messageId, { removeLabelIds: ["INBOX"] });
+    },
+
+    getAutoForwarding(): Promise<GmailAutoForwarding> {
+      return apiRequest<GmailAutoForwarding>("/users/me/settings/autoForwarding");
+    },
+
+    listForwardingAddresses(): Promise<{ forwardingAddresses?: GmailForwardingAddress[] }> {
+      return apiRequest("/users/me/settings/forwardingAddresses");
+    },
+
+    getForwardingAddress(forwardingEmail: string): Promise<GmailForwardingAddress> {
+      return apiRequest<GmailForwardingAddress>(
+        `/users/me/settings/forwardingAddresses/${encodeURIComponent(forwardingEmail)}`,
+      );
     },
 
     listFilters() {

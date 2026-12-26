@@ -20,6 +20,7 @@ import type { ModuleSourceCapture } from "./module-source-capture.ts";
 
 export interface BundleAccumulator {
   readonly bundles: Map<string, BundleEntry>;
+  readonly dependencies: Map<string, string[]>;
   complete: boolean;
   /** Optional caller-owned capture; never stored in a distributed manifest. */
   sourceCapture?: ModuleSourceCapture;
@@ -29,7 +30,7 @@ export interface BundleAccumulator {
 export const bundleAccumulatorStorage = new AsyncLocalStorage<BundleAccumulator>();
 
 export function createBundleAccumulator(): BundleAccumulator {
-  return { bundles: new Map(), complete: true };
+  return { bundles: new Map(), dependencies: new Map(), complete: true };
 }
 
 /** Prevent a partial bundle set from being published as an atomic manifest. */
@@ -137,6 +138,9 @@ export async function trackCachedBundleGraph(
       accumulator.complete = false;
       return true;
     }
+    if (accumulator.complete && deps.length) {
+      accumulator.dependencies.set(current.hash, deps.map((dep) => dep.hash));
+    }
     for (const dep of deps) {
       if (seen.has(dep.hash)) continue;
       pending.push({
@@ -148,4 +152,26 @@ export async function trackCachedBundleGraph(
   }
 
   return true;
+}
+
+/**
+ * Collect descendants from the graphs checked after each child fetch. Cycles
+ * or in-flight children may leave gaps, so readers still follow actual imports.
+ */
+export function bundlePrefetchHints(code: string): string[] {
+  const accumulator = bundleAccumulatorStorage.getStore();
+  if (!accumulator?.complete || !accumulator.dependencies.size) return [];
+  const hashes = new Set(extractBundleDeps(code).map((dep) => dep.hash));
+  const direct = hashes.size;
+  let bytes = 0;
+  for (const hash of hashes) {
+    // Keep room for escaping and the response envelope in a 10 MiB API read.
+    bytes += accumulator.bundles.get(hash)?.sizeBytes ?? 0;
+    if (bytes > 4 * 1024 * 1024) return [];
+    for (const child of accumulator.dependencies.get(hash) ?? []) {
+      hashes.add(child);
+      if (hashes.size > MAX_HTTP_BUNDLE_GRAPH_ENTRIES) return [];
+    }
+  }
+  return hashes.size > direct ? [...hashes] : [];
 }

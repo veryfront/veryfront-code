@@ -1,5 +1,6 @@
 import {
   filterPrivateArray,
+  mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
 } from "#veryfront/security/private-array.ts";
@@ -455,6 +456,44 @@ function copyNormalizedCatalog(snapshot: ToolDefinition[]): ToolDefinition[] {
   return copy;
 }
 
+type ToolListing = Pick<RemoteToolSource, "listTools">;
+type ProjectNameReader = (context: ToolExecutionContext) => Promise<{ name: string }[]>;
+
+// Replacing listTools can introduce a new filter. Use a name reader only
+// while all the listing functions it wraps are still in place.
+const projectNameReaders = createPrivateWeakStore<
+  ToolListing,
+  () => ProjectNameReader | undefined
+>();
+const ownDescriptor = Object.getOwnPropertyDescriptor;
+
+function registerProjectNameReader(
+  source: ToolListing,
+  read: ProjectNameReader,
+  parent?: () => ProjectNameReader | undefined,
+) {
+  const listTools = source.listTools;
+  projectNameReaders.set(
+    source,
+    () =>
+      ownDescriptor(source, "listTools")?.value === listTools && (!parent || parent())
+        ? read
+        : undefined,
+  );
+}
+
+/** @internal Preserve name-only discovery through a wrapper that applies the same filters. */
+export function withProjectNameReader<T extends RemoteToolSource>(
+  source: ToolListing,
+  wrapper: T,
+  wrap: (read: ProjectNameReader) => ProjectNameReader,
+): T {
+  const parent = projectNameReaders.get(source);
+  const read = parent?.();
+  if (read) registerProjectNameReader(wrapper, wrap(read), parent);
+  return wrapper;
+}
+
 /** @internal Resolve name visibility without exposing the normalized schemas to the selector. */
 export function createScopedCatalogWithVisibility(
   input: ProjectScopedRemoteToolCatalogOptions,
@@ -476,7 +515,7 @@ export function createScopedCatalogWithVisibility(
     return trace ? trace("chat.normalizeRemoteCatalog", operation) : operation();
   }
 
-  function readCatalog(definitions: readonly ToolDefinition[], executionToolName?: string) {
+  function validatedSnapshot(definitions: readonly ToolDefinition[]) {
     if (!snapshots) return normalize(definitions);
     if (!snapshots.get(definitions)) {
       // A host trace runner can retain its operation's result. Keep the
@@ -487,8 +526,13 @@ export function createScopedCatalogWithVisibility(
       if (trace) trace("chat.normalizeRemoteCatalog", capture);
       else capture();
     }
+    return snapshots.get(definitions)!;
+  }
+
+  function readCatalog(definitions: readonly ToolDefinition[], executionToolName?: string) {
+    const snapshot = validatedSnapshot(definitions);
+    if (!snapshots) return snapshot;
     const copy = () => {
-      const snapshot = snapshots.get(definitions)!;
       // Hosted API execution consumes one schema. Select it only after the
       // entire catalog has passed validation, and never expose the snapshot.
       const selected = executionToolName === undefined
@@ -533,16 +577,17 @@ export function createScopedCatalogWithVisibility(
     return { activeProjectId, toolDefinitions };
   }
 
-  return {
+  const allowed = ({ name }: { name: string }) =>
+    isRemoteToolNameAllowed(name, input.allowedToolNames);
+  async function listTools(context?: ToolExecutionContext) {
+    const { toolDefinitions } = await listActiveToolDefinitions(context);
+    return filterPrivateArray(toolDefinitions, allowed);
+  }
+
+  const catalog: ProjectScopedRemoteToolCatalog = {
     id: input.source.id,
     listActiveToolDefinitions,
-    async listTools(context) {
-      const { toolDefinitions } = await listActiveToolDefinitions(context);
-      return filterPrivateArray(
-        toolDefinitions,
-        (toolDefinition) => isRemoteToolNameAllowed(toolDefinition.name, input.allowedToolNames),
-      );
-    },
+    listTools,
     async prepareExecution(executionInput) {
       if (!isRemoteToolNameAllowed(executionInput.toolName, input.allowedToolNames)) {
         throw PERMISSION_DENIED.create({
@@ -587,6 +632,24 @@ export function createScopedCatalogWithVisibility(
       };
     },
   };
+  if (snapshots && resolveVisibility && !input.filterToolDefinitions) {
+    // With an active project, scope filtering accepts every validated
+    // definition. Only names are needed to apply visibility and the ceiling.
+    registerProjectNameReader(catalog, async (context) => {
+      const projectId = resolveProjectScopedRemoteToolProjectId(
+        context,
+        resolveDefaultProjectId(input.defaultProjectId),
+      );
+      const sourceContext = withActiveProjectContext(context, projectId);
+      const snapshot = validatedSnapshot(await input.source.listTools(sourceContext));
+      const selectNames = () => mapPrivateArray(snapshot, ({ name }) => ({ name }));
+      const names = trace ? trace("chat.listRemoteToolNames", selectNames) : selectNames();
+      const visible = await resolveVisibility(projectId, sourceContext);
+      return filterPrivateArray(names, (tool) => visible(tool.name) && allowed(tool));
+    });
+  }
+
+  return catalog;
 }
 
 /** List project-scoped remote tool names. */
@@ -600,11 +663,16 @@ export async function listProjectScopedRemoteToolNames(
   for (let index = 0; index < remoteSources.length; index++) {
     const source = remoteSources[index];
     if (source === undefined) continue;
-    const toolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      await source.listTools(sourceContext),
-      options.projectId,
-      options.projectScopedRemoteToolOptions,
-    );
+    // A projectless listing needs the schemas to determine project requirements.
+    const readNames = projectNameReaders.get(source)?.();
+    const toolDefinitions = readNames && sourceContext && normalizeProjectId(options.projectId) &&
+        ownDescriptor(sourceContext, "projectId")?.value === options.projectId
+      ? await readNames(sourceContext)
+      : filterProjectScopedRemoteToolDefinitions(
+        await source.listTools(sourceContext),
+        options.projectId,
+        options.projectScopedRemoteToolOptions,
+      );
     for (const toolDefinition of toolDefinitions) {
       if (
         isToolAllowedBySourcePolicy(

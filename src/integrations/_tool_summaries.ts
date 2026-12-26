@@ -1499,6 +1499,12 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "itemFields": [{ "name": "id" }],
     "omitted": "filter criteria and actions",
   },
+  "gmail__list_forwarding_addresses": {
+    "collectionKeys": ["forwardingAddresses"],
+    "collectionName": "forwarding addresses",
+    "itemFields": [{ "name": "verificationStatus" }],
+    "omitted": "forwarding email addresses",
+  },
   "gmail__list_history": {
     "collectionKeys": ["history", "data"],
     "collectionName": "history",
