@@ -17,6 +17,18 @@ Two rules apply to every case:
   no provider request was sent. When the outcome is unknown, inspect the
   provider first.
 
+## A workflow run lacks integration access
+
+When the Veryfront API refuses a workflow run's token, the step says that the
+API refused it and that the provider was not called. When the refusal names a
+missing capability, such as `project.integrations.read`, the message names it.
+This applies to both an HTTP refusal and an API error inside an HTTP 200 tool result.
+
+The person or key that starts the run, or writes its schedule, must hold the
+missing capability in that project. To seal a usable schedule credential, change
+a field other than its name, or deploy a code-defined schedule again. The workflow
+does not retry the refused call automatically.
+
 ## Consent was denied or cancelled
 
 **Signal:** The provider returns the person to Veryfront with an error. The

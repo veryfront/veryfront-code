@@ -905,7 +905,7 @@ function readSafeRefusalReason(
 const API_CAPABILITY_PATTERN = /\brequires (project(?:\.[a-z][a-z_]{0,63}){2,3})\b/;
 
 /**
- * The capability the API's own refusal names, read from its Problem `detail`. Only a
+ * The capability the API's own refusal names, read from its Problem or native condition `detail`. Only a
  * capability name matching {@link API_CAPABILITY_PATTERN} is taken; no other text of
  * the detail reaches the message.
  */
@@ -915,23 +915,23 @@ function readRefusedCapability(apiProblem: unknown): string | undefined {
 }
 
 /**
- * The message when the API itself refused the run's token (401 or 403 on the call): the
+ * The message when the API itself refused the run's token (401 or 403, including native tool errors): the
  * integration was never called, so the provider is not named as the one that refused.
  */
 function apiTokenRefusalMessage(
   displayName: string,
   toolId: string,
-  provenance: { httpStatus: number; apiProblem?: unknown },
+  provenance: { status: number; apiProblem?: unknown },
 ): string {
   const lead =
     `The Veryfront API refused this workflow run's token for ${toolId} (${displayName}); ` +
     `${displayName} was not called`;
-  if (provenance.httpStatus === 401) return `${lead}: the API answered 401`;
+  if (provenance.status === 401) return `${lead}: the API answered 401`;
   const capability = readRefusedCapability(provenance.apiProblem);
   if (capability === undefined) {
     const slug = readIntegrationHttpProblem(provenance.apiProblem)?.slug;
     return `${lead}: the token lacks a permission this call needs (the API answered ${
-      slug ?? provenance.httpStatus
+      slug ?? provenance.status
     })`;
   }
   return `${lead}: the token lacks ${capability}. The person or key that started the run, ` +
@@ -1007,7 +1007,7 @@ async function refuseIntegrationToolCall(
   context: RemoteIntegrationExecutionContext,
   /** Where the status may come from: the API's own HTTP refusal, or the call's
    * `_meta.condition` after validation. A payload's own fields never set it.
-   * `apiProblem` is the API's own non-2xx body, parsed. `rawPayloads` are the
+   * `apiProblem` is the API's own non-2xx body or native condition. `rawPayloads` are the
    * payloads as the API sent them, before decoding. */
   provenance: {
     httpStatus?: number;
@@ -1030,13 +1030,24 @@ async function refuseIntegrationToolCall(
   ]);
   const reportedStatus = provenance.httpStatus ?? provenance.conditionStatus;
   const { httpStatus } = provenance;
+  // The integration API can refuse before calling the provider and still answer HTTP 200
+  // with an MCP error. Only its registered auth conditions identify that refusal.
+  const apiTokenStatus = provenance.conditionSlug === undefined
+    ? httpStatus
+    : provenance.conditionSlug === "authorization-denied" && provenance.conditionStatus === 403
+    ? 403
+    : provenance.conditionSlug === "authentication-required" && provenance.conditionStatus === 401
+    ? 401
+    : undefined;
   if (
-    authentication === undefined && provenance.conditionSlug === undefined &&
-    (httpStatus === 401 || httpStatus === 403)
+    authentication === undefined && (apiTokenStatus === 401 || apiTokenStatus === 403)
   ) {
     throw INTEGRATION_TOOL_CALL_REFUSED.create({
-      message: apiTokenRefusalMessage(displayName, toolId, { ...provenance, httpStatus }),
-      status: httpStatus,
+      message: apiTokenRefusalMessage(displayName, toolId, {
+        status: apiTokenStatus,
+        apiProblem: provenance.apiProblem,
+      }),
+      status: apiTokenStatus,
     });
   }
   let reason: string;
@@ -1171,13 +1182,15 @@ async function callRemoteTool(
     const result = resultSnapshot.value;
 
     const decoded = decodeRemoteToolResult(result);
-    const condition = isRecord(result) && isRecord(result._meta)
-      ? readRemoteFailureCondition(result._meta.condition)
+    const rawCondition = isRecord(result) && isRecord(result._meta)
+      ? result._meta.condition
       : undefined;
+    const condition = readRemoteFailureCondition(rawCondition);
     return isRecord(result) && result.isError === true
       ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
         conditionStatus: condition?.status,
         conditionSlug: condition?.slug,
+        apiProblem: rawCondition,
         rawPayloads: rawToolErrorPayloads(result, decoded),
       })
       : decoded;
