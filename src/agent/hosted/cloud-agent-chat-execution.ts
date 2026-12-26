@@ -494,7 +494,8 @@ function setPrepareChatExecutionStartAttributes(
   });
 }
 
-function setPrepareChatExecutionResultAttributes(
+/** Records a prepared run on the active span and logs the model it uses. */
+export function recordPreparedChatExecution(
   context: NodeVeryfrontCloudAgentServiceContext,
   input: {
     conversationId?: string;
@@ -539,6 +540,14 @@ function setPrepareChatExecutionResultAttributes(
     "agent.runtime.kind": input.runtimeKind,
     ...input.projectServiceTraceAttributes,
     ...scheduleTraceAttributes,
+  });
+  context.infrastructure.logger.info("Prepared agent run", {
+    ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
+    ...(input.upstreamParentRunId ? { parentRunId: input.upstreamParentRunId } : {}),
+    projectId: input.projectId,
+    agentId: input.agentId,
+    ...(input.modelId ? { modelId: input.modelId } : {}),
   });
 }
 
@@ -670,7 +679,7 @@ export async function prepareChatExecutionWithinProjectRuntime(
       }),
   });
 
-  setPrepareChatExecutionResultAttributes(context, {
+  recordPreparedChatExecution(context, {
     conversationId,
     projectId,
     userId,
