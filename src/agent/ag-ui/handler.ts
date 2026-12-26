@@ -96,6 +96,7 @@ export {
   AgUiInjectedToolSchema,
   type AgUiRequest,
   AgUiRequestSchema,
+  getAgUiRequestSchema,
 } from "./host-support.ts";
 
 const AG_UI_HEADERS: Record<string, string> = {
