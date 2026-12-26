@@ -312,6 +312,33 @@ describe("project browser exchange", () => {
       503,
     );
   });
+  it("moves dotted navigations to the canonical host before setting a host-only flow cookie", async () => {
+    const exchange = () => Promise.reject();
+    const jar = new Map<string, string>();
+    const visit = async (url: string) => {
+      const hostname = new URL(url).hostname;
+      const response = await projectSessionResponse(
+        new Request(url, {
+          headers: {
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+            cookie: jar.get(hostname) ?? "",
+          },
+        }),
+        context,
+        exchange,
+      );
+      const cookie = response?.headers.getSetCookie()[0];
+      if (cookie) jar.set(hostname, cookie.split(";")[0]!);
+      return response!.headers.get("location")!;
+    };
+    const canonical = await visit(origin + "./page?q=1");
+    assertEquals(jar.size, 0);
+    assertEquals(canonical, origin + "/page?q=1");
+    const begin = await visit(canonical);
+    assertEquals(jar.has(host), true);
+    assertEquals(new URL(await visit(begin)).origin, "https://api.veryfront.org");
+  });
   it("uses the canonical project origin even if the request supplies a port", async () => {
     const start = await projectSessionResponse(navigation("/page"), {
       ...context,

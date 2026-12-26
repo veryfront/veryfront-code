@@ -162,6 +162,15 @@ export async function projectSessionResponse(
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
   if (!exchange) return completing ? refuse(503) : undefined;
+  // Routing strips the final DNS dot, but a browser's host-only cookie jar
+  // distinguishes it. Move to the callback hostname before setting state.
+  const authority = req.headers.get("host") ?? url.host;
+  if (
+    !completing && (protectedRedirect || ctx.environment === "preview") &&
+    authority.split(":", 1)[0]!.toLowerCase() === ctx.host + "."
+  ) {
+    return redirect(origin + normalizeProxyOriginFormPath(url.pathname) + url.search);
+  }
   if (
     !completing && ctx.error?.status === 403 && ctx.error.switchAccountUrl &&
     readPlatformCookie(cookie, HOST_SESSION)
