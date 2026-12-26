@@ -41,16 +41,16 @@ const getDurableHumanInputFieldSchema = defineSchema((v) => {
     required: v.boolean().optional().default(false),
     secret: v.boolean().optional().default(false),
   };
+  // Share identical inputs so the model sees each field shape only once.
   return v.discriminatedUnion("type", [
     v.object({
       ...base,
-      type: v.enum(["text", "email", "url", "password", "number"] as const),
+      type: v.enum(["text", "email", "url", "password", "number", "textarea"] as const),
       defaultValue: v.string().optional(),
     }),
-    v.object({ ...base, type: v.literal("textarea"), defaultValue: v.string().optional() }),
     v.object({
       ...base,
-      type: v.literal("select"),
+      type: v.enum(["select", "radio"] as const),
       options: v.array(getHumanInputOptionSchema()).min(1),
       multiple: v.boolean().optional(),
       allowOther: v.boolean().optional(),
@@ -63,14 +63,6 @@ const getDurableHumanInputFieldSchema = defineSchema((v) => {
     }),
     v.object({
       ...base,
-      type: v.literal("radio"),
-      options: v.array(getHumanInputOptionSchema()).min(1),
-      multiple: v.boolean().optional(),
-      allowOther: v.boolean().optional(),
-      defaultValue: v.union([v.string(), v.array(v.string())]).optional(),
-    }),
-    v.object({
-      ...base,
       type: v.literal("confirm"),
       details: v.array(
         v.object({ label: v.string().min(1).max(1000), value: v.string().max(20000) }),
@@ -78,9 +70,19 @@ const getDurableHumanInputFieldSchema = defineSchema((v) => {
     }),
   ]).transform((field) => {
     // Existing renderers consume these defaults; they are not advertised to the model.
-    if (field.type === "textarea") return { ...field, rows: 3 };
-    if (field.type === "confirm") return { ...field, confirmLabel: "Yes", denyLabel: "No" };
-    return field;
+    switch (field.type) {
+      case "textarea":
+        return { ...field, type: field.type, rows: 3 };
+      case "confirm":
+        return { ...field, confirmLabel: "Yes", denyLabel: "No" };
+      case "checkbox":
+      case "select":
+      case "radio":
+        return field;
+      default:
+        // Narrow the shared string input back to the single-line controls.
+        return { ...field, type: field.type };
+    }
   });
 });
 
