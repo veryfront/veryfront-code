@@ -5052,7 +5052,11 @@ export default tool({
           if (url.endsWith("/result")) return json({ accepted: true, state: "ready" });
           return new Response("Not found", { status: 404 });
         }) as typeof fetch,
-        async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+        async () =>
+          await withEnv(
+            { VF_CACHE_BACKEND: "memory" },
+            async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+          ),
       );
 
       assertExists(result.response);

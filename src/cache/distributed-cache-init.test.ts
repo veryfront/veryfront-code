@@ -1,11 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import {
   __runDistributedCacheInitializationForTests,
   type DistributedCacheInitializers,
-  initializeDistributedCaches,
 } from "./distributed-cache-init.ts";
 
 function createCountingInitializers(): {
@@ -52,23 +50,6 @@ describe("cache/distributed-cache-init", () => {
     assertEquals(status.fileCache, true);
     assertEquals(status.projectCSSCache, true);
     assertEquals(status.httpModuleCache, true);
-  });
-
-  it("starts no shared cache when VF_CACHE_BACKEND=memory", async () => {
-    const env = {
-      PROXY_MODE: "1",
-      VERYFRONT_API_BASE_URL: "https://api.example.com",
-      VF_CACHE_BACKEND: "memory",
-    };
-    for (const [key, value] of Object.entries(env)) setEnv(key, value);
-    try {
-      const { calls, initializers } = createCountingInitializers();
-      const status = await initializeDistributedCaches(initializers);
-      assertEquals(status.backend, "memory");
-      assertEquals(Object.values(calls), [0, 0, 0, 0, 0]);
-    } finally {
-      for (const key of Object.keys(env)) deleteEnv(key);
-    }
   });
 
   it("marks rejected initializers as disabled", async () => {

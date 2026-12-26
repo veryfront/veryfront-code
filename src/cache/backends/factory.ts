@@ -42,9 +42,9 @@ export function isApiCacheAvailable(): boolean {
 }
 
 /**
- * Whether the operator chose `VF_CACHE_BACKEND=memory`, so this process neither
- * reads nor writes a cache it shares with other processes. Read from the host
- * environment: a project variable of the same name has no effect.
+ * Whether the operator chose `VF_CACHE_BACKEND=memory`. Every cache that does not
+ * name its own backend then stays in this process. Read from the host
+ * environment, so a project variable of the same name cannot undo it.
  */
 export function isMemoryCacheConfigured(): boolean {
   return getHostEnv("VF_CACHE_BACKEND") === "memory";
@@ -90,6 +90,7 @@ export function isPersistentLocalCacheEnabled(): boolean {
  * resolution order applies unchanged.
  */
 export function localDevCodeCacheBackend(): CacheBackendConfig["preferredBackend"] {
+  if (isMemoryCacheConfigured()) return "memory";
   const configured = getEnv("VF_CACHE_BACKEND");
   if (
     configured === "api" || configured === "redis" || configured === "disk" ||

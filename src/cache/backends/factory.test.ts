@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import {
   CacheBackends,
@@ -70,6 +71,11 @@ describe("cache backend factory", () => {
         assertEquals((await create()).type, "memory");
       }
       assertEquals((await CacheBackends.codeStore("TEST")).type, "memory");
+      // A project variable of the same name cannot undo the operator's choice.
+      await runWithProjectEnv({ VF_CACHE_BACKEND: "api" }, async () => {
+        assertEquals((await CacheBackends.ssrModule()).type, "memory");
+        assertEquals((await CacheBackends.transform()).type, "memory");
+      });
       // A caller that names its backend stores data, not a cache, and keeps it.
       assertEquals((await CacheBackends.userKv()).type, "api");
     } finally {
