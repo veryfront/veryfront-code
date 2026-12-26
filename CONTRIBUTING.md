@@ -500,11 +500,15 @@ Every entry point in `deno.json` has a status in `scripts/api/public-api.json`:
 | `internal` | For Veryfront's own packages and hosts. It can change in any release.      |
 | `remove`   | Repeats another entry point and is planned for removal.                    |
 
-CI compares the built package with the last npm release. It refuses the type
-breaks it can detect in a stable export, and a change to a released line in
-`tests/integration/public-api/`. A passing check is not proof: the limits are
-listed in `scripts/api/public-type-shape.ts`. Adding exports, optional properties and tests
-needs no approval.
+CI compares the built package with the last npm release. It refuses every change
+to the type declaration of a stable export, including the private types that the
+declaration refers to. It also refuses a change to a released line in
+`tests/integration/public-api/`.
+
+The check does not judge whether a changed type is compatible. A new optional
+property needs an approval too, with `--compatible`. New exports, new entry points
+and new tests need none. The check reads types only: it cannot see a change in
+behavior that no contract test covers.
 
 Keep the old export working where you can: add the new one, mark the old one
 `@deprecated` with its replacement, and remove it in the next major version. If a
@@ -515,7 +519,7 @@ deno task build:npm
 deno task public-api:check --approve --reason "<why>" --migration "<what to change>"
 ```
 
-This approves every reported break. For unrelated breaks, add
+This approves every reported change. For unrelated changes, add
 `--only <entry>#<export>` and approve each one with its own reason.
 
 Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and

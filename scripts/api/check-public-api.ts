@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=npm,tar,git
 /**
- * Refuse an unapproved break to a stable `veryfront` export.
+ * Refuse an unapproved change to a stable `veryfront` export.
  *
  * Compares the built package in `npm/` with the last release on npm, and the
  * public contract tests with the ones in that release.
@@ -13,8 +13,7 @@
  */
 
 import { parseArgs } from "#std/flags";
-import { walkSync } from "#std/fs/walk";
-import { fromFileUrl, join, relative } from "#std/path";
+import { fromFileUrl, join } from "#std/path";
 import {
   comparePublicTypes,
   type PublicBreak,
@@ -97,30 +96,6 @@ async function downloadLastRelease(directory: string): Promise<string> {
   return join(directory, "package");
 }
 
-/** Pinned React and Node.js types, so public types that use them are judged. */
-async function externalTypes(directory: string): Promise<Map<string, string>> {
-  for (const file of ["package.json", "package-lock.json"]) {
-    Deno.copyFileSync(
-      join(ROOT, "scripts/api/types", file),
-      join(directory, file),
-    );
-  }
-  await retryNpm(["ci", "--ignore-scripts", "--silent"], directory);
-  const files = new Map<string, string>();
-  for (
-    const file of walkSync(join(directory, "node_modules"), {
-      includeDirs: false,
-      match: [/\.d\.[cm]?ts$/, /package\.json$/],
-    })
-  ) {
-    files.set(
-      "/" + relative(directory, file.path).replaceAll("\\", "/"),
-      Deno.readTextFileSync(file.path),
-    );
-  }
-  return files;
-}
-
 async function ensureReleaseTag(tag: string): Promise<void> {
   if (
     (await run("git", ["rev-parse", "--verify", `${tag}^{commit}`])).success
@@ -201,15 +176,9 @@ async function main(): Promise<number> {
   let breaks: PublicBreak[];
   let previousVersion: string;
   try {
-    const releaseDirectory = join(workspace, "release");
-    const typesDirectory = join(workspace, "types");
-    Deno.mkdirSync(releaseDirectory);
-    Deno.mkdirSync(typesDirectory);
-    const [release, types] = await Promise.all([
-      args.previous ?? downloadLastRelease(releaseDirectory),
-      externalTypes(typesDirectory),
-    ]);
-    const previous = readPackageTree(release);
+    const previous = readPackageTree(
+      args.previous ?? await downloadLastRelease(workspace),
+    );
     previousVersion = previous.version;
     const tag = `v${previousVersion}`;
     await ensureReleaseTag(tag);
@@ -223,15 +192,16 @@ async function main(): Promise<number> {
       ...stableEntries(policy),
       ...before ? stableEntries(before) : [],
     ]);
-    const comparison = comparePublicTypes(previous, next, {
-      entries: guarded,
-      externalTypes: types,
-    });
-    breaks = [
-      ...comparison.breaks.filter(({ entry, name }) =>
+    const comparison = comparePublicTypes(
+      previous,
+      next,
+      guarded,
+      (entry, name) =>
         isStable(policy, entry, name) ||
-        (before !== undefined && isStable(before, entry, name))
-      ),
+        (before !== undefined && isStable(before, entry, name)),
+    );
+    breaks = [
+      ...comparison.breaks,
       ...demotions(before, policy),
       ...await changedContractTests(tag),
     ];
@@ -284,7 +254,7 @@ async function main(): Promise<number> {
     `Approved, but only a new major version can ship these (last release ${previousVersion}):`,
     verdict.needsMajor,
   );
-  report("Unapproved breaks to stable exports:", verdict.unapproved);
+  report("Unapproved changes to stable exports:", verdict.unapproved);
   if (verdict.unusedApprovals.length > 0) {
     console.log(
       `\n${verdict.unusedApprovals.length} approvals match no break. The next --approve removes them.`,
@@ -292,7 +262,7 @@ async function main(): Promise<number> {
   }
   if (verdict.unapproved.length > 0) {
     console.log(
-      '\nKeep the old export working, or approve the break. See "Change the public API" in CONTRIBUTING.md.',
+      '\nUndo the change, or approve it. See "Change the public API" in CONTRIBUTING.md.',
     );
   }
   const failed = verdict.unapproved.length + verdict.needsMajor.length;

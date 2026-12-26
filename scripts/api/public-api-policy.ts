@@ -137,10 +137,8 @@ export function isStable(
   const value = policy.entries[entry];
   if (value?.status !== "stable") return false;
   if (name === undefined) return true;
-  // `ns.Name` is a member of the exported namespace `ns`.
-  const exported = name.split(".")[0]!;
-  if (value.stableExports) return value.stableExports.includes(exported);
-  return !value.unstableExports?.includes(exported);
+  if (value.stableExports) return value.stableExports.includes(name);
+  return !value.unstableExports?.includes(name);
 }
 
 export function breakKey({ entry, name, kind }: PublicBreak): string {
