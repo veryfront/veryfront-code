@@ -23,21 +23,21 @@ import {
   type CapturedProjectConfiguration,
   snapshotCapturedProjectConfiguration,
 } from "#veryfront/server/project-env/captured-configuration.ts";
-import type { ExecutorOperation } from "../executor/channel.ts";
+import type { ExecutorChannel, ExecutorOperation } from "../executor/channel.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 
 /** One admitted attempt on the existing authenticated allocator/session lifecycle. No warm run reuse. */
 export async function executeInstalledProjectRun(options: {
   sessions: Pick<HostedExecutorSessionPool, "start">;
   session: Omit<HostedExecutorSessionOptions, "createOperations">;
-  installation: Omit<ExecutorProjectRunInstall, "binding" | "hostStopExpiresAt">;
+  installation: Omit<ExecutorProjectRunInstall, "binding" | "hostStopExpiresAt" | "hostEvents">;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   rawBody: string;
   /** Trusted host routes only. A supplied stop capability stays in the host vault. */
   credentialEgress?: Omit<
     Parameters<typeof createRunCredentialEgressOperation>[0],
-    "vault" | "signal"
+    "vault" | "signal" | "stream"
   >;
 }) {
   const rawBody = options.rawBody;
@@ -71,6 +71,9 @@ export async function executeInstalledProjectRun(options: {
   if (installation.hostStopExpiresAt !== undefined) {
     throw new TypeError("Only the broker can bind host stop authority");
   }
+  if (installation.hostEvents !== undefined) {
+    throw new TypeError("Only the broker can bind host events");
+  }
   const configuration = snapshotCapturedProjectConfiguration(
     options.configuration,
     installation.runtimeConfiguration,
@@ -90,9 +93,19 @@ export async function executeInstalledProjectRun(options: {
     }
     hostStopExpiresAt = readRunStopObserverExpiry(stopToken) ?? null;
   }
-  const admitted = hostStopExpiresAt === undefined
-    ? installation
-    : { ...installation, hostStopExpiresAt };
+  if (credentialEgress) {
+    for (const id of ["run.events", "run.embedding-contexts"]) {
+      const route = credentialEgress.routes.find((candidate) => candidate.id === id);
+      if (route?.credential !== "eventToken" || (route.method ?? "POST") !== "POST") {
+        throw new TypeError("Incomplete host event routes");
+      }
+    }
+  }
+  const admitted = {
+    ...installation,
+    ...(hostStopExpiresAt === undefined ? {} : { hostStopExpiresAt }),
+    ...(credentialEgress ? { hostEvents: true as const } : {}),
+  };
   if (await computeHash(rawBody) !== installation.requestSha256) {
     throw new TypeError("Installed run request digest mismatch");
   }
@@ -107,6 +120,7 @@ export async function executeInstalledProjectRun(options: {
   }
   session.ownerSignal?.throwIfAborted();
   session.preparationSignal?.throwIfAborted();
+  let connected: ExecutorChannel | undefined;
   const started = sessions.start({
     ...session,
     readMetricsProjectToken: () => credentials.invocationToken,
@@ -142,6 +156,10 @@ export async function executeInstalledProjectRun(options: {
             "vf.egress",
             createRunCredentialEgressOperation({
               ...credentialEgress,
+              stream(...args) {
+                if (!connected) throw new Error("Run channel unavailable");
+                return connected.stream(...args);
+              },
               vault,
               signal,
             }),
@@ -181,6 +199,7 @@ export async function executeInstalledProjectRun(options: {
         throw new Error("Project run installation acknowledgement is invalid");
       }
       started.signal.throwIfAborted();
+      connected = channel;
       started.accept({
         kind: "execution",
         ...(session.ownerSignal ? { signal: session.ownerSignal } : {}),
@@ -192,6 +211,7 @@ export async function executeInstalledProjectRun(options: {
       );
     });
   } finally {
+    connected = undefined;
     // The pool retains capacity until raw channel/allocator work has settled,
     // independently of this bounded release acknowledgement.
     await started.close(started.signal.aborted ? "canceled" : "completed");

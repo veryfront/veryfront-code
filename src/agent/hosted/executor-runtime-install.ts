@@ -126,7 +126,11 @@ export function createExecutorRuntimeInstallation(options: InstallationOptions) 
       ]
       : []),
   ];
-  const exposedEntries = [...operationEntries, ...optionalEntries];
+  const exposedEntries: (readonly [string, "unary" | "stream"])[] = [
+    ...operationEntries,
+    ...optionalEntries,
+  ];
+  if (options.mode === "project-runs") exposedEntries.push(["project.run.event-body", "stream"]);
   const prepareInstallation = (() => {
     if (options.mode === "http") {
       const install = options.install;

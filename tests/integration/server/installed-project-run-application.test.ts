@@ -74,6 +74,25 @@ const credentials = {
   eventToken: "synthetic-events",
 };
 describe("installed captured project application admission", () => {
+  it("refuses missing host append operations before loading project code", async () => {
+    for (const hostEvents of [undefined, {}]) {
+      await assertRejects(
+        () =>
+          createExecutorProjectRunApplicationRuntime({
+            installation: { ...installation, hostEvents: true },
+            configuration,
+            credentials,
+            hostEvents: hostEvents as never,
+            signal: new AbortController().signal,
+            get projectDir(): string {
+              throw new Error("Source must not load");
+            },
+          }),
+        TypeError,
+        "Run event transport does not match installation",
+      );
+    }
+  });
   it("refuses a host-managed stop without its transport before loading project code", async () => {
     await assertRejects(
       () =>

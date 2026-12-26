@@ -1,7 +1,8 @@
 import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
 import type {
-  RunStopReply,
+  RunEgressReply,
+  RunEventAppend,
   RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
@@ -37,7 +38,7 @@ import {
   createCancellationStatusReader,
   observeProjectRunCancellation,
   readRunStopObserverExpiry,
-  snapshotRunStopReply,
+  snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
 import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -3425,14 +3426,34 @@ async function withProjectRunObservationDeadline<T>(input: {
   }
 }
 
+function createDirectRunEventAppend(canonicalRunId: string, eventToken: string): RunEventAppend {
+  const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+  const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+  return async (endpoint, body, signal, digest) =>
+    snapshotRunEgressReply(
+      await transport(`${apiUrl}/runs/${canonicalRunId}/${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${eventToken}`,
+          "Content-Type": "application/json",
+          ...(digest === undefined
+            ? {}
+            : { "Idempotency-Key": `project-runtime-observation:${digest}` }),
+        },
+        body,
+        signal,
+      }),
+    );
+}
+
 function createHostSchemaCapture(
   request: ProjectRunExecuteRequest,
   eventToken: string | undefined,
   abortSignal: AbortSignal,
+  hostAppend: RunEventAppend | undefined,
 ): HostSchemaCapture {
   const parent = requireProjectRunObservationParent(request, eventToken);
-  const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-  const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+  const append = hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken);
   return async (definition, executionSignal) => {
     const signal = executionSignal === undefined
       ? abortSignal
@@ -3447,20 +3468,16 @@ function createHostSchemaCapture(
       abortSignal: signal,
       timeoutMs: PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
       operation: async (signal) => {
-        const response = await transport(`${apiUrl}/runs/${parent.canonicalRunId}/events`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${parent.eventToken}`,
-            "Content-Type": "application/json",
-          },
-          body: `{"events":[],"schema_snapshot":${serializeCapturedRunSchemaPair(pair)}}`,
+        const response = await append(
+          "events",
+          `{"events":[],"schema_snapshot":${serializeCapturedRunSchemaPair(pair)}}`,
           signal,
-        });
-        const status = IntrinsicReflectApply(ResponseStatusGetter, response, []);
-        if (status !== 200) {
-          throw new Error(`Run schema snapshot acknowledgment failed (HTTP ${status})`);
+        );
+        if (response.status !== 200) {
+          await cancelAcknowledgementBody(response);
+          throw new Error(`Run schema snapshot acknowledgment failed (HTTP ${response.status})`);
         }
-        const body: unknown = await IntrinsicReflectApply(ResponsePrototypeJson, response, []);
+        const body = await readRunReply(response);
         if (
           !isRecord(body) || body.run_id !== parent.canonicalRunId || body.appended_count !== 0 ||
           !NumberIsSafeInteger(body.latest_event_id) || typeof body.latest_event_id !== "number" ||
@@ -3610,9 +3627,7 @@ function createProjectRunObservationMirror(input: {
   runId: string;
   canonicalRunId: string;
   attemptId: string;
-  apiUrl: string;
-  eventToken: string;
-  fetch: typeof globalThis.fetch;
+  send: RunEventAppend;
   abortSignal: AbortSignal;
   timeoutMs?: number;
 }): ConversationRunChunkMirror & {
@@ -3711,10 +3726,8 @@ function createProjectRunObservationMirror(input: {
         ordinal,
       ]));
       const payloadHash = await computeObservationHash(encodedLogicalPayload);
-      const idempotencyKey = `project-runtime-observation:${await computeObservationHash(
-        `${scopeHash}:${payloadHash}`,
-      )}`;
-      ({ body } = await withProjectRunObservationDeadline({
+      const digest = await computeObservationHash(`${scopeHash}:${payloadHash}`);
+      body = await withProjectRunObservationDeadline({
         operationName: endpoint,
         abortSignal: callerSignal
           ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[
@@ -3724,24 +3737,12 @@ function createProjectRunObservationMirror(input: {
           : input.abortSignal,
         timeoutMs: input.timeoutMs ?? PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
         operation: async (signal, timing) => {
-          let response: Response | undefined;
+          let response: RunEgressReply | undefined;
           for (let attempt = 1;; attempt++) {
             const last = attempt >= PROJECT_RUN_OBSERVATION_APPEND_ATTEMPTS;
             try {
               // Every attempt sends the same body under the same Idempotency-Key.
-              response = await input.fetch(
-                `${input.apiUrl}/runs/${input.canonicalRunId}/${endpoint}`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Authorization": `Bearer ${input.eventToken}`,
-                    "Content-Type": "application/json",
-                    "Idempotency-Key": idempotencyKey,
-                  },
-                  signal,
-                  body: encodedBody,
-                },
-              );
+              response = await input.send(endpoint, encodedBody, signal, digest);
             } catch (error) {
               // A network error may be retried; an abort or the deadline never is.
               if (last || isAbortSignalAborted(signal)) throw error;
@@ -3749,29 +3750,21 @@ function createProjectRunObservationMirror(input: {
               await waitForProjectRunObservationRetry(attempt, signal);
               continue;
             }
-            if (
-              last || IntrinsicReflectApply(ResponseOkGetter, response, []) ||
-              !isProjectRunObservationTransientStatus(
-                IntrinsicReflectApply(ResponseStatusGetter, response, []) as number,
-              )
-            ) break;
+            if (response.status >= 200 && response.status < 300) break;
+            await cancelAcknowledgementBody(response);
+            if (last || !isProjectRunObservationTransientStatus(response.status)) {
+              rejectAppend(response.status);
+            }
             timing.retryWait();
             await waitForProjectRunObservationRetry(attempt, signal);
           }
-          if (response === undefined) {
-            throw new DurableRunEventPersistenceError("Project run observation append failed");
-          }
-          if (!IntrinsicReflectApply(ResponseOkGetter, response, [])) {
-            const status = IntrinsicReflectApply(ResponseStatusGetter, response, []) as number;
-            rejectAppend(status);
-          }
           // An accepted append must still describe this run, advisory or not.
           fatal = true;
-          const body = await IntrinsicReflectApply(ResponsePrototypeJson, response, []);
+          const body = await readRunReply(response);
           if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
-          return { response, body };
+          return body;
         },
-      }));
+      });
       if (!body || typeof body !== "object" || ArrayIsArray(body)) {
         throw new DurableRunEventPersistenceError(
           "Project run observation append receipt is invalid",
@@ -4158,9 +4151,8 @@ async function withProjectRunRuntimeObservations<T>(
   input: {
     request: ProjectRunExecuteRequest;
     abortSignal: AbortSignal;
-    apiUrl: string;
     eventToken: string | undefined;
-    fetch: typeof globalThis.fetch;
+    hostAppend: RunEventAppend | undefined;
     entry?: "runtime_ownership_index_probe";
     operation: (lifecycle?: TaskExecutionLifecycle) => Promise<T>;
   },
@@ -4173,9 +4165,7 @@ async function withProjectRunRuntimeObservations<T>(
     runId: input.request.runId,
     canonicalRunId: parent.canonicalRunId,
     attemptId: parent.attemptId,
-    apiUrl: input.apiUrl,
-    eventToken: parent.eventToken,
-    fetch: input.fetch,
+    send: input.hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken),
     abortSignal: input.abortSignal,
   });
 
@@ -4322,11 +4312,11 @@ async function withProjectRunRuntimeObservations<T>(
 }
 
 /** Release acknowledgement bodies through operations captured before project code runs. */
-async function cancelAcknowledgementBody({ body }: RunStopReply): Promise<void> {
+async function cancelAcknowledgementBody({ body }: RunEgressReply): Promise<void> {
   if (body) await cancelPrivateStream(body);
 }
 
-async function readStopDecision({ body }: RunStopReply): Promise<unknown> {
+async function readRunReply({ body }: RunEgressReply): Promise<unknown> {
   if (!body) return undefined;
   const reader = getPrivateStreamReader(body);
   try {
@@ -4337,6 +4327,9 @@ async function readStopDecision({ body }: RunStopReply): Promise<unknown> {
       if (chunk.done) return privateJsonParse(text + decoder.decode());
       text += decoder.decode(chunk.value, { stream: true });
     }
+  } catch (error) {
+    await reader.cancel();
+    throw error;
   } finally {
     reader.releaseLock();
   }
@@ -4353,7 +4346,7 @@ function createDirectRunStopTransport(req: Request, runId: string): RunStopTrans
     const base = `${apiUrl}/runs/${encodeURIComponent(runId)}`;
     const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
     const post = (url: string) => async (signal: AbortSignal) =>
-      snapshotRunStopReply(
+      snapshotRunEgressReply(
         await transport(url, {
           method: "POST",
           redirect: "error",
@@ -4498,7 +4491,7 @@ function readSealedBearerToken(req: Request): string | undefined {
 }
 
 async function rejectRunPauseAcknowledgement(
-  response: RunStopReply,
+  response: RunEgressReply,
   status: number,
   runId: string,
 ): Promise<boolean | undefined> {
@@ -4526,7 +4519,7 @@ function isRunPauseAcknowledgementBody(
 }
 
 async function readRunPauseAcknowledgement(
-  response: RunStopReply,
+  response: RunEgressReply,
   runId: string,
   afterPauseAcknowledged: (() => Promise<void>) | undefined,
 ): Promise<boolean | undefined | "retry"> {
@@ -4535,7 +4528,7 @@ async function readRunPauseAcknowledgement(
     if (response.status < 200 || response.status >= 300) {
       return await rejectRunPauseAcknowledgement(response, status, runId);
     }
-    const body: unknown = await readStopDecision(response);
+    const body: unknown = await readRunReply(response);
     if (isRunPauseAcknowledgementBody(status, body)) {
       // Only the actual successful server acknowledgement may trigger the probe.
       // Conservative stop decisions after rejection or cancellation are not pause evidence.
@@ -7292,6 +7285,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
     private readonly stopRegistry: RunStopRegistry = agentRunSessionManager.stopRegistry,
     installedRun?: ExecutorProjectRunInstall,
     private readonly installedRunStop?: RunStopTransport,
+    private readonly installedRunAppend?: RunEventAppend,
   ) {
     super();
     this.installedRun = installedRun === undefined
@@ -7365,7 +7359,9 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           );
           if (
             !eventToken || schemaCaptureRequired && request.schema_snapshot_protocol !== 1 ||
-            !installed || installed.owner.scopeKind !== "project" ||
+            !installed ||
+            (installed.hostEvents === true) !== (typeof this.installedRunAppend === "function") ||
+            installed.owner.scopeKind !== "project" ||
             installed.source.type !== "release" ||
             installed.runId !== request.runId ||
             installed.canonicalRunId !== request.canonicalRunId ||
@@ -7413,8 +7409,11 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           readRequestSignal(req),
           stopController.signal,
         ]]) as AbortSignal;
+        const hostAppend = request.runtimeConfiguration && this.installedRun?.hostEvents === true
+          ? this.installedRunAppend
+          : undefined;
         const captureSchemas = request.schema_snapshot_protocol === 1
-          ? createHostSchemaCapture(request, eventToken, executionSignal)
+          ? createHostSchemaCapture(request, eventToken, executionSignal, hostAppend)
           : undefined;
         const startedAt = this.deps.now();
         const hostObservedAt = this.taskDeadlineClock.now();
@@ -7500,13 +7499,11 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   createReader: (signal) => createRuntimeApiClient(req, ctx, signal, true),
                   embed: async (text, signal) => {
                     const probeSignal = TaskAbortSignalAny([signal, executionSignal]);
-                    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                     return await withProjectRunRuntimeObservations({
                       request,
                       abortSignal: probeSignal,
-                      apiUrl,
                       eventToken,
-                      fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+                      hostAppend,
                       entry: "runtime_ownership_index_probe",
                       operation: async () => {
                         const { createEmbeddingFacade } = await import(
@@ -7648,13 +7645,11 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   eventToken,
                   observeRuntime
                     ? (operation, signal) => {
-                      const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                       return withProjectRunRuntimeObservations({
                         request,
                         abortSignal: signal,
-                        apiUrl,
                         eventToken,
-                        fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+                        hostAppend,
                         operation,
                       });
                     }
