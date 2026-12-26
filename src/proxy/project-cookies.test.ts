@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { filterProjectCookies } from "#veryfront/security/http/project-cookies.ts";
+import { getHostedServiceTokenFromRequest } from "../agent/service/auth.ts";
 import { parseProjectDomain } from "../server/utils/domain-parser.ts";
 import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
 import { checkProtectedProxyAccess } from "./proxy-access-control.ts";
@@ -68,5 +69,16 @@ describe("platform cookies at the hosted project boundary", () => {
     }
     assertEquals(messages.length > 0, true);
     assertEquals(messages.some((message) => message.includes("private-value")), false);
+  });
+
+  it("uses the bearer when a request carries two session cookies", () => {
+    const token = (cookie: string) =>
+      getHostedServiceTokenFromRequest(
+        new Request("https://service.example.invalid/", {
+          headers: { cookie, authorization: "Bearer explicit" },
+        }),
+      );
+    assertEquals(token("authToken=stale; theme=dark; authToken=other"), "explicit");
+    assertEquals(token("theme=dark; authToken=only"), "only");
   });
 });

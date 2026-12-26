@@ -54,6 +54,7 @@ import {
 } from "./legacy-managed-agent-route-denial.ts";
 
 export const INTERNAL_PROXY_HEADERS = [
+  "sec-veryfront-probe",
   "x-token",
   "x-veryfront-project-token",
   "x-project-slug",

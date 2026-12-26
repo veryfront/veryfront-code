@@ -1,3 +1,4 @@
+import { LEGACY_SESSION, readPlatformCookie } from "#veryfront/security/http/project-cookies.ts";
 import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readIngressCredential } from "#veryfront/security/http/ingress-credentials.ts";
 import { createPublicKey, verify as verifySignature } from "node:crypto";
@@ -623,10 +624,9 @@ async function getAuthProvider(
 /** Request payload for get hosted service token from. */
 export function getHostedServiceTokenFromRequest(request: Request): string | null {
   const cookies = readRequestHeader(request, "cookie") ?? "";
-  const cookieMatch = ReflectApply(RegExpExec, /(?:^|;\s*)authToken=([^;]+)/, [cookies]) as
-    | RegExpExecArray
-    | null;
-  if (cookieMatch?.[1]) return cookieMatch[1];
+  // Two session cookies are ambiguous, so neither is used.
+  const session = readPlatformCookie(cookies, LEGACY_SESSION);
+  if (session) return session;
 
   const authHeader = readIngressCredential(request, "authorization");
   if (authHeader && ReflectApply(StringStartsWith, authHeader, ["Bearer "])) {
