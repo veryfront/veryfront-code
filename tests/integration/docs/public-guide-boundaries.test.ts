@@ -1,8 +1,8 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { LoopNodeConfig, WorkflowContext, WorkflowNode } from "../../src/workflow/types.ts";
+import type { LoopNodeConfig, WorkflowContext, WorkflowNode } from "../../../src/workflow/types.ts";
 
-const root = new URL("../../docs/guides/", import.meta.url);
+const root = new URL("../../../docs/guides/", import.meta.url);
 
 describe("public guide boundaries", () => {
   it("keeps hosted authority and release coordination out of project guides", async () => {
@@ -53,7 +53,7 @@ describe("public guide boundaries", () => {
     const source = code.replace(
       '"veryfront/workflow"',
       JSON.stringify(
-        new URL("../../src/workflow/index.ts", import.meta.url).href,
+        new URL("../../../src/workflow/index.ts", import.meta.url).href,
       ),
     ).replace('loop("refine",', 'export const refine = loop("refine",')
       .replace('doWhile("poll",', 'export const poll = doWhile("poll",');

@@ -428,6 +428,11 @@ Use `--idempotency-key` for idempotent mutations and `--if-match` for `update`.
 requires `--if-match`. The table lists route flags only.
 The service validates the shared contract. The CLI adds no lifecycle policy.
 
+`event-token` returns a scoped credential. Keep its output out of logs, source
+control, and shared command transcripts. Ordinary user and API-key calls do
+not need runner credential files. For advanced runner options, see
+`veryfront project --help`.
+
 Use `--all` on list commands to follow SDK pagination. Use `get --follow` or
 `create --follow` to stream after the initial response. `stream --last-event-id`
 resumes after a durable event ID. `--json` returns the normal success or error

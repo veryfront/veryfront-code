@@ -241,7 +241,7 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 
-Use root middleware for your project's application routes. Platform-managed operations have their own access checks; project middleware is not their authorization boundary.
+Use root middleware for your project's application routes. Platform-managed operations can bypass project middleware and use their own access checks. Do not rely on project middleware to authorize those operations.
 
 Production loading is fail-closed. If a declared middleware file cannot be read, compiled, or validated as a middleware export, a dedicated server does not start and a shared server returns an error only for the affected project request. Failed shared loads are not cached, so a corrected deployment can recover without restarting unrelated projects. Development loading remains nonfatal and reports the loading error in the server log.
 
@@ -371,9 +371,9 @@ curl -i -u demo-user:demo-pass http://localhost:3000/
 ```
 
 Two things the hand-rolled version gives up relative to the built-in gate:
-the `===` comparisons are not constant-time, and the exemptions described
-above still apply: signed platform dispatches bypass root middleware, so
-this gates your visitors, not the platform's own traffic.
+the `===` comparisons are not constant-time, and platform-managed operations
+can bypass root middleware as described above. This example gates visitors
+to your application routes.
 
 ## Verify it worked
 

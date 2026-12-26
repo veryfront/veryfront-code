@@ -291,7 +291,8 @@ the reservation in place.
 ## What the JSON output looks like
 
 With `--json`, the command returns a machine-readable run result with
-`ingested`, `skipped`, and `failed` arrays:
+`ingested`, `skipped`, and `failed` arrays. This excerpt shows the fields used
+to inspect imported documents; additional status fields can be present:
 
 ```json
 {
@@ -330,8 +331,7 @@ With `--json`, the command returns a machine-readable run result with
 }
 ```
 
-The exact `stats` shape varies by source type, but the top-level result fields
-are stable.
+The exact `stats` shape varies by source type.
 
 The command exits `1` when `failed` has at least one entry, with or without
 `--json`, including when other sources in the same run were ingested. It prints

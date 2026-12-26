@@ -1123,10 +1123,11 @@ the eval capabilities required by the panel.
 
 Use `project.evals.read` for listing reports and definitions. Use
 `project.evals.write` for editing eval source definitions. Source documents that
-can start durable runs also include `project.evals.run`. The hosted Runs API
-supports native `kind: "eval"` runs. The framework task runner also supports
-`task:eval` with the definition ID in `config.eval_id`; that task path does not
-replace native eval runs.
+can start durable runs also include `project.evals.run`. Start a durable eval
+through `createEvalRun()`, which creates a task targeting `eval` with the
+definition ID in `config.eval_id`. The project runtime executes it as
+`task:eval`. Existing kind `eval` records remain readable, but new
+`kind: "eval"` execution requests are rejected with guidance to use `task:eval`.
 
 ## Verify it worked
 
