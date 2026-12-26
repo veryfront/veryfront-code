@@ -45,6 +45,8 @@ import { hasUseClientDirective } from "#veryfront/rendering/rsc/page-island.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { readTextFile } from "#veryfront/testing/deno-compat.ts";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import type { CodeParser } from "#veryfront/extensions/parser/index.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { transformToESM } from "#veryfront/transforms/pipeline/index.ts";
 import type { ExtensionFactory } from "#veryfront/extensions/types.ts";
 import extTailwindFactory from "../../extensions/ext-css-tailwind/src/index.ts";
@@ -423,6 +425,109 @@ describe("release assets: scaffolded project build", () => {
           ),
         );
       }
+    });
+  }
+
+  async function buildWithTool(
+    content: string,
+    helpers: Array<{ path: string; content: string }> = [],
+  ) {
+    const rec: Recorded = { uploads: [], manifest: null, states: [] };
+    const logs: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => logs.push(entry));
+    try {
+      const result = await runReleaseAssetBuild({
+        projectReference: "tool-error-report",
+        projectId: "proj-uuid",
+        releaseId: "rel-uuid",
+        releaseVersion: 1,
+        releaseVersionRef: "rel-uuid",
+        adapter: fsAdapter,
+        dependencyMode: "source",
+        loadConfig: () => Promise.resolve({} as VeryfrontConfig),
+        client: makeClient(
+          [{ path: "tools/search.ts", content }, ...helpers],
+          rec,
+          "tool-error-report",
+        ),
+        transform: (source) => Promise.resolve(source),
+      }, await tmp());
+      return {
+        result,
+        rec,
+        validationLogs: logs.filter((entry) =>
+          entry.message === "Tool validation failed during release asset build"
+        ),
+      };
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  it("reports a parser failure as an internal error and logs the original", async () => {
+    const parser = tryResolveContract<CodeParser>("CodeParser");
+    assertExists(parser);
+    registerContract("CodeParser", {
+      findStaticCommonJsImports: () => Promise.reject(new Error("parser backend unavailable")),
+    });
+    try {
+      const { result, rec, validationLogs } = await buildWithTool("export const x = 1;");
+      const message = "Tool build failed: tools/search.ts: internal build error";
+      assertEquals(result.success, false);
+      assertEquals(result.error, message);
+      assertEquals(rec.states, [{ state: "failed", error: message }]);
+      assertEquals(rec.uploads.length, 0);
+      assertEquals(validationLogs.length, 1);
+      assertEquals(validationLogs[0]!.level, "error");
+      const logged = JSON.stringify(validationLogs[0]);
+      assert(logged.includes("parser backend unavailable"), logged);
+      assert(logged.includes("tools/search.ts"), logged);
+    } finally {
+      registerContract("CodeParser", parser);
+    }
+  });
+
+  for (
+    const [name, content] of [
+      ["an unexpected token", "export const search = ;"],
+      ["an unterminated string beside an assert clause", 'const assert = "open;\nexport {};'],
+      ["unbalanced braces beside an assert clause", "function assert() {{ export default 1;"],
+      ["a duplicate declaration", "const a = 1; const a = 2; export default a;"],
+      [
+        "a declaration that repeats an import",
+        'import { tool } from "veryfront/tool"; function tool() {} export default 1;',
+      ],
+      ["a duplicate type declaration", "type A = 1; type A = 2; export default 1 as A;"],
+    ] as const
+  ) {
+    it(`keeps the syntax message for ${name}`, async () => {
+      const { result, validationLogs } = await buildWithTool(content);
+      assertEquals(
+        result.error,
+        "Tool build failed: tools/search.ts: invalid module syntax",
+        JSON.stringify(validationLogs),
+      );
+      assertEquals(validationLogs.length, 1);
+    });
+  }
+
+  for (
+    const [name, content] of [
+      ["an unclosed tag", "# Title\n\n<Card>\n"],
+      ["a broken expression", "{ a b }\n"],
+      ["broken frontmatter", "---\na: [\n---\n# Title\n"],
+    ] as const
+  ) {
+    it(`keeps the syntax message for an MDX helper with ${name}`, async () => {
+      const { result, validationLogs } = await buildWithTool(
+        'import Doc from "../server/doc.mdx"; export default Doc;',
+        [{ path: "server/doc.mdx", content }],
+      );
+      assertEquals(
+        result.error,
+        "Tool build failed: server/doc.mdx: invalid module syntax",
+        JSON.stringify(validationLogs),
+      );
     });
   }
 
