@@ -2460,6 +2460,9 @@ function generateMD(
     lines.push(`description: "${description.replace(/"/g, '\\"')}"`);
   }
   lines.push(`order: ${order}`);
+  // The docs website reads this key to label the page.
+  const status = entryStatuses.get(entry.exportPath);
+  if (status) lines.push(`status: ${status}`);
   lines.push("---");
   lines.push("");
 

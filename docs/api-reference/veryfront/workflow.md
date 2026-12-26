@@ -2,6 +2,7 @@
 title: "veryfront/workflow"
 description: "DAG-based agentic workflows with human-in-the-loop support."
 order: 46
+status: stable
 ---
 
 ## Import

@@ -2,6 +2,7 @@
 title: "veryfront/eval"
 description: "First-class eval primitives for agent, tool, and stored dataset quality checks."
 order: 10
+status: stable
 ---
 
 ## Import

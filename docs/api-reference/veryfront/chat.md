@@ -2,6 +2,7 @@
 title: "veryfront/chat"
 description: "Chat UI components and streaming hooks."
 order: 4
+status: stable
 ---
 
 ## Import

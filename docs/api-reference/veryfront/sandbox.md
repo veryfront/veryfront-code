@@ -2,6 +2,7 @@
 title: "veryfront/sandbox"
 description: "Isolated workspaces for commands and files."
 order: 34
+status: stable
 ---
 
 ## Import

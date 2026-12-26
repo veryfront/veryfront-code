@@ -560,6 +560,8 @@ describe("generate-api-reference", () => {
         serverReference,
         "**Beta:** this import path can change in a minor release.",
       );
+      assertMatch(serverReference, /^---\n[^]*?^status: beta\n---$/m);
+      assertMatch(agentReference, /^---\n[^]*?^status: stable\n---$/m);
       const platformReference = await Deno.readTextFile(
         `${outputDir}/veryfront/platform.md`,
       );

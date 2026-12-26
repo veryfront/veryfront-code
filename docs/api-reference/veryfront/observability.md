@@ -2,6 +2,7 @@
 title: "veryfront/observability"
 description: "Tracing, metrics, OTLP export, and structured logs."
 order: 26
+status: beta
 ---
 
 **Beta:** this import path can change in a minor release.

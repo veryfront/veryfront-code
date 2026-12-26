@@ -2,6 +2,7 @@
 title: "veryfront/agent"
 description: "AI agents with memory, tools, and multi-agent composition."
 order: 2
+status: stable
 ---
 
 ## Import

@@ -2,6 +2,7 @@
 title: "veryfront/provider"
 description: "Model provider registry and runtime resolution."
 order: 29
+status: stable
 ---
 
 ## Import

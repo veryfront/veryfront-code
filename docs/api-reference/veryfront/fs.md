@@ -2,6 +2,7 @@
 title: "veryfront/fs"
 description: "Runtime-native filesystem, path, and cwd utilities."
 order: 14
+status: stable
 ---
 
 ## Runtime boundary

@@ -2,6 +2,7 @@
 title: "veryfront/platform"
 description: "Environment variables in every runtime."
 order: 27
+status: internal
 ---
 
 `veryfront/platform` has no direct exports. Use the deep imports below.

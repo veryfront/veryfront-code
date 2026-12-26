@@ -2,6 +2,7 @@
 title: "veryfront/run-events"
 description: "The typed run event contract the Veryfront API publishes."
 order: 32
+status: beta
 ---
 
 **Beta:** this import path can change in a minor release.

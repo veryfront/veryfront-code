@@ -2,6 +2,7 @@
 title: "veryfront/server"
 description: "Create and run Veryfront servers."
 order: 38
+status: beta
 ---
 
 **Beta:** this import path can change in a minor release.
