@@ -225,6 +225,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 ### `veryfront/eval/agent-service`
 
+**Beta:** this import path can change in a minor release.
+
 ```ts
 import {
   assertCompleted,

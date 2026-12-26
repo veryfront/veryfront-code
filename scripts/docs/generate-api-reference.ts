@@ -11,6 +11,12 @@
  *        deno task docs:api-reference:check  (regenerate to a temp dir and diff against the committed tree)
  */
 
+import type { EntryStatus } from "../api/public-api-policy.ts";
+import {
+  documentedExports,
+  readEntryStatuses,
+  SYNTHETIC_PARENTS,
+} from "./entry-statuses.ts";
 import { parseArgs } from "#std/flags";
 import { ensureDir } from "#std/fs/ensure-dir";
 import { COMMANDS } from "../../cli/help/command-definitions.ts";
@@ -45,7 +51,10 @@ const OUTPUT_DIR = CHECK_MODE
   ? await Deno.makeTempDir({ prefix: "veryfront-api-reference-check-" })
   : COMMITTED_DIR;
 const VERYFRONT_DIR = `${OUTPUT_DIR}/veryfront`;
-const SOURCE_BASE_URL = String(args["source-base-url"]).replace(/(?<!\/)\/+$/, "");
+const SOURCE_BASE_URL = String(args["source-base-url"]).replace(
+  /(?<!\/)\/+$/,
+  "",
+);
 
 // ---------------------------------------------------------------------------
 // Types
@@ -787,20 +796,18 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // 1. Read deno.json exports
 // ---------------------------------------------------------------------------
 
-/**
- * Synthetic parent pages that group deep imports without a top-level export.
- * Each entry produces a `<slug>.md` page that hosts the deep imports listed
- * under that slug in `deno.json`.
- */
-const SYNTHETIC_PARENTS: Record<string, { description: string }> = {};
+let entryStatuses = new Map<string, EntryStatus>();
 
-// These package entrypoints belong to first-party executor bootstraps and hosts.
-// Keep their runtime exports without documenting them as application APIs.
-const EXECUTOR_ONLY_EXPORTS = new Set([
-  "./agent/executor-runtime",
-  "./server/http-broker",
-  "./server/http-runtime",
-]);
+const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
+  beta: "**Beta:** this import path can change in a minor release.",
+  remove:
+    "**Deprecated:** this import path repeats another one and will be removed.",
+};
+
+function statusNote(exportPath: string): string | undefined {
+  const status = entryStatuses.get(exportPath);
+  return status && STATUS_NOTES[status];
+}
 
 const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront": "Core app config and routing.",
@@ -825,6 +832,7 @@ const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront/middleware": "HTTP middleware.",
   "veryfront/oauth": "OAuth provider helpers.",
   "veryfront/observability": "Tracing, metrics, errors, and logs.",
+  "veryfront/platform": "Environment variables in every runtime.",
   "veryfront/prompt": "MCP prompt definitions.",
   "veryfront/provider": "Model provider registry.",
   "veryfront/resource": "MCP resource definitions.",
@@ -884,7 +892,11 @@ function createDeepImport(
 
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
-  const exports: Record<string, string> = denoConfig.exports ?? {};
+  entryStatuses = readEntryStatuses(ROOT);
+  const exports = documentedExports<string>(
+    denoConfig.exports ?? {},
+    entryStatuses,
+  );
 
   const groups = new Map<string, ModuleGroup>();
   const order: string[] = [];
@@ -901,7 +913,6 @@ function getModuleGroups(): ModuleGroup[] {
 
   // Second pass: deep imports attach to (or create synthetic) parents.
   for (const [exportPath, filePath] of Object.entries(exports)) {
-    if (EXECUTOR_ONLY_EXPORTS.has(exportPath)) continue;
     if (isTopLevelExportPath(exportPath)) continue;
     const parentSlug = topLevelSlug(exportPath);
     let group = groups.get(parentSlug);
@@ -1678,9 +1689,10 @@ const METHOD_DESCRIPTIONS: Record<
   Agent: {
     generate: {
       desc:
-        "Run the agent and return a complete response. Pass an object whose `input` is a string or message array, such as `agent.generate({ input: \"Hello\" })`.",
+        'Run the agent and return a complete response. Pass an object whose `input` is a string or message array, such as `agent.generate({ input: "Hello" })`.',
       params: {
-        input: "Request object whose `input` is a prompt string or message history",
+        input:
+          "Request object whose `input` is a prompt string or message history",
         context: "Additional context passed to the agent",
       },
     },
@@ -2454,6 +2466,8 @@ function generateMD(
   // The page title and description come from frontmatter and are rendered by
   // the docs shell. Do not emit the description as body copy, or API reference
   // pages show duplicate subtitles.
+  const note = statusNote(entry.exportPath);
+  if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(
       `\`${entry.importPath}\` has no direct exports. Use the deep imports below.`,
@@ -2583,6 +2597,8 @@ function generateMD(
     for (const di of deepImports) {
       lines.push(`### \`${di.deep.importPath}\``);
       lines.push("");
+      const note = statusNote(di.deep.exportPath);
+      if (note) lines.push(note, "");
       if (di.jsdoc.description) {
         lines.push(di.jsdoc.description);
         lines.push("");

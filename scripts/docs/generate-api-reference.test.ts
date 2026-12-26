@@ -304,6 +304,9 @@ describe("generate-api-reference", () => {
       const mcpReference = await Deno.readTextFile(
         `${outputDir}/veryfront/mcp.md`,
       );
+      const securityReference = await Deno.readTextFile(
+        `${outputDir}/veryfront/security.md`,
+      );
       const providerReference = await Deno.readTextFile(
         `${outputDir}/veryfront/provider.md`,
       );
@@ -420,13 +423,13 @@ describe("generate-api-reference", () => {
         /^\|\s*Name\s*\|\s*Description\s*\|\s*Source\s*\|$/m,
       );
       assertMatch(
-        providerReference,
-        /^\|\s*`RuntimeMetadata`\s*\|\s*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
+        securityReference,
+        /^\|\s*`CORSConfig`\s*\|[^\n]*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/security\/http\/middleware\/types\.ts\)\s*\|$/m,
         "first-line declarations must keep a file source link",
       );
       assertMatch(
         providerReference,
-        /^\|\s*`ModelRuntimeGenerateResult`\s*\|\s*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
+        /^\|\s*`ModelRuntime`\s*\|[^\n]*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
         "declarations below the first line must keep a stable file source link",
       );
       assertMatch(
@@ -548,8 +551,19 @@ describe("generate-api-reference", () => {
         runEventsReference.includes("fall back to the raw payload"),
         false,
       );
-      assertStringIncludes(serverReference, "veryfront/server/http-resolver");
-      assertStringIncludes(serverReference, "veryfront/server/http-host");
+      assertEquals(
+        serverReference.includes("veryfront/server/http-"),
+        false,
+        "internal entry points must stay out of the public reference",
+      );
+      assertStringIncludes(
+        serverReference,
+        "**Beta:** this import path can change in a minor release.",
+      );
+      const platformReference = await Deno.readTextFile(
+        `${outputDir}/veryfront/platform.md`,
+      );
+      assertStringIncludes(platformReference, "veryfront/platform/env");
       const packageConfig = JSON.parse(
         await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
       );

@@ -1,8 +1,10 @@
 ---
 title: "veryfront/run-events"
 description: "The typed run event contract the Veryfront API publishes."
-order: 33
+order: 32
 ---
+
+**Beta:** this import path can change in a minor release.
 
 Every run event surface returns rows that carry a span envelope and a
 payload, keyed `payload` and named by a catalogued type. This module owns
