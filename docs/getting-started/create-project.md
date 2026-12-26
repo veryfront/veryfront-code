@@ -145,8 +145,8 @@ browser URLs use `http://<PROJECT>.preview.localhost:<PORT>`. Chromium treats
 the reserved `.localhost` tree as loopback on Windows.
 
 Native Node, Deno, and command-line resolvers can depend on operating-system
-resolver behavior for wildcard names. Veryfront's Windows Server 2022 CI
-records `ENOTFOUND` from Node 24 for project and preview hosts. Runtime versions
+resolver behavior for wildcard names. Node 24 on Windows Server 2022 can return
+`ENOTFOUND` for project and preview hosts. Runtime versions
 can differ in their IPv4 and IPv6 loopback resolution. Use literal loopback
 transport and keep the canonical virtual host when a native request does not
 resolve the browser URL:
@@ -265,7 +265,7 @@ Studio identifies local runs by the machine hostname by default. To use a
 recognizable label, set it before starting the app:
 
 ```bash
-VERYFRONT_WORKER_NAME="Kentaro laptop" npm run dev
+VERYFRONT_WORKER_NAME="Office laptop" npm run dev
 ```
 
 Names are limited to 128 characters. The label does not change the project,

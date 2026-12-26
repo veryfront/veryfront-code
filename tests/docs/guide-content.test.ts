@@ -748,9 +748,9 @@ describe("guide content contracts", () => {
     );
   });
 
-  it("documents the exact-run writer capability migration", async () => {
+  it("keeps the exact-run writer capability migration in architecture notes", async () => {
     const guide = await Deno.readTextFile(
-      "docs/guides/agent-service-runtime.md",
+      "docs/architecture/31-managed-executors.md",
     );
     const reference = await Deno.readTextFile(
       "docs/api-reference/veryfront/agent.md",
@@ -922,7 +922,7 @@ describe("guide content contracts", () => {
 
     assertStringIncludes(prose, "protected by default");
     assertStringIncludes(prose, "https://veryfront.com/sign-in");
-    assertStringIncludes(prose, "Public Environment");
+    assertStringIncludes(prose, "Anyone with the link");
     assertStringIncludes(prose, "not a member of the project gets a `403`");
     assertStringIncludes(doc, "-w '%{http_code} %{redirect_url}\\n'");
     assertEquals(
@@ -961,36 +961,15 @@ describe("guide content contracts", () => {
   });
 
   it("does not promise one sign-in apex for every protected environment", async () => {
-    // buildProxyAuthRedirectUrl picks the sign-in apex from the host the
-    // request arrived on (src/proxy/proxy-access-control.ts:202, via
-    // resolveSignInApex at :187). A preview host on *.preview.veryfront.org is
-    // sent to https://veryfront.org/sign-in, not .com — asserted at
-    // src/proxy/proxy-access-control.test.ts:102. Stating a single apex sends a
-    // reader to sign in on a domain whose cookie the deployment host never
-    // receives, so the redirect loop never closes.
-    //
-    // Structural, not a keyword check: it collects every sign-in URL the page
-    // prints and requires both apexes to appear. Prose that names only
-    // veryfront.com cannot satisfy it, which is exactly the defect. A plain
-    // `assertStringIncludes(prose, "https://veryfront.com/sign-in")` passes on
-    // the broken page and so cannot stand in for this.
     const doc = await Deno.readTextFile(
       new URL("../../docs/guides/cloud-environment-access.md", import.meta.url),
     );
     const prose = doc.replace(/\s+/g, " ");
 
-    const signInApexes = new Set(
-      [...doc.matchAll(/https:\/\/(veryfront\.(?:com|org))\/sign-in/g)].map((
-        match,
-      ) => match[1]),
-    );
-    assertEquals(signInApexes.has("veryfront.com"), true);
-    assertEquals(signInApexes.has("veryfront.org"), true);
-
-    // The page has to say the apex varies and name the host class that varies,
-    // so the reader knows to read the redirect rather than memorize one URL.
     assertStringIncludes(prose, "depends on the host serving the environment");
-    assertStringIncludes(prose, "`*.preview.veryfront.org`");
+    assertStringIncludes(prose, "Follow the actual `redirect_url`");
+    assertStringIncludes(prose, "rather than substituting another host");
+    assertEquals(doc.includes("veryfront.org"), false);
 
     // The two sentences that previously asserted a universal .com apex.
     assertEquals(
@@ -1679,7 +1658,7 @@ describe("guide content contracts", () => {
     const verify = verifyItWorkedSection(raw);
     assertStringIncludes(verify, "POST /projects/{project_reference}/metrics/query");
     assertStringIncludes(verify, "`Query.projectMetrics`");
-    assertStringIncludes(verify, "`veryfront__query_project_metrics`");
+    assertStringIncludes(verify, "`veryfront__query_metrics`");
     assertStringIncludes(verify, "`project.metrics.read`");
     assertStringIncludes(verify, "Studio does not have a metrics view yet");
     const example = firstFencedBlockContaining(raw, '"metric": "vf_eval_result_total"');

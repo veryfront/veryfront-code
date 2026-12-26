@@ -221,10 +221,7 @@ repeat.
 
 `inputSchema` and `outputSchema` accept a JSON Schema object or a schema from
 `defineSchema`. The runtime validates against them once, when the task runs.
-This release is the warning phase: only submitted `input` that violates
-`inputSchema` fails. Every other mismatch is recorded on the run and logged
-once as a warning, and the run behaves as before. The enforcement phase, which
-fails those mismatches too, follows in a later release.
+Submitted `input` that violates `inputSchema` fails. Other mismatches are recorded on the run and logged once as a warning; execution continues.
 
 | Case                                                                                           | Result                                                                                                                                                           |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |

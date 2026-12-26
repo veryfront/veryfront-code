@@ -318,9 +318,8 @@ that already exists returns HTTP 409. To change or delete a record, read its
 `revision` and send it as `expected_revision` in the
 `PUT .../knowledge/retrieval-documents/<DOCUMENT_ID>` body or the `DELETE` query.
 A stale revision returns HTTP 409 and a missing record HTTP 404; read the current
-document before deciding whether to retry. Deploy the Cloud API
-revision support before using SDK refresh and removal, which require a revision
-to prevent delayed writes from replacing newer content.
+document before deciding whether to retry. SDK refresh and removal require the
+current revision to prevent delayed writes from replacing newer content.
 
 Each of these routes takes an optional `branch` query that selects the branch's
 own copy of the document records. `ragStore()` sends the active branch, so a

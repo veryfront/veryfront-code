@@ -28,10 +28,7 @@ the root branch; omission is rejected on that path. Release sources need neither
 source-target ID. Legacy invocations retain their matching environment or preview
 selection. Upgrade the runtime before enabling independent selectors.
 
-Connected execution uses the consuming run's credentials for tools and inference.
-Source reads use a separate read-only source credential, sent in the `x-veryfront-source-token` header. The source project's environment
-variables and runtime token are not passed to the run. Child agents inherit the
-authorized connection.
+Connected agents execute in the consuming project's context. The source project's environment variables are not passed to the run. Child agents use the authorized connection.
 
 For repeated connected runs on a dedicated runtime, configure graceful process
 recycling to bound retained modules. The managed shared runtime provides this
@@ -470,32 +467,6 @@ appropriate only for private deployment-local networking; use `https:` for
 public networks. Never put a callback endpoint or a per-request URL in the
 trusted endpoint list.
 
-### Build platform sources with your own factory
-
-`createRemoteToolSource` replaces the default source factory. Inside a hosted
-tool call, only platform sources send the run's writer token and the tool
-call's admission receipt to the Veryfront API MCP endpoint. Sources from
-`createRemoteMCPToolSource` and `createRemoteMCPToolSourceFactoryWithTransport`
-never send them, including the sources in the previous example.
-
-To build platform sources with your own factory, claim the platform factory
-once at startup, before you start the service, and build those sources with it:
-
-```ts
-import { startNodeVeryfrontCloudAgentService, veryfrontApiMcpServer } from "veryfront/agent";
-import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
-
-const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
-
-await startNodeVeryfrontCloudAgentService({
-  createRemoteToolSource: (config) => createPlatformSource(config),
-  mcpServers: [veryfrontApiMcpServer()],
-});
-```
-
-The claim works once. A second claim, or a claim after the service starts,
-throws.
-
 ## Refresh runtime state
 
 Use `resolveRuntimeState` when a long-lived service run must refresh
@@ -555,26 +526,6 @@ framework default. See
 [Configuration](./configuration.md#model-stream-progress-budgets) for every
 related variable.
 
-## Keep inference authority separate
-
-Signed runtime invocations may carry an optional inference credential in the
-`x-veryfront-inference-token` header, beside the broader
-`credentials.authToken` in the body. The inference credential is bound to the
-exact run and agent and is intended only for attributed Veryfront Cloud model
-requests. It is size-bounded to 16 KB and uses visible ASCII token characters.
-The runtime removes the header before project code runs. It refuses an
-invocation whose body carries `credentials.inferenceAuthToken` or
-`credentials.sourceAuthToken`.
-
-Treat this as trusted-host authority. Do not copy it into project context,
-tools, logs, durable request payloads, or a general API client. Framework-managed
-agent services bind it only after the signed invocation and run-event credential
-have been verified, bypass project model overrides for Veryfront Cloud models,
-and send it only to an HTTPS (or loopback development) gateway. Custom runtime
-adapters should follow the same boundary: use `authToken` for project and
-control-plane operations, and expose the inference credential only to the model
-subprocess's Veryfront Cloud gateway configuration.
-
 ## Use lower-level helpers
 
 Use `startNodeVeryfrontCloudAgentService()` for the standard service shape.
@@ -587,93 +538,6 @@ custom execution preparation, or custom infrastructure.
 | `startNodeAgentService()`                          | Start a Node service around a request-native runtime.                                |
 | `prepareVeryfrontCloudAgentServiceChatExecution()` | Prepare Veryfront Cloud chat execution with model, steering, and durable-run wiring. |
 | `createAgentServiceProjectSteering()`              | Bind markdown agent definitions to project steering and skill refresh.               |
-
-## Migrate custom durable child event writers
-
-This migration applies to custom hosted runtimes that call the lower-level
-durable child helpers. Framework-managed
-`startNodeVeryfrontCloudAgentService()` runtimes create and scope writer
-capabilities internally.
-
-Raw `authToken`, `apiUrl`, and `runEventAppendToken` fields no longer grant
-durable child event-writer authority. The parsed hosted request also excludes
-the writer credential. Keep the credential inside trusted ingress and replace
-the removed fields with an opaque `HostedRunEventWriterCapability`.
-
-Apply the change at every integration point your custom runtime implements:
-
-| Integration point                                                                                     | Migration action                                                                                   |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `ParsedHostedChatRequest` / `ParsedAgentServiceChatRequest`                                           | Stop reading `runEventAppendToken`; verified ingress retains it privately.                         |
-| `PrepareHostedConversationRootRunContextInput` / `PrepareAgentServiceConversationRootRunContextInput` | Remove `runEventAppendToken`; keep the exact-root capability in trusted host composition.          |
-| `ExecuteHostedDurableChildForkInput`                                                                  | Pass the exact-parent capability; this helper mints the exact-child capability after persistence.  |
-| `DefaultHostedInvokeAgentToolOptions`                                                                 | Pass the current run's exact-parent capability.                                                    |
-| `ExecuteHostedChildForkWithPreparedToolsInput` / `ExecuteHostedChildForkToolInputOptions`             | Pass a capability bound to `durableChildRun.childRunId`.                                           |
-| `HostedDurableChildForkRunContextInput`                                                               | Remove `authToken` and `apiUrl`; pass the exact-child capability.                                  |
-| `HostedDurableRunStartExecutionInput`                                                                 | Accept the required application-facing `rawRequest` in the starter callback.                       |
-| `HostedAgentServiceDetachedExecutionInput` / `AgentServiceDetachedExecutionInput`                     | Accept the required application-facing `rawRequest`; internal control headers are already removed. |
-
-The generated [`veryfront/agent` reference](../api-reference/veryfront/agent.md#type-reference)
-lists the complete properties for these contracts.
-
-1. After trusted ingress verifies an exact root-run append credential, create
-   the root capability. Do not pass a general user API token.
-
-   ```ts
-   import {
-     createHostedRunEventWriterCapability,
-     executeHostedChildForkWithPreparedTools,
-     executeHostedDurableChildFork,
-   } from "veryfront/agent";
-
-   const rootWriter = createHostedRunEventWriterCapability({
-     apiUrl,
-     runId: durableRootRun.runId,
-     runEventAppendToken: verifiedRunEventAppendToken,
-   });
-   ```
-
-2. Pass that exact-parent capability to helpers that own child persistence and
-   capability delegation. Do not pre-mint for these helpers.
-
-   ```ts
-   const result = await executeHostedDurableChildFork({
-     ...input,
-     runEventWriterCapability: rootWriter,
-   });
-   ```
-
-3. For lower-level helpers that receive an already-persisted `durableChildRun`,
-   mint and pass an exact-child capability:
-
-   ```ts
-   const childWriter = await rootWriter.mintChildRunEventWriterCapability(
-     durableChildRun.childRunId,
-     abortSignal,
-   );
-
-   const result = await executeHostedChildForkWithPreparedTools({
-     ...input,
-     durableChildRun,
-     runEventWriterCapability: childWriter,
-   });
-   ```
-
-4. Update detached starter callbacks to accept the isolated request:
-
-   ```ts
-   const startDetachedExecution = async ({
-     execution,
-     abortSignal,
-     rawRequest,
-   }: HostedAgentServiceDetachedExecutionInput<Execution>) => {
-     await host.start({ execution, abortSignal, request: rawRequest });
-   };
-   ```
-
-A durable execution without authority bound to the expected run fails before
-provider dispatch. Token exchange failures are bounded, sanitized, and fail
-closed; callers must not retry by falling back to a user API token.
 
 ## Verify it worked
 

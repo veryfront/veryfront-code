@@ -18,6 +18,8 @@ const inputs: Record<string, Record<string, unknown>> = {
   persona__list_user_audit_logs: {},
   persona__get_user_audit_log: { userAuditLogId: "ual_ABC123" },
   persona__search_webhook_events: {},
+  persona__list_inquiry_sessions: inquiry,
+  persona__get_inquiry_session: { inquirySessionId: "iqse_ABC123" },
   persona__list_inquiry_templates: {},
   persona__get_inquiry_template: template,
   persona__list_inquiry_template_versions: template,
@@ -25,14 +27,28 @@ const inputs: Record<string, Record<string, unknown>> = {
   persona__get_importer: { importerId: "mprt_ABC123" },
   persona__get_batch_job: batchJob,
   persona__list_batch_job_errors: batchJob,
+  persona__list_lists: {},
+  persona__get_list: { listId: "lst_ABC123" },
   persona__list_workflow_runs: {},
   persona__get_workflow_run: { workflowRunId: "wfr_XYZ789" },
   persona__list_workflow_versions: { workflowId: "wfl_ABC123" },
+  persona__list_transactions: {},
+  persona__get_transaction: { transactionId: "txn_ABC123" },
+  persona__get_transaction_type: { transactionTypeId: "txntp_ABC123" },
   persona__add_inquiry_tag: tag,
   persona__remove_inquiry_tag: tag,
   persona__set_inquiry_tags: { ...inquiry, meta: { "tag-name": ["Review", "Priority"] } },
   persona__approve_inquiry: inquiry,
   persona__decline_inquiry: inquiry,
+  persona__create_graph_query: {
+    data: {
+      attributes: {
+        "graph-query-template-id": "grphqt_ABC123",
+        "parameter-map": { "account-id": "act_ABC123" },
+      },
+    },
+  },
+  persona__get_graph_query: { graphQueryId: "grphq_ABC123" },
 };
 
 describe("Persona API version", () => {

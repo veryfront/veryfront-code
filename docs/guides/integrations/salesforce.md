@@ -27,16 +27,7 @@ org that users connect to Veryfront. Salesforce External Client Apps are scoped
 to an org. Without the installed package, Salesforce rejects a cross-org
 authorization request.
 
-1. Sign in to the Salesforce org as an administrator.
-2. Open the [Veryfront Salesforce Integration beta installation page](https://login.salesforce.com/packaging/installPackage.apexp?p0=04tfj000000RX37AAG).
-3. Select **Install for Admins Only** and acknowledge that the application is not distributed through AppExchange.
-4. Wait for the installation to complete.
-5. In Salesforce Setup, open **External Client App Manager** and select **Veryfront**.
-6. Confirm that the app is **Packaged (Installed)** and **Enabled**.
-7. Under **Policies**, select the permitted-users policy. The beta package permits all users to self-authorize. Restrict access to the required profile or permission set when the org uses a tighter access policy.
-
-Install the beta package in a sandbox or test org before installing it in a
-production Salesforce org.
+Use the current package installation link provided for your Salesforce integration. Have your administrator review the package and permitted users in a Salesforce test org before enabling it for your team.
 
 In Veryfront, open the project and start the Salesforce connection from the
 integration prompt or project integration settings. Sign in to the Salesforce

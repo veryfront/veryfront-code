@@ -22,7 +22,6 @@ branding, verification, or scope requirements.
 1. In [GitHub Developer Settings](https://github.com/settings/developers), create an OAuth App.
 2. Add the exact callback URL for the target environment:
    - Production: `https://api.veryfront.com/oauth/callback/github`
-   - Staging: `https://api.veryfront.org/oauth/callback/github`
 3. These are the hosted Veryfront provider-adapter callbacks. Do not replace
    them with the `veryfront/oauth` framework callback path. A self-hosted
    framework application instead registers its own `APP_URL` origin with
@@ -30,8 +29,7 @@ branding, verification, or scope requirements.
 4. For another hosted environment, copy the callback URL displayed by its
    Veryfront OAuth connection flow. A GitHub OAuth App can serve more than one
    route only when GitHub's host, port, and callback-path rules accept the
-   route. The hosted production and staging URLs above do not share a base host,
-   so use separate OAuth Apps for them.
+   route. Use separate OAuth Apps when the callback hosts differ.
 5. Set the OAuth app client ID and client secret as project environment variables:
 
 | Variable               | Value                          |
