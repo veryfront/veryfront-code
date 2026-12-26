@@ -1,0 +1,467 @@
+{
+  "entries": {
+    ".": {
+      "status": "stable"
+    },
+    "./index.client": {
+      "status": "stable"
+    },
+    "./head": {
+      "status": "stable"
+    },
+    "./router": {
+      "status": "stable"
+    },
+    "./context": {
+      "status": "stable"
+    },
+    "./fonts": {
+      "status": "stable"
+    },
+    "./ui": {
+      "status": "stable"
+    },
+    "./ui/adapter": {
+      "status": "beta"
+    },
+    "./ui/icons": {
+      "status": "beta"
+    },
+    "./chat": {
+      "status": "stable",
+      "unstableExports": [
+        "HostedStreamPartForUiChunkMapping",
+        "HostedUiChunkMappingOptions",
+        "mapHostedStreamPartToChatUiChunks"
+      ]
+    },
+    "./chat/ag-ui": {
+      "status": "beta"
+    },
+    "./chat/protocol": {
+      "status": "beta"
+    },
+    "./chat/types": {
+      "status": "beta"
+    },
+    "./chat/uploads": {
+      "status": "stable"
+    },
+    "./markdown": {
+      "status": "stable"
+    },
+    "./mdx": {
+      "status": "stable"
+    },
+    "./agent": {
+      "status": "stable",
+      "stableExports": [
+        "AgUiHandlerConfigWithAgent",
+        "AgUiHandlerOptions",
+        "Agent",
+        "AgentConfig",
+        "AgentContext",
+        "AgentGenerateInput",
+        "AgentMessage",
+        "AgentMiddleware",
+        "AgentOutputSchema",
+        "AgentResponse",
+        "AgentStatus",
+        "AgentStreamInput",
+        "AgentStreamResult",
+        "AgentSystem",
+        "BufferMemory",
+        "ConversationMemory",
+        "EdgeConfig",
+        "Memory",
+        "MemoryConfig",
+        "MessagePart",
+        "ModelProvider",
+        "ModelString",
+        "ResolvedRuntimeState",
+        "RuntimeStateRequest",
+        "StreamToolCall",
+        "SummaryMemory",
+        "ToolCall",
+        "agent",
+        "agentAsTool",
+        "createAgUiHandler",
+        "createEphemeralAgent",
+        "createMemory",
+        "getAgent",
+        "getAgentsAsTools",
+        "getAllAgentIds",
+        "registerAgent",
+        "veryfrontApiMcpServer",
+        "veryfrontStudioMcpServer"
+      ]
+    },
+    "./agent/pause-checkpoint": {
+      "status": "internal"
+    },
+    "./runtime/managed-recovery-snapshot": {
+      "status": "internal"
+    },
+    "./agent/executor-runtime": {
+      "status": "internal"
+    },
+    "./agent/managed-broker": {
+      "status": "internal"
+    },
+    "./agent/trusted-broker": {
+      "status": "internal"
+    },
+    "./agent/identity": {
+      "status": "internal"
+    },
+    "./eval": {
+      "status": "stable"
+    },
+    "./metrics": {
+      "status": "stable"
+    },
+    "./eval/agent-service": {
+      "status": "beta"
+    },
+    "./channels/control-plane": {
+      "status": "internal"
+    },
+    "./channels/invoke": {
+      "status": "internal"
+    },
+    "./tool": {
+      "status": "stable"
+    },
+    "./workflow": {
+      "status": "stable"
+    },
+    "./workflow/registry": {
+      "status": "remove"
+    },
+    "./workflow/blob": {
+      "status": "beta"
+    },
+    "./workflow/worker": {
+      "status": "beta"
+    },
+    "./workflow/claude-code": {
+      "status": "beta"
+    },
+    "./workflow/claude-code/types": {
+      "status": "remove"
+    },
+    "./workflow/claude-code/react": {
+      "status": "beta"
+    },
+    "./workflow/discovery": {
+      "status": "internal"
+    },
+    "./schemas": {
+      "status": "stable"
+    },
+    "./prompt": {
+      "status": "stable"
+    },
+    "./resource": {
+      "status": "stable"
+    },
+    "./api": {
+      "status": "stable"
+    },
+    "./api/agents": {
+      "status": "stable"
+    },
+    "./api/ai-gateway": {
+      "status": "stable"
+    },
+    "./api/billing-usage": {
+      "status": "stable"
+    },
+    "./api/deployments": {
+      "status": "stable"
+    },
+    "./api/evaluations": {
+      "status": "stable"
+    },
+    "./api/execution": {
+      "status": "stable"
+    },
+    "./api/identity-access": {
+      "status": "stable"
+    },
+    "./api/integrations": {
+      "status": "stable"
+    },
+    "./api/knowledge": {
+      "status": "stable"
+    },
+    "./api/mcp": {
+      "status": "stable"
+    },
+    "./api/observability": {
+      "status": "stable"
+    },
+    "./api/platform": {
+      "status": "stable"
+    },
+    "./api/projects": {
+      "status": "stable"
+    },
+    "./api/runtime": {
+      "status": "stable"
+    },
+    "./api/client": {
+      "status": "stable"
+    },
+    "./runs": {
+      "status": "stable"
+    },
+    "./runs/target": {
+      "status": "beta"
+    },
+    "./events": {
+      "status": "beta"
+    },
+    "./events/canonical-v1": {
+      "status": "internal"
+    },
+    "./events/ag-ui": {
+      "status": "beta"
+    },
+    "./run-events": {
+      "status": "beta"
+    },
+    "./skill": {
+      "status": "stable"
+    },
+    "./trigger": {
+      "status": "beta"
+    },
+    "./task": {
+      "status": "stable"
+    },
+    "./schedule": {
+      "status": "stable"
+    },
+    "./webhook": {
+      "status": "stable"
+    },
+    "./llm": {
+      "status": "stable"
+    },
+    "./mcp": {
+      "status": "stable"
+    },
+    "./middleware": {
+      "status": "stable"
+    },
+    "./errors": {
+      "status": "stable"
+    },
+    "./security": {
+      "status": "stable"
+    },
+    "./observability": {
+      "status": "beta"
+    },
+    "./observability/otlp-setup": {
+      "status": "internal"
+    },
+    "./errors/general": {
+      "status": "remove"
+    },
+    "./errors/module": {
+      "status": "remove"
+    },
+    "./utils": {
+      "status": "internal"
+    },
+    "./utils/logger": {
+      "status": "internal"
+    },
+    "./release-assets": {
+      "status": "internal"
+    },
+    "./oauth": {
+      "status": "stable"
+    },
+    "./provider": {
+      "status": "stable",
+      "unstableExports": [
+        "resolveHostedVeryfrontCloudModelId"
+      ]
+    },
+    "./provider/veryfront-cloud/cli-context": {
+      "status": "internal"
+    },
+    "./provider/shared": {
+      "status": "internal"
+    },
+    "./provider/openai-reasoning": {
+      "status": "internal"
+    },
+    "./provider/types": {
+      "status": "internal"
+    },
+    "./fs": {
+      "status": "stable"
+    },
+    "./integrations": {
+      "status": "stable"
+    },
+    "./integrations/diagnostics": {
+      "status": "internal"
+    },
+    "./sandbox": {
+      "status": "stable",
+      "unstableExports": [
+        "AgentServiceSandboxBackgroundCommandClient",
+        "AgentServiceSandboxClient",
+        "AgentServiceSandboxClientOptions",
+        "AgentServiceSandboxToolsOptions",
+        "AgentServiceSandboxToolsResult",
+        "HostedSandboxBackgroundCommandClient",
+        "HostedSandboxClient",
+        "HostedSandboxClientOptions",
+        "HostedSandboxToolsOptions",
+        "HostedSandboxToolsResult",
+        "createAgentServiceSandboxClient",
+        "createAgentServiceSandboxTools",
+        "createHostedSandboxClient",
+        "createHostedSandboxTools"
+      ]
+    },
+    "./embedding": {
+      "status": "stable"
+    },
+    "./knowledge": {
+      "status": "stable"
+    },
+    "./conversations": {
+      "status": "stable"
+    },
+    "./extensions": {
+      "status": "beta"
+    },
+    "./extensions/types": {
+      "status": "remove"
+    },
+    "./extensions/llm": {
+      "status": "beta"
+    },
+    "./extensions/auth": {
+      "status": "beta"
+    },
+    "./extensions/bundler": {
+      "status": "beta"
+    },
+    "./extensions/cache": {
+      "status": "beta"
+    },
+    "./extensions/content": {
+      "status": "beta"
+    },
+    "./extensions/distributed": {
+      "status": "internal"
+    },
+    "./extensions/distributed/agent-memory-support": {
+      "status": "internal"
+    },
+    "./extensions/distributed/cache-support": {
+      "status": "internal"
+    },
+    "./extensions/distributed/rate-limit-support": {
+      "status": "internal"
+    },
+    "./extensions/distributed/routing-invalidation-support": {
+      "status": "internal"
+    },
+    "./extensions/dev-ui": {
+      "status": "internal"
+    },
+    "./extensions/dev-ui/protocol": {
+      "status": "internal"
+    },
+    "./extensions/rendering": {
+      "status": "internal"
+    },
+    "./extensions/contracts": {
+      "status": "beta"
+    },
+    "./extensions/compat": {
+      "status": "internal"
+    },
+    "./extensions/first-party-import": {
+      "status": "internal"
+    },
+    "./extensions/css": {
+      "status": "beta"
+    },
+    "./extensions/image": {
+      "status": "beta"
+    },
+    "./extensions/database": {
+      "status": "beta"
+    },
+    "./extensions/eval": {
+      "status": "beta"
+    },
+    "./extensions/parser": {
+      "status": "beta"
+    },
+    "./extensions/sandbox": {
+      "status": "beta"
+    },
+    "./extensions/schema": {
+      "status": "beta"
+    },
+    "./extensions/observability": {
+      "status": "beta"
+    },
+    "./extensions/websocket": {
+      "status": "internal"
+    },
+    "./platform": {
+      "status": "internal"
+    },
+    "./platform/env": {
+      "status": "stable"
+    },
+    "./platform/path": {
+      "status": "internal"
+    },
+    "./testing": {
+      "status": "stable"
+    },
+    "./testing/assert": {
+      "status": "stable"
+    },
+    "./testing/bdd": {
+      "status": "stable"
+    },
+    "./cli": {
+      "status": "stable"
+    },
+    "./scaffold": {
+      "status": "internal"
+    },
+    "./chat/message-prep": {
+      "status": "internal"
+    },
+    "./server": {
+      "status": "beta"
+    },
+    "./server/http-broker": {
+      "status": "internal"
+    },
+    "./server/http-runtime": {
+      "status": "internal"
+    },
+    "./server/http-resolver": {
+      "status": "internal"
+    },
+    "./server/http-host": {
+      "status": "internal"
+    }
+  }
+}

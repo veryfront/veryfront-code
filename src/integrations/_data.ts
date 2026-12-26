@@ -54304,6 +54304,107 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_user_audit_logs",
+      "name": "List User Audit Logs",
+      "description": "List user audit logs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_user_audit_log",
+      "name": "Get User Audit Log",
+      "description": "Get a user audit log",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs/{userAuditLogId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "userAuditLogId": {
+            "type": "string",
+            "in": "path",
+            "description": "User audit log ID from List User Audit Logs (ual_...)",
+            "required": true,
+            "pattern": "^ual_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__search_webhook_events",
+      "name": "Search Webhook Events",
+      "description": "Search webhook delivery events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/webhook-events/search",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Persona search predicate or boolean query. For failed deliveries use {"attribute":"status","operator":"eq","value":"failed"}. Other attributes include webhook_id, event_id, event_name and updated_at. Only updated_at supports range operators.',
+          },
+          "sort": {
+            "type": "object",
+            "description": 'Sort order, for example {"attribute":"updated_at","direction":"desc"}.',
+          },
+          "page": {
+            "type": "object",
+            "description":
+              "Page size and optional after or before cursor. Use the decoded page[after] value from links.next as after with the same query and sort.",
+          },
+        },
+      },
+    }, {
       "id": "persona__list_inquiry_templates",
       "name": "List Inquiry Templates",
       "description": "List inquiry templates",
@@ -54487,6 +54588,124 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_workflow_runs",
+      "name": "List Workflow Runs",
+      "description": "List workflow runs, most recent first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Workflow run status to filter by, such as in_progress",
+            "queryName": "filter[status]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_workflow_run",
+      "name": "Get Workflow Run",
+      "description": "Get a workflow run by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs/{workflowRunId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowRunId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow run ID from List Workflow Runs (wfr_...)",
+            "required": true,
+            "pattern": "^wfr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_workflow_versions",
+      "name": "List Workflow Versions",
+      "description": "List workflow versions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Workflow ID from a run’s workflow relationship or the Persona dashboard (wfl_...)",
+            "required": true,
+            "pattern": "^wfl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[workflow-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
@@ -54575,8 +54794,10 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
-        "List Lists and Get List require the list.read permission on your Persona API key.",
+        "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+        "List Lists and Get List require the list.read permission on your Persona API key.",
+        "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",

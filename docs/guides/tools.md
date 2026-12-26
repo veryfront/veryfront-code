@@ -70,8 +70,7 @@ When you compose a chat tool row, pass the definition's display metadata with
 the message part:
 
 ```tsx
-import { ToolCall } from "veryfront/chat";
-import type { ChatDynamicToolPart } from "veryfront/agent/react";
+import { type ChatDynamicToolPart, ToolCall } from "veryfront/chat";
 import type { ToolDisplay } from "veryfront/tool";
 
 export function BookToolRow(

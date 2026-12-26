@@ -108,6 +108,15 @@ describe("stable release changelog", () => {
       await git(root, "add", "CHANGELOG.md", "deno.json");
       await git(root, "commit", "-qm", "pending");
       await Deno.writeTextFile(root + "/deno.json", '{"version":"2.0.0"}');
+      const released = { reason: "Changed", migration: "Update", breaks: [key] };
+      const added = { reason: "Added", migration: "None.", breaks: ["./chat#Part changed"] };
+      const approve = (approval: object) =>
+        Deno.writeTextFile(approvals, JSON.stringify([released, approval]));
+      await approve(added);
+      const unmentioned = await release(root, "prepare");
+      assertEquals(unmentioned.code, 1);
+      assertStringIncludes(unmentioned.error, "`./chat#Part changed`");
+      await approve({ ...added, compatible: true });
       const prepared = await release(root, "prepare");
       assertEquals(prepared.code, 0, prepared.error);
       await git(root, "commit", "-qam", "release");

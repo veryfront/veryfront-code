@@ -181,16 +181,16 @@ function preparedOwner(
     }
   }
   const startup = new AbortController();
+  const exit = new AbortController();
   const artifacts = dispatch.createArtifacts();
   const createExecutor = dispatch.createExecutor.bind(dispatch);
   let published: Promise<PreparedExecutor> | undefined;
   let readiness: Promise<void> | undefined;
   let stopped = false;
-  let exited = false;
   let released = false;
   const onExit = () => {
-    exited = true;
-    // A caller waiting for readiness would otherwise block the dead executor's drain.
+    // Neither readiness nor pending headers should block a dead executor's drain.
+    exit.abort(new Error("Prepared executor exited before response headers"));
     startup.abort(new Error("Prepared executor exited before readiness"));
     // After release this identity can belong to a replacement.
     return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
@@ -269,9 +269,18 @@ function preparedOwner(
         assertAuthorized();
         readiness ??= start(executor);
         await waitWithinGrant(readiness, request, expiresAt);
-        if (stopped || exited) throw new Error("Render generation stopped before dispatch");
+        if (stopped || exit.signal.aborted) {
+          throw new Error("Render generation stopped before dispatch");
+        }
         assertAuthorized();
-        return await executor.render(request);
+        const headers = executor.render(request);
+        try {
+          return await waitForSharedPromise(headers, exit.signal);
+        } catch (error) {
+          // The transport can deliver a response after its only consumer detached.
+          if (exit.signal.aborted) void headers.then((res) => res.body?.cancel()).catch(() => {});
+          throw error;
+        }
       },
       async stop() {
         stopped = true;
