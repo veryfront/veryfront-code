@@ -178,12 +178,24 @@ function openedDelegatedApproval(status: number, value: unknown): OpenedApproval
 }
 
 /**
- * The run asked for as many approvals as it may (`approval_limit`). The API answers it as a 429,
- * like a rate limit, but waiting does not lift it, so it is a refusal. Only its detail tells it
- * from a rate limit.
+ * The API's refusals of a sensitive request's approval, by the `reason` its problem names beside
+ * the slug, and the status each answers. Each is a refusal, never tried again: waiting lifts none
+ * of them, not even `approval_limit`, which answers 429 under the generic `rate-limit-exceeded`.
  */
-function isApprovalLimit(status: number, detail: string | undefined): boolean {
-  return status === 429 && detail !== undefined && /\bapprovals?\b/i.test(detail);
+const APPROVAL_REFUSAL_STATUS: Readonly<Record<string, number>> = Object.freeze({
+  approval_denied: 403,
+  approval_expired: 403,
+  approval_consumed: 403,
+  approval_mismatch: 409,
+  approval_pending: 409,
+  approval_limit: 429,
+});
+
+/** Whether the API's problem names an approval refusal its status answers. */
+function isApprovalRefusal(status: number, value: unknown): boolean {
+  const reason = ownValue(value, "reason");
+  return typeof reason === "string" && Object.hasOwn(APPROVAL_REFUSAL_STATUS, reason) &&
+    APPROVAL_REFUSAL_STATUS[reason] === status;
 }
 
 /**
@@ -229,8 +241,16 @@ function delegatedOutcome(status: number, value: unknown): PersonActionOutcome {
       reason: withDetail(`Veryfront could not complete the delegated request (${status})`),
     };
   }
+  if (isApprovalRefusal(status, value)) {
+    return {
+      ok: false,
+      code: "refused",
+      status,
+      reason: withDetail(`Veryfront refused the delegated request (${status})`),
+    };
+  }
   // Busy or failing: worth another try later, unlike a refusal.
-  if ((status === 429 && !isApprovalLimit(status, detail)) || status >= 500) {
+  if (status === 429 || status >= 500) {
     return {
       ok: false,
       code: "unavailable",

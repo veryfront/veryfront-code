@@ -512,30 +512,22 @@ describe("managed broker delegated requests", () => {
   });
 
   for (
-    const [status, detail] of [
-      [
-        403,
-        "The person denied this request. Nothing was sent. Do not ask again or try to do it another way.",
-      ],
-      [
-        403,
-        "The approval of this request lapsed before it was sent. Nothing was sent. Ask again only if the person asks you to.",
-      ],
-      [403, "This approved request was already sent once. It is never sent again."],
-      [
-        409,
-        "This tool call already asked the person to approve another request. Nothing was sent; send exactly the request they were asked about.",
-      ],
-      [409, "This run already has an approval waiting for the person. Wait for their decision."],
-      [429, "This run already asked for 5 approvals and cannot ask for more"],
+    const [status, reason, slug] of [
+      [403, "approval_denied", "authorization-denied"],
+      [403, "approval_expired", "authorization-denied"],
+      [403, "approval_consumed", "authorization-denied"],
+      [409, "approval_mismatch", "state-conflict"],
+      [409, "approval_pending", "state-conflict"],
+      [429, "approval_limit", "rate-limit-exceeded"],
     ] as const
   ) {
-    it(`reports the API's ${status} approval refusal as refused: ${detail.slice(0, 40)}`, async () => {
+    it(`reports the API's ${status} ${reason} as refused, by its reason`, async () => {
+      const detail = "The approval of this request refuses it.";
       const f = fixture({
         respond: () =>
-          Response.json({ status, detail }, {
+          Response.json({ status, slug, reason, detail }, {
             status,
-            headers: { "content-type": "application/problem+json" },
+            headers: { "content-type": "application/problem+json", "retry-after": "60" },
           }),
       });
       assertEquals(await f.delegated(), {
@@ -550,16 +542,28 @@ describe("managed broker delegated requests", () => {
     });
   }
 
-  it("still reports a rate limit as unavailable", async () => {
-    const f = fixture({
-      respond: () =>
-        Response.json({ status: 429, detail: "Too many delegated requests; retry later" }, {
-          status: 429,
-          headers: { "content-type": "application/problem+json", "retry-after": "60" },
-        }),
-    });
-    const outcome = await f.delegated();
-    assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["unavailable", 429]);
+  it("reports a 429 without an approval reason as a rate limit, whatever its wording", async () => {
+    for (
+      const problem of [
+        { slug: "rate-limit-exceeded", detail: "Too many delegated requests; retry later" },
+        {
+          slug: "rate-limit-exceeded",
+          detail: "This run already asked for 5 approvals and cannot ask for more",
+        },
+        // A reason that answers another status is not this refusal.
+        { slug: "rate-limit-exceeded", reason: "approval_denied", detail: "Retry later" },
+      ]
+    ) {
+      const f = fixture({
+        respond: () =>
+          Response.json({ status: 429, ...problem }, {
+            status: 429,
+            headers: { "content-type": "application/problem+json", "retry-after": "60" },
+          }),
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["unavailable", 429]);
+    }
   });
 
   describe("a sensitive request the person approves on a card", () => {
@@ -636,7 +640,12 @@ describe("managed broker delegated requests", () => {
       const f = waiting(
         [status("approved")],
         () =>
-          Response.json({ status: 403, detail }, {
+          Response.json({
+            status: 403,
+            slug: "authorization-denied",
+            reason: "approval_consumed",
+            detail,
+          }, {
             status: 403,
             headers: { "content-type": "application/problem+json" },
           }),
