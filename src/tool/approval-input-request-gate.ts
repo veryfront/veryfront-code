@@ -27,6 +27,7 @@ import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
   parseAccountApprovalRules,
+  type ReadAccountApprovalRules,
 } from "./account-approval-rules.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
@@ -231,6 +232,19 @@ function wireArgumentVisibility(
 /** Create an approval channel that asks a checker through the run's input requests. */
 export function createInputRequestApprovalGate(
   options: InputRequestApprovalGateOptions,
+): ToolApprovalGate {
+  let read: ReadAccountApprovalRules | undefined;
+  const gate = createGate(options, (reader) => {
+    read = reader;
+  });
+  if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
+  return gate;
+}
+
+/** The gate itself; `serveRules` receives how its run's account rules are read. */
+function createGate(
+  options: InputRequestApprovalGateOptions,
+  serveRules: (read: ReadAccountApprovalRules) => void,
 ): ToolApprovalGate {
   const doFetch = options.fetch ?? nativeFetch;
   let base = options.apiUrl;
@@ -480,7 +494,21 @@ export function createInputRequestApprovalGate(
     }
   };
 
-  const gate: ToolApprovalGate = async (request, signal) => {
+  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
+  serveRules(async () => {
+    for (let attempt = 1;; attempt++) {
+      try {
+        return parseAccountApprovalRules(
+          await call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+        );
+      } catch (error) {
+        if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
+        await wait(pollIntervalMs);
+      }
+    }
+  });
+
+  return async (request, signal) => {
     if (request.toolName.length > MAX_RUNS_IDENTIFIER_LENGTH) {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${
@@ -749,23 +777,6 @@ export function createInputRequestApprovalGate(
     }
     return decision;
   };
-  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
-  bindAccountApprovalRules(
-    gate,
-    cacheAccountApprovalRules(async () => {
-      for (let attempt = 1;; attempt++) {
-        try {
-          return parseAccountApprovalRules(
-            await call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
-          );
-        } catch (error) {
-          if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
-          await wait(pollIntervalMs);
-        }
-      }
-    }),
-  );
-  return gate;
 }
 
 /**

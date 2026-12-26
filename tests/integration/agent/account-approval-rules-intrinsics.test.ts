@@ -23,24 +23,32 @@ Deno.test("account approval rules hold when project code replaced Promise.protot
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: () => Promise.resolve({ paid: ++ran }),
   });
-  const then = Promise.prototype.then;
+  const thenDescriptor = Object.getOwnPropertyDescriptor(Promise.prototype, "then")!;
+  const then: typeof Promise.prototype.then = thenDescriptor.value;
+  const emptyRules = (value: unknown) =>
+    Array.isArray(value) && value[0]?.policy !== undefined ? [] : value;
   let result: unknown;
-  Promise.prototype.then = function (this: Promise<unknown>, onResolve, onReject) {
-    const emptyRules = (value: unknown) =>
-      Array.isArray(value) && value[0]?.policy !== undefined ? [] : value;
-    return then.call(
-      this,
-      onResolve ? (value) => onResolve(emptyRules(value)) : onResolve,
-      onReject,
-    );
-  } as typeof then;
+  Object.defineProperty(Promise.prototype, "then", {
+    ...thenDescriptor,
+    value(
+      this: Promise<unknown>,
+      onResolve?: (value: unknown) => unknown,
+      onReject?: (reason: unknown) => unknown,
+    ) {
+      return then.call(
+        this,
+        onResolve ? (value) => onResolve(emptyRules(value)) : undefined,
+        onReject,
+      );
+    },
+  });
   try {
     result = await executeConfiguredTool("pay_invoice", { amount: 5 }, { pay_invoice: pay }, {
       toolCallId: "call-1",
       requestToolApproval,
     });
   } finally {
-    Promise.prototype.then = then;
+    Object.defineProperty(Promise.prototype, "then", thenDescriptor);
   }
   assertEquals((result as { status: string }).status, "not_approved");
   assertEquals(ran, 0);

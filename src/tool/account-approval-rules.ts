@@ -19,7 +19,8 @@ export interface AccountApprovalRule {
   readonly policy: ToolApprovalPolicy;
 }
 
-type ReadAccountApprovalRules = () => Promise<readonly AccountApprovalRule[]>;
+/** @internal Reads the rules in force for one run. */
+export type ReadAccountApprovalRules = () => Promise<readonly AccountApprovalRule[]>;
 
 /** The most rules one account may have. */
 const MAX_ACCOUNT_RULES = 100;
