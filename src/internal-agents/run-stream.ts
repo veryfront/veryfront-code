@@ -70,6 +70,7 @@ import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy
 import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   type Agent,
   type AgentMessage as Message,
@@ -240,14 +241,14 @@ type SandboxShellToolsExtensionModule = {
  * longer than the session's idle timeout is not cut short.
  */
 function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
-  return async (request, signal) => {
+  return inheritAccountApprovalRules(async (request, signal) => {
     const release = hold();
     try {
       return await gate(request, signal);
     } finally {
       release();
     }
-  };
+  }, gate);
 }
 
 function getAgentAllowedRemoteToolNames(agent: Agent): string[] {

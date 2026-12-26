@@ -643,7 +643,10 @@ describe("executor runtime preparation", () => {
           apiUrl: "https://api.example.test",
           authToken: "synthetic-host-only-approval",
           runId: "run-1",
-          fetch: () => Promise.reject(new Error("No approval is asked in this test")),
+          fetch: (url) =>
+            String(url).endsWith("/approval-requirements")
+              ? Promise.resolve(Response.json({ data: [] }))
+              : Promise.reject(new Error("No approval is asked in this test")),
         });
         const owner = createRuntimePreparationCore({
           binding,

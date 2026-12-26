@@ -76,7 +76,10 @@ describe("hosted payment approval", () => {
         ...carrier,
         apiUrl,
         authToken: "synthetic-approval-parent",
-        fetch: (_url, init) => {
+        fetch: (url, init) => {
+          if (String(url).endsWith("/approval-requirements")) {
+            return Promise.resolve(Response.json({ data: [] }));
+          }
           steps.push("approval");
           const body = JSON.parse(String(init?.body));
           assertEquals(body.metadata.tool_call_occurrence, occurrenceId);

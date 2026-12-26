@@ -2,6 +2,7 @@ import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
 import { markTrustedHostToolProvenance } from "./host-tool-provenance.ts";
 import { dynamicTool } from "./factory.ts";
+import { markSourceToolApproval, readToolApprovalMetadata } from "./approval.ts";
 import { markRemoteToolProvenance } from "./remote-tool-provenance.ts";
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
@@ -80,6 +81,12 @@ export function createToolsFromRemoteDefinitions(
       definition.name,
     );
     copyToolDiscoveryMetadata(definition, remoteTool);
+    if (definition.approval !== undefined) {
+      markSourceToolApproval(
+        remoteTool,
+        readToolApprovalMetadata(definition.approval, definition.name),
+      );
+    }
     entries.push([
       toolName,
       hasTrustedPlatformSource(source) ? markTrustedHostToolProvenance(remoteTool) : remoteTool,

@@ -6,6 +6,11 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
+import {
+  carryCoveredToolCall,
+  describeToolApproval,
+  readToolApprovalMetadata,
+} from "./approval.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
@@ -400,6 +405,10 @@ function normalizeToolDefinitions(
     if (display) normalized.display = display;
     const sensitiveArguments = readSensitiveArguments(definition, name);
     if (sensitiveArguments) normalized.sensitiveArguments = sensitiveArguments;
+    const approval = Object.getOwnPropertyDescriptor(definition, "approval")?.value;
+    if (approval !== undefined) {
+      normalized.approval = describeToolApproval(readToolApprovalMetadata(approval, name));
+    }
     copyToolDiscoveryMetadata(definition, normalized);
     const title = definition.title;
     if (title !== undefined) {
@@ -570,13 +579,26 @@ export function createScopedCatalogWithVisibility(
             `Tool "${executionInput.toolName}" is not advertised by remote source "${input.source.id}"`,
         });
       }
+      const givenInput = snapshotToolInput(executionInput.toolName, executionInput.toolInput);
       const toolInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
-        toolInput: snapshotToolInput(executionInput.toolName, executionInput.toolInput),
+        toolInput: givenInput,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
       validateRequiredToolInput({ toolDefinition, toolInput });
+      // Only the run's own project, on a call that named none: any other project is asked about again.
+      if (
+        toolInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
+        executionInput.context?.projectId === activeProjectId
+      ) {
+        carryCoveredToolCall(
+          executionInput.context?.requestToolApproval,
+          executionInput.toolName,
+          givenInput,
+          toolInput,
+        );
+      }
 
       return {
         activeProjectId,

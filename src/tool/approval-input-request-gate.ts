@@ -23,6 +23,12 @@ import {
   type ToolApprovalGate,
   toolApprovalTitle,
 } from "./approval.ts";
+import {
+  bindAccountApprovalRules,
+  cacheAccountApprovalRules,
+  parseAccountApprovalRules,
+  type ReadAccountApprovalRules,
+} from "./account-approval-rules.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
@@ -102,6 +108,8 @@ interface InputRequestPage {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
+/** Tries to read the account's rules before the call that needs them is refused. */
+const RULES_READ_ATTEMPTS = 3;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
 const HELD_POLL_SECONDS = 20;
@@ -224,6 +232,19 @@ function wireArgumentVisibility(
 /** Create an approval channel that asks a checker through the run's input requests. */
 export function createInputRequestApprovalGate(
   options: InputRequestApprovalGateOptions,
+): ToolApprovalGate {
+  let read: ReadAccountApprovalRules | undefined;
+  const gate = createGate(options, (reader) => {
+    read = reader;
+  });
+  if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
+  return gate;
+}
+
+/** The gate itself; `serveRules` receives how its run's account rules are read. */
+function createGate(
+  options: InputRequestApprovalGateOptions,
+  serveRules: (read: ReadAccountApprovalRules) => void,
 ): ToolApprovalGate {
   const doFetch = options.fetch ?? nativeFetch;
   let base = options.apiUrl;
@@ -370,7 +391,8 @@ export function createInputRequestApprovalGate(
     occurrence: string | undefined | null,
     signal?: AbortSignal,
   ) => {
-    const matches: InputRequestResource[] = [];
+    const exact: InputRequestResource[] = [];
+    const stricter: InputRequestResource[] = [];
     const seen = new NativeSet<string>();
     let cursor: string | undefined;
     // The whole run is read: the list has no tool call filter, and an older request still counts.
@@ -388,13 +410,15 @@ export function createInputRequestApprovalGate(
           // tool's call on a server (a request without a server id was asked for no server).
           item.metadata?.mcp_server_id === request.mcpServerId &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
-          // A request asked under another policy (a shorter step-up, say) never stands in for this one.
+          // A request asked under a looser policy (a longer step-up, say) never stands in for this one.
           sameRules(item.responder_rules, rules) &&
           // Nor does one that stayed open longer than this call's expiry allows.
           withinWindow(item, windowMs) &&
           // Nor one another occurrence of a reused provider call id opened.
           (occurrence === null || item.metadata?.tool_call_occurrence === occurrence);
-        if (matchesCall) matches[matches.length] = item;
+        if (!matchesCall) continue;
+        const matches = sameRules(rules, item.responder_rules ?? {}) ? exact : stricter;
+        matches[matches.length] = item;
       }
       cursor = listed.page_info?.next ?? undefined;
       if (cursor && apply(setHas, seen, [cursor])) {
@@ -402,7 +426,8 @@ export function createInputRequestApprovalGate(
       }
       if (cursor) apply(setAdd, seen, [cursor]);
     } while (cursor);
-    return matches;
+    // A request asked under exactly these rules counts before one the platform tightened.
+    return exact.length > 0 ? exact : stricter;
   };
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -468,6 +493,20 @@ export function createInputRequestApprovalGate(
       return undefined;
     }
   };
+
+  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
+  serveRules(async () => {
+    for (let attempt = 1;; attempt++) {
+      try {
+        return parseAccountApprovalRules(
+          await call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+        );
+      } catch (error) {
+        if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
+        await wait(pollIntervalMs);
+      }
+    }
+  });
 
   return async (request, signal) => {
     if (request.toolName.length > MAX_RUNS_IDENTIFIER_LENGTH) {
@@ -856,12 +895,16 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
   };
 }
 
-/** Whether a stored request was asked under exactly these rules. */
+/**
+ * Whether a stored request was asked under these rules. The platform may have tightened them when it opened the
+ * request (an account rule can raise the quorum), so a larger quorum or a shorter step-up still matches.
+ */
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null) &&
-    (stored?.quorum ?? 1) === (wanted.quorum ?? 1) &&
+    ((wanted.step_up_seconds ?? null) === null ||
+      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds!) &&
+    (stored?.quorum ?? 1) >= (wanted.quorum ?? 1) &&
     escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
 }
 

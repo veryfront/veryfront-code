@@ -2219,7 +2219,10 @@ describe("broker-local trusted runtime", () => {
         runId: "run-1",
         apiUrl: "https://approval.example.test",
         authToken: "synthetic-private-approval-token",
-        fetch: ((_url, init) => {
+        fetch: ((url, init) => {
+          if (String(url).endsWith("/approval-requirements")) {
+            return Promise.resolve(Response.json({ data: [] }));
+          }
           assertEquals(f.executions, 0, "Approval request must precede authored Tool execution");
           requests++;
           assertEquals(
