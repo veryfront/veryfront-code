@@ -6,9 +6,12 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
+import { firstPartyVersions } from "../../../scripts/build/first-party-versions.ts";
 import { getTemplateConfig } from "../../../templates/index.ts";
 import { buildPackageJson, createPackageJson, createTypeScriptConfig } from "./config-generator.ts";
 import { join } from "veryfront/platform/path";
+
+const starterRange = firstPartyVersions(VERSION).starter;
 
 describe("config-generator", () => {
   describe("createPackageJson", () => {
@@ -117,29 +120,29 @@ describe("config-generator", () => {
       }
     });
 
-    it("pins first-party framework packages to the exact release cohort", async () => {
+    it("uses the starter range for the framework and first-party packages", async () => {
       const tmpDir = await Deno.makeTempDir();
       try {
         await createPackageJson(tmpDir, "test-project", {
           firstPartyExtensions: ["@veryfront/ext-document-kreuzberg"],
         });
         const pkg = JSON.parse(await Deno.readTextFile(join(tmpDir, "package.json")));
-        assertEquals(pkg.dependencies.veryfront, VERSION);
-        assertEquals(pkg.dependencies["@veryfront/ext-document-kreuzberg"], VERSION);
+        assertEquals(pkg.dependencies.veryfront, starterRange);
+        assertEquals(pkg.dependencies["@veryfront/ext-document-kreuzberg"], starterRange);
       } finally {
         await Deno.remove(tmpDir, { recursive: true });
       }
     });
 
-    it("pins the minimal MDX extension to the same exact release cohort", () => {
+    it("uses the framework starter range for the minimal MDX extension", () => {
       const minimalConfig = getTemplateConfig("minimal") ?? {};
       const pkg = JSON.parse(buildPackageJson("minimal-app", {
         dependencies: minimalConfig.npmDependencies,
         firstPartyExtensions: minimalConfig.firstPartyExtensions,
       }));
 
-      assertEquals(pkg.dependencies.veryfront, VERSION);
-      assertEquals(pkg.dependencies["@veryfront/ext-content-mdx"], VERSION);
+      assertEquals(pkg.dependencies.veryfront, starterRange);
+      assertEquals(pkg.dependencies["@veryfront/ext-content-mdx"], starterRange);
       assertEquals(pkg.dependencies.react, "^19.2.4");
       assertEquals(pkg.dependencies["react-dom"], "^19.2.4");
     });

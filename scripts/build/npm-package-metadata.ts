@@ -14,6 +14,7 @@ type PackageJson = {
 	browser?: Record<string, string | false>;
 };
 
+import { firstPartyVersions } from "./first-party-versions.ts";
 import { normalizeReactPeerDependencies } from "./npm-react-peers.ts";
 
 import { OPAQUE_DEPENDENCY_VERSIONS } from "../../src/platform/compat/opaque-dependency-versions.ts";
@@ -59,7 +60,7 @@ export const ROOT_OPTIONAL_EXTENSION_PEERS = [
 	"@veryfront/ext-content-mdx",
 	// `veryfront knowledge ingest` loads the PDF/Office parser at runtime, so dnt
 	// never sees it. It stays out of the default install (it pulls a native FFI
-	// addon) and is declared here at the root version so npm users have a pinned,
+	// addon) and is declared here with a compatible range so npm users have an
 	// installable remedy. The standalone binary embeds it.
 	"@veryfront/ext-document-kreuzberg",
 ] as const;
@@ -227,9 +228,12 @@ function stripLeadingRangeOperator(range: string): string {
 }
 
 function movePackageToOptionalPeer(pkg: PackageJson, name: string): void {
-	const range = pkg.dependencies?.[name] ?? pkg.optionalDependencies?.[name] ??
-		ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES[name] ??
-		firstPartyExtensionPeerFallbackRange(pkg, name);
+	const declared = pkg.dependencies?.[name] ?? pkg.optionalDependencies?.[name];
+	const isExtension = (ROOT_OPTIONAL_EXTENSION_PEERS as readonly string[]).includes(name);
+	const version = pkg.version ?? declared;
+	const range = isExtension && version
+		? firstPartyVersions(version).peer
+		: declared ?? ROOT_OPTIONAL_RUNTIME_PEER_FALLBACK_RANGES[name];
 	if (!range) return;
 
 	delete pkg.dependencies?.[name];
@@ -240,18 +244,6 @@ function movePackageToOptionalPeer(pkg: PackageJson, name: string): void {
 
 	pkg.peerDependenciesMeta ??= {};
 	pkg.peerDependenciesMeta[name] = { optional: true };
-}
-
-// First-party extensions publish in lockstep with the root package, so an
-// extension dnt cannot trace is pinned to the root version.
-function firstPartyExtensionPeerFallbackRange(
-	pkg: PackageJson,
-	name: string,
-): string | undefined {
-	if (!(ROOT_OPTIONAL_EXTENSION_PEERS as readonly string[]).includes(name)) {
-		return undefined;
-	}
-	return pkg.version;
 }
 
 function deleteIfEmpty(

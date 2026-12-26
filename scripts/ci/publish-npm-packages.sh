@@ -119,24 +119,25 @@ package_names_from_workspace() {
 
 update_package_version() {
   PACKAGE_DIR="$1"
-  # CLI-only extensions ship as optional peers of the root package, so the
-  # first-party pin has to cover peerDependencies too. Missing it would publish
-  # an RC root pointing at a version that was never published, leaving the
-  # optional peer permanently uninstallable.
-  jq --arg v "$VERSION" '
-    def update_first_party_extension_deps(section):
+  local peer
+  peer="$(deno eval --no-config '
+    import { firstPartyVersions } from "./scripts/build/first-party-versions.ts";
+    console.log(firstPartyVersions(Deno.args[0]).peer);
+  ' "$VERSION")" || return 1
+  jq --arg v "$VERSION" --arg peer "$peer" '
+    def update_first_party_extension_deps(section; range_value):
       if .[section] then
         .[section] |= with_entries(
-          if (.key | startswith("@veryfront/ext-")) then .value = $v else . end
+          if (.key | startswith("@veryfront/ext-")) then .value = range_value else . end
         )
       else . end;
 
     .version = $v
-    | if .peerDependencies?.veryfront then .peerDependencies.veryfront = "^" + $v else . end
-    | if .dependencies?.veryfront then .dependencies.veryfront = "^" + $v else . end
-    | update_first_party_extension_deps("dependencies")
-    | update_first_party_extension_deps("optionalDependencies")
-    | update_first_party_extension_deps("peerDependencies")
+    | if .peerDependencies?.veryfront then .peerDependencies.veryfront = $peer else . end
+    | if .dependencies?.veryfront then .dependencies.veryfront = $peer else . end
+    | update_first_party_extension_deps("dependencies"; $v)
+    | update_first_party_extension_deps("optionalDependencies"; $v)
+    | update_first_party_extension_deps("peerDependencies"; $peer)
   ' "${PACKAGE_DIR}/package.json" > "${PACKAGE_DIR}/package.json.tmp"
   mv "${PACKAGE_DIR}/package.json.tmp" "${PACKAGE_DIR}/package.json"
 }

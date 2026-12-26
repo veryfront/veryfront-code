@@ -2,6 +2,7 @@ import {
   IMPORT_FROM,
   IMPORT_TRIVIA,
 } from "../../src/modules/loader-shared/import-syntax.mjs";
+import { firstPartyVersions } from "./first-party-versions.ts";
 import { normalizeReactPeerDependencies } from "./npm-react-peers.ts";
 import {
   dirname,
@@ -346,7 +347,7 @@ function createBaseExtensionPackageSpec(input: {
       ),
     }).toSorted(([left], [right]) => left.localeCompare(right)),
   );
-  const veryfrontPeerRange = `^${input.version}`;
+  const veryfrontPeerRange = firstPartyVersions(input.version).peer;
   const entryPoints = normalizeExtensionEntryPoints({
     manifestPath: input.manifestPath,
     manifestDir,
@@ -486,7 +487,7 @@ function createRuntimeExtensionPackageSpec(input: {
   };
   if (peerVeryfront) {
     packageJson.peerDependencies = {
-      veryfront: `^${input.version}`,
+      veryfront: firstPartyVersions(input.version).peer,
     };
   }
 
@@ -587,7 +588,7 @@ export function normalizeExtensionPackageJson(input: {
 
   if (input.spec.peerVeryfront) {
     pkg.peerDependencies ??= {};
-    pkg.peerDependencies.veryfront = `^${input.version}`;
+    pkg.peerDependencies.veryfront = firstPartyVersions(input.version).peer;
   } else {
     delete pkg.peerDependencies;
   }
@@ -805,7 +806,7 @@ function createVeryfrontDntMappings(input: {
     const resolvedTarget = resolveManifestTarget(input.manifestDir, target);
     mappings[toFileUrl(join(input.rootDir, resolvedTarget)).href] = {
       name: "veryfront",
-      version: `^${input.version}`,
+      version: firstPartyVersions(input.version).peer,
       subPath: exportSubpath.slice(2),
     };
   }

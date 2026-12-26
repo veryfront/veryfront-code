@@ -1,3 +1,4 @@
+import { firstPartyVersions } from "./first-party-versions.ts";
 import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeBrowserModule } from "./browser-package.ts";
 import { assertRejects, assertThrows } from "#std/assert";
@@ -290,6 +291,79 @@ it("npm lifecycle probe installs auto-loaded extensions in a real consumer layou
   );
 });
 
+it("keeps the starter patch floor and isolates release candidates", () => {
+  assertEquals(firstPartyVersions("1.2.4"), {
+    peer: "~1.2.0",
+    starter: "~1.2.4",
+  });
+  const rc = "1.2.4-rc.7";
+  assertEquals(firstPartyVersions(rc), { peer: rc, starter: rc });
+  const core = normalizeNpmPackageMetadata({
+    version: rc,
+    dependencies: { "@veryfront/ext-content-mdx": "1.2.4" },
+  });
+  assertEquals(core.peerDependencies?.["@veryfront/ext-content-mdx"], rc);
+  assertEquals(
+    core.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
+    rc,
+  );
+});
+
+it("installs veryfront one patch ahead of an optional extension without peer warnings", async () => {
+  await withTempDir(async (root) => {
+    const name = "@veryfront/ext-content-mdx";
+    const core = normalizeNpmPackageMetadata({
+      name: "veryfront",
+      version: "1.2.4",
+      dependencies: { [name]: "1.2.4" },
+    });
+    const extension = createExtensionPackageSpec({
+      manifestPath: "extensions/ext-content-mdx/deno.json",
+      manifest: {
+        name,
+        exports: "./src/index.ts",
+        veryfront: { extension: true },
+      },
+      rootConfig: {},
+      rootDir: root,
+      version: "1.2.3",
+      license: "MIT",
+    }).packageJson;
+    for (const [dir, pkg] of Object.entries({ core, extension })) {
+      await Deno.mkdir(`${root}/${dir}`);
+      await Deno.writeTextFile(
+        `${root}/${dir}/package.json`,
+        JSON.stringify(pkg),
+      );
+    }
+    await Deno.writeTextFile(`${root}/package.json`, '{"private":true}');
+    const result = await new Deno.Command("npm", {
+      cwd: root,
+      args: [
+        "install",
+        "--offline",
+        "--strict-peer-deps",
+        "--install-links",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "./core",
+        "./extension",
+      ],
+    }).output();
+    const diagnostics = new TextDecoder().decode(result.stderr);
+    assertEquals(result.code, 0, diagnostics);
+    assertEquals(/ERESOLVE|peer dep/i.test(diagnostics), false, diagnostics);
+    for (const pkg of [core, extension]) {
+      const file = `${root}/node_modules/${pkg.name}/package.json`;
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(file)).version,
+        pkg.version,
+      );
+    }
+  });
+});
+
 it("npm publish version bump pins first-party extension dependencies to the publish version", async () => {
   const packageDir = await Deno.makeTempDir();
   const packagePath = `${packageDir}/package.json`;
@@ -345,7 +419,7 @@ it("npm publish version bump pins first-party extension dependencies to the publ
     const pkg = JSON.parse(await Deno.readTextFile(packagePath));
     assertEquals(pkg.version, publishVersion);
     assertEquals(pkg.dependencies, {
-      veryfront: `^${publishVersion}`,
+      veryfront: publishVersion,
       "@veryfront/ext-bundler-esbuild": publishVersion,
       "@veryfront/ext-content-mdx": publishVersion,
       "@veryfront/ext-css-tailwind": publishVersion,
@@ -356,7 +430,7 @@ it("npm publish version bump pins first-party extension dependencies to the publ
       zod: "4.3.6",
     });
     assertEquals(pkg.peerDependencies, {
-      veryfront: `^${publishVersion}`,
+      veryfront: publishVersion,
     });
   } finally {
     await Deno.remove(packageDir, { recursive: true });
@@ -714,7 +788,7 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.optionalDependencies, undefined);
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
-      "0.1.1239",
+      "~0.1.0",
     );
     assertEquals(pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"], {
       optional: true,
@@ -723,10 +797,10 @@ describe("normalizeNpmPackageMetadata", () => {
 
   // `veryfront knowledge ingest` loads @veryfront/ext-document-kreuzberg at
   // runtime, so dnt never sees it. The npm package must still declare it as an
-  // optional peer at the root version: the parser stays out of the default
-  // install (supply-chain boundary), but npm users get a declared, pinned
+  // optional peer in the compatible minor: the parser stays out of the default
+  // install (supply-chain boundary), but npm users get a declared, compatible
   // remedy instead of an undeclared runtime lookup.
-  it("declares the Kreuzberg document extension as an optional peer at the root version", () => {
+  it("declares the Kreuzberg document extension as an optional peer in the compatible minor", () => {
     const pkg = normalizeNpmPackageMetadata({
       name: "veryfront",
       version: "0.1.1300",
@@ -737,17 +811,16 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.optionalDependencies, undefined);
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
-      "0.1.1300",
+      "~0.1.0",
     );
     assertEquals(
       pkg.peerDependenciesMeta?.["@veryfront/ext-document-kreuzberg"],
       { optional: true },
     );
-    // The same lockstep fallback applies to every first-party extension peer,
-    // so an untraced MDX extension is also pinned to the root version.
+    // An untraced MDX extension follows the same policy.
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
-      "0.1.1300",
+      "~0.1.0",
     );
     assertEquals(
       pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"],

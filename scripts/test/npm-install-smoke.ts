@@ -6,7 +6,7 @@
  *   1. a `veryfront` install with co-published required packages runs the CLI
  *      and activates first-party extensions under Node and Deno
  *   2. the @huggingface/transformers and @veryfront/ext-document-kreuzberg
- *      optional peers are declared (the latter pinned to the root version)
+ *      optional peers are declared (the latter follows the extension contract)
  *   3. loading a missing extension fails naming the installable package
  *   4. installing @veryfront/ext-auth-jwt makes the extension load
  *   5. a broken transitive dependency surfaces the real error, not a
@@ -42,6 +42,7 @@
  * Requires: `deno task build:npm` output in ./npm, node + npm on PATH.
  */
 
+import { firstPartyVersions } from "../build/first-party-versions.ts";
 import { fromFileUrl } from "#std/path";
 import {
   installedCredentialProbeProfile,
@@ -1047,22 +1048,30 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
   }
 }
 
-async function checkOptionalPeer(workDir: string): Promise<void> {
+async function checkOptionalPeer(
+  workDir: string,
+  registryVersion?: string,
+): Promise<void> {
   console.log("== 2. root install: optional peers declared");
+  const version = registryVersion ?? JSON.parse(
+    await Deno.readTextFile(`${workDir}/node_modules/veryfront/package.json`),
+  ).version;
   const peers = await run("node", [
     "-e",
     `
 const p = require('./node_modules/veryfront/package.json');
 if (!p.peerDependencies?.['@huggingface/transformers']) process.exit(1);
 if (p.peerDependenciesMeta?.['@huggingface/transformers']?.optional !== true) process.exit(1);
-if (p.peerDependencies?.['@veryfront/ext-document-kreuzberg'] !== p.version) process.exit(2);
-if (p.peerDependenciesMeta?.['@veryfront/ext-document-kreuzberg']?.optional !== true) process.exit(2);
-if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
+for (const name of ['@veryfront/ext-document-kreuzberg', '@veryfront/ext-content-mdx']) {
+  if (p.peerDependencies?.[name] !== process.argv[1]) process.exit(2);
+  if (p.peerDependenciesMeta?.[name]?.optional !== true || p.dependencies?.[name]) process.exit(2);
+}
 `,
+    firstPartyVersions(version).peer,
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (peers.code === 2) {
     fail(
-      "@veryfront/ext-document-kreuzberg must be an optional peer at the root version",
+      "MDX and Kreuzberg must be optional peers in the compatible framework range",
     );
   }
   if (peers.code !== 0) {
@@ -1070,6 +1079,33 @@ if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
       "@huggingface/transformers optional peer missing from root package.json",
     );
   }
+}
+
+async function checkIncompatibleExtension(workDir: string): Promise<void> {
+  await runChecked("incompatible extension", "node", [
+    "--input-type=module",
+    "-e",
+    `
+import { mkdir, writeFile } from "node:fs/promises";
+import { rejects } from "node:assert/strict";
+import { importFirstPartyExtensionModule } from "veryfront/extensions/first-party-import";
+import { createRequire } from "node:module";
+const { version } = createRequire(import.meta.url)("veryfront/package.json");
+const name = "@veryfront/ext-version-check";
+const dir = "node_modules/" + name;
+await mkdir(dir + "/esm", { recursive: true });
+await writeFile(dir + "/package.json", JSON.stringify({
+  name, version: "99.9.9", type: "module", exports: { ".": { import: "./esm/index.js" } },
+}));
+await writeFile(dir + "/esm/index.js", "throw Error('incompatible package executed')");
+await rejects(
+  importFirstPartyExtensionModule("ext-version-check", name),
+  (error) => error.message.includes("veryfront@" + version) &&
+    error.message.includes(name + "@99.9.9") &&
+    error.message.includes("Run ") && error.message.includes(name + "@" + version),
+);
+`,
+  ], { cwd: workDir, timeoutMs: 120_000 });
 }
 
 async function checkMissingExtension(workDir: string): Promise<void> {
@@ -2205,7 +2241,8 @@ async function runSmoke(workDir: string): Promise<void> {
     }
 
     await checkRootInstall(workDir);
-    await checkOptionalPeer(workDir);
+    await checkOptionalPeer(workDir, plan.registryVersion);
+    await checkIncompatibleExtension(workDir);
     await checkMissingExtension(workDir);
     await checkAuthExtensionLoads(workDir, plan);
     await checkBrokenTransitiveDependency(workDir);

@@ -121,6 +121,13 @@ export async function importFirstPartyExtensionModule<TModule>(
   }
 
   try {
+    // Check the actual package selected by the importer, including subpaths.
+    // Workspace sources above are part of the running framework itself.
+    if (typeof import.meta.resolve === "function") {
+      const resolved = import.meta.resolve(packageSpecifier);
+      const { checkResolvedExtensionVersion } = await import("./package-version.ts");
+      await checkResolvedExtensionVersion(packageName, resolved);
+    }
     return await import(packageSpecifier) as TModule;
   } catch (error) {
     const expectedPackageSpecifiers = packageSubpath === undefined
