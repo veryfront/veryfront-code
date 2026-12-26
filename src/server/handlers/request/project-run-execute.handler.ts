@@ -1568,7 +1568,7 @@ async function executeTaskRun(
 ): Promise<ProjectRunExecuteResponse> {
   let execution: Promise<ProjectRunExecuteResponse> | undefined;
   const acknowledgeSettlement = async () =>
-    execution
+    execution !== undefined
       ? primordialPromiseThen(
         execution,
         (result) => acknowledgeStop?.(!result.success),
@@ -1630,7 +1630,7 @@ async function executeTaskRun(
   } finally {
     clock.clearTimer(timer);
     // Fix the outcome before status I/O. A timeout does not prove execution stopped.
-    if (expired && execution) {
+    if (expired && execution !== undefined) {
       void primordialPromiseCatch(acknowledgeSettlement(), () => {});
     } else {
       await acknowledgeSettlement();
