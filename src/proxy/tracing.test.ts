@@ -154,6 +154,37 @@ describe("proxy otlp initialization", () => {
     assertNotEquals(startServerSpan("GET", "/"), null);
   });
 
+  it("names a run route by its template so one run is not its own metric series", async () => {
+    setOtelEnv({
+      OTEL_TRACES_ENABLED: "true",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
+    });
+    const names: string[] = [];
+    const recordingTracer: Tracer = {
+      startSpan: (name: string) => {
+        names.push(name);
+        return createFakeSpan();
+      },
+      startActiveSpan: (() => undefined) as Tracer["startActiveSpan"],
+    };
+    const { exporter } = createFakeExporter({
+      getProvider: () => ({ getTracer: () => recordingTracer }),
+    });
+
+    // deno-lint-ignore require-await
+    await initializeOTLPWithApis(async () => exporter);
+    for (const runId of ["1a1c8daa-09a0-4d09-a561-dcc9660c9cbf", "run_2"]) {
+      startServerSpan("POST", `/api/control-plane/runs/${runId}/execute`);
+    }
+    startServerSpan("GET", "/blog/articles/nodejs-docker-best-practices");
+
+    assertEquals(names, [
+      "POST /api/control-plane/runs/:runId/execute",
+      "POST /api/control-plane/runs/:runId/execute",
+      "GET /blog/articles/nodejs-docker-best-practices",
+    ]);
+  });
+
   it("wires the exporter's metrics, trace and context APIs into the shim", async () => {
     // These three accessors are the only reason proxy metrics are exported and
     // proxy log lines carry a trace id, and only this function installs them.

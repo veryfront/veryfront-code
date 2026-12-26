@@ -33,6 +33,34 @@ export function controlPlaneRunIdFromPath(method: string, pathname: string): str
   return route?.exec(pathname)?.[1];
 }
 
+/** The run id placeholder a templated control-plane run path carries. */
+export const CONTROL_PLANE_RUN_ID_PLACEHOLDER = ":runId";
+
+/** The anchor both run patterns above start with, up to and including the id separator. */
+const RUN_PATH_PREFIX = "/api/control-plane/runs/";
+
+/**
+ * The route template of a control-plane run path, for a span name or any other
+ * label that must stay bounded.
+ *
+ * A resolved run path puts a run id in the span name, so every run becomes its
+ * own metric series and the span metrics for these routes have unbounded
+ * cardinality. The template collapses them onto one series per route.
+ *
+ * The method is not read: a path addresses the same route whichever method
+ * reaches it, and a name must be bounded even for a method no handler serves.
+ * Returns the path unchanged when it is not a control-plane run path.
+ */
+export function controlPlaneRunRouteTemplate(pathname: string): string {
+  for (const route of [CONTROL_PLANE_RUN_OPERATION_PATH, CONTROL_PLANE_RUN_PATH]) {
+    const runId = route.exec(pathname)?.[1];
+    if (runId === undefined) continue;
+    return RUN_PATH_PREFIX + CONTROL_PLANE_RUN_ID_PLACEHOLDER +
+      pathname.slice(RUN_PATH_PREFIX.length + runId.length);
+  }
+  return pathname;
+}
+
 /**
  * True for the run routes the platform sends straight to the owning pod, past the proxy:
  * cancel (`DELETE /runs/{runId}`) and `POST /runs/{runId}/resume`. Their release headers
