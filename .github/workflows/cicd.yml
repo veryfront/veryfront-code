@@ -649,10 +649,24 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
       - name: Download unit coverage lcov files
+        id: transfer
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          NODE_OPTIONS: --import=./scripts/ci/coverage-connection.mjs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
+        with: &shard-download
           path: coverage-profiles
           pattern: coverage-shard-*
+      - name: Retry coverage download after a connection timeout
+        id: retry
+        if: ${{ success() && steps.transfer.outcome == 'failure' && steps.transfer.outputs.connect_timeout == 'true' }}
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: *shard-download
+      - name: Require coverage download
+        if: ${{ !cancelled() && steps.transfer.outcome != 'success' && steps.retry.outcome != 'success' }}
+        run: exit 1
       - name: Run coverage gate
         id: coverage
         run: |
