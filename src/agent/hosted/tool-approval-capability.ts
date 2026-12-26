@@ -22,6 +22,7 @@ import {
 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { recordApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
 
@@ -101,7 +102,10 @@ export function registerHostedToolApprovalCapability(
       return runWithToolCallOccurrenceDispatch(call, ask);
     }).finally(release);
   };
-  capabilities.set(target, freeze({ runId: input.runId, gate: bound }));
+  capabilities.set(
+    target,
+    freeze({ runId: input.runId, gate: inheritAccountApprovalRules(bound, gate) }),
+  );
 }
 
 /** Carry only the already-admitted host capability across framework-owned copies. */

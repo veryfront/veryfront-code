@@ -1,0 +1,146 @@
+/**
+ * Account approval rules: calls a run's account wants a person to approve even when the tool's code asks nobody. The
+ * run's approval gate knows how to read them, so exactly the runs that can ask for approval apply them. A rule never
+ * names who approves: only the tool's code does.
+ */
+import { AGENT_ERROR } from "#veryfront/errors";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import {
+  createToolApprovalRefusal,
+  type ToolApprovalGate,
+  type ToolApprovalPolicy,
+  type ToolApprovalRefusal,
+} from "./approval.ts";
+
+/** One rule in force for a run. It has the shape of an agent's own rule, with an empty policy. */
+export interface AccountApprovalRule {
+  readonly tools?: readonly string[];
+  readonly destructive?: true;
+  readonly policy: ToolApprovalPolicy;
+}
+
+type ReadAccountApprovalRules = () => Promise<readonly AccountApprovalRule[]>;
+
+/** The most rules one account may have. */
+const MAX_ACCOUNT_RULES = 100;
+/** How long rules are used before they are read again: a long run follows a changed rule within this time. */
+const RULES_FRESH_MS = 30_000;
+
+const objectFreeze = Object.freeze;
+const objectHasOwn = Object.hasOwn;
+const isArray = Array.isArray;
+const dateNow = Date.now;
+
+/** An account rule adds no limit of its own: the platform applies its quorum and step-up when the request opens. */
+const ACCOUNT_RULE_POLICY: ToolApprovalPolicy = objectFreeze({});
+
+const readers = createPrivateWeakStore<ToolApprovalGate, ReadAccountApprovalRules>();
+
+/** @internal Record how the run behind `gate` reads its account's rules. */
+export function bindAccountApprovalRules(
+  gate: ToolApprovalGate,
+  read: ReadAccountApprovalRules,
+): void {
+  readers.set(gate, read);
+}
+
+/** @internal `target` wraps `source`: it asks for the same run, so it applies the same rules. */
+export function inheritAccountApprovalRules(
+  target: ToolApprovalGate,
+  source: ToolApprovalGate,
+): ToolApprovalGate {
+  const read = readers.get(source);
+  if (read) readers.set(target, read);
+  return target;
+}
+
+/**
+ * @internal The account rules in force for the run behind `gate`; undefined when there are none, or when the gate
+ * belongs to no platform run. Throws when they cannot be read, so the call does not run with the rules left out.
+ */
+export async function readAccountApprovalRules(
+  gate: unknown,
+): Promise<readonly AccountApprovalRule[] | undefined> {
+  if (typeof gate !== "function") return undefined;
+  const read = readers.get(gate as ToolApprovalGate);
+  if (!read) return undefined;
+  const rules = await read();
+  return rules.length > 0 ? rules : undefined;
+}
+
+/**
+ * @internal The refusal of a call an account rule wants approved and whose code names nobody to approve it; undefined
+ * when `policy` names someone.
+ */
+export function refuseUnnamedAccountApproval(
+  toolName: string,
+  policy: ToolApprovalPolicy,
+): ToolApprovalRefusal | undefined {
+  if (policy.approvers !== undefined) return undefined;
+  return createToolApprovalRefusal(
+    toolName,
+    "denied",
+    undefined,
+    "an account approval rule requires approval, and the tool's code names no approvers.",
+  );
+}
+
+/** @internal Reuse one read for a short time. A failed read is never kept. */
+export function cacheAccountApprovalRules(
+  read: () => Promise<readonly AccountApprovalRule[]>,
+): () => Promise<readonly AccountApprovalRule[]> {
+  let current: { at: number; rules: Promise<readonly AccountApprovalRule[]> } | undefined;
+  return async () => {
+    if (current && dateNow() - current.at < RULES_FRESH_MS) return await current.rules;
+    const started = { at: dateNow(), rules: read() };
+    current = started;
+    try {
+      return await started.rules;
+    } catch (error) {
+      if (current === started) current = undefined;
+      throw error;
+    }
+  };
+}
+
+function unreadable(): never {
+  throw AGENT_ERROR.create({
+    detail: "The account's approval rules could not be read. The call did not run.",
+  });
+}
+
+function ownRecord(value: unknown, key: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || !objectHasOwn(value, key)) unreadable();
+  const field = (value as Record<string, unknown>)[key];
+  if (field === null || typeof field !== "object") unreadable();
+  return field as Record<string, unknown>;
+}
+
+function readTools(value: unknown): readonly string[] {
+  if (!isArray(value) || value.length === 0) unreadable();
+  const tools: string[] = [];
+  for (let index = 0; index < value.length; index++) {
+    if (typeof value[index] !== "string") unreadable();
+    tools[index] = value[index];
+  }
+  return objectFreeze(tools);
+}
+
+/** @internal The rules in the platform's answer. An answer that cannot be read throws; it never means "no rules". */
+export function parseAccountApprovalRules(body: unknown): readonly AccountApprovalRule[] {
+  const data = ownRecord(body, "data");
+  if (!isArray(data) || data.length > MAX_ACCOUNT_RULES) unreadable();
+  const rules: AccountApprovalRule[] = [];
+  for (let index = 0; index < data.length; index++) {
+    // A matcher this version does not know is left out, so the rule covers more calls, never fewer.
+    const match = ownRecord(data[index], "match");
+    rules[index] = objectFreeze({
+      ...(objectHasOwn(match, "tools") ? { tools: readTools(match.tools) } : {}),
+      ...(objectHasOwn(match, "destructive") && match.destructive === true
+        ? { destructive: true as const }
+        : {}),
+      policy: ACCOUNT_RULE_POLICY,
+    });
+  }
+  return objectFreeze(rules);
+}

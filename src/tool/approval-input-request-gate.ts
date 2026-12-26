@@ -23,6 +23,11 @@ import {
   type ToolApprovalGate,
   toolApprovalTitle,
 } from "./approval.ts";
+import {
+  bindAccountApprovalRules,
+  cacheAccountApprovalRules,
+  parseAccountApprovalRules,
+} from "./account-approval-rules.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
@@ -102,6 +107,8 @@ interface InputRequestPage {
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
+/** Tries to read the account's rules before the call that needs them is refused. */
+const RULES_READ_ATTEMPTS = 3;
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
 const HELD_POLL_SECONDS = 20;
@@ -469,7 +476,7 @@ export function createInputRequestApprovalGate(
     }
   };
 
-  return async (request, signal) => {
+  const gate: ToolApprovalGate = async (request, signal) => {
     if (request.toolName.length > MAX_RUNS_IDENTIFIER_LENGTH) {
       throw INVALID_ARGUMENT.create({
         detail: `Tool "${
@@ -738,6 +745,23 @@ export function createInputRequestApprovalGate(
     }
     return decision;
   };
+  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
+  bindAccountApprovalRules(
+    gate,
+    cacheAccountApprovalRules(async () => {
+      for (let attempt = 1;; attempt++) {
+        try {
+          return parseAccountApprovalRules(
+            await call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+          );
+        } catch (error) {
+          if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
+          await wait(pollIntervalMs);
+        }
+      }
+    }),
+  );
+  return gate;
 }
 
 /**
