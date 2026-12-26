@@ -33,7 +33,7 @@ export function isPlatformCookie(name: string) {
 export function projectHost(host: string) {
   return apply(
     exec,
-    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(preview|production|staging)\.(veryfront\.org|veryfront\.com)\.?(?::[0-9]+)?$/i,
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(preview|production|staging)\.(veryfront\.org|veryfront\.com)\.?(?::\d+)?$/i,
     [host],
   ) as RegExpExecArray | null;
 }

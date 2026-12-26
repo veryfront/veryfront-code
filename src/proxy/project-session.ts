@@ -25,10 +25,11 @@ const callback = "/_vf/project-session";
 const attributes = "Path=/; Secure; HttpOnly; SameSite=None";
 const valuePattern = /^[A-Za-z0-9_-]{43}$/;
 type ExchangeInput = { host: string; project_id: string; code: string; code_verifier: string };
+type ExchangeResult = { token: string; expires_in: number; sessionDigest: string };
 type Exchange = (
   input: ExchangeInput,
   signal?: AbortSignal,
-) => Promise<{ token: string; expires_in: number; sessionDigest: string } | null>;
+) => Promise<ExchangeResult | null>;
 
 export function createProjectExchange(
   base: string,
@@ -140,39 +141,228 @@ function flowState(cookie: string, origin: string, name: string) {
   }
 }
 
-/** Intercept the reserved callback before either a renderer or a project error page sees it. */
-export async function projectSessionResponse(
-  req: Request,
-  ctx: ProxyContext,
-  exchange: Exchange | undefined,
-): Promise<Response | undefined> {
-  const match = projectHost(ctx.host);
-  if (!match || ctx.isLocalProject) return;
-  const url = new URL(req.url);
-  const completing = url.pathname === callback;
-  const cookie = req.headers.get("cookie") ?? "";
+type SessionRequest = {
+  req: Request;
+  ctx: ProxyContext;
+  url: URL;
+  origin: string;
+  cookie: string;
+  projectId: string;
+};
+type FlowState = NonNullable<ReturnType<typeof flowState>>;
+type ActiveFlow = SessionRequest & {
+  state: FlowState;
+  clear: string;
+};
+
+function hostMarker(cookie: string) {
+  return sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
+}
+
+function refuseFlow(flow: ActiveFlow, status: number) {
+  const response = refuse(status);
+  response.headers.append("set-cookie", flow.clear);
+  return response;
+}
+
+function anonymous({ state, clear }: ActiveFlow) {
+  return redirect(
+    state.destination.href,
+    clear,
+    HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes + "; Max-Age=60",
+  );
+}
+
+function onFailure(flow: ActiveFlow, status: number) {
+  const { ctx } = flow;
+  if (
+    !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot &&
+    !ctx.hasProjectSession
+  ) return anonymous(flow);
+  return refuseFlow(flow, status);
+}
+
+function previewWithoutCookies({ url, origin }: SessionRequest) {
+  // Cookies can be disabled in an embedded preview. The optional
+  // exchange must not prevent an already public page from loading.
+  const path = url.searchParams.get("return");
+  if (!path?.startsWith("/") || !URL.canParse(path, origin)) return refuse(400);
+  const destination = new URL(path, origin);
+  if (
+    destination.origin !== origin || destination.username || destination.password ||
+    destination.pathname === callback
+  ) return refuse(400);
+  destination.searchParams.set("__vf_preview_anonymous", "1");
+  return redirect(destination.href);
+}
+
+async function beginExchange(flow: ActiveFlow, domain: string, id: string) {
+  const { ctx, state, cookie } = flow;
+  // Sample the same path before and after the API visit. An application's
+  // page can receive a different set of cookies from this callback.
+  const target = new URL("https://api." + domain + "/auth/project/session");
+  target.searchParams.set("host", ctx.host);
+  const challenge = await sessionDigest(state.verifier);
+  if (await sessionDigest(challenge) !== id) return refuseFlow(flow, 400);
+  target.searchParams.set("code_challenge", challenge);
+  const pending = encodeURIComponent(
+    JSON.stringify([
+      state.verifier,
+      state.returnPath,
+      state.projectId,
+      state.marker,
+      await sessionChangeMarker(cookie),
+      state.hostMarker,
+      state.pageDigests,
+    ]),
+  );
+  if (pending.length > 3800) return onFailure(flow, 414);
+  return redirect(
+    target.href,
+    SESSION_FLOW + "-" + id + "=" + pending + "; " + attributes + "; Max-Age=120",
+  );
+}
+
+async function sessionMarkers(
+  flow: ActiveFlow,
+  current: string,
+  pairing: { paired: boolean; pagePaired: boolean; pairedSubtree: boolean; independent: boolean },
+) {
+  const { state, cookie } = flow;
+  const { paired, pagePaired, pairedSubtree, independent } = pairing;
+  const markers = new Set([current]);
+  if (state.callbackMarker !== current) return markers;
+  markers.add(state.marker);
+  if (pairedSubtree) markers.add(await pairedPathMarker("/_vf"));
+  if (independent || pairedSubtree) {
+    // Other paths can receive any subset, including just the root
+    // cookie. These fingerprints cannot grant preview user access.
+    for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {
+      markers.add("+" + digest);
+    }
+  }
+  if (pagePaired && !paired) markers.add(await pairedPathMarker(state.destination.pathname));
+  if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
+
+  return markers;
+}
+
+async function installSession(flow: ActiveFlow, result: ExchangeResult) {
+  const { cookie, state, clear } = flow;
+  // A freshly paired login supersedes both pre-login markers. Losing
+  // that cookie on sign-out must invalidate the proof immediately.
+  const current = await sessionChangeMarker(cookie);
+  const paired = Boolean(await matchingSession(cookie, result.sessionDigest));
+  if (!paired && current !== state.callbackMarker) return onFailure(flow, 409);
+  // A pairing is continuous only if the page saw that same session or
+  // the API just established it. A cookie scoped only to the callback
+  // cannot extend access to the page or its assets.
+  const pagePaired = state.pageDigests.includes(result.sessionDigest);
+  const independent = !paired || (state.callbackMarker === current && !pagePaired);
+
+  // A cookie shared by the page and the callback can be scoped to
+  // /_vf when both paths are under it. Require it throughout that
+  // subtree, but allow the short proof for assets outside it.
+  const page = state.destination.pathname;
+  const pairedSubtree = pagePaired && paired && (page === "/_vf" || page.startsWith("/_vf/"));
+  const maxAge = independent || pairedSubtree
+    ? Math.min(300, result.expires_in)
+    : result.expires_in;
+
+  const markers = await sessionMarkers(flow, current, {
+    paired,
+    pagePaired,
+    pairedSubtree,
+    independent,
+  });
+  const credential = HOST_SESSION + "=" + result.token + "~" + [...markers].join("~");
+  if (credential.length > 4000) return onFailure(flow, 431);
+  return redirect(
+    state.destination.href,
+    clear,
+    credential + "; " + attributes + "; Max-Age=" + maxAge,
+  );
+}
+
+async function completeExchange(flow: ActiveFlow, exchange: Exchange, code: string | undefined) {
+  const { ctx, state, clear, req } = flow;
+  if (!state.callbackMarker) return refuseFlow(flow, 400);
+  if (code === undefined) {
+    if (ctx.error?.status === 302 || ctx.error?.status === 403) {
+      return redirect(
+        buildProxyAuthRedirectUrl(state.destination, ctx.host),
+        clear,
+        HOST_SESSION + "=; " + attributes + "; Max-Age=0",
+      );
+    }
+    return anonymous(flow);
+  }
+  if (!valuePattern.test(code)) return refuseFlow(flow, 400);
+  try {
+    const result = await exchange({
+      host: ctx.host,
+      project_id: flow.projectId,
+      code,
+      code_verifier: state.verifier,
+    }, req.signal);
+    if (!result) return onFailure(flow, 401);
+
+    return await installSession(flow, result);
+  } catch {
+    return onFailure(flow, 503);
+  }
+}
+
+async function handleCallback(input: SessionRequest, exchange: Exchange, domain: string) {
+  const { cookie, ctx, url, origin } = input;
+  const ids = url.searchParams.getAll("state");
+  if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
+  const name = SESSION_FLOW + "-" + ids[0];
+  const state = flowState(cookie, origin, name);
+  const codes = url.searchParams.getAll("code");
+  if (
+    !state && !ctx.error && ctx.environment === "preview" && url.searchParams.has("begin") &&
+    !codes.length && readPlatformCookie(cookie, name) === undefined
+  ) {
+    return previewWithoutCookies(input);
+  }
+  if (!state || state.projectId !== input.projectId || codes.length > 1) return refuse(400);
+  const clear = name + "=; " + attributes + "; Max-Age=0";
+  const flow = { ...input, state, clear };
+  // A previous proof may still be visible on the callback path alone.
+  // Yield to a newly installed session only, or the two paths can loop.
+  const installed = readPlatformCookie(cookie, HOST_SESSION);
+  if (
+    installed && !installed.startsWith("anonymous~") &&
+    state.hostMarker !== await hostMarker(cookie)
+  ) {
+    return redirect(state.destination.href, clear);
+  }
+  if (ctx.error && ctx.error.status !== 302 && ctx.error.status !== 403) {
+    return refuseFlow(flow, ctx.error.status);
+  }
+
+  if (url.searchParams.has("begin")) {
+    if (codes.length || state.callbackMarker !== null) return refuseFlow(flow, 400);
+    return beginExchange(flow, domain, ids[0]!);
+  }
+  return completeExchange(flow, exchange, codes[0]);
+}
+
+async function startSession(input: SessionRequest) {
+  const { req, ctx, cookie, origin, url } = input;
   const protectedRedirect = ctx.error?.status === 302;
-  // Use the same canonical HTTPS hostname as the API callback and sign-in
-  // builder. A client-supplied Host port must not select a different listener.
-  const origin = "https://" + ctx.host;
-  const dest = req.headers.get("sec-fetch-dest");
-  const navigates = req.method === "GET" && isBrowserNavigation(req) &&
-    (dest === null || dest === "document" || dest === "iframe");
-  if (completing && ctx.error && ctx.error.status >= 500) return refuse(ctx.error.status);
-  if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
-  const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
-  if (!exchange) return completing ? refuse(503) : undefined;
   // Routing strips the final DNS dot, but a browser's host-only cookie jar
   // distinguishes it. Move to the callback hostname before setting state.
   const authority = req.headers.get("host") ?? url.host;
   if (
-    !completing && (protectedRedirect || ctx.environment === "preview") &&
+    (protectedRedirect || ctx.environment === "preview") &&
     authority.split(":", 1)[0]!.toLowerCase() === ctx.host + "."
   ) {
     return redirect(origin + normalizeProxyOriginFormPath(url.pathname) + url.search);
   }
   if (
-    !completing && ctx.error?.status === 403 && ctx.error.switchAccountUrl &&
+    ctx.error?.status === 403 && ctx.error.switchAccountUrl &&
     readPlatformCookie(cookie, HOST_SESSION)
   ) {
     // Switching accounts on the sign-in host cannot clear this host's proof.
@@ -181,147 +371,6 @@ export async function projectSessionResponse(
     response.headers.append("set-cookie", HOST_SESSION + "=; " + attributes + "; Max-Age=0");
     response.headers.set("cache-control", "no-store");
     return response;
-  }
-  if (completing) {
-    const ids = url.searchParams.getAll("state");
-    if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
-    const name = SESSION_FLOW + "-" + ids[0];
-    const state = flowState(cookie, origin, name);
-    const codes = url.searchParams.getAll("code");
-    if (
-      !state && !ctx.error && ctx.environment === "preview" && url.searchParams.has("begin") &&
-      !codes.length && readPlatformCookie(cookie, name) === undefined
-    ) {
-      // Cookies can be disabled in an embedded preview. The optional
-      // exchange must not prevent an already public page from loading.
-      const path = url.searchParams.get("return");
-      if (!path?.startsWith("/") || !URL.canParse(path, origin)) return refuse(400);
-      const destination = new URL(path, origin);
-      if (
-        destination.origin !== origin || destination.username || destination.password ||
-        destination.pathname === callback
-      ) return refuse(400);
-      destination.searchParams.set("__vf_preview_anonymous", "1");
-      return redirect(destination.href);
-    }
-    if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
-    const clear = name + "=; " + attributes + "; Max-Age=0";
-    const refuseFlow = (status: number) => {
-      const response = refuse(status);
-      response.headers.append("set-cookie", clear);
-      return response;
-    };
-    // A previous proof may still be visible on the callback path alone.
-    // Yield to a newly installed session only, or the two paths can loop.
-    const installed = readPlatformCookie(cookie, HOST_SESSION);
-    if (
-      installed && !installed.startsWith("anonymous~") &&
-      state.hostMarker !== await hostMarker()
-    ) {
-      return redirect(state.destination.href, clear);
-    }
-    if (ctx.error && !protectedRedirect && ctx.error.status !== 403) {
-      return refuseFlow(ctx.error.status);
-    }
-    const anonymous = () =>
-      redirect(
-        state.destination.href,
-        clear,
-        HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes +
-          "; Max-Age=60",
-      );
-
-    const onFailure = (status: number) =>
-      !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot &&
-        !ctx.hasProjectSession
-        ? anonymous()
-        : refuseFlow(status);
-    if (url.searchParams.has("begin")) {
-      if (codes.length || state.callbackMarker !== null) return refuseFlow(400);
-      // Sample the same path before and after the API visit. An application's
-      // page can receive a different set of cookies from this callback.
-      const target = new URL("https://api." + match[2] + "/auth/project/session");
-      target.searchParams.set("host", ctx.host);
-      const challenge = await sessionDigest(state.verifier);
-      if (await sessionDigest(challenge) !== ids[0]) return refuseFlow(400);
-      target.searchParams.set("code_challenge", challenge);
-      const pending = encodeURIComponent(
-        JSON.stringify([
-          state.verifier,
-          state.returnPath,
-          state.projectId,
-          state.marker,
-          await sessionChangeMarker(cookie),
-          state.hostMarker,
-          state.pageDigests,
-        ]),
-      );
-      if (pending.length > 3800) return onFailure(414);
-      return redirect(target.href, name + "=" + pending + "; " + attributes + "; Max-Age=120");
-    }
-    if (!state.callbackMarker) return refuseFlow(400);
-    if (!codes.length) {
-      if (protectedRedirect || ctx.error?.status === 403) {
-        return redirect(
-          buildProxyAuthRedirectUrl(state.destination, ctx.host),
-          clear,
-          HOST_SESSION + "=; " + attributes + "; Max-Age=0",
-        );
-      }
-      return anonymous();
-    }
-    if (!valuePattern.test(codes[0]!)) return refuseFlow(400);
-    try {
-      const result = await exchange({
-        host: ctx.host,
-        project_id: ctx.projectId,
-        code: codes[0]!,
-        code_verifier: state.verifier,
-      }, req.signal);
-      if (!result) return onFailure(401);
-      // A freshly paired login supersedes both pre-login markers. Losing
-      // that cookie on sign-out must invalidate the proof immediately.
-      const current = await sessionChangeMarker(cookie);
-      const paired = await matchingSession(cookie, result.sessionDigest);
-      if (!paired && current !== state.callbackMarker) return onFailure(409);
-      // A pairing is continuous only if the page saw that same session or
-      // the API just established it. A cookie scoped only to the callback
-      // cannot extend access to the page or its assets.
-      const pagePaired = state.pageDigests.includes(result.sessionDigest);
-      const independent = !paired || (state.callbackMarker === current && !pagePaired);
-
-      // A cookie shared by the page and the callback can be scoped to
-      // /_vf when both paths are under it. Require it throughout that
-      // subtree, but allow the short proof for assets outside it.
-      const page = state.destination.pathname;
-      const pairedSubtree = pagePaired && paired && (page === "/_vf" || page.startsWith("/_vf/"));
-      const maxAge = independent || pairedSubtree
-        ? Math.min(300, result.expires_in)
-        : result.expires_in;
-      const markers = new Set([current]);
-      if (state.callbackMarker === current) {
-        markers.add(state.marker);
-        if (pairedSubtree) markers.add(await pairedPathMarker("/_vf"));
-        if (independent || pairedSubtree) {
-          // Other paths can receive any subset, including just the root
-          // cookie. These fingerprints cannot grant preview user access.
-          for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {
-            markers.add("+" + digest);
-          }
-        }
-        if (pagePaired && !paired) markers.add(await pairedPathMarker(state.destination.pathname));
-        if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
-      }
-      const credential = HOST_SESSION + "=" + result.token + "~" + [...markers].join("~");
-      if (credential.length > 4000) return onFailure(431);
-      return redirect(
-        state.destination.href,
-        clear,
-        credential + "; " + attributes + "; Max-Age=" + maxAge,
-      );
-    } catch {
-      return onFailure(503);
-    }
   }
   const preview = !ctx.error && !ctx.projectProbe && ctx.environment === "preview" &&
     !ctx.hasProjectSession && url.searchParams.get("__vf_preview_anonymous") !== "1" &&
@@ -335,10 +384,10 @@ export async function projectSessionResponse(
     JSON.stringify([
       verifier,
       normalizeProxyOriginFormPath(url.pathname) + url.search,
-      ctx.projectId,
+      input.projectId,
       await sessionChangeMarker(cookie),
       null,
-      await hostMarker(),
+      await hostMarker(cookie),
       await legacySessionDigests(cookie),
     ]),
   );
@@ -355,6 +404,32 @@ export async function projectSessionResponse(
   target.searchParams.set("state", id);
   const name = SESSION_FLOW + "-" + id;
   return redirect(target.href, name + "=" + state + "; " + attributes + "; Max-Age=120");
+}
+
+/** Intercept the reserved callback before either a renderer or a project error page sees it. */
+export async function projectSessionResponse(
+  req: Request,
+  ctx: ProxyContext,
+  exchange: Exchange | undefined,
+): Promise<Response | undefined> {
+  const match = projectHost(ctx.host);
+  if (!match || ctx.isLocalProject) return;
+  const url = new URL(req.url);
+  const completing = url.pathname === callback;
+  const cookie = req.headers.get("cookie") ?? "";
+  // Use the same canonical HTTPS hostname as the API callback and sign-in
+  // builder. A client-supplied Host port must not select a different listener.
+  const origin = "https://" + ctx.host;
+  const dest = req.headers.get("sec-fetch-dest");
+  const navigates = req.method === "GET" && isBrowserNavigation(req) &&
+    (dest === null || dest === "document" || dest === "iframe");
+  if (completing && ctx.error && ctx.error.status >= 500) return refuse(ctx.error.status);
+  if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
+  if (!exchange) return completing ? refuse(503) : undefined;
+
+  const input = { req, ctx, url, origin, cookie, projectId: ctx.projectId };
+  if (completing) return handleCallback(input, exchange, match[2]!);
+  return startSession(input);
 }
 
 /** Applications cannot issue or replace platform cookies in the upstream response. */

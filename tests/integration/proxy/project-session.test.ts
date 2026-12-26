@@ -45,36 +45,38 @@ describe("project session across proxy, API and CLI", () => {
         };
         const gateToken = "fixture." + btoa(JSON.stringify(gateClaims)) + ".signature";
         const provider: AuthProvider = {
-          sign: () => Promise.reject(),
+          sign: () => Promise.reject(new Error("unexpected call")),
           decode: () => ({ alg: "RS256", typ: "vf-project-session+jwt" }),
-          verify: () => Promise.reject(),
-          verifyWithPublicKey: () => Promise.reject(),
-          verifyWithJwks: (value) =>
-            value === "host-fixture"
-              ? Promise.resolve(claims)
-              : value === gateToken
-              ? Promise.resolve(gateClaims)
-              : Promise.resolve({ sub: "member", userId: "member" }),
+          verify: () => Promise.reject(new Error("unexpected call")),
+          verifyWithPublicKey: () => Promise.reject(new Error("unexpected call")),
+          verifyWithJwks: (value) => {
+            if (value === "host-fixture") return Promise.resolve(claims);
+            if (value === gateToken) return Promise.resolve(gateClaims);
+            return Promise.resolve({ sub: "member", userId: "member" });
+          },
         };
         register<AuthProvider>("AuthProvider", provider);
-        const { server, port } = createMockServer((req) =>
-          new URL(req.url).pathname === "/internal/project-session"
-            ? Response.json({ token: "host-fixture", expires_in: 3600 })
-            : new URL(req.url).pathname === "/auth/token"
-            ? Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 })
-            : Response.json({
-              id: "project",
-              slug: "demo",
-              name: "Demo",
-              users: [{ id: "member" }],
-              environments: [{
-                id: "env",
-                name: "preview",
-                active_release_id: null,
-                protected: protectedEnv,
-              }],
-            })
-        );
+        const { server, port } = createMockServer((req) => {
+          const path = new URL(req.url).pathname;
+          if (path === "/internal/project-session") {
+            return Response.json({ token: "host-fixture", expires_in: 3600 });
+          }
+          if (path === "/auth/token") {
+            return Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 });
+          }
+          return Response.json({
+            id: "project",
+            slug: "demo",
+            name: "Demo",
+            users: [{ id: "member" }],
+            environments: [{
+              id: "env",
+              name: "preview",
+              active_release_id: null,
+              protected: protectedEnv,
+            }],
+          });
+        });
         const handler = createProxyHandler({
           config: {
             projectSessions: true,
@@ -109,7 +111,11 @@ describe("project session across proxy, API and CLI", () => {
             const access = await handler.processRequest(html);
             assertEquals(access.token, "legacy-fixture");
             assertEquals(
-              await projectSessionResponse(html, access, () => Promise.reject()),
+              await projectSessionResponse(
+                html,
+                access,
+                () => Promise.reject(new Error("unexpected call")),
+              ),
               undefined,
             );
 

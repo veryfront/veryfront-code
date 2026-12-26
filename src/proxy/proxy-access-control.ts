@@ -515,13 +515,12 @@ export async function checkProtectedProxyAccess(input: {
   }
 
   const resolvePrincipal = input.extractPrincipal ?? extractProxyPrincipal;
-  const principal: ProxyPrincipal | undefined = typeof userToken === "object"
-    ? userToken.projectId === input.projectId ? { userId: userToken.userId } : undefined
-    : await resolvePrincipal(
-      userToken,
-      apiBaseUrl,
-      logger,
-    );
+  let principal: ProxyPrincipal | undefined;
+  if (typeof userToken === "string") {
+    principal = await resolvePrincipal(userToken, apiBaseUrl, logger);
+  } else if (userToken.projectId === input.projectId) {
+    principal = { userId: userToken.userId };
+  }
   if (!principal) {
     const redirectUrl = buildProxyAuthRedirectUrl(url, input.requestHost);
     logger?.info("Could not extract userId from token", {

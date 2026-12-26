@@ -9,12 +9,12 @@ import { checkProtectedProxyAccess } from "./proxy-access-control.ts";
 import {
   extractUserToken,
   resolveProxyRequestToken,
+  sessionDigest,
   stripUserTokenCookie,
 } from "./proxy-token-resolution.ts";
 import { filterProjectCookies, projectSessionResponse } from "./project-session.ts";
 import { parseProjectDomain } from "../server/utils/domain-parser.ts";
 import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
-import { sessionDigest } from "./proxy-token-resolution.ts";
 import { readPlatformCookie, SESSION_FLOW } from "../security/http/project-cookies.ts";
 
 const shared = "authToken=legacy-fixture";
@@ -74,7 +74,7 @@ describe("project session migration", () => {
           host: url.host,
           projectSlug: "project",
           config: { projectSessions: true, apiClientId: "", apiClientSecret: "" },
-          tokenManager: { getToken: () => Promise.reject() },
+          tokenManager: { getToken: () => Promise.reject(new Error("unexpected lookup")) },
           tokenFetchErrorMessage: "unexpected",
         });
         assertEquals(resolved.userToken, undefined);
@@ -104,7 +104,7 @@ describe("project session migration", () => {
       projectSlug: undefined,
       scope: "production",
       config: { projectSessions: true, apiClientId: "", apiClientSecret: "" },
-      tokenManager: { getToken: () => Promise.reject() },
+      tokenManager: { getToken: () => Promise.reject(new Error("unexpected lookup")) },
       tokenFetchErrorMessage: "unexpected",
     });
     assertEquals(result.userToken, "legacy-fixture");
@@ -150,7 +150,7 @@ describe("project session migration", () => {
       projectSlug: "demo",
       scope: "preview",
       config: { apiClientId: "", apiClientSecret: "" },
-      tokenManager: { getToken: () => Promise.reject() },
+      tokenManager: { getToken: () => Promise.reject(new Error("unexpected lookup")) },
       tokenFetchErrorMessage: "unexpected",
     });
     assertEquals(result.token, "legacy-fixture");
@@ -170,7 +170,7 @@ describe("hosted project session", () => {
         verifyWithPublicKey: (token) =>
           token === "valid"
             ? Promise.resolve({ userId: "member", sub: "member" })
-            : Promise.reject(),
+            : Promise.reject(new Error("invalid token")),
       },
       getConfig: () => ({
         NODE_ENV: "production",
@@ -288,7 +288,7 @@ describe("project browser exchange", () => {
     );
   });
   it("leaves a newer project cookie alone on a denied overlapping callback", async () => {
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const start = await begin(navigation("/second", ""), context, exchange);
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
@@ -313,7 +313,7 @@ describe("project browser exchange", () => {
     );
   });
   it("moves dotted navigations to the canonical host before setting a host-only flow cookie", async () => {
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const jar = new Map<string, string>();
     const visit = async (url: string) => {
       const hostname = new URL(url).hostname;
@@ -343,7 +343,7 @@ describe("project browser exchange", () => {
     const start = await projectSessionResponse(navigation("/page"), {
       ...context,
       requestAuthority: host + ":8443",
-    }, () => Promise.reject());
+    }, () => Promise.reject(new Error("exchange unavailable")));
     assertEquals(new URL(start!.headers.get("location")!).origin, origin);
   });
   it("preserves upstream failures when a callback has no project id", async () => {
@@ -352,12 +352,12 @@ describe("project browser exchange", () => {
         ...context,
         projectId: undefined,
         error: { status, message: "unavailable" },
-      }, () => Promise.reject());
+      }, () => Promise.reject(new Error("exchange unavailable")));
       assertEquals(failure?.status, status);
     }
   });
   it("keeps oversized public preview URLs available but never skips a protected gate", async () => {
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const publicPage = { ...context, error: undefined };
     const request = navigation("/page?q=" + "%2F".repeat(900));
     assertEquals(await projectSessionResponse(request, publicPage, exchange), undefined);
@@ -369,7 +369,7 @@ describe("project browser exchange", () => {
     assertEquals((await projectSessionResponse(atLimit, context, exchange))?.status, 414);
   });
   it("expires the previously installed proof when sign-in is required again", async () => {
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const flow = await begin(navigation("/dashboard", local), context, exchange);
     const challenge = new URL(flow!.headers.get("location")!).searchParams.get("code_challenge")!;
     const signedOut = await projectSessionResponse(
@@ -389,7 +389,7 @@ describe("project browser exchange", () => {
   });
   it("keeps a public page available when the browser refuses the first flow cookie", async () => {
     const preview = { ...context, error: undefined };
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const first = await projectSessionResponse(
       navigation("/read?a=1&__vf_preview_anonymous=0"),
       preview,
@@ -599,7 +599,7 @@ describe("project browser exchange", () => {
   });
   it("returns an anonymous preview once when a legacy cookie applies only to the initial path", async () => {
     const preview = { ...context, error: undefined };
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const start = await begin(navigation("/dashboard"), preview, exchange, "");
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
@@ -621,7 +621,7 @@ describe("project browser exchange", () => {
     );
   });
   it("preserves the host proof when a second tab finishes anonymously", async () => {
-    const exchange = () => Promise.reject();
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const start = await begin(navigation("/second"), context, exchange);
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
@@ -686,7 +686,7 @@ describe("project browser exchange", () => {
     }));
     const cookies = flows.map((f) => f.cookie).join("; ");
     assertEquals(stripUserTokenCookie(cookies), undefined);
-    for (const { path, state } of flows.reverse()) {
+    for (const { path, state } of flows.toReversed()) {
       const response = await projectSessionResponse(
         navigation("/_vf/project-session?code=" + "s".repeat(43) + "&state=" + state, cookies),
         context,

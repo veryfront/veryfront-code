@@ -635,7 +635,7 @@ export function getHostedServiceTokenFromRequest(request: Request): string | nul
     new NativeURL(ReflectApply(RequestUrlGetter, request, []) as string);
   const host = url && UrlHostGetter && ReflectApply(UrlHostGetter, url, []) as string;
   if (host && !projectHost(host) && !projectHost(readRequestHeader(request, "host") ?? "")) {
-    const cookies = readRequestHeader(request, "cookie") || "";
+    const cookies = readRequestHeader(request, "cookie") ?? "";
     const legacy = readPlatformCookie(cookies, LEGACY_SESSION);
     if (legacy) return legacy;
   }
