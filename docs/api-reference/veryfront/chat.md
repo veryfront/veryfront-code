@@ -2,6 +2,7 @@
 title: "veryfront/chat"
 description: "Chat UI components and streaming hooks."
 order: 4
+status: stable
 ---
 
 ## Import
@@ -529,6 +530,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 ### `veryfront/chat/ag-ui`
 
+**Beta:** this import path can change in a minor release.
+
 ```ts
 import {
   createAgUiChatEventDecoderState,
@@ -579,62 +582,9 @@ import {
 | `getAgUiWireEventNameSchema`       | Zod schema for get AG-UI wire event name.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/ag-ui.ts) |
 | `getAgUiWireEventSchema`           | Zod schema for get AG-UI wire event.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/ag-ui.ts) |
 
-### `veryfront/chat/message-prep`
-
-```ts
-import {
-  assertPreparedMessageBudget,
-  compactForStep,
-  compactHistoricalUiMessageToolInputs,
-} from "veryfront/chat/message-prep";
-```
-
-#### Components
-
-| Name                          | Description                                  | Source                                                                                         |
-| ----------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `DEFAULT_MESSAGE_PREP_LIMITS` | Default limits for chat history preparation. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-
-#### Functions
-
-| Name                                         | Description                                                                                                                                                                                                                                                                                                                                                                                   | Source                                                                                                        |
-| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `assertPreparedMessageBudget`                | Reject provider messages that exceed the shared prepared context budget.                                                                                                                                                                                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-budget.ts)               |
-| `compactForStep`                             | Compact for step.                                                                                                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `compactHistoricalUiMessageToolInputs`       | Compact large historical UI-message tool inputs after matching results are available.                                                                                                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `compactOldToolInputs`                       | Compact large historical tool-call inputs after matching results are available.                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `compressTurn`                               | Compress turn.                                                                                                                                                                                                                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `dedupeToolHistory`                          | Dedupe tool history.                                                                                                                                                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `enforceTokenBudget`                         | Enforce token budget.                                                                                                                                                                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `enforceTokenBudgetWithTurnCompression`      | Enforce token budget with turn compression.                                                                                                                                                                                                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `ensureToolCallInputs`                       | Ensure tool call inputs helper.                                                                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `estimateMessageTokenBreakdown`              | Estimate token categories for provider, UI, or runtime messages.                                                                                                                                                                                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-token-breakdown.ts)           |
-| `estimateOverhead`                           | Estimate overhead.                                                                                                                                                                                                                                                                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-budget.ts)               |
-| `estimateTokens`                             | Estimate tokens.                                                                                                                                                                                                                                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-budget.ts)               |
-| `isModelSupportedFileMediaType`              | Check whether the model supports the file media type.                                                                                                                                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-file-parts.ts)                |
-| `maskOldToolOutputs`                         | Mask old tool outputs while retaining preceding-turn file evidence and resource results for follow-ups. The latest successful skill activation stays in full. Resource arrays, collection results, and objects with resource IDs retain up to 4,096 output characters; request, tool-call, trace, span, and correlation IDs alone do not qualify. Existing summary contracts take precedence. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `normalizeMessageFilePartMediaTypes`         | Normalizes message file part media types.                                                                                                                                                                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-file-parts.ts)                |
-| `prepareProviderModelMessagesFromUiMessages` | Prepare provider model messages from UI messages.                                                                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `repairToolPairs`                            | Repair tool pairs.                                                                                                                                                                                                                                                                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/provider-message-tool-pair-repair.ts) |
-| `rewriteUnsupportedFilePartsAsAnnotations`   | Rewrite unsupported file parts as annotations.                                                                                                                                                                                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-file-parts.ts)                |
-| `sanitizeProviderModelMessages`              | Sanitize provider model messages.                                                                                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-| `stripPendingToolParts`                      | Strip pending tool parts.                                                                                                                                                                                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep.ts)                      |
-
-#### Types
-
-| Name                                                | Description                                                               | Source                                                                                         |
-| --------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `HistoricalToolInputCompactionDiagnostic`           | Diagnostic emitted when a completed historical tool input is compacted.   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `HistoricalToolInputRetainedField`                  | Field selector retained in a historical tool-input summary.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `HistoricalToolInputRetentionOptions`               | Options for historical tool-input compaction.                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `HistoricalToolInputRetentionPolicy`                | Policy for compacting a completed historical tool-call input.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `HistoricalToolInputRetentionPolicyResolver`        | Resolves the retention policy for a completed historical tool input.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `HistoricalToolOutputCompactionDiagnostic`          | Diagnostic emitted when a historical tool output is compacted or dropped. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `MessagePrepLimits`                                 | Tunable limits used while preparing chat history for model context.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `MessageTokenBreakdown`                             | Approximate token categories for context diagnostics.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-| `PrepareProviderModelMessagesFromUiMessagesOptions` | Options accepted by prepare provider model messages from UI messages.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/message-prep-types.ts) |
-
 ### `veryfront/chat/protocol`
+
+**Beta:** this import path can change in a minor release.
 
 Canonical chat message and stream protocol for Veryfront chat surfaces. These types describe the framework-owned message parts and stream events used by AG-UI-aligned chat clients, hooks, and adapters.
 
@@ -671,6 +621,8 @@ import type { ChatDataPart, ChatDynamicToolPart, ChatFilePart } from "veryfront/
 | `ToolApprovalOutcome`      | How a tool call's approval settled.                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/chat/protocol.ts) |
 
 ### `veryfront/chat/types`
+
+**Beta:** this import path can change in a minor release.
 
 ```ts
 import { buildDataFileAnnotation, isImageFile, isTextPreviewFile } from "veryfront/chat/types";

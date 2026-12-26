@@ -2,6 +2,7 @@
 title: "veryfront/api"
 description: "Typed REST API operations grouped by domain. Import a domain factory from `veryfront/api/projects`, `veryfront/api/execution` or another domain module. Your host supplies the API transport."
 order: 3
+status: stable
 ---
 
 ## Import

@@ -1,7 +1,8 @@
 ---
 title: "veryfront/testing"
 description: "Cross-runtime BDD assertions and test helpers."
-order: 43
+order: 41
+status: stable
 ---
 
 ## Import

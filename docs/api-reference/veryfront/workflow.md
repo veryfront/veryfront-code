@@ -1,7 +1,8 @@
 ---
 title: "veryfront/workflow"
 description: "DAG-based agentic workflows with human-in-the-loop support."
-order: 49
+order: 46
+status: stable
 ---
 
 ## Import
@@ -267,6 +268,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 ### `veryfront/workflow/blob`
 
+**Beta:** this import path can change in a minor release.
+
 Provider-neutral blob storage contracts and built-in first-party storage.
 
 ```ts
@@ -303,6 +306,8 @@ import { assertSafeBlobId, BlobStorageContractName, isSafeBlobId } from "veryfro
 | `VeryfrontCloudBlobStorageConfig` |                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/blob/veryfront-cloud-storage.ts) |
 
 ### `veryfront/workflow/claude-code`
+
+**Beta:** this import path can change in a minor release.
 
 Claude Agent SDK Integration Provides Claude Code agentic capabilities within Veryfront workflows. Uses your local Claude Code installation - no separate API key needed.
 
@@ -403,6 +408,8 @@ import {
 
 ### `veryfront/workflow/claude-code/react`
 
+**Beta:** this import path can change in a minor release.
+
 React hooks for Claude Code streaming
 
 ```ts
@@ -434,6 +441,8 @@ import {
 | `UseClaudeCodeWebSocketState`   | State for Claude Code WebSocket         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/react/use-claude-code-websocket.ts) |
 
 ### `veryfront/workflow/claude-code/types`
+
+**Deprecated:** this import path repeats another one and will be removed.
 
 Claude Agent SDK Integration Types Type definitions for the Claude Agent SDK workflow tools.
 
@@ -506,35 +515,9 @@ import {
 | `ToolCallStartEvent`          | Tool call start event                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
 | `ToolResultEvent`             | Tool result event                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
 
-### `veryfront/workflow/discovery`
-
-Workflow Discovery Module Provides utilities for discovering workflow definitions from user code.
-
-```ts
-import {
-  createWorkflowRegistry,
-  discoverWorkflows,
-  findWorkflowById,
-} from "veryfront/workflow/discovery";
-```
-
-#### Functions
-
-| Name                     | Description                                          | Source                                                                                                       |
-| ------------------------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `createWorkflowRegistry` | Create a workflow registry from discovered workflows | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `discoverWorkflows`      | Discover all workflows in a project                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `findWorkflowById`       | Find a specific workflow by ID                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-
-#### Types
-
-| Name                       | Description                    | Source                                                                                                       |
-| -------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `DiscoveredWorkflow`       | Discovered workflow info       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `WorkflowDiscoveryOptions` | Options for workflow discovery | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `WorkflowDiscoveryResult`  | Result of workflow discovery   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-
 ### `veryfront/workflow/registry`
+
+**Deprecated:** this import path repeats another one and will be removed.
 
 ```ts
 import { getAllWorkflowIds, getWorkflow, registerWorkflow } from "veryfront/workflow/registry";
@@ -562,6 +545,8 @@ import { getAllWorkflowIds, getWorkflow, registerWorkflow } from "veryfront/work
 | `workflowRegistry` | Project-scoped registry for workflow metadata and definitions. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
 
 ### `veryfront/workflow/worker`
+
+**Beta:** this import path can change in a minor release.
 
 Workflow worker module Provides distributed workflow execution support. Two execution profiles are available: 1. **WorkflowWorker** - In-process polling worker - Polls for stalled workflows and resumes them - Good for trusted code or single-tenant deployments - Simple setup, lower overhead 2. **WorkflowRunManager + ProcessRunExecutor** - Local process execution - Spawns child processes for each workflow - Good for local development without K8s/Docker A workflow run can be backed by a run executor without introducing another user-visible execution type.
 
