@@ -40,6 +40,19 @@ function includesName(names: readonly string[], name: string): boolean {
   return false;
 }
 
+/** The summary is the request's title, which everyone reads. */
+function refuseShownInSummary(summary: string, names: readonly string[], toolId: string): void {
+  const shown = summaryArgumentNames(summary);
+  for (let index = 0; index < shown.length; index++) {
+    if (!includesName(names, shown[index]!)) continue;
+    throw INVALID_ARGUMENT.create({
+      detail: `Tool "${toolId}" approval.summary shows "{${
+        shown[index]
+      }}", which sensitiveArguments hides`,
+    });
+  }
+}
+
 /**
  * @internal Validate and freeze a tool's `sensitiveArguments`. A name the input schema does not
  * declare is refused: a typo would leave the value it was meant to hide in plain sight. An empty
@@ -72,18 +85,7 @@ export function snapshotSensitiveArguments(
     if (!includesName(names, name)) names[names.length] = name;
   }
   if (names.length === 0) return undefined;
-  if (approvalSummary !== undefined) {
-    const shown = summaryArgumentNames(approvalSummary);
-    for (let index = 0; index < shown.length; index++) {
-      if (includesName(names, shown[index]!)) {
-        throw INVALID_ARGUMENT.create({
-          detail: `Tool "${toolId}" approval.summary shows "{${
-            shown[index]
-          }}", which sensitiveArguments hides`,
-        });
-      }
-    }
-  }
+  if (approvalSummary !== undefined) refuseShownInSummary(approvalSummary, names, toolId);
   return objectFreeze(names);
 }
 

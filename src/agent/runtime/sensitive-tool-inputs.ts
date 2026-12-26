@@ -374,68 +374,90 @@ export function createSensitiveToolInputs(
     return [start, { type: "tool-input-delta", id: callId, delta }, call];
   };
 
+  const startCall = (part: JsonRecord, callId: string, { held, passed }: StreamingInputs): void => {
+    const names = sensitiveArgumentsOf(text(part.toolName) ?? "");
+    held.delete(callId);
+    passed.delete(callId);
+    if (names.length > 0) held.set(callId, { names, buffer: "", opened: false, shownAt: 0 });
+    else passed.set(callId, []);
+  };
+
+  const holdDelta = (part: JsonRecord, input: HeldInput): unknown[] => {
+    input.buffer = mergeToolInputDelta(input.buffer, text(part.delta) ?? "");
+    if (isPlaceholder(input.buffer)) return [];
+    // An open brace and then spaces: the client sees that arguments arrive, and the text it
+    // collects is valid JSON once the masked arguments follow.
+    const at = now();
+    if (input.opened && at - input.shownAt < PROGRESS_INTERVAL_MS) return [];
+    const delta = input.opened ? " " : "{";
+    input.opened = true;
+    input.shownAt = at;
+    return [{ ...part, delta }];
+  };
+
+  const maskDelta = (
+    part: JsonRecord,
+    callId: string,
+    { held, passed }: StreamingInputs,
+  ): unknown[] => {
+    const input = held.get(callId);
+    if (input) return holdDelta(part, input);
+    const texts = passed.get(callId);
+    if (texts) texts[texts.length] = text(part.delta) ?? "";
+    return [part];
+  };
+
+  const endCall = (
+    part: JsonRecord,
+    callId: string,
+    { held, passed }: StreamingInputs,
+  ): unknown[] => {
+    passed.delete(callId);
+    const input = held.get(callId);
+    if (!input) return [part];
+    held.delete(callId);
+    const parts = input.opened || input.buffer === ""
+      ? releaseHeld(callId, input)
+      : [{ type: "tool-input-delta", id: callId, delta: input.buffer }];
+    parts[parts.length] = part;
+    return parts;
+  };
+
+  /** A result repeats its call's arguments; only the call itself is run with them. */
+  const maskRepeatedInput = (part: JsonRecord): JsonRecord => {
+    if (!objectHasOwn(part, "input")) return part;
+    const input = maskInput(undefined, text(part.toolName) ?? "", part.input);
+    return input === part.input ? part : { ...part, input };
+  };
+
+  const finishStream = (part: JsonRecord, streaming: StreamingInputs): unknown[] => {
+    const parts = releaseAll(streaming);
+    parts[parts.length] = part.providerMetadata === undefined
+      ? part
+      : { ...part, providerMetadata: maskMetadata(part.providerMetadata) };
+    return parts;
+  };
+
   /** Masks one stream part. Returns the parts to emit in its place. */
   const maskPart = (part: unknown, streaming: StreamingInputs): unknown[] => {
     if (!isRecord(part)) return [part];
-    const { held, passed } = streaming;
     const callId = text(part.toolCallId) ?? text(part.id);
     switch (part.type) {
-      case "tool-input-start": {
-        if (callId === undefined) return [part];
-        const names = sensitiveArgumentsOf(text(part.toolName) ?? "");
-        held.delete(callId);
-        passed.delete(callId);
-        if (names.length > 0) held.set(callId, { names, buffer: "", opened: false, shownAt: 0 });
-        else passed.set(callId, []);
+      case "tool-input-start":
+        if (callId !== undefined) startCall(part, callId, streaming);
         return [part];
-      }
-      case "tool-input-delta": {
-        const input = callId === undefined ? undefined : held.get(callId);
-        if (!input) {
-          const texts = callId === undefined ? undefined : passed.get(callId);
-          if (texts) texts[texts.length] = text(part.delta) ?? "";
-          return [part];
-        }
-        input.buffer = mergeToolInputDelta(input.buffer, text(part.delta) ?? "");
-        if (isPlaceholder(input.buffer)) return [];
-        // An open brace and then spaces: the client sees that arguments arrive, and the text it
-        // collects is valid JSON once the masked arguments follow.
-        const at = now();
-        if (input.opened && at - input.shownAt < PROGRESS_INTERVAL_MS) return [];
-        const delta = input.opened ? " " : "{";
-        input.opened = true;
-        input.shownAt = at;
-        return [{ ...part, delta }];
-      }
-      case "tool-input-end": {
-        if (callId === undefined) return [part];
-        passed.delete(callId);
-        const input = held.get(callId);
-        if (!input) return [part];
-        held.delete(callId);
-        const parts = input.opened || input.buffer === ""
-          ? releaseHeld(callId, input)
-          : [{ type: "tool-input-delta", id: callId, delta: input.buffer }];
-        parts[parts.length] = part;
-        return parts;
-      }
+      case "tool-input-delta":
+        return callId === undefined ? [part] : maskDelta(part, callId, streaming);
+      case "tool-input-end":
+        return callId === undefined ? [part] : endCall(part, callId, streaming);
       case "tool-input-available":
       case "tool-call":
         return maskStreamedCall(part, streaming);
       case "tool-result":
-      case "tool-error": {
-        // A result repeats its call's arguments; only the call itself is run with them.
-        if (!objectHasOwn(part, "input")) return [part];
-        const input = maskInput(undefined, text(part.toolName) ?? "", part.input);
-        return input === part.input ? [part] : [{ ...part, input }];
-      }
-      case "finish": {
-        const parts = releaseAll(streaming);
-        parts[parts.length] = part.providerMetadata === undefined
-          ? part
-          : { ...part, providerMetadata: maskMetadata(part.providerMetadata) };
-        return parts;
-      }
+      case "tool-error":
+        return [maskRepeatedInput(part)];
+      case "finish":
+        return finishStream(part, streaming);
       default:
         return [part];
     }
