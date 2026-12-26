@@ -6554,7 +6554,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       mapped = false,
       oversized = false,
       requiresKey = false,
-      pendingFirstCall?: Promise<string>,
+      firstCall?: (signal: AbortSignal) => Promise<string>,
     ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: unknown[] = [];
@@ -6576,7 +6576,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               hasToken: "authToken" in (context ?? {}),
               hasSignal: context?.abortSignal instanceof AbortSignal,
             });
-            if (pendingFirstCall && text === "one") return pendingFirstCall;
+            if (firstCall && text === "one") {
+              assertExists(context?.abortSignal);
+              return firstCall(context.abortSignal);
+            }
             return Promise.resolve(
               oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
             );
@@ -6612,7 +6615,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           recordTimeoutMs = options.recordTimeoutMs;
           return runHostedEval(definition, {
             ...options,
-            ...(pendingFirstCall ? { recordTimeoutMs: 50 } : {}),
+            ...(firstCall ? { recordTimeoutMs: 50 } : {}),
           });
         },
         uploadEvalReport: async ({ report, reportPath }) => {
@@ -6642,6 +6645,34 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       assertEquals(recordTimeoutMs, 25_000);
     });
 
+    it("runs every later case after the cancelled tool finishes async cleanup", async () => {
+      let cleanedUp = false;
+      const { payload, calls, reports } = await runToolEval(
+        "shout",
+        true,
+        false,
+        false,
+        async (signal) => {
+          try {
+            return await new Promise<string>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          } finally {
+            await Promise.resolve();
+            cleanedUp = true;
+          }
+        },
+      );
+      assertEquals(cleanedUp, true);
+      assertEquals(calls.length, 3);
+      assertEquals(payload.result.passed, 1);
+      assertEquals(payload.result.failed, 2);
+      const records = reports[0]!.records;
+      assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+      assertEquals(records.map((record) => record.output), [undefined, "TWO", "THREE"]);
+      assertEquals(records.slice(1).map((record) => record.trace.toolCalls.length), [1, 1]);
+    });
+
     it("reports later cases as failed while a timed-out tool still runs", async () => {
       const first = Promise.withResolvers<string>();
       try {
@@ -6650,7 +6681,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           true,
           false,
           false,
-          first.promise,
+          () => first.promise,
         );
         assertEquals(calls.length, 1);
         assertEquals(payload.success, false);

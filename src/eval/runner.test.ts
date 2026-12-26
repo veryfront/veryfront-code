@@ -1341,6 +1341,71 @@ describe("eval/runner", () => {
     assertEquals(report.records[1]?.output, "two");
   });
 
+  it("keeps a second hosted worker available when the first tool stays pending", async () => {
+    const stalled = Promise.withResolvers<{ output: string }>();
+    const calls: string[] = [];
+    const definition = evalTool({
+      id: "eval:concurrent-tools",
+      target: "tool:echo",
+      dataset: datasets.inline(["a", "b", "c", "d"].map((id) => ({ id, input: id }))),
+    });
+    try {
+      const report = await runHostedEval(definition, {
+        concurrency: 2,
+        recordTimeoutMs: 30,
+        adapters: {
+          tool: ({ example, signal }) => {
+            calls.push(example.id);
+            if (example.id === "a") return stalled.promise;
+            if (example.id === "b") {
+              return new Promise<never>((_, reject) => {
+                signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+              });
+            }
+            return { output: example.id };
+          },
+        },
+      });
+      assertEquals(calls, ["a", "b", "c", "d"]);
+      assertEquals(report.summary.failed, 2);
+      assertEquals(report.records.map((record) => record.output), [undefined, undefined, "c", "d"]);
+    } finally {
+      stalled.resolve({ output: "late" });
+    }
+  });
+
+  it("stops waiting for tool cleanup when the hosted run is cancelled", async () => {
+    const controller = new AbortController();
+    const stalled = Promise.withResolvers<{ output: string }>();
+    const definition = evalTool({
+      id: "eval:cancel-cleanup",
+      target: "tool:echo",
+      dataset: datasets.inline([{ id: "q1", input: "one" }, { id: "q2", input: "two" }]),
+    });
+    const started: string[] = [];
+    try {
+      await assertRejects(
+        () =>
+          runHostedEval(definition, {
+            signal: controller.signal,
+            recordTimeoutMs: 30,
+            adapters: { tool: () => stalled.promise },
+            onProgress(event) {
+              if (event.type === "record-started") started.push(event.exampleId);
+              if (event.type === "record-finished") {
+                queueMicrotask(() => controller.abort(new Error("cancel cleanup")));
+              }
+            },
+          }),
+        Error,
+        "cancel cleanup",
+      );
+      assertEquals(started, ["q1"]);
+    } finally {
+      stalled.resolve({ output: "late" });
+    }
+  });
+
   it("keeps advancing local tool evals after a record times out", async () => {
     const stalled = Promise.withResolvers<{ output: string }>();
     const definition = evalTool({
