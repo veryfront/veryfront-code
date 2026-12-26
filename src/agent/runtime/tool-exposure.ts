@@ -764,7 +764,7 @@ export type ToolInventoryPage = {
 export type ToolMetadataSearchResult = {
   /** Retry hint only. The caller must explicitly search this group. */
   suggestedGroup?: string;
-  matches: ToolMetadataMatch[];
+  matches: (ToolMetadataMatch & { signature?: string })[];
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
@@ -1521,7 +1521,7 @@ export function createToolSearchDefinition(): ToolDefinition {
           type: "string",
           minLength: 1,
           description:
-            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas (up to ten for a listed group prefix).`,
+            `Mode. Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase matches or ${TOOL_GROUP_RESULT_LIMIT} group members with signatures when available. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no schemas.`,
         },
         inventory: {
           type: "string",
