@@ -53,8 +53,13 @@ Google Cloud consent configuration to match the runtime scopes before recording
 verification evidence.
 
 List and get Gmail filters with `gmail.modify`. Creating and deleting filters
-require the additional `gmail.settings.basic` scope. Reconnect with that grant
-before using either write tool. To archive incoming newsletters, call
+require the additional `gmail.settings.basic` scope. Add it to the Google Cloud
+consent screen. In a scaffolded app, set `GMAIL_FILTER_WRITES_ENABLED=true`
+and restart the app. The option defaults to `false`. Hosted projects request
+the scope when their tool policy allows either filter write. Reconnect Gmail
+to grant the additional scope before using either tool.
+
+To archive incoming newsletters, call
 `gmail__create_filter` with these arguments.
 
 ```json

@@ -3352,6 +3352,17 @@ describe("integration endpoint specs", () => {
     assertEquals(toolFiles.sort(), expectedFiles);
   });
 
+  it("ships Gmail filter settings as an opt-in grant in the scaffold", async () => {
+    const files = new URL("../../templates/integrations/gmail/files/", import.meta.url);
+    const route = await Deno.readTextFile(new URL("app/api/auth/gmail/route.ts", files));
+    const example = await Deno.readTextFile(new URL("_env.example", files));
+    assertStringIncludes(example, "GMAIL_FILTER_WRITES_ENABLED=false");
+    assertStringIncludes(route, 'getEnv("GMAIL_FILTER_WRITES_ENABLED") === "true"');
+    assertStringIncludes(route, "authOptions:");
+    assertStringIncludes(route, "...gmailConfig.defaultScopes");
+    assertStringIncludes(route, "https://www.googleapis.com/auth/gmail.settings.basic");
+  });
+
   it("keeps gmail connector tools aligned with scaffolded tool files", async () => {
     const gmail = getConnector("gmail");
     const toolFiles: string[] = [];
