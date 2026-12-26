@@ -1,0 +1,187 @@
+import {
+  HOST_SESSION,
+  isPlatformCookie,
+  LEGACY_SESSION,
+  projectHost,
+  readPlatformCookie,
+  SESSION_FLOW,
+} from "#veryfront/security/http/project-cookies.ts";
+import type { ProxyContext } from "./handler.ts";
+import { buildProxyAuthRedirectUrl } from "./proxy-access-control.ts";
+import { sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
+import { normalizeProxyOriginFormPath } from "./request-path.ts";
+import { readProxyResponseJson } from "./response-body.ts";
+
+const callback = "/_vf/project-session";
+const attributes = "Path=/; Secure; HttpOnly; SameSite=Lax";
+const valuePattern = /^[A-Za-z0-9_-]{43}$/;
+type ExchangeInput = { host: string; project_id: string; code: string; code_verifier: string };
+type Exchange = (input: ExchangeInput) => Promise<{ token: string; expires_in: number } | null>;
+
+export function createProjectExchange(
+  base: string,
+  user: string,
+  password: string,
+  signal: AbortSignal,
+): Exchange {
+  return async (input) => {
+    if (!user || !password) throw new Error("Project session exchange unavailable");
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+    const response = await fetch(new URL("/internal/project-session", base), {
+      method: "POST",
+      redirect: "error",
+      signal: deadline,
+      headers: {
+        "content-type": "application/json",
+        authorization: "Basic " + btoa(user + ":" + password),
+      },
+      body: JSON.stringify(input),
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      if (response.status === 401 || response.status === 400) return null;
+      throw new Error("Project session exchange unavailable");
+    }
+    const result = await readProxyResponseJson(response, 8192, deadline);
+    if (
+      !result || typeof result !== "object" || !("token" in result) ||
+      typeof result.token !== "string" ||
+      !/^[a-zA-Z0-9._-]{1,3800}$/.test(result.token) || !("expires_in" in result) ||
+      typeof result.expires_in !== "number" ||
+      !Number.isSafeInteger(result.expires_in) || result.expires_in < 1
+    ) throw new Error("Invalid project session response");
+    return { token: result.token, expires_in: result.expires_in };
+  };
+}
+
+function redirect(location: string, ...cookies: string[]) {
+  const headers = new Headers({
+    location,
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+  });
+  for (const cookie of cookies) headers.append("set-cookie", cookie);
+  return new Response(null, { status: 302, headers });
+}
+
+function refuse(status: number) {
+  return new Response("Project session unavailable", {
+    status,
+    headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" },
+  });
+}
+
+function flowState(cookie: string, origin: string, name: string) {
+  const value = readPlatformCookie(cookie, name);
+  if (!value) return;
+  try {
+    const state: unknown = JSON.parse(value);
+    if (!Array.isArray(state) || state.length !== 3) return;
+    const [verifier, returnPath, projectId] = state;
+    if (
+      typeof verifier !== "string" || !valuePattern.test(verifier) ||
+      typeof returnPath !== "string" || !returnPath.startsWith("/") || typeof projectId !== "string"
+    ) return;
+    const destination = new URL(returnPath, origin);
+    if (
+      destination.origin !== origin || destination.pathname === callback || destination.username ||
+      destination.password
+    ) return;
+    return { verifier, destination, projectId };
+  } catch {
+    return;
+  }
+}
+
+/** Intercept the reserved callback before either a renderer or a project error page sees it. */
+export async function projectSessionResponse(
+  req: Request,
+  ctx: ProxyContext,
+  exchange: Exchange,
+): Promise<Response | undefined> {
+  const match = projectHost(ctx.host);
+  if (!match || ctx.isLocalProject) return;
+  const url = new URL(req.url);
+  const completing = url.pathname === callback;
+  const cookie = req.headers.get("cookie") ?? "";
+  const protectedRedirect = ctx.error?.status === 302;
+  const origin = "https://" + ctx.host;
+  const navigates = req.method === "GET" && req.headers.get("sec-fetch-mode") === "navigate" &&
+    ["document", "iframe"].includes(req.headers.get("sec-fetch-dest") ?? "");
+  if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
+  if (completing) {
+    const ids = url.searchParams.getAll("state");
+    if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
+    const name = SESSION_FLOW + "-" + ids[0];
+    const state = flowState(cookie, origin, name);
+    const codes = url.searchParams.getAll("code");
+    if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
+    const clear = name + "=; " + attributes + "; Max-Age=0";
+    if (!codes.length) {
+      if (protectedRedirect) {
+        return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
+      }
+      // Anonymous public previews must not bounce indefinitely on a stale legacy cookie.
+      return redirect(
+        state.destination.href,
+        clear,
+        HOST_SESSION + "=anonymous~" + await sessionChangeMarker(cookie) + "; " + attributes +
+          "; Max-Age=60",
+      );
+    }
+    if (!valuePattern.test(codes[0]!)) return refuse(400);
+    try {
+      const result = await exchange({
+        host: ctx.host,
+        project_id: ctx.projectId,
+        code: codes[0]!,
+        code_verifier: state.verifier,
+      });
+      if (!result) return refuse(401);
+      return redirect(
+        state.destination.href,
+        clear,
+        HOST_SESSION + "=" + result.token + "~" + await sessionChangeMarker(cookie) + "; " +
+          attributes + "; Max-Age=" + result.expires_in,
+      );
+    } catch {
+      return refuse(503);
+    }
+  }
+  const preview = !ctx.error && ctx.environment === "preview" && !ctx.hasProjectSession &&
+    readPlatformCookie(cookie, LEGACY_SESSION) !== undefined &&
+    readPlatformCookie(cookie, HOST_SESSION) !== "anonymous~" + await sessionChangeMarker(cookie);
+  if (!protectedRedirect && !preview) return;
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const verifier = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_")
+    .replaceAll("=", "");
+  const state = encodeURIComponent(
+    JSON.stringify([
+      verifier,
+      normalizeProxyOriginFormPath(url.pathname) + url.search,
+      ctx.projectId,
+    ]),
+  );
+  if (state.length > 3800) return refuse(414);
+  const target = new URL("https://api." + match[2] + "/auth/project/session");
+  target.searchParams.set("host", ctx.host);
+  const challenge = await sessionDigest(verifier);
+  target.searchParams.set("code_challenge", challenge);
+  const name = SESSION_FLOW + "-" + await sessionDigest(challenge);
+  return redirect(target.href, name + "=" + state + "; " + attributes + "; Max-Age=120");
+}
+
+/** Applications cannot issue or replace platform cookies in the upstream response. */
+export function filterProjectCookies(response: Response) {
+  const cookies = response.headers.getSetCookie();
+  const kept = cookies.filter((pair) => !isPlatformCookie(pair.split("=", 1)[0]!.trim()));
+  if (kept.length === cookies.length) return response;
+  const headers = new Headers(response.headers);
+  headers.delete("set-cookie");
+  for (const pair of kept) headers.append("set-cookie", pair);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}

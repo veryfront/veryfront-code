@@ -149,6 +149,51 @@ function resolveApiJwksUrl(
   }
 }
 
+export interface VerifiedProjectSession {
+  userId: string;
+  projectId: string;
+  sessionDigest: string;
+  independentUntil: number;
+}
+
+/** A proxy proof never grants a general API session. */
+export async function verifyProjectSession(
+  token: string,
+  apiBaseUrl: string,
+  host: string,
+): Promise<VerifiedProjectSession | undefined> {
+  const jwks = resolveApiJwksUrl(apiBaseUrl);
+  if (!jwks) return;
+  try {
+    const auth = getAuthProvider();
+    const header = auth.decode(token);
+    if (
+      readOwnString(header, "alg", 16) !== "RS256" ||
+      readOwnString(header, "typ", 64) !== "vf-project-session+jwt"
+    ) return;
+    const payload = await auth.verifyWithJwks(token, jwks, {
+      algorithms: ["RS256"],
+      audience: "project-proxy",
+    });
+    const userId = readOwnString(payload, "userId", 512);
+    const projectId = readOwnString(payload, "projectId", 512);
+    const sessionDigest = readOwnString(payload, "sessionDigest", 43);
+    const independentUntil = Object.getOwnPropertyDescriptor(payload, "independentUntil")?.value;
+    const exp = Object.getOwnPropertyDescriptor(payload, "exp")?.value;
+    if (
+      !userId || !projectId || !sessionDigest || sessionDigest.length !== 43 ||
+      !Number.isSafeInteger(exp) || exp <= Date.now() / 1000 ||
+      !Number.isSafeInteger(independentUntil) || independentUntil > exp ||
+      readOwnString(payload, "tokenUse", 64) !== "project_session" ||
+      readOwnString(payload, "aud", 64) !== "project-proxy" ||
+      readOwnString(payload, "host", 253) !== host
+    ) return;
+    return { userId, projectId, sessionDigest, independentUntil };
+  } catch {
+    return;
+  }
+}
+
 export async function extractUserIdFromToken(
   token: string,
   apiBaseUrl: string,
@@ -423,7 +468,7 @@ export async function checkProtectedProxyAccess(input: {
   matchingEnv: ProtectedProxyEnvironment | undefined;
   /** The project the matching environment belongs to, for bound tokens. */
   projectId?: string;
-  userToken: string | undefined;
+  userToken: string | VerifiedProjectSession | undefined;
   users: ProtectedProxyProjectUser[] | undefined;
   apiBaseUrl: string;
   logger?: ProxyAccessControlLogger;
@@ -464,23 +509,25 @@ export async function checkProtectedProxyAccess(input: {
     logger?.info("Protected environment requires authentication", {
       ...logContext,
       environmentName: matchingEnv.name,
-      redirectUrl,
+      pathname: url.pathname,
     });
     return { status: 302, message: "Authentication required", redirectUrl };
   }
 
   const resolvePrincipal = input.extractPrincipal ?? extractProxyPrincipal;
-  const principal = await resolvePrincipal(
-    userToken,
-    apiBaseUrl,
-    logger,
-  );
+  const principal: ProxyPrincipal | undefined = typeof userToken === "object"
+    ? userToken.projectId === input.projectId ? { userId: userToken.userId } : undefined
+    : await resolvePrincipal(
+      userToken,
+      apiBaseUrl,
+      logger,
+    );
   if (!principal) {
     const redirectUrl = buildProxyAuthRedirectUrl(url, input.requestHost);
     logger?.info("Could not extract userId from token", {
       ...logContext,
       environmentName: matchingEnv.name,
-      redirectUrl,
+      pathname: url.pathname,
     });
     return { status: 302, message: "Authentication required", redirectUrl };
   }

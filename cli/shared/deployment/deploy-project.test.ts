@@ -2435,11 +2435,13 @@ describe("environment URL readiness", () => {
   });
 
   it("authenticates a protected Veryfront environment with the stored token", async () => {
+    let confirmation: string | null = null;
     let cookie: string | null = null;
 
     await withMockFetch(
       (input: string | URL | Request, init?: RequestInit) => {
         const request = input instanceof Request ? input : new Request(input, init);
+        confirmation = request.headers.get("sec-veryfront-probe");
         cookie = request.headers.get("cookie");
         return Promise.resolve(new Response("ready"));
       },
@@ -2450,6 +2452,12 @@ describe("environment URL readiness", () => {
         }),
     );
 
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionToken));
+    assertEquals(
+      confirmation,
+      btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll("+", "-").replaceAll("/", "_")
+        .replaceAll("=", ""),
+    );
     assertEquals(cookie, `authToken=${sessionToken}`);
   });
 

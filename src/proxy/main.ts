@@ -34,6 +34,12 @@ import {
  * - SHUTDOWN_CLEANUP_TIMEOUT_MS: Total time allowed for post-drain cleanup
  */
 
+import { projectHost } from "#veryfront/security/http/project-cookies.ts";
+import {
+  createProjectExchange,
+  filterProjectCookies,
+  projectSessionResponse,
+} from "./project-session.ts";
 import { createProxyHandler, type ProxyConfig } from "./handler.ts";
 import {
   LEGACY_MANAGED_AGENT_ROUTE_DENY_ENV,
@@ -161,6 +167,7 @@ const apiClientId = getEnv("VERYFRONT_PROXY_API_CLIENT_ID") || "";
 const apiClientSecret = getEnv("VERYFRONT_PROXY_API_CLIENT_SECRET") || "";
 
 const config: ProxyConfig = {
+  projectSessions: true,
   apiBaseUrl: getEnv("VERYFRONT_PROXY_API_BASE_URL") || "https://api.veryfront.com",
   apiClientId,
   apiClientSecret,
@@ -543,6 +550,17 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
         () => proxyHandler.processRequest(req, { url, timing: proxyTiming }),
       );
       lifecycle.setProjectId(ctx.projectId);
+      const handoff = await projectSessionResponse(
+        req,
+        ctx,
+        createProjectExchange(apiInternalUrl, apiInternalUser, apiInternalPass, req.signal),
+      );
+      if (handoff) {
+        lifecycle.end(handoff.status);
+        return withProxyTiming(handoff);
+      }
+      const upstreamResponse = (response: Response) =>
+        ctx.isLocalProject || !projectHost(ctx.host) ? response : filterProjectCookies(response);
 
       return runWithProxyRequestContext(
         {
@@ -599,7 +617,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             if (route.kind === "response") {
               return withProxyTiming(
                 withSourceSnapshotDisclosure(
-                  removeStickyCookieFromPublicCacheableResponse(route.response),
+                  removeStickyCookieFromPublicCacheableResponse(upstreamResponse(route.response)),
                   ctx.discloseSourceSnapshot === true,
                 ),
               );
@@ -696,11 +714,13 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
               return withProxyTiming(
                 withSourceSnapshotDisclosure(
                   removeStickyCookieFromPublicCacheableResponse(
-                    new Response(response.body, {
-                      status: response.status,
-                      statusText: response.statusText,
-                      headers: response.headers,
-                    }),
+                    upstreamResponse(
+                      new Response(response.body, {
+                        status: response.status,
+                        statusText: response.statusText,
+                        headers: response.headers,
+                      }),
+                    ),
                   ),
                   ctx.discloseSourceSnapshot === true,
                 ),

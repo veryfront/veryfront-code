@@ -5,12 +5,22 @@ import {
   INGRESS_API_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
-import { ENVIRONMENT_ACCESS_TOKEN_USE } from "./proxy-access-control.ts";
-
-const MAX_AUTH_COOKIE_HEADER_CODE_UNITS = 64 * 1024;
-const MAX_USER_TOKEN_CODE_UNITS = 64 * 1024;
+import {
+  ENVIRONMENT_ACCESS_TOKEN_USE,
+  type VerifiedProjectSession,
+  verifyProjectSession,
+} from "./proxy-access-control.ts";
+import {
+  HOST_SESSION,
+  isPlatformCookie,
+  LEGACY_SESSION,
+  projectHost,
+  readPlatformCookie,
+} from "#veryfront/security/http/project-cookies.ts";
 
 export interface ProxyTokenResolutionConfig {
+  apiBaseUrl?: string;
+  projectSessions?: boolean;
   apiClientId: string;
   apiClientSecret: string;
   apiToken?: string;
@@ -51,53 +61,46 @@ export interface ResolvedProxyRequestToken {
   token?: string;
   tokenSource?: "signed-internal" | "user" | "service" | "static";
   userToken?: string;
+  projectSession?: VerifiedProjectSession;
   tokenFetchError?: unknown;
 }
 
 export function extractUserToken(cookieHeader: string): string | undefined {
-  if (
-    cookieHeader === "" ||
-    cookieHeader.length > MAX_AUTH_COOKIE_HEADER_CODE_UNITS
-  ) {
-    return undefined;
-  }
-  let token: string | undefined;
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    const separatorIndex = trimmed.indexOf("=");
-    if (separatorIndex < 1) continue;
-    if (trimmed.slice(0, separatorIndex).trim() !== "authToken") continue;
-    if (token !== undefined) return undefined;
-
-    const encoded = trimmed.slice(separatorIndex + 1);
-    if (encoded === "") return undefined;
-    try {
-      const decoded = decodeURIComponent(encoded);
-      if (
-        decoded.length === 0 ||
-        decoded.length > MAX_USER_TOKEN_CODE_UNITS ||
-        /[^\u0021-\u007e]/u.test(decoded)
-      ) {
-        return undefined;
-      }
-      token = decoded;
-    } catch {
-      return undefined;
-    }
-  }
-  return token;
+  const host = readPlatformCookie(cookieHeader, HOST_SESSION);
+  return (host === undefined ? readPlatformCookie(cookieHeader, LEGACY_SESSION) : host) ??
+    undefined;
 }
 
-/**
- * Remove the platform `authToken` pair from a Cookie header before a request
- * crosses into tenant-controlled project code. The cookie carries a Veryfront
- * credential (a user session JWT, or an exchanged environment access token);
- * the proxy consumes it via {@linkcode extractUserToken} and forwards the
- * resolved identity through `x-token`, so the raw credential must never be
- * observable by deployed pages, API routes, or middleware. Every other cookie
- * is preserved verbatim for the application. Returns `undefined` when nothing
- * remains.
- */
+export async function sessionDigest(token: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll("+", "-").replaceAll(
+    "/",
+    "_",
+  ).replaceAll("=", "");
+}
+
+function legacyValues(header: string) {
+  const values: string[] = [];
+  for (const part of header.split(";")) {
+    const token = readPlatformCookie(part, LEGACY_SESSION);
+    if (token) values.push(token);
+  }
+  return values;
+}
+
+// This suffix can only invalidate a proof on a session change. It never
+// authenticates a legacy credential. Only the API-signed digest can do that.
+export function sessionChangeMarker(header: string) {
+  return sessionDigest(JSON.stringify(legacyValues(header)));
+}
+
+async function matchingSession(header: string, digest: string) {
+  for (const token of legacyValues(header)) {
+    if (await sessionDigest(token) === digest) return token;
+  }
+}
+
+/** Keep platform credentials and pending exchange state out of project requests. */
 export function stripUserTokenCookie(cookieHeader: string): string | undefined {
   const kept: string[] = [];
   for (const part of cookieHeader.split(";")) {
@@ -105,7 +108,7 @@ export function stripUserTokenCookie(cookieHeader: string): string | undefined {
     if (trimmed === "") continue;
     const separatorIndex = trimmed.indexOf("=");
     const name = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex).trim();
-    if (name === "authToken") continue;
+    if (isPlatformCookie(name)) continue;
     kept.push(trimmed);
   }
   if (kept.length === 0) return undefined;
@@ -167,7 +170,34 @@ export async function resolveProxyRequestToken(
     tokenManager,
     url,
   } = options;
-  const userToken = extractUserToken(req.headers.get("cookie") ?? "");
+  const cookies = req.headers.get("cookie") ?? "";
+  let userToken = extractUserToken(cookies);
+  let projectSession: VerifiedProjectSession | undefined;
+  const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
+  const browser = req.headers.has("sec-fetch-mode");
+  if (
+    projectHost(host) && (config.projectSessions || browser || hostCookie !== undefined)
+  ) {
+    const [proof, marker] = hostCookie?.split("~") ?? [];
+    projectSession = proof && config.apiBaseUrl
+      ? await verifyProjectSession(proof, config.apiBaseUrl, host)
+      : undefined;
+    // A non-browser probe explicitly confirms its session. Environment tokens
+    // are gate-only and independently checked against the project and environment.
+    const probe = !browser && hostCookie === undefined && userToken &&
+      (claimsEnvironmentAccess(userToken) ||
+        req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken));
+    if (!probe) {
+      const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
+      if (
+        projectSession && !paired && (projectSession.independentUntil <= Date.now() / 1000 ||
+          (marker !== undefined && marker !== await sessionChangeMarker(cookies)))
+      ) {
+        projectSession = undefined;
+      }
+      userToken = scope === "preview" ? paired : undefined;
+    }
+  }
   const useSignedInternalControlPlaneToken = options.allowSignedInternalControlPlaneToken &&
     options.signedInternalControlPlaneRequest;
   const tokenStrategy = options.tokenStrategy ?? "preview-user-first";
@@ -225,5 +255,11 @@ export async function resolveProxyRequestToken(
     logger?.debug("Using static API token fallback");
   }
 
-  return { token, tokenSource, userToken, tokenFetchError };
+  return {
+    token,
+    tokenSource,
+    userToken,
+    tokenFetchError,
+    ...(projectSession && { projectSession }),
+  };
 }
