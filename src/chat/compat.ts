@@ -14,7 +14,6 @@ export type { ProviderModelMessage } from "./types.ts";
 export {
   getApiConversationSchema,
   getApiMessageSchema,
-  getConversationTypeSchema,
   getMessagePartSchema,
   getMessageStatusSchema,
 } from "./conversation.ts";

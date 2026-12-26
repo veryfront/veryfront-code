@@ -1,4 +1,7 @@
-import type { RunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import type {
+  RunEventAppend,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { BrokerIngressError } from "#veryfront/agent/service/broker-ingress.ts";
 import type { ConfirmProjectRunExecution } from "#veryfront/agent/service/canonical-capabilities.ts";
 import {
@@ -636,6 +639,7 @@ export interface RuntimeHandlerOptions {
   installedProjectRun?: ExecutorProjectRunInstall;
   /** Stop operations bound to that installed attempt by the executor. */
   installedRunStop?: RunStopTransport;
+  installedRunAppend?: RunEventAppend;
   /** When true, expose additional debug logging. */
   debug?: boolean;
   /** Module server URL for ESM imports (e.g., 'http://localhost:8765') */
@@ -799,6 +803,7 @@ export function createVeryfrontHandler(
             undefined,
             installedProjectRun,
             opts.installedRunStop,
+            opts.installedRunAppend,
           ),
         },
       }

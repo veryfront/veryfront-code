@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import { execPrivateRegExp, replacePrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
 import { flatMapPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
@@ -360,6 +361,7 @@ function normalizeUploadedFilePart(
     ...(filename ? { filename } : {}),
     uploadId,
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   } as ChatUiMessage["parts"][number];
 }
 

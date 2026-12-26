@@ -931,6 +931,59 @@ printf '%064d  %s\n' 0 "$1"
     );
   });
 
+  it("rejects a main push at the published stable version even without release intent", async () => {
+    const jobs = await readJobs();
+    const detect = namedStep(
+      asRecord(jobs["version-check"], "version check"),
+      "Detect release type",
+    );
+    const run = async (version: string, latest: string, event = "push", requested = false) => {
+      return await withTempDir(async (cwd) => {
+        await Deno.writeTextFile(`${cwd}/deno.json`, JSON.stringify({ version }));
+        const script = String(detect.run)
+          .replaceAll("${{ github.event_name }}", event)
+          .replaceAll("${{ github.event.before }}", "previous");
+        const output = await new Deno.Command("bash", {
+          cwd,
+          args: [
+            "-ec",
+            `bash() { echo "$REQUESTED"; }
+             curl() {
+               [[ "$*" == *https://registry.npmjs.org/veryfront/latest* ]] || return 1
+               echo "$REGISTRY_RESPONSE"
+             }
+             ${script}`,
+          ],
+          env: {
+            GITHUB_EVENT_NAME: event,
+            GITHUB_OUTPUT: `${cwd}/outputs`,
+            MAINTENANCE_RELEASE_NUMBER: "",
+            REQUESTED: String(requested),
+            REGISTRY_RESPONSE: latest,
+          },
+        }).output();
+        return { code: output.code, stderr: decoder.decode(output.stderr) };
+      });
+    };
+
+    const published = JSON.stringify({ version: "0.1.1294" });
+    const stale = await run("0.1.1294", published);
+    assertEquals(stale.code, 1);
+    assertStringIncludes(
+      stale.stderr,
+      "stable 0.1.1294 already published; open the 0.1.1295-rc line",
+    );
+    assertEquals((await run("0.1.1294", published, "push", true)).code, 1);
+    assertEquals((await run("0.1.1295", published, "push", true)).code, 0);
+    assertEquals((await run("0.1.1295", published)).code, 0);
+    const invalid = await run("0.1.1294", "{}");
+    assertEquals(invalid.code, 1);
+    assertStringIncludes(invalid.stderr, "Cannot determine the stable version");
+    assertEquals((await run("0.1.1294", '{"version":"invalid"}')).code, 1);
+    assertEquals((await run("0.1.1295-rc", "{}")).code, 0);
+    assertEquals((await run("0.1.1294", "{}", "workflow_dispatch", true)).code, 0);
+  });
+
   it("enforces numeric prerelease identifiers without rejecting alphanumeric identifiers", async () => {
     for (
       const version of [
@@ -1301,6 +1354,105 @@ printf '%064d  %s\n' 0 "$1"
       asRecord(upload.with, "public release upload inputs").path,
       "dist/public-release/",
     );
+  });
+
+  it("publishes the prepared section after a later fix or a new pending note", async () => {
+    const jobs = await readJobs();
+    const check = namedStep(asRecord(jobs.release, "release"), "Check stable changelog");
+    await withTempDir(async (cwd) => {
+      await Deno.mkdir(cwd + "/scripts");
+      await Deno.copyFile(
+        new URL("../../../scripts/release-changelog.ts", import.meta.url),
+        cwd + "/scripts/release-changelog.ts",
+      );
+      const run = (script: string) =>
+        new Deno.Command("bash", {
+          args: ["-eu", "-c", script],
+          cwd,
+          clearEnv: true,
+          env: { PATH: Deno.env.get("PATH")!, VERSION: "2.0.0" },
+        }).output();
+      const setup = await run(`
+        git init -q
+        git config user.name Tester
+        git config user.email test@example.com
+        echo '{"version":"2.0.0-rc"}' > deno.json
+        printf '## Unreleased\\n\\n### Fixed: Retry once\\n' > CHANGELOG.md
+        git add deno.json CHANGELOG.md
+        git commit -qm pending
+        echo '{"version":"2.0.0"}' > deno.json
+        deno run --no-config --allow-read --allow-write scripts/release-changelog.ts prepare > expected.md
+        git commit -qam release
+        echo '{"version":"2.0.0","tasks":{}}' > deno.json
+        git commit -qam fix
+      `);
+      assertEquals(setup.code, 0, decoder.decode(setup.stderr));
+      const expected = await Deno.readTextFile(cwd + "/expected.md");
+      const verify = async () => {
+        const result = await run(String(check.run));
+        assertEquals(result.code, 0, decoder.decode(result.stderr));
+        assertEquals(await Deno.readTextFile(cwd + "/veryfront-2.0.0.md"), expected);
+      };
+      await verify();
+      const file = cwd + "/CHANGELOG.md";
+      const pending = (await Deno.readTextFile(file)).replace(
+        "## Unreleased",
+        "## Unreleased\n\n### Added: Next version",
+      );
+      await Deno.writeTextFile(file, pending);
+      const next = await run("git commit -qam next");
+      assertEquals(next.code, 0, decoder.decode(next.stderr));
+      await verify();
+      await Deno.writeTextFile(file, pending.replace("Retry once", "Altered"));
+      const altered = await run("git commit -qam altered");
+      assertEquals(altered.code, 0, decoder.decode(altered.stderr));
+      assertEquals((await run(String(check.run))).code, 1);
+    });
+  });
+
+  it("checks the release section before npm and prepends it to generated source notes", async () => {
+    const jobs = await readJobs();
+    const release = asRecord(jobs.release, "stable release job");
+    const sequence = steps(release, "stable release job");
+    const check = namedStep(release, "Check stable changelog");
+    const npm = namedStep(release, "Publish tested stable npm artifact");
+    assert(sequence.indexOf(check) < sequence.indexOf(npm));
+    assertStringIncludes(String(check.run), "release-changelog.ts check");
+    assertStringIncludes(String(check.run), "veryfront-${VERSION}.md");
+    const publisher = asRecord(jobs["publish-public-release"], "GitHub release");
+    const publish = namedStep(publisher, "Create source repo release");
+    assertStringIncludes(
+      String(namedStep(release, "Prepare public release assets").run),
+      'cp "veryfront-${VERSION}.md" dist/public-release/',
+    );
+    await withTempDir(async (cwd) => {
+      const section = "## 2.0.0 - 2026-12-01\n\n### Fixed\n\nKeep `$VERSION` literal.\n";
+      await Deno.mkdir(cwd + "/public-release-assets");
+      await Deno.writeTextFile(cwd + "/public-release-assets/veryfront-2.0.0.md", section);
+      const result = await new Deno.Command("bash", {
+        args: [
+          "-eu",
+          "-c",
+          `gh() {
+            printf '%s\\n' "$@"
+            while [ "$1" != --notes-file ]; do shift; done
+            cat "$2"
+          }
+          ${publish.run}`,
+        ],
+        env: { VERSION: "2.0.0" },
+        cwd,
+      }).output();
+      assertEquals(result.code, 0, decoder.decode(result.stderr));
+      const output = decoder.decode(result.stdout);
+      assertStringIncludes(output, "release\ncreate\nv2.0.0\n");
+      assertStringIncludes(output, "--generate-notes\n");
+      assertStringIncludes(
+        output,
+        section +
+          "\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v2.0.0",
+      );
+    });
   });
 
   it("attaches every package tarball and provenance, attested, to every stable release", async () => {

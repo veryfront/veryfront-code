@@ -43,6 +43,7 @@ export const pushHelp: CommandHelp = {
     "veryfront push --prune --dry-run",
   ],
   notes: [
+    "Push checks tool and agent approval policies before uploading files. Name approvers in each policy.",
     "Upload permission errors name the token source. Use a token with write access to the project",
     "Pushes main by default and prints its stable cloud preview URL",
     "In a folder with no linked project, asks before it creates or uses the project named after the folder, and stops when it cannot ask (--yes, --quiet, JSON, no terminal). Run veryfront up to create one",

@@ -28,6 +28,7 @@
  * @module transforms/esm/http-cache-batcher
  */
 
+import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type { CacheBackend, CacheSetBatchEntry } from "#veryfront/cache/types.ts";
 
@@ -401,6 +402,33 @@ export function readDistributedKeys(
   return Promise.all(waits).then(() => results);
 }
 
+function isOversizedBatch(error: unknown): boolean {
+  if (error instanceof RangeError) return true;
+  if (!(error instanceof VeryfrontError)) return false;
+  const context = error.context as
+    | { responseTooLarge?: boolean; upstreamStatus?: number }
+    | undefined;
+  return context?.responseTooLarge === true || context?.upstreamStatus === 413;
+}
+
+async function readDirectChunk(
+  backend: CacheBackend,
+  chunk: string[],
+  required?: ReadonlySet<string>,
+): Promise<Map<string, string | null>> {
+  if (!backend.getBatch) return await readChunk(backend, chunk);
+  if (!required) return await backend.getBatch(chunk);
+  try {
+    return await backend.getBatch(chunk, { rejectOnBatchFailure: true });
+  } catch (error) {
+    // Drop speculative keys only on overflow. A miss or timeout is final.
+    if (!isOversizedBatch(error)) throw error;
+    const smaller = chunk.filter((key) => required.has(key));
+    if (!smaller.length || smaller.length === chunk.length) throw error;
+    return await backend.getBatch(smaller);
+  }
+}
+
 /**
  * Read a caller-assembled list of keys with the backend's batch read, in
  * chunks, without waiting behind other callers. Values this process has queued
@@ -410,6 +438,7 @@ export async function readDistributedKeysDirect(
   backend: CacheBackend,
   keys: readonly string[],
   chunkSize: number,
+  required?: ReadonlySet<string>,
 ): Promise<Map<string, string | null>> {
   const bucket = existingBucket(backend, authorityKeyFor(backend));
   const results = new Map<string, string | null>();
@@ -423,7 +452,7 @@ export async function readDistributedKeysDirect(
     const chunk = remote.slice(index, index + chunkSize);
     let values: Map<string, string | null>;
     try {
-      values = backend.getBatch ? await backend.getBatch(chunk) : await readChunk(backend, chunk);
+      values = await readDirectChunk(backend, chunk, required);
     } catch (error) {
       logger.debug("Distributed cache batch read failed", { keyCount: chunk.length, error });
       values = new Map();

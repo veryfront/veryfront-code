@@ -1,3 +1,4 @@
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -43,6 +44,46 @@ function childRunner(fetch: typeof globalThis.fetch, sleep?: (ms: number) => Pro
 }
 
 describe("Task child runner", () => {
+  it("requires a host start acknowledgement before admission without a direct fallback", async () => {
+    const calls: unknown[] = [];
+    const signal = new AbortController().signal;
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal,
+      hostAppend: async (endpoint, body, received, digest, kind) => {
+        calls.push([endpoint, JSON.parse(body), received === signal, digest, kind]);
+        return { status: 409, body: null };
+      },
+      fetch: () => {
+        throw new Error("Unexpected direct request");
+      },
+    });
+    await assertRejects(
+      () =>
+        run({
+          target: { type: "task", id: "child-task" },
+          idempotencyKey: "child",
+        }),
+      Error,
+      "Task child start failed (409)",
+    );
+    assertEquals(calls, [[
+      "events",
+      {
+        events: [{
+          type: "STEP_STARTED",
+          stepId: `task-child:${await computeHash(parentId + ":child")}`,
+        }],
+      },
+      true,
+      await computeHash(parentId + ":attempt:child"),
+      "task-child-start",
+    ]]);
+  });
   it("durably starts, admits, polls, and returns only the owned child output", async () => {
     const calls: { url: string; body: unknown; headers: Headers }[] = [];
     const sleeps: number[] = [];

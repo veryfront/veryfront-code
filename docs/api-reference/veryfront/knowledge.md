@@ -2,6 +2,7 @@
 title: "veryfront/knowledge"
 description: "Project knowledge retrieval helpers."
 order: 18
+status: stable
 ---
 
 ## Import

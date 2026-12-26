@@ -13,8 +13,9 @@ Complete Microsoft Outlook integration following the veryfront integration patte
 ## Draft replies and forwards
 
 Pass an optional `comment` to `outlook__create_reply_draft`, `outlook__create_reply_all_draft`,
-or `outlook__create_forward_draft` to add text above the quoted message. Updating the draft
-body later replaces the entire thread.
+or `outlook__create_forward_draft`. Microsoft Graph inserts the comment as HTML above the
+quoted message. Escape untrusted text before you replace newlines with `<br>` for line breaks.
+Updating the draft body later replaces the entire thread.
 
 Forward drafts now require `toRecipients`. If you previously passed only `messageId`,
 include recipients when creating the draft, for example

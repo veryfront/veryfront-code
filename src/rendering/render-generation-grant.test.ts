@@ -271,16 +271,96 @@ describe("renderer generation grant consumption", () => {
     assertEquals(events, ["prepare", "start", "release"]);
   });
 
-  it("rejects invalid launch deadlines before creating an artifact owner", async () => {
+  it("retires a stalled publication and retains capacity until the write settles", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const writing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const owner = input.dispatch.createArtifacts();
+    const dispatch = {
+      ...input.dispatch,
+      publicationTimeoutMs: 1000,
+      createArtifacts: () => ({
+        async prepare() {
+          const publication = await owner.prepare();
+          writing.resolve();
+          await finish.promise;
+          return publication;
+        },
+        async release() {
+          events.push("releasing");
+          await finish.promise;
+          await owner.release();
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+      await writing.promise;
+      await time.tickAsync(999);
+      assertEquals(events, ["prepare"]);
+      await time.tickAsync(1);
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "releasing"]);
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      finish.resolve();
+      assertEquals(await outcome, "Render artifact publication timed out after 1000ms");
+      assertEquals(events, ["prepare", "releasing", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      finish.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("retires publication after the last waiter leaves and ignores a late failure", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const writing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<never>();
+    const dispatch = {
+      ...input.dispatch,
+      publicationTimeoutMs: 1000,
+      createArtifacts: () => ({
+        ...input.dispatch.createArtifacts(),
+        prepare() {
+          writing.resolve();
+          return finish.promise;
+        },
+        async release() {
+          finish.reject(new Error("publication cancelled"));
+          await finish.promise.catch(() => {});
+          events.push("release");
+        },
+      }),
+    };
+    try {
+      await disconnectDuringStartup({ ...input, dispatch }, writing.promise);
+      assertEquals(events, []);
+      await time.tickAsync(1000);
+      await time.runMicrotasks();
+      assertEquals(events, ["release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      await input.pool.close();
+    }
+  });
+
+  it("rejects invalid startup deadlines before creating an artifact owner", async () => {
     const { input, events } = await preparedFixture();
     try {
-      for (const launchTimeoutMs of [0, -1, 0.5, NaN, Infinity, 2 ** 31]) {
-        const dispatch = { ...input.dispatch, launchTimeoutMs };
-        await assertRejects(
-          () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
-          RangeError,
-          "launch timeout",
-        );
+      for (const timeoutMs of [0, -1, 0.5, NaN, Infinity, 2 ** 31]) {
+        for (const phase of ["publication", "launch"]) {
+          const dispatch = { ...input.dispatch, [`${phase}TimeoutMs`]: timeoutMs };
+          await assertRejects(
+            () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+            RangeError,
+            `${phase} timeout`,
+          );
+        }
       }
       assertEquals(events, []);
     } finally {
@@ -574,6 +654,37 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("rejects publication at its deadline before constructing an executor", async () => {
+    const { input, events } = await preparedFixture();
+    let now = 0;
+    const original = Object.getOwnPropertyDescriptor(performance, "now");
+    const owner = input.dispatch.createArtifacts();
+    const dispatch = {
+      ...input.dispatch,
+      publicationTimeoutMs: 1000,
+      createArtifacts: () => ({
+        ...owner,
+        prepare() {
+          now += 1000;
+          return owner.prepare();
+        },
+      }),
+    };
+    try {
+      Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+      await assertRejects(
+        () => renderPreparedGenerationWithGrant({ ...input, dispatch }),
+        Error,
+        "Render artifact publication timed out",
+      );
+      assertEquals(events, ["prepare", "release"]);
+    } finally {
+      if (original) Object.defineProperty(performance, "now", original);
+      else Reflect.deleteProperty(performance, "now");
+      await input.pool.close();
+    }
+  });
+
   it("rejects readiness at the launch deadline even before the timer runs", async () => {
     const { input, events } = await preparedFixture();
     let now = 0;
@@ -715,6 +826,111 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("stops a process that exits before readiness without waiting out the drain", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const launching = Promise.withResolvers<() => Promise<void>>();
+    const ready = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const dispatch = {
+      ...input.dispatch,
+      drainTimeoutMs: 10_000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start(onExit: () => Promise<void>) {
+          launching.resolve(onExit);
+          return ready.promise;
+        },
+        stop() {
+          events.push("stop");
+          return stopped.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+      const reportExit = await launching.promise;
+      const retirement = reportExit();
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "stop"]);
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      stopped.resolve();
+      await retirement;
+      assertEquals(await outcome, "Prepared executor exited before readiness");
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      ready.reject(new Error("late launch failure"));
+      await time.runMicrotasks();
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(4), ["prepare", "start", "render", "render"]);
+    } finally {
+      stopped.resolve();
+      ready.resolve();
+      await input.pool.close();
+    }
+  });
+
+  it("interrupts pending headers on executor exit and cancels a late body", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const rendering = Promise.withResolvers<void>();
+    const headers = Promise.withResolvers<Response>();
+    const stopped = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    const dispatch = {
+      ...input.dispatch,
+      drainTimeoutMs: 10_000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        render() {
+          rendering.resolve();
+          return headers.promise;
+        },
+        stop() {
+          events.push("stop");
+          return stopped.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+      await rendering.promise;
+      const retirement = reportExit();
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "stop"]);
+      assertEquals(await outcome, "Prepared executor exited before response headers");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      stopped.resolve();
+      await retirement;
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      let cancelled = false;
+      headers.resolve(
+        new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      );
+      await time.runMicrotasks();
+      assertEquals(cancelled, true);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      headers.resolve(new Response(null));
+      stopped.resolve();
+      await input.pool.close();
+    }
+  });
+
   it("replaces a ready executor on exit and ignores its late exit reports", async () => {
     const { input, events } = await preparedFixture();
     let reportExit!: () => Promise<void>;
@@ -829,6 +1045,7 @@ describe("renderer generation grant consumption", () => {
       readonly #source = input.dispatch;
       readonly maxConcurrentRenders = 2;
       readonly drainTimeoutMs = 0;
+      readonly publicationTimeoutMs = this.#source.publicationTimeoutMs;
       readonly launchTimeoutMs = this.#source.launchTimeoutMs;
       createArtifacts() {
         return this.#source.createArtifacts();
@@ -987,6 +1204,7 @@ async function preparedFixture(maxConcurrentRenders = 2) {
     dispatch: {
       maxConcurrentRenders: 2,
       drainTimeoutMs: 0,
+      publicationTimeoutMs: 90_000,
       launchTimeoutMs: 90_000,
       createArtifacts: () => ({
         prepare: async () => {

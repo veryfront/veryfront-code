@@ -70,8 +70,7 @@ When you compose a chat tool row, pass the definition's display metadata with
 the message part:
 
 ```tsx
-import { ToolCall } from "veryfront/chat";
-import type { ChatDynamicToolPart } from "veryfront/agent/react";
+import { type ChatDynamicToolPart, ToolCall } from "veryfront/chat";
 import type { ToolDisplay } from "veryfront/tool";
 
 export function BookToolRow(
@@ -267,8 +266,8 @@ scope is one OAuth scope token, in one group only. Veryfront compares URIs in
 canonical form, so `https://Orders.example.com/` and `https://orders.example.com`
 name the same audience; declaring both fails. Whether the account has the
 audience and the audience lists each scope is checked when the agent is
-published. The `sensitive` group is accepted, but Veryfront refuses requests
-under it for now.
+published. A request under a `sensitive` scope waits for the person's approval,
+as described in [Call a delegated audience with `delegatedRequest`](#call-a-delegated-audience-with-delegatedrequest).
 
 A tool selected by name, or through `tools: true`, is checked against the
 agent when the agent is published. An `agent.md` file declares the same field
@@ -392,6 +391,19 @@ It resolves with the audience's own `status`, its `content-type`,
 answer, otherwise text, or `null`. An audience that refuses the person answers
 with its own error status rather than an exception.
 
+A request under a `sensitive` scope first opens the person's approval card,
+which names the agent, the audience and the exact request, and
+`delegatedRequest` waits for the person's decision, up to the card's 10
+minutes. Nothing is sent before the person approves. Once they approve,
+Veryfront sends exactly the approved request once and `delegatedRequest`
+resolves with the audience's answer. When the person denies the request or the
+card expires, `delegatedRequest` rejects with `PERSON_ACTION_REFUSED` and
+status `403`, and nothing was sent. When Veryfront cannot tell whether the
+approved request was sent, it rejects with `PERSON_ACTION_UNAVAILABLE`; check
+before you try again. Only a member of the account can approve a sensitive
+request: for anyone else, Veryfront refuses it. A run can ask for at most 5
+approvals, and only one at a time.
+
 Veryfront gets a token for the person for the audience and attaches it as
 `Authorization` itself. The tool never sees the token, and a tool that sends
 `Authorization` is refused. As with `request`, one tool call sends each change
@@ -400,8 +412,10 @@ Veryfront gets a token for the person for the audience and attaches it as
 
 `delegatedRequest` rejects with a `PersonActionError` when the request does not
 reach the audience. It uses the same codes as `request`, with `status` set to
-the API status: `400` or `403` for a refusal, `429` when a rate limit is
-reached, and `502` or `504` when the audience or its authorization server fails
+the API status: `400` or `403` for a refusal, `409` when the tool call already
+asked the person to approve another request or the run already waits on an
+approval, `429` when a rate limit or the run's approval limit is reached, and
+`502` or `504` when the audience or its authorization server fails
 or does not answer. One more code applies:
 
 | Code                        | Meaning                                                                            |
@@ -568,8 +582,8 @@ top-level strings, integers, or a list of strings:
 - `schema: "<exact name>"` returns one exact tool's input schema and declared
   output schema, then loads it for the next model step. A `null` output schema
   means the tool source did not declare an output contract.
-- `search: "<phrase>"` finds tools by a short capability phrase without loading
-  schemas.
+- `search: "<phrase>"` previews matches for a short capability phrase or group
+  prefix. To load a deferred match, pass its exact name as `query`.
 - `inventory: "all" | "platform"` browses tool metadata pages. `platform` lists
   only Veryfront platform tools. The inventory-only fields `domain` and
   `resource` match a tool's `discovery` metadata exactly, and `cursor` and
@@ -596,12 +610,14 @@ catalog reader with integration guidance, or report a miss.
 
 Equal-rank matches use ASCII tool-name order. A phrase query returns up to five
 matches. A group query returns up to ten and reports how many remain.
-The `query` and `names` modes return the tool name, description, loading status
-and, when available, a `signature` such as `(id: string, limit?: integer)`.
+The `search`, `query` and `names` modes return the tool name, description,
+loading status and, when available, a `signature` such as
+`(id: string, limit?: integer)`.
 The signature lists required inputs first and marks optional inputs with `?`.
 A field with no single declared type appears as `unknown`. Use the loaded
-definition for nested fields and validation rules. The `search` and `inventory`
-modes return metadata only.
+definition for nested fields and validation rules. Neither `search` nor `inventory`
+loads schemas. Inventory pages omit signatures.
+
 For multi-term queries, search suppresses filler that only matches a query's
 least selective term unless the candidate also matches a more selective term or
 every query term.
@@ -886,20 +902,27 @@ While `veryfront dev` runs, you test gated tools in your local chat: the waiting
 
 ### Name who approves
 
-Every `approval` names its approvers. There is no default approver: only the people the tool names decide the call, and the account's Owners and Admins approve only when the list names them, for example with `role("owner")` or `role("admin")`. A tool whose `approval` names no approvers fails when it is defined, so the build, `veryfront dev` and the sync report it:
+Every `approval` names its approvers. There is no default approver. Owners and Admins can approve only if you name them, for example with `role("owner")` or `role("admin")`.
+
+`veryfront build` checks tool and agent definitions in your discovery directories. `veryfront push` and the startup sync in connected `veryfront dev` check the source you upload, including definitions outside those directories.
+
+Name `approvers` in each literal `approval` policy and each agent's `toolApproval` rule. This includes `tool-approval` rules in Markdown frontmatter. If you omit the list, the command stops before it writes build output or uploads files. The runtime checks computed policies when it defines the tool or agent.
+
+If you set `approval: {}` in `tools/pay-invoice.ts`, the CLI reports the file and the missing approvers.
 
 ```text
-Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
+tools/pay-invoice.ts: Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
 ```
 
 ```ts
 import { defineSchema } from "veryfront/schemas";
-import { role, tool, user } from "veryfront/tool";
+import { role, tool } from "veryfront/tool";
 
 export default tool({
+  id: "pay_invoice",
   description: "Pay an invoice",
   approval: {
-    approvers: [user("<user-uuid>"), role("admin")],
+    approvers: [role("admin")],
     summary: "Pay invoice {invoiceId}",
     stepUpSeconds: 300,
   },

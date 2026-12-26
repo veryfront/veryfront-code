@@ -97,6 +97,7 @@ describe("installed project-run dispatcher", () => {
     });
     const result = await f.call();
     assertEquals(Object.hasOwn(JSON.parse(f.contextText).installation, "hostStopExpiresAt"), false);
+    assertEquals(JSON.parse(f.contextText).installation.hostEvents, true);
     assertEquals(result, {
       status: 200,
       headers: [["x-veryfront-runtime-name", "captured-runtime"]],

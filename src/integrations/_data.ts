@@ -26812,6 +26812,7 @@ export const connectors: IntegrationConfig[] = [
       "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
       "tokenUrl": "https://oauth2.googleapis.com/token",
       "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "optionalScopes": ["https://www.googleapis.com/auth/gmail.settings.basic"],
       "requiredApis": [{
         "name": "Gmail API",
         "enableUrl": "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
@@ -27552,6 +27553,165 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "gmail__list_filters",
+      "name": "List Filters",
+      "description": "List filters",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["filter", "data"],
+            "collectionName": "filters",
+            "itemFields": [{ "name": "id" }],
+            "omitted": "filter criteria and actions",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_filter",
+      "name": "Get Filter",
+      "description": "Get filter",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__create_filter",
+      "name": "Create Filter",
+      "description": "Create filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "body": {
+          "criteria": {
+            "type": "object",
+            "description":
+              "Match incoming mail by sender, recipient, subject, Gmail search query, attachments or size in bytes",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "from": { "type": "string", "minLength": 1 },
+                "to": { "type": "string", "minLength": 1 },
+                "subject": { "type": "string", "minLength": 1 },
+                "query": { "type": "string", "minLength": 1 },
+                "negatedQuery": { "type": "string", "minLength": 1 },
+                "hasAttachment": { "type": "boolean" },
+                "excludeChats": { "type": "boolean" },
+                "size": { "type": "integer", "minimum": 0 },
+                "sizeComparison": { "type": "string", "enum": ["larger", "smaller"] },
+              },
+            },
+            "required": true,
+          },
+          "action": {
+            "type": "object",
+            "description": "Add or remove label IDs on matching mail. Remove INBOX to archive.",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "addLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+                "removeLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gmail__delete_filter",
+      "name": "Delete Filter",
+      "description": "Delete filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_auto_forwarding",
+      "name": "Get Auto Forwarding",
+      "description": "Get auto-forwarding settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/autoForwarding",
+      },
+    }, {
+      "id": "gmail__list_forwarding_addresses",
+      "name": "List Forwarding Addresses",
+      "description": "List forwarding addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["forwardingAddresses"],
+            "collectionName": "forwarding addresses",
+            "itemFields": [{ "name": "verificationStatus" }],
+            "omitted": "forwarding email addresses",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_forwarding_address",
+      "name": "Get Forwarding Address",
+      "description": "Get forwarding address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses/{forwardingEmail}",
+        "params": {
+          "forwardingEmail": {
+            "type": "string",
+            "in": "path",
+            "description": "Forwarding email address from List Forwarding Addresses",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "summarize_emails",
@@ -27611,6 +27771,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests gmail.modify for reading, drafts, sending, labels, and reversible Trash. Permanent message and thread deletion is not exposed.",
         "Every list, get and search tool is read-only. Tools that send, draft, label, archive, trash or delete mail are marked as writes and need write authority.",
         "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only.",
+        "List Filters and Get Filter use gmail.modify. Create Filter and Delete Filter require gmail.settings.basic. Reconnect with this scope before changing filters.",
       ],
       "documentation": "https://developers.google.com/workspace/gmail/api/guides",
     },
@@ -40032,6 +40193,117 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "keito__create_invoice",
+      "name": "Create Invoice",
+      "description": "Create draft invoice",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/invoices",
+        "body": {
+          "client_id": {
+            "type": "string",
+            "description": "Keito client ID from keito__list_clients",
+            "required": true,
+          },
+          "number": { "type": "string", "description": "Unique invoice number in this workspace" },
+          "subject": { "type": "string", "description": "Invoice subject" },
+          "issue_date": {
+            "type": "string",
+            "description": "Issue date (YYYY-MM-DD), defaults to today",
+          },
+          "due_date": {
+            "type": "string",
+            "description": "Due date (YYYY-MM-DD), defaults to the applicable payment terms",
+          },
+          "currency": { "type": "string", "description": "Invoice currency code" },
+          "purchase_order": { "type": "string", "description": "Purchase order reference" },
+          "tax": { "type": "number", "description": "Tax rate" },
+          "tax2": { "type": "number", "description": "Secondary tax rate" },
+          "discount": { "type": "number", "description": "Invoice discount" },
+          "notes": { "type": "string", "description": "Invoice notes" },
+          "line_items": {
+            "type": "array",
+            "description":
+              "Explicit invoice lines. Use non-negative quantities and unit prices even for credits.",
+            "inputSchema": {
+              "type": "array",
+              "description":
+                "Explicit invoice lines. Use non-negative quantities and unit prices even for credits.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": { "type": "string" },
+                  "description": { "type": "string" },
+                  "quantity": { "type": "number", "minimum": 0 },
+                  "unit_price": { "type": "number", "minimum": 0 },
+                  "effect": { "type": "string", "enum": ["charge", "credit"] },
+                  "taxed": { "type": "boolean" },
+                  "taxed2": { "type": "boolean" },
+                  "project_id": {
+                    "type": "string",
+                    "description": "Keito project for this client",
+                  },
+                  "sort_order": { "type": "integer" },
+                },
+              },
+            },
+          },
+        },
+      },
+    }, {
+      "id": "keito__record_invoice_payment",
+      "name": "Record Invoice Payment",
+      "description": "Record payment on open invoice",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/invoices/{invoiceId}/payments",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Open Keito invoice ID from keito__list_invoices. Drafts cannot receive payments.",
+            "required": true,
+          },
+        },
+        "body": {
+          "amount": {
+            "type": "number",
+            "description":
+              "Amount already received in the invoice currency, at most the outstanding balance",
+            "inputSchema": {
+              "type": "number",
+              "description":
+                "Amount already received in the invoice currency, at most the outstanding balance",
+              "minimum": 0.01,
+              "maximum": 99999999.99,
+            },
+            "required": true,
+          },
+          "paid_at": {
+            "type": "string",
+            "description": "Payment timestamp (ISO 8601), defaults to now",
+          },
+          "notes": { "type": "string", "description": "Payment notes" },
+          "transaction_id": { "type": "string", "description": "Existing transaction reference" },
+          "payment_gateway": {
+            "type": "string",
+            "description": "Name of the gateway that processed the payment",
+          },
+          "send_thank_you": {
+            "type": "boolean",
+            "description": "Disable automatic thank-you email",
+            "default": false,
+            "fixed": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "log_time",
@@ -40063,7 +40335,7 @@ export const connectors: IntegrationConfig[] = [
         "step": 1,
         "title": "Create an API key",
         "description":
-          "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to log time, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
+          "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to write records, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
         "url": "https://app.keito.ai",
       }, {
         "step": 2,
@@ -40080,7 +40352,9 @@ export const connectors: IntegrationConfig[] = [
         "Every request sends Authorization: Bearer <API_KEY> and Keito-Account-Id: <COMPANY_ID>.",
         "Keito refuses changes to approved, invoiced or locked time entries. Check is_locked and is_billed before you update an entry.",
         "Personal read-only sync keys cannot read tasks or write time. Use a full-access key to log time.",
-        "Create Time Entry and Update Time Entry are writes and need write authority; the other tools are read-only.",
+        "Creating or updating time entries, creating draft invoices and recording payments require write access. Other tools are read-only.",
+        "To create drafts, use an owner or administrator key, or a manager key with permission to edit drafts. Recording payments requires permission to manage invoices.",
+        "Record Invoice Payment only logs money already received. It never charges the client or sends a thank-you email. Check the invoice before retrying a write.",
       ],
       "documentation": "https://keito.ai/docs/api-reference/overview",
     },
@@ -50930,7 +51204,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
         },
       },
@@ -50953,7 +51228,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
         },
       },
@@ -50976,7 +51252,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
           "toRecipients": {
             "type": "array",
@@ -54105,6 +54382,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "page[limit]": {
             "type": "number",
             "in": "query",
@@ -54115,6 +54400,42 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Optional inquiry status filter",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextCursor from the previous result to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Reference ID associated with the inquiry's account",
+            "queryName": "filter[reference-id]",
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "description": "Persona account ID (act_...)",
+            "queryName": "filter[account-id]",
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp",
+            "queryName": "filter[created-at-start]",
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp",
+            "queryName": "filter[created-at-end]",
           },
         },
       },
@@ -54127,10 +54448,610 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
             "description": "Persona inquiry ID",
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_user_audit_logs",
+      "name": "List User Audit Logs",
+      "description": "List user audit logs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_user_audit_log",
+      "name": "Get User Audit Log",
+      "description": "Get a user audit log",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs/{userAuditLogId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "userAuditLogId": {
+            "type": "string",
+            "in": "path",
+            "description": "User audit log ID from List User Audit Logs (ual_...)",
+            "required": true,
+            "pattern": "^ual_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__search_webhook_events",
+      "name": "Search Webhook Events",
+      "description": "Search webhook delivery events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/webhook-events/search",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Persona search predicate or boolean query. For failed deliveries use {"attribute":"status","operator":"eq","value":"failed"}. Other attributes include webhook_id, event_id, event_name and updated_at. Only updated_at supports range operators.',
+          },
+          "sort": {
+            "type": "object",
+            "description": 'Sort order, for example {"attribute":"updated_at","direction":"desc"}.',
+          },
+          "page": {
+            "type": "object",
+            "description":
+              "Page size and optional after or before cursor. Use the decoded page[after] value from links.next as after with the same query and sort.",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_inquiry_templates",
+      "name": "List Inquiry Templates",
+      "description": "List inquiry templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_inquiry_template",
+      "name": "Get Inquiry Template",
+      "description": "Get an inquiry template by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_inquiry_template_versions",
+      "name": "List Inquiry Template Versions",
+      "description": "List versions of an inquiry template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "query",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[inquiry-template-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_importers",
+      "name": "List Importers",
+      "description": "List importers with status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_importer",
+      "name": "Get Importer",
+      "description": "Get importer status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers/{importerId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "importerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Importer ID from List Importers (mprt_...)",
+            "required": true,
+            "pattern": "^mprt_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_batch_job",
+      "name": "Get Batch Job",
+      "description": "Get batch job status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_batch_job_errors",
+      "name": "List Batch Job Errors",
+      "description": "List batch errors (possible personal data)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}/errors",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response. Error rows may include personal data from the original submission.",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of row errors per page (1 to 100, default 50)",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the last row-number for the next page. Omit pageBefore.",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the first row-number for the previous page. Omit pageAfter.",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_workflow_runs",
+      "name": "List Workflow Runs",
+      "description": "List workflow runs, most recent first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Workflow run status to filter by, such as in_progress",
+            "queryName": "filter[status]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_workflow_run",
+      "name": "Get Workflow Run",
+      "description": "Get a workflow run by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs/{workflowRunId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowRunId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow run ID from List Workflow Runs (wfr_...)",
+            "required": true,
+            "pattern": "^wfr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_workflow_versions",
+      "name": "List Workflow Versions",
+      "description": "List workflow versions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Workflow ID from a run’s workflow relationship or the Persona dashboard (wfl_...)",
+            "required": true,
+            "pattern": "^wfl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[workflow-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__add_inquiry_tag",
+      "name": "Add Inquiry Tag",
+      "description": "Add an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/add-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to add",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__remove_inquiry_tag",
+      "name": "Remove Inquiry Tag",
+      "description": "Remove an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/remove-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to remove",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__set_inquiry_tags",
+      "name": "Set Inquiry Tags",
+      "description": "Replace all inquiry tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/set-tags",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description":
+              "Set tag-name to the full list of tags to keep. Persona removes omitted tags. An empty list requests removal of all tags.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              },
+            },
             "required": true,
           },
         },
@@ -54144,6 +55065,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/approve",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54162,6 +55091,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/decline",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54208,7 +55145,12 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
-        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
+        "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
+        "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+        "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
+        "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
+        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority.",
+        "To add, remove, or replace inquiry tags, use a key with Inquiry write permission (inquiry.write) and enable writes for the connection.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",
     },

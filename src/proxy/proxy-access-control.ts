@@ -464,7 +464,7 @@ export async function checkProtectedProxyAccess(input: {
     logger?.info("Protected environment requires authentication", {
       ...logContext,
       environmentName: matchingEnv.name,
-      redirectUrl,
+      pathname: url.pathname,
     });
     return { status: 302, message: "Authentication required", redirectUrl };
   }
@@ -480,7 +480,7 @@ export async function checkProtectedProxyAccess(input: {
     logger?.info("Could not extract userId from token", {
       ...logContext,
       environmentName: matchingEnv.name,
-      redirectUrl,
+      pathname: url.pathname,
     });
     return { status: 302, message: "Authentication required", redirectUrl };
   }

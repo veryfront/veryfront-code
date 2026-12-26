@@ -635,9 +635,8 @@ export const getAgUiWireEventSchema = defineSchema((v) =>
       payload: v.object({
         code: v.string().optional(),
         message: v.string().optional(),
-        // Which credit limit refused an INSUFFICIENT_CREDITS request. Declared
-        // so the kind survives decoding the durable stream; the emitter
-        // (`ag-ui-sse.ts`) declares the same closed set.
+        // Keep the credit limit kind when decoding a durable RunError.
+        // The emitter (`ag-ui-sse.ts`) declares the same closed set.
         limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
       }),
     }),

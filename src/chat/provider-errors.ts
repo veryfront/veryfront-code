@@ -278,7 +278,8 @@ function parseKnownProblemBodyInternal(
   const normalizedProblemText = `${error ?? ""} ${suggestion ?? ""}`.toLowerCase();
 
   if (normalizedProblemText.includes("ai provider spend limit")) {
-    return AI_PROVIDER_SPEND_LIMIT_ERROR;
+    const limit = readCreditLimit(body);
+    return limit ? { ...AI_PROVIDER_SPEND_LIMIT_ERROR, limit } : AI_PROVIDER_SPEND_LIMIT_ERROR;
   }
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {

@@ -1,7 +1,8 @@
+import type { RunEventAppend } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import type { TaskContext } from "#veryfront/task/types.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import { readProjectExecutionParent } from "./project-run-parent.ts";
+import { appendParentStep, readProjectExecutionParent } from "./project-run-parent.ts";
 
 const encodeComponent = encodeURIComponent;
 const readJson = Response.prototype.json;
@@ -13,6 +14,7 @@ export function createTaskChildRunner(binding: {
   projectId: string;
   apiUrl: string;
   eventToken?: string;
+  hostAppend?: RunEventAppend;
   authToken: string;
   signal: AbortSignal;
   fetch: typeof globalThis.fetch;
@@ -38,20 +40,18 @@ export function createTaskChildRunner(binding: {
       Authorization: `Bearer ${binding.authToken}`,
       "Content-Type": "application/json",
     };
-    const start = await binding.fetch(`${binding.apiUrl}/runs/${parentId}/events`, {
-      method: "POST",
-      signal: binding.signal,
-      headers: {
-        ...headers,
-        Authorization: `Bearer ${binding.eventToken}`,
-        "Idempotency-Key": `task-child-start:${startKey}`,
-      },
-      body: JSON.stringify({ events: [{ type: "STEP_STARTED", stepId: invocationKey }] }),
-    });
+    const start = await appendParentStep(
+      binding,
+      binding.fetch,
+      parentId,
+      "task-child-start",
+      startKey,
+      JSON.stringify({ events: [{ type: "STEP_STARTED", stepId: invocationKey }] }),
+      binding.signal,
+    );
     if (!start.ok) {
       throw ORCHESTRATION_ERROR.create({ detail: `Task child start failed (${start.status})` });
     }
-    await start.body?.cancel();
     const admitted = await binding.fetch(`${binding.apiUrl}/runs`, {
       method: "POST",
       signal: binding.signal,

@@ -713,6 +713,63 @@ describe("createLocalIntegrationToolSource", () => {
     assert(error.message.includes("unknown"), error.message);
   });
 
+  it("creates Keito drafts and records payments without emailing the client", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "keito");
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      {
+        tools: ["keito__create_invoice", "keito__record_invoice_payment"],
+        credentialProvider: (name) =>
+          name === "KEITO_ACCOUNT_ID" ? "test-company" : TEST_CREDENTIAL,
+      },
+      ({ url, init }) => {
+        assertEquals(headerValue(init, "Keito-Account-Id"), "test-company");
+        assertEquals(headerValue(init, "authorization"), `Bearer ${TEST_CREDENTIAL}`);
+        requests.push([init.method, url.href, JSON.parse(String(init.body))]);
+        return Promise.resolve(Response.json({ id: "created" }, { status: 201 }));
+      },
+    );
+
+    assert(!JSON.stringify(await source.listTools()).includes("send_thank_you"));
+    const draft = {
+      client_id: "client",
+      line_items: [{ description: "Consulting", quantity: 2, unit_price: 50 }],
+    };
+    for (
+      const invalid of [
+        () =>
+          source.executeTool("keito__create_invoice", {
+            client_id: "client",
+            line_items: [{ quantity: -1 }],
+          }),
+        () =>
+          source.executeTool("keito__record_invoice_payment", {
+            invoiceId: "open-invoice",
+            amount: 0,
+          }),
+      ]
+    ) {
+      const error = await assertRejects(invalid, VeryfrontError);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "local-integration-request-invalid");
+    }
+    assertEquals(requests, []);
+
+    await source.executeTool("keito__create_invoice", draft);
+    await source.executeTool("keito__record_invoice_payment", {
+      invoiceId: "open-invoice",
+      amount: 25.5,
+      send_thank_you: true,
+    });
+    assertEquals(requests, [
+      ["POST", "https://app.keito.ai/api/v2/invoices", draft],
+      ["POST", "https://app.keito.ai/api/v2/invoices/open-invoice/payments", {
+        amount: 25.5,
+        send_thank_you: false,
+      }],
+    ]);
+  });
+
   it("executes admitted API-key and Basic tools with project-owned credentials", async () => {
     const directRequests: string[] = [];
     const transport: LocalIntegrationEndpointTransport = (request) => {

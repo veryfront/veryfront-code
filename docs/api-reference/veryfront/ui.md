@@ -1,7 +1,8 @@
 ---
 title: "veryfront/ui"
 description: "`veryfront/ui`: the public UI primitive library. Dependency-light forks of Veryfront Studio's design system (cva/Slot inlined; colours remapped to veryfront's `[var(--token)]` vocabulary; zero external packages). These are the base layer the `veryfront/chat` components are built on: `chat` depends on `ui`, never the reverse."
-order: 46
+order: 44
+status: stable
 ---
 
 ## Import
@@ -459,6 +460,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 ### `veryfront/ui/adapter`
 
+**Beta:** this import path can change in a minor release.
+
 UI primitive-adapter contract (RFC 0001: bring-your-own UI primitive adapters). A behavioural primitive is split into a **Skin** (Tailwind / `cva` / `[var(--token)]` classes, authored once) and **Mechanics** (focus, dismiss, positioning, ARIA, keyboard) supplied by a swappable **adapter**. The contract is **role-tagged component slots + normalized controlled or uncontrolled disclosure props** (`open`, `defaultOpen`, `onOpenChange`): deliberately NOT prop-getters (those only fit React Aria's hooks; Base UI / Ariakit invert composition via `render`). Every adapter: the zero-dependency `builtin` and any third-party engine (Base UI, Radix, React Aria): satisfies these exact shapes, so one set of skin classes works everywhere. Types only. No runtime, no engine imports: this file is safe to pull into `veryfront/ui/adapter` from a consumer-authored adapter.
 
 ```ts
@@ -491,6 +494,8 @@ import type { ComboboxParts, ComboboxState, DialogParts } from "veryfront/ui/ada
 | `UIAdapter`                    | The adapter surface. Each new primitive must also be added to the explicit composition in `context.tsx`, which prevents `undefined` overrides from erasing inherited or builtin slots.                                                                                                                                                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/react/components/ui/adapter/contract.ts) |
 
 ### `veryfront/ui/icons`
+
+**Beta:** this import path can change in a minor release.
 
 Ai - Icons
 

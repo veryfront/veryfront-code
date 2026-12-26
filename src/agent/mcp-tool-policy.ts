@@ -1,5 +1,6 @@
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { withProjectNameReader } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
 import type {
@@ -326,7 +327,7 @@ export function wrapRemoteToolSourceWithMcpPolicy(
         defaultDeniedDetail(toolName),
   });
 
-  return inheritTrustedPlatformSource(source, {
+  const wrapped: RemoteToolSource = inheritTrustedPlatformSource(source, {
     ...source,
     id: serverId,
     listTools: async (context) => {
@@ -362,6 +363,11 @@ export function wrapRemoteToolSourceWithMcpPolicy(
       );
     },
   });
+  return withProjectNameReader(
+    source,
+    wrapped,
+    (read) => async (context) => gate.filterDefinitions(await read(context)),
+  );
 }
 
 type LiveMcpCall = {

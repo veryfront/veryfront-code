@@ -48,6 +48,7 @@ import {
   isIgnorableConversationRunAppendError,
   isPayloadTooLargeConversationRunAppendError,
   isPermanentAuthConversationRunAppendError,
+  isSupersededGenerationConversationRunAppendError,
   isTerminalRunConversationRunAppendError,
   parseAppendConversationRunEventsError,
   readAppendCursorHeaders,
@@ -805,6 +806,7 @@ type ConversationRunAppendDisableReason =
   | "run_terminal"
   | "payload_too_large"
   | "auth_rejected"
+  | "superseded_generation"
   | "invalid_acknowledgement"
   | "invalid_event_batch";
 
@@ -837,6 +839,10 @@ function stoppedAppendFailureReason(
   // ignorable rejections retain the generic stop reason.
   if (isTerminalRunConversationRunAppendError(input.error)) return "run_terminal";
   if (isIgnorableConversationRunAppendError(input.error)) return "ignorable_append_rejection";
+  // A fenced generation is a hand-off, so it must be checked before the generic 401/403.
+  if (isSupersededGenerationConversationRunAppendError(input.error)) {
+    return "superseded_generation";
+  }
   if (isPermanentAuthConversationRunAppendError(input.error)) return "auth_rejected";
   // The same oversized bytes fail every retry, so stop instead of retrying.
   if (isPayloadTooLargeConversationRunAppendError(input.error)) return "payload_too_large";

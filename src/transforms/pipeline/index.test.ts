@@ -1,7 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
+import "../mdx/compiler/__tests__/content-processor-setup.ts";
 /** @module transforms/pipeline/index.test */
 
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import {
   makeTempDir,
@@ -35,6 +41,36 @@ import {
 import { computeConfigHash } from "../../cache/config-hash.ts";
 import { computeShortContentHash } from "../esm/transform-utils.ts";
 import { FRAMEWORK_SRC_DIR } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import { VeryfrontError } from "#veryfront/errors";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+
+describe("content parse failures", () => {
+  for (const extension of ["mdx", "md"]) {
+    it(`keeps broken .${extension} frontmatter and paths out of every pipeline log`, async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      try {
+        const error = await assertRejects(
+          () =>
+            runPipeline(
+              "---\ntitle: [SourceMarker\n---\n# Content",
+              `/project/PathMarker.${extension}`,
+              "/project",
+              { projectId: "content-diagnostics" },
+            ),
+          VeryfrontError,
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertStringIncludes(error.detail ?? "", "SourceMarker");
+        assertEquals(JSON.stringify(entries).includes("Marker"), false);
+        const failures = entries.filter((entry) => entry.level === "error");
+        assertEquals(failures.map((entry) => entry.context), [{ rule: "frontmatter" }]);
+      } finally {
+        unsubscribe();
+      }
+    });
+  }
+});
 
 describe(
   "transformToESM readFile routing",

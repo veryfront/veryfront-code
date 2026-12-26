@@ -1,7 +1,8 @@
 ---
 title: "veryfront/sandbox"
 description: "Isolated workspaces for commands and files."
-order: 35
+order: 34
+status: stable
 ---
 
 ## Import
@@ -203,11 +204,13 @@ Options for creating a sandbox.
 
 Result of a command execution: stdout, stderr, and exit code.
 
-| Property   | Type     | Description                                      | Source                                                                               |
-| ---------- | -------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `stdout`   | `string` | Buffered standard output from command execution. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `stderr`   | `string` | Buffered standard error from command execution.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
-| `exitCode` | `number` | Process exit code.                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| Property           | Type      | Description                                                                         | Source                                                                               |
+| ------------------ | --------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `stdout`           | `string`  | Buffered standard output from command execution.                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `stderr`           | `string`  | Buffered standard error from command execution.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `exitCode`         | `number`  | Process exit code.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `stdoutTruncated?` | `boolean` | Whether standard output was cut short. Omitted when the sandbox does not report it. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
+| `stderrTruncated?` | `boolean` | Whether standard error was cut short. Omitted when the sandbox does not report it.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/types.ts) |
 
 ### `CommandStreamEvent`
 

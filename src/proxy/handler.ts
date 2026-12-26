@@ -1,3 +1,4 @@
+import { projectHost } from "#veryfront/security/http/project-cookies.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { TokenManager, type TokenScope } from "./token-manager.ts";
 import { readServiceTokenProjectId } from "./service-token-project.ts";
@@ -53,6 +54,7 @@ import {
 } from "./legacy-managed-agent-route-denial.ts";
 
 export const INTERNAL_PROXY_HEADERS = [
+  "sec-veryfront-probe",
   "x-token",
   "x-veryfront-project-token",
   "x-project-slug",
@@ -1834,7 +1836,7 @@ export function createProxyContextHeaders(
   if (!ctx.isLocalProject) {
     const cookieHeader = headers.get("cookie");
     if (cookieHeader !== null) {
-      const remainingCookies = stripUserTokenCookie(cookieHeader);
+      const remainingCookies = stripUserTokenCookie(cookieHeader, !!projectHost(ctx.host));
       if (remainingCookies === undefined) headers.delete("cookie");
       else headers.set("cookie", remainingCookies);
     }

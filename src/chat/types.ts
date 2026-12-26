@@ -122,6 +122,7 @@ export type ChatFileUiPart = {
 export type FileUIPartWithUpload = ChatFileUiPart & {
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 /** State for chat tool part. */
@@ -218,6 +219,7 @@ export type ChatModelFilePart = {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 /** Provider model message part that carries a tool call. */
@@ -545,6 +547,7 @@ const getFileUiPartWithUploadSchema = defineSchema((v) =>
     filename: nonEmptyString(v).optional(),
     size: v.number().int().nonnegative().optional(),
     uploadId: nonEmptyString(v).optional(),
+    estimatedTokens: v.number().int().nonnegative().optional(),
     uploadPath: nonEmptyString(v).optional(),
   }).strip()
 );

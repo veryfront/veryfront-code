@@ -6,6 +6,7 @@ import {
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { ENVIRONMENT_ACCESS_TOKEN_USE } from "./proxy-access-control.ts";
+import { isPlatformCookie, LEGACY_SESSION } from "#veryfront/security/http/project-cookies.ts";
 
 const MAX_AUTH_COOKIE_HEADER_CODE_UNITS = 64 * 1024;
 const MAX_USER_TOKEN_CODE_UNITS = 64 * 1024;
@@ -97,15 +98,21 @@ export function extractUserToken(cookieHeader: string): string | undefined {
  * observable by deployed pages, API routes, or middleware. Every other cookie
  * is preserved verbatim for the application. Returns `undefined` when nothing
  * remains.
+ *
+ * On a hosted project, the platform's host-only cookies are removed too. A custom
+ * domain owns its `__Host-` cookies, so only `authToken` is removed there.
  */
-export function stripUserTokenCookie(cookieHeader: string): string | undefined {
+export function stripUserTokenCookie(
+  cookieHeader: string,
+  hostedProject = true,
+): string | undefined {
   const kept: string[] = [];
   for (const part of cookieHeader.split(";")) {
     const trimmed = part.trim();
     if (trimmed === "") continue;
     const separatorIndex = trimmed.indexOf("=");
     const name = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex).trim();
-    if (name === "authToken") continue;
+    if (hostedProject ? isPlatformCookie(name) : name === LEGACY_SESSION) continue;
     kept.push(trimmed);
   }
   if (kept.length === 0) return undefined;

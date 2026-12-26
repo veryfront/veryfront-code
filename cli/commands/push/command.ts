@@ -59,6 +59,7 @@ import {
 } from "veryfront/errors";
 import { brand, createNoopSpinner, createSpinner, formatDuration } from "#cli/ui";
 import { withSpan } from "veryfront/observability/otlp-setup";
+import { validateSourceApprovals } from "#cli/approval-validation";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";
 import {
   annotateOkfBundleMembers,
@@ -1500,6 +1501,7 @@ export function pushCommand(options: PushOptions = {}): Promise<void> {
           options.discoverDeletedGitPaths ?? false,
           options.expectedRepositoryAvailable,
         );
+        await validateSourceApprovals(sourceSnapshot.files);
       } catch (error) {
         spinner.stop();
         throw error;

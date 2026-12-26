@@ -132,7 +132,13 @@ import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
 } from "#veryfront/server/shared/browser-module-boundary.ts";
+import { MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
+import {
+  isEsbuildSourceDiagnostic,
+  isMdxSourceDiagnostic,
+  isParserSourceDiagnostic,
+} from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { snapshotImportMap } from "#veryfront/transforms/pipeline/cache-identity.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
@@ -1210,6 +1216,21 @@ async function collectServerModuleImports(
 /** Carries only the compiler-owned description of unresolved authored imports. */
 class MissingServerImportsError extends Error {}
 
+/** True when a compiler or parser rejected the authored source, rather than failing itself. */
+function isAuthoredSyntaxError(error: unknown): boolean {
+  if (
+    isEsbuildSourceDiagnostic(error) || isParserSourceDiagnostic(error) ||
+    isMdxSourceDiagnostic(error)
+  ) return true;
+  if (!(error instanceof Error)) return false;
+  // The MDX compiler wraps only the errors it attributes to the source. The
+  // module lexer reports its position as `idx`, and Babel reports a duplicate
+  // declaration as a TypeError without one.
+  return (error instanceof VeryfrontError && error.slug === MDX_COMPILE_ERROR.slug) ||
+    typeof (error as { idx?: unknown }).idx === "number" ||
+    (error instanceof TypeError && error.message.startsWith("Duplicate declaration "));
+}
+
 /** Validate discovered tools without executing them or publishing their server sources. */
 async function validateReleaseTools(
   sourceByPath: ReadonlyMap<string, string>,
@@ -1255,12 +1276,20 @@ async function validateReleaseTools(
         ),
       );
     } catch (error) {
-      // Parser/provider output can contain source excerpts and runtime details.
-      // Only the known missing-import diagnostic may leave this validation pass.
-      const reason = error instanceof MissingServerImportsError
-        ? error.message
-        : "invalid module syntax";
-      throw new Error(`Tool build failed: ${path}: ${reason}`);
+      if (error instanceof MissingServerImportsError) {
+        throw new Error(`Tool build failed: ${path}: ${error.message}`);
+      }
+      // A syntax diagnostic can quote the private source, so it is neither
+      // reported nor logged.
+      if (isAuthoredSyntaxError(error)) {
+        throw new Error(`Tool build failed: ${path}: invalid module syntax`);
+      }
+      // The build itself failed. Keep the original for operators only.
+      logger.error("Tool validation failed during release asset build", {
+        path,
+        error: sanitizeError(error),
+      });
+      throw new Error(`Tool build failed: ${path}: internal build error`);
     }
   }
 }

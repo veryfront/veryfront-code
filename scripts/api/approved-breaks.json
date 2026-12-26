@@ -1,0 +1,108 @@
+[
+  {
+    "reason": "A conversation no longer has a category or a single responding agent. The API removed both fields.",
+    "migration": "Remove type from Conversation.create and Conversation.list, and stop importing ConversationType. Use participants, and the senderType and senderId of a message.",
+    "breaks": [
+      "./conversations#ConversationDetails changed",
+      "./conversations#ConversationType export-removed",
+      "./conversations#CreateConversationInput changed",
+      "./conversations#ListConversationsParams changed"
+    ],
+    "digests": {
+      "./conversations#ConversationDetails changed": "e05dac6a22df",
+      "./conversations#ConversationType export-removed": "removed",
+      "./conversations#CreateConversationInput changed": "935d9fa65733",
+      "./conversations#ListConversationsParams changed": "59cd82eda424"
+    }
+  },
+  {
+    "reason": "requested_by_user_id in an agent run summary can be null: runs started by a schedule or another agent have no requesting user.",
+    "migration": "Handle null when you read requested_by_user_id from an agent run summary.",
+    "breaks": [
+      "src/api/contract/api.generated#components changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#components changed": "122c6a38da3f"
+    }
+  },
+  {
+    "reason": "A file part can carry an optional estimatedTokens.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/agent/schemas/agent.schema#getAgentContextSchema changed",
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed",
+      "src/agent/schemas/agent.schema#getMessagePartSchema changed",
+      "src/agent/schemas/agent.schema#getMessageSchema changed"
+    ],
+    "digests": {
+      "src/agent/schemas/agent.schema#getAgentContextSchema changed": "0c8d6a8c5102",
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "49cb238ddbe0",
+      "src/agent/schemas/agent.schema#getMessagePartSchema changed": "e0d3f11493f5",
+      "src/agent/schemas/agent.schema#getMessageSchema changed": "5f34b5594936"
+    }
+  },
+  {
+    "reason": "A command result can say that its output was cut short, in two optional fields.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./sandbox#CommandResult changed"
+    ],
+    "digests": {
+      "./sandbox#CommandResult changed": "460f31b7e64d"
+    }
+  },
+  {
+    "reason": "An integration tool parameter can carry an optional fixed flag.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationConfigSchema changed",
+      "./integrations#IntegrationToolSchema changed",
+      "src/integrations/schema#getIntegrationConfigSchema changed",
+      "src/integrations/schema#getIntegrationToolSchema changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationConfigSchema changed": "1b3ad484552c",
+      "./integrations#IntegrationToolSchema changed": "1c996f8f483e",
+      "src/integrations/schema#getIntegrationConfigSchema changed": "c97b41c633a6",
+      "src/integrations/schema#getIntegrationToolSchema changed": "d8d38b09c310"
+    }
+  },
+  {
+    "reason": "The API no longer returns type or responding_agent_id on conversation records.",
+    "migration": "Remove both fields from generated conversation response reads. Use agent?.id for display and the message sender for authorship.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "6958abecf579"
+    }
+  },
+  {
+    "reason": "Tools can name sensitive arguments, whose values only approvers may read, with an optional sensitiveArguments field.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./tool#DynamicToolConfig changed",
+      "./tool#HostToolDefinition changed",
+      "./tool#Tool changed",
+      "./tool#ToolApprovalRequest changed",
+      "./tool#ToolConfig changed",
+      "./tool#ToolDefinition changed",
+      "./workflow#WorkflowToolApprovalCall changed",
+      "src/tool/approval#ToolApprovalOrigin changed"
+    ],
+    "digests": {
+      "./tool#DynamicToolConfig changed": "69fec47282c4",
+      "./tool#HostToolDefinition changed": "1ebe413893be",
+      "./tool#Tool changed": "2b85c727c6ce",
+      "./tool#ToolApprovalRequest changed": "9d9fffffd7f9",
+      "./tool#ToolConfig changed": "470f6e81ac87",
+      "./tool#ToolDefinition changed": "a3d6eadf3a43",
+      "./workflow#WorkflowToolApprovalCall changed": "1a44a3dea4fe",
+      "src/tool/approval#ToolApprovalOrigin changed": "418969efbb6a"
+    }
+  }
+]

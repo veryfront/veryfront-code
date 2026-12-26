@@ -5,6 +5,7 @@ import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.t
 import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
 import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
 import {
@@ -32,6 +33,7 @@ import {
   assertExists,
   assertMatch,
   assertNotEquals,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -71,7 +73,7 @@ import {
 } from "#veryfront/platform/compat/process/env.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { createAgentServiceEvalAdapter } from "#veryfront/eval/agent-service.ts";
-import { runEval as runEvalDefinition } from "#veryfront/eval/runner.ts";
+import { runEval as runEvalDefinition, runHostedEval } from "#veryfront/eval/runner.ts";
 import {
   datasets,
   evalAgent,
@@ -4952,6 +4954,120 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(requests.some((request) => request.startsWith("PUT ")), true);
   });
 
+  it("completes every built-in build on a shared runtime that refuses project code", async () => {
+    const marker = "__buildRanProjectCode";
+    const globals = globalThis as Record<string, unknown>;
+    const sources = {
+      "pages/index.tsx": `globalThis.${marker} = "page";
+export default function Page() { return <main className="px-4">Hi</main>; }`,
+      "tools/lookup.ts": `import { tool } from "veryfront/tool";
+import { defineSchema } from "veryfront/schemas";
+globalThis.${marker} = "tool";
+export default tool({
+  id: "lookup",
+  description: "Look up a record",
+  inputSchema: defineSchema((v) => v.object({ id: v.string() }))(),
+  execute: ({ id }) => ({ id }),
+});`,
+      "tasks/nightly.ts": `globalThis.${marker} = "task"; export default { run: () => 1 };`,
+    };
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const styleRecorder = createStyleArtifactFetchRecorder();
+    const configs = {
+      "task:release-asset-build": { release_id: "release-1", release_version: 1 },
+      "task:style-artifact-build": { environment_name: "Preview" },
+      "task:dependency-artifact-build": {
+        artifact_id: "11111111-1111-4111-8111-111111111111",
+        attempt_count: 1,
+        identity: {
+          origin_key: "npm:public",
+          package_name: "fixture-package",
+          exact_version: "1.2.3",
+          subpath: "",
+          target: "es2022",
+          profile: "standard-v1",
+        },
+        policy: { decision: "allow" },
+      },
+    };
+
+    for (const [target, config] of Object.entries(configs)) {
+      const runId = `run_refusing_runtime_${target.slice("task:".length)}`;
+      const signed = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        { runId, kind: "task", target, projectId: "proj-1", config },
+        { "x-token": "test-token" },
+      );
+      const ctx = target === "task:style-artifact-build"
+        ? createStyleArtifactCtx(signed.publicKeyPem, {
+          files: Object.entries(sources).map(([path, content]) => ({ path, content })),
+          stylesheet: "@tailwind utilities;",
+        }).ctx
+        : createCtx(signed.publicKeyPem);
+      ctx.config ??= {};
+      // Same shape as a hosted runtime started without the project-code grant.
+      Object.assign(ctx.adapter.fs, {
+        isMultiProjectMode: () => true,
+        isContextualMode: () => false,
+        isFixedProjectMode: () => false,
+        runWithContext: (_slug: string, _token: string, run: () => Promise<unknown>) => run(),
+      });
+      ctx.proxyToken = "test-token";
+      assertEquals(requiresIsolatedProjectRuntime(ctx), true);
+
+      const result = await withMockFetch(
+        (async (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (target === "task:style-artifact-build") return styleRecorder.fetch(input, init);
+          if (url.startsWith("https://esm.sh/")) {
+            return new Response("export const ready = true;", {
+              status: 200,
+              headers: { "Content-Type": "text/javascript" },
+            });
+          }
+          if (url.endsWith("/asset-manifest/builds")) {
+            return json({ id: "build-1", manifest_version: 1, state: "building" });
+          }
+          if (url.includes("/releases/release-1/files?")) {
+            return json({
+              data: Object.entries(sources).map(([path, content], index) => ({
+                id: `file-${index}`,
+                version_id: `version-${index}`,
+                path,
+                content,
+                type: "page",
+                size: content.length,
+                updated_at: "2026-09-30T00:00:00.000Z",
+              })),
+              page_info: { self: null, first: null, next: null, prev: null },
+              release_id: "release-1",
+              release_version: "1",
+            });
+          }
+          if (url.includes("/assets")) return json({ stored: true, existed: false });
+          if (url.endsWith("/asset-manifest")) return json({ state: "ready", manifest_version: 1 });
+          if (url.endsWith("/result")) return json({ accepted: true, state: "ready" });
+          return new Response("Not found", { status: 404 });
+        }) as typeof fetch,
+        async () =>
+          await withEnv(
+            { VF_CACHE_BACKEND: "memory" },
+            async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+          ),
+      );
+
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, true, `${target}: ${payload.error}`);
+      assertEquals(globals[marker], undefined, `${target} ran project code`);
+    }
+    assertEquals(styleRecorder.upserts.at(-1)?.status, "ready");
+  });
+
   it("aborts an in-flight release asset upload and never publishes the manifest", async () => {
     const controller = new AbortController();
     const uploadStarted = Promise.withResolvers<void>();
@@ -6552,8 +6668,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     async function runToolEval(
       target: string,
       mapped = false,
-      oversized = false,
+      oversized: false | "output" | "error" = false,
       requiresKey = false,
+      firstCall?: (signal: AbortSignal) => Promise<string>,
     ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: unknown[] = [];
@@ -6575,6 +6692,13 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               hasToken: "authToken" in (context ?? {}),
               hasSignal: context?.abortSignal instanceof AbortSignal,
             });
+            if (firstCall && text === "one") {
+              assertExists(context?.abortSignal);
+              return firstCall(context.abortSignal);
+            }
+            if (oversized === "error" && text === "one") {
+              throw new Error("\n".repeat(524_288));
+            }
             return Promise.resolve(
               oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
             );
@@ -6608,7 +6732,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         },
         runEval: (definition, options) => {
           recordTimeoutMs = options.recordTimeoutMs;
-          return runEvalDefinition(definition, options);
+          return runHostedEval(definition, {
+            ...options,
+            ...(firstCall ? { recordTimeoutMs: 50 } : {}),
+          });
         },
         uploadEvalReport: async ({ report, reportPath }) => {
           reports.push(report);
@@ -6635,6 +6762,64 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     it("bounds each hosted tool example independently of the task deadline", async () => {
       const { recordTimeoutMs } = await runToolEval("shout");
       assertEquals(recordTimeoutMs, 25_000);
+    });
+
+    it("runs every later case after the cancelled tool finishes async cleanup", async () => {
+      let cleanedUp = false;
+      const { payload, calls, reports } = await runToolEval(
+        "shout",
+        true,
+        false,
+        false,
+        async (signal) => {
+          try {
+            return await new Promise<string>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          } finally {
+            await Promise.resolve();
+            cleanedUp = true;
+          }
+        },
+      );
+      assertEquals(cleanedUp, true);
+      assertEquals(calls.length, 3);
+      assertEquals(payload.result.passed, 1);
+      assertEquals(payload.result.failed, 2);
+      const records = reports[0]!.records;
+      assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+      assertEquals(records.map((record) => record.output), [undefined, "TWO", "THREE"]);
+      assertEquals(records.slice(1).map((record) => record.trace.toolCalls.length), [1, 1]);
+    });
+
+    it("reports later cases as failed while a timed-out tool still runs", async () => {
+      const first = Promise.withResolvers<string>();
+      try {
+        const { payload, calls, reports } = await runToolEval(
+          "shout",
+          true,
+          false,
+          false,
+          () => first.promise,
+        );
+        assertEquals(calls.length, 1);
+        assertEquals(payload.success, false);
+        assertEquals(payload.result.failed, 3);
+        const records = reports[0]!.records;
+        assertEquals(records.map((record) => record.exampleId), ["one", "two", "three"]);
+        assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+        assertEquals(records[0]!.executionInput, { text: "one" });
+        for (const record of records.slice(1)) {
+          assertEquals(record.completed, false);
+          assertStringIncludes(record.error ?? "", "still running");
+          assertEquals(record.executionInput, undefined);
+          assertEquals(record.trace.toolCalls, []);
+          assertEquals(record.metrics, []);
+          assertEquals(record.checks, []);
+        }
+      } finally {
+        first.resolve("ONE");
+      }
     });
 
     for (const target of ["tool:shout", "shout"]) {
@@ -6684,13 +6869,26 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     it("fails oversized tool results before grading and report upload", async () => {
-      const { payload, reports } = await runToolEval("shout", false, true);
+      const { payload, reports } = await runToolEval("shout", false, "output");
       assertEquals(payload.result.failed, 2);
       const record = reports[0]?.records[0];
       assertExists(record);
       assertStringIncludes(record.error ?? "", "over the limit");
       assertEquals(record.output, undefined);
       assertEquals(record.trace.toolCalls[0]?.status, "error");
+    });
+
+    it("bounds thrown tool errors in the uploaded report and trace", async () => {
+      const { payload, reports } = await runToolEval("shout", false, "error");
+      assertEquals(payload.result.failed, 2);
+      const record = reports[0]?.records[0];
+      assertExists(record);
+      assertEquals(record.error?.includes("1048578 bytes, over the limit"), true);
+      assertExists(record.trace.toolCalls[0]?.id);
+      assertEquals(typeof record.trace.toolCalls[0]?.metadata?.durationMs, "number");
+      assertEquals(record.trace.toolCalls[0]?.error, record.error);
+      assertEquals(record.outcome, undefined);
+      assertEquals(reports[0]?.records[1]?.output, "TWO");
     });
 
     it("fails before grading a tool absent from project discovery", async () => {
@@ -23131,6 +23329,9 @@ describe("installed captured framework task execution", () => {
   for (
     const scenario of [
       "accepted",
+      "host-events",
+      "host-child",
+      "host-unavailable",
       "cancel-task",
       "pause-workflow",
       "internal-task",
@@ -23145,7 +23346,10 @@ describe("installed captured framework task execution", () => {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
       const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
-      const accepted = scenario === "accepted" || internal || cancel || pause;
+      const child = scenario === "host-child";
+      const hosted = child || scenario === "host-events" || scenario === "host-unavailable";
+      const accepted = child || scenario === "accepted" || internal || cancel || pause ||
+        scenario === "host-events";
       const calls: string[] = [];
       const entered = Promise.withResolvers<void>();
       const projectId = "10000000-1000-4000-8000-100000000001",
@@ -23200,6 +23404,7 @@ describe("installed captured framework task execution", () => {
         attemptId,
         kind: body.kind,
         ...(cancel || pause ? { hostStopExpiresAt } : {}),
+        ...(hosted ? { hostEvents: true } : {}),
         target: body.target,
         runtimeConfiguration: reference,
         requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
@@ -23227,6 +23432,19 @@ describe("installed captured framework task execution", () => {
                   cursor > 0,
                   "execution entry must be acknowledged before authored task code",
                 );
+                if (child) {
+                  assertExists(context.runChild);
+                  const runChild = context.runChild;
+                  await assertRejects(
+                    () =>
+                      runChild({
+                        target: { type: "task", id: "child" },
+                        idempotencyKey: "child-step",
+                      }),
+                    Error,
+                    "Task child start failed (409)",
+                  );
+                }
                 if (cancel) {
                   assertExists(context.signal);
                   const aborted = Promise.withResolvers<void>();
@@ -23255,6 +23473,37 @@ describe("installed captured framework task execution", () => {
         undefined,
         installation,
         stop?.transport,
+        hosted
+          ? async (endpoint, text, _signal, digest, stepKind) => {
+            calls.push(endpoint);
+            if (scenario === "host-unavailable") throw new Error("Missing host");
+            if (stepKind !== undefined) {
+              assertEquals(stepKind, "task-child-start");
+              assertEquals(digest, await computeHash(`${canonicalRunId}:${attemptId}:child-step`));
+              calls.push(stepKind);
+              return { status: 409, body: null };
+            }
+            const payload = JSON.parse(text);
+            if (payload.schema_snapshot) {
+              assertEquals(digest, undefined);
+              schemaAcks++;
+            } else {
+              assert(/^[a-f0-9]{64}$/.test(digest ?? ""));
+              cursor += payload.events.length;
+            }
+            return {
+              status: 200,
+              body: Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: payload.events.length,
+                ...(payload.schema_snapshot
+                  ? { schema_snapshot_ack: { version: 1, outcome: "stored" } }
+                  : {}),
+              }).body,
+            };
+          }
+          : undefined,
       );
       const eventToken = createProjectRunEventToken({
         runId,
@@ -23316,8 +23565,10 @@ describe("installed captured framework task execution", () => {
       try {
         const operation = runtime.operations.get("project.run.execute");
         assert(operation?.mode === "stream");
+        let direct = 0;
         const response = await withMockFetch(
           async (url, init) => {
+            if (hosted) direct++;
             assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
             const payload = requestJsonBody(init);
             if (payload?.schema_snapshot) {
@@ -23346,6 +23597,12 @@ describe("installed captured framework task execution", () => {
               deadline: Date.now() + 10000,
             })),
         );
+        if (hosted) {
+          assertEquals(direct, 0);
+          assertEquals(calls[0], "events");
+          if (accepted) assert(calls.length >= 2);
+          if (child) assertEquals(calls.filter((call) => call === "task-child-start").length, 1);
+        }
         if (cancel) {
           assertEquals(executions, 1);
           assertEquals(calls, ["run.cancellation-status", "settled", "run.cancellation-ack"]);

@@ -130,6 +130,28 @@ export function isPayloadTooLargeConversationRunAppendError(
   );
 }
 
+const SUPERSEDED_GENERATION_APPEND_REJECTION_DETAIL =
+  "Worker event credential belongs to a superseded execution generation";
+
+/**
+ * The API no longer accepts this worker's execution generation: the run parked, was handed to
+ * a newer worker, or is being cancelled. The credential itself is fine and the run lives on
+ * elsewhere, so this is an expected hand-off rather than an auth failure. The API sends it
+ * under the generic `authorization-denied` slug, so the detail is what names it.
+ *
+ * It says nothing about finalization: the same generation may still be the one whose finalize
+ * the API defers, so callers must not treat it like {@link isTerminalRunConversationRunAppendError}.
+ */
+export function isSupersededGenerationConversationRunAppendError(
+  error: unknown,
+): error is AppendConversationRunEventsError {
+  return (
+    error instanceof AppendConversationRunEventsError &&
+    error.status === 403 &&
+    error.detail === SUPERSEDED_GENERATION_APPEND_REJECTION_DETAIL
+  );
+}
+
 /** Error shape for permanent auth rejection while appending run events. */
 export function isPermanentAuthConversationRunAppendError(
   error: unknown,

@@ -5,11 +5,14 @@ import type { CreateSandboxShellToolsInput } from "veryfront/extensions/sandbox"
 
 const MAX_OUTPUT_LENGTH = 30_000;
 
-function truncateOutput(output: string, stream: string): string {
-  if (output.length <= MAX_OUTPUT_LENGTH) return output;
-  return `${output.slice(0, MAX_OUTPUT_LENGTH)}\n\n[${stream} truncated: ${
-    output.length - MAX_OUTPUT_LENGTH
-  } characters removed]`;
+function truncateOutput(output: string, stream: "stdout" | "stderr") {
+  if (output.length <= MAX_OUTPUT_LENGTH) return {};
+  const prefix = output.slice(0, MAX_OUTPUT_LENGTH);
+  const removed = output.length - MAX_OUTPUT_LENGTH;
+  return {
+    [stream]: `${prefix}\n\n[${stream} truncated: ${removed} characters removed]`,
+    [`${stream}Truncated`]: true,
+  };
 }
 
 /** Create tools for the supplied sandbox without local file discovery. */
@@ -36,8 +39,8 @@ export function createBashTool(input: CreateSandboxShellToolsInput): { tools: To
         ) as { stdout: string; stderr: string; exitCode: number };
         return {
           ...result,
-          stdout: truncateOutput(result.stdout, "stdout"),
-          stderr: truncateOutput(result.stderr, "stderr"),
+          ...truncateOutput(result.stdout, "stdout"),
+          ...truncateOutput(result.stderr, "stderr"),
         };
       },
     }),

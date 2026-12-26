@@ -1081,7 +1081,18 @@ describe("integration endpoint specs", () => {
       time_report_by_team: ["GET", `${base}/reports/time/team`, false],
       list_invoices: ["GET", `${base}/invoices`, false],
       get_invoice: ["GET", `${base}/invoices/{invoiceId}`, false],
+      create_invoice: ["POST", `${base}/invoices`, true],
+      record_invoice_payment: ["POST", `${base}/invoices/{invoiceId}/payments`, true],
     });
+
+    const create = getTool("keito", "create_invoice");
+    const payment = getTool("keito", "record_invoice_payment");
+    assertEquals(create.kind, "write");
+    assertEquals(payment.kind, "write");
+    assertEquals(create.endpoint?.body?.client_id?.required, true);
+    assertEquals(payment.endpoint?.params?.invoiceId?.in, "path");
+    assertEquals(payment.endpoint?.params?.invoiceId?.required, true);
+    assertEquals(payment.endpoint?.body?.amount?.required, true);
 
     // Account scope comes from the connection's Keito-Account-Id header, never
     // from a model-supplied argument.
@@ -1418,7 +1429,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 137 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 144 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1441,7 +1452,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 137);
+    assertEquals(totalEndpointTools, 144);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
@@ -3341,6 +3352,17 @@ describe("integration endpoint specs", () => {
     assertEquals(toolFiles.sort(), expectedFiles);
   });
 
+  it("ships Gmail filter settings as an opt-in grant in the scaffold", async () => {
+    const files = new URL("../../templates/integrations/gmail/files/", import.meta.url);
+    const route = await Deno.readTextFile(new URL("app/api/auth/gmail/route.ts", files));
+    const example = await Deno.readTextFile(new URL("_env.example", files));
+    assertStringIncludes(example, "GMAIL_FILTER_WRITES_ENABLED=false");
+    assertStringIncludes(route, 'getEnv("GMAIL_FILTER_WRITES_ENABLED") === "true"');
+    assertStringIncludes(route, "authOptions:");
+    assertStringIncludes(route, "...gmailConfig.defaultScopes");
+    assertStringIncludes(route, "https://www.googleapis.com/auth/gmail.settings.basic");
+  });
+
   it("keeps gmail connector tools aligned with scaffolded tool files", async () => {
     const gmail = getConnector("gmail");
     const toolFiles: string[] = [];
@@ -3867,6 +3889,15 @@ describe("integration endpoint specs", () => {
       historicalToolSummaries["github__get_pr"],
       getPr.endpoint?.response?.historicalSummary,
     );
+  });
+
+  it("explains how to format Outlook draft comments safely", () => {
+    for (const id of ["create_reply_draft", "create_reply_all_draft", "create_forward_draft"]) {
+      const description = getTool("outlook", id).endpoint?.body?.comment?.description ?? "";
+      assertStringIncludes(description, "HTML", id);
+      assertMatch(description, /escape untrusted text/i, id);
+      assertStringIncludes(description, "<br>", id);
+    }
   });
 
   it("publishes the practical Outlook mail and calendar tool surface", () => {

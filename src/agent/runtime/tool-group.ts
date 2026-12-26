@@ -129,3 +129,46 @@ export function appToolGroups(namespace: string, ids: readonly string[]) {
   }
   return groups;
 }
+
+/** Group keys are ASCII. Compare the tails after the first edit, including adjacent swaps. */
+function oneEditApart(left: string, right: string): boolean {
+  if (left.length > right.length) return oneEditApart(right, left);
+  if (right.length - left.length > 1 || left === right) return false;
+  let i = 0;
+  while (i < left.length && left[i] === right[i]) i++;
+  if (left.length !== right.length) {
+    return privateTextSlice(left, i) === privateTextSlice(right, i + 1);
+  }
+  if (privateTextSlice(left, i + 1) === privateTextSlice(right, i + 1)) return true;
+  return left[i] === right[i + 1] && left[i + 1] === right[i] &&
+    privateTextSlice(left, i + 2) === privateTextSlice(right, i + 2);
+}
+
+type GroupCandidate = { readonly name: string; readonly discovery?: unknown };
+
+function retryGroupKey(tool: GroupCandidate, kind: "namespace" | "resource" | "subgroup") {
+  if (kind === "resource") return toolGroupPrefix(tool);
+  const identity = parseIntegrationToolIdentity(tool.name);
+  if (!identity) return;
+  if (kind === "namespace") return `${identity.integration}__`;
+  if (identity.integration === "veryfront") return;
+  return `${identity.integration}__#${appResource(identity.toolId)}`;
+}
+
+/** Only suggest a unique spelling from the same bounded catalog that was searched. */
+export function suggestToolGroup(
+  query: string,
+  kind: "namespace" | "resource" | "subgroup",
+  candidates: readonly GroupCandidate[],
+): string | undefined {
+  // A range selects exact, case-sensitive endpoints. Never correct its boundaries.
+  if (kind === "subgroup" && !testPrivateRegExp(/__#[a-z0-9]+$/, query)) return;
+  let suggestion: string | undefined;
+  for (let i = 0; i < candidates.length; i++) {
+    const key = retryGroupKey(candidates[i]!, kind);
+    if (!key || key === suggestion || key.length > 256 || !oneEditApart(query, key)) continue;
+    if (suggestion) return;
+    suggestion = key;
+  }
+  return suggestion;
+}

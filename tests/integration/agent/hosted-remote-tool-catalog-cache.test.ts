@@ -202,7 +202,7 @@ describe("hosted remote tool catalog per-run cache", () => {
               "chat.listRemoteTools",
               "chat.fetchRemoteCatalog",
               "chat.normalizeRemoteCatalog",
-              "chat.copyRemoteCatalog",
+              "chat.listRemoteToolNames",
               "chat.fetchToolAccessProfile",
             ]);
             const stream = await runtime.agent.stream({
@@ -219,8 +219,9 @@ describe("hosted remote tool catalog per-run cache", () => {
             assertEquals(count("chat.prepareRemoteTool"), 1);
             assertEquals(count("chat.executeRemoteTool"), 1);
             assertEquals(count("chat.normalizeRemoteCatalog"), 1);
+            assertEquals(count("chat.listRemoteToolNames"), 1);
             assertEquals(
-              count("chat.copyRemoteCatalog"),
+              count("chat.copyRemoteCatalog") + count("chat.listRemoteToolNames"),
               count("chat.listRemoteTools") + count("chat.prepareRemoteTool"),
             );
           } finally {

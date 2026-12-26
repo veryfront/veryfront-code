@@ -276,8 +276,11 @@ export async function rewriteNodeExternalImports(
   return await replaceSpecifiers(code, (specifier) => replacements.get(specifier));
 }
 
-export function rewriteCompiledBinaryVeryfrontImports(code: string): string {
-  return rewriteCompiledVeryfrontImportsForRoute(code);
+export function rewriteCompiledBinaryVeryfrontImports(
+  code: string,
+  shims?: Map<string, string>,
+): Promise<string> {
+  return rewriteCompiledVeryfrontImportsForRoute(code, shims);
 }
 
 export function rewriteCompiledBinaryUserDependencyImports(
@@ -392,9 +395,10 @@ export type FrameworkLinkage = "host" | "worker";
 export interface RewriteExternalImportsOptions {
   /**
    * `host` (default) source is imported from a temp file in the host realm.
+   * `defer` keeps bare imports in the host cache until the loader writes its sidecars.
    * `worker` source is imported by a project worker from a `data:` URL.
    */
-  frameworkLinkage?: FrameworkLinkage;
+  frameworkLinkage?: FrameworkLinkage | "defer";
   /** Override compiled-binary detection, for tests. */
   compiled?: boolean;
   /** Override framework module resolution for worker linkage, for tests. */
@@ -466,13 +470,13 @@ export async function rewriteExternalImports(
     // runtime shims written beside it. Worker source is imported from a data:
     // URL, where those relative shims cannot resolve, so it links to the
     // embedded framework modules directly.
-    if (compiled) {
+    if (compiled && options.frameworkLinkage !== "defer") {
       transformed = options.frameworkLinkage === "worker"
         ? await linkCompiledWorkerVeryfrontImports(
           transformed,
           options.workerFrameworkLinkage,
         )
-        : rewriteCompiledBinaryVeryfrontImports(transformed);
+        : await rewriteCompiledBinaryVeryfrontImports(transformed);
     }
   }
 

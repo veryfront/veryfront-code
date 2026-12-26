@@ -481,6 +481,7 @@ export async function createPage() {
                   createArtifacts,
                   maxConcurrentRenders: 2,
                   drainTimeoutMs: 10_000,
+                  publicationTimeoutMs: 30_000,
                   launchTimeoutMs: 30_000,
                   createExecutor: (publication, admittedIdentity) =>
                     createExecutor(

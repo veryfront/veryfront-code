@@ -22,10 +22,13 @@
  * the filesystem layout of the machine that ran the check.
  */
 
-const ROOT = (Deno.args[0] ?? Deno.cwd()).replace(/\/+$/, "");
+import {
+  documentedExports,
+  readEntryStatuses,
+  SYNTHETIC_PARENTS,
+} from "./entry-statuses.ts";
 
-/** Slugs that own only deep imports and have no top-level barrel JSDoc. */
-const SYNTHETIC_PARENTS = new Set<string>();
+const ROOT = (Deno.args[0] ?? Deno.cwd()).replace(/\/+$/, "");
 
 interface ValidationError {
   exportPath: string;
@@ -90,7 +93,10 @@ export function extractReferenceDescription(line: string): string | undefined {
 
 function main(): void {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
-  const exports: Record<string, string> = denoConfig.exports ?? {};
+  const exports = documentedExports<string>(
+    denoConfig.exports ?? {},
+    readEntryStatuses(ROOT),
+  );
 
   // Only check top-level export paths for JSDoc tags (skip deep subpaths).
   const topLevel = Object.entries(exports).filter(([path]) => {
@@ -143,7 +149,7 @@ function main(): void {
   for (const [exportPath] of topLevel) {
     requiredSlugs.add(topLevelSlug(exportPath));
   }
-  for (const slug of SYNTHETIC_PARENTS) {
+  for (const slug of Object.keys(SYNTHETIC_PARENTS)) {
     requiredSlugs.add(slug);
   }
 

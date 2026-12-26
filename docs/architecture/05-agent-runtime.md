@@ -59,6 +59,22 @@ sequenceDiagram
 5. Runtime errors are converted to Veryfront error shapes before reaching public
    handlers.
 
+## Model access in isolated API routes
+
+When an isolated API route calls `generate()` or `stream()` on an agent, the
+agent loop and its project tools run in the worker. This applies whether the
+route creates the agent or imports it from `agents/`.
+
+For Veryfront Cloud models, the worker asks the host to resolve the model and
+make the provider calls in the project's request context. The host keeps the
+platform credentials. It returns the result to the worker or, for a stream,
+delivers one frame each time the worker asks for more. The host closes any
+remaining model streams when the request ends.
+
+Model resolution stays in the worker for `local/` models and agents with a
+`resolveModelTransport` hook. The worker also contacts a provider directly
+when it can use the project's own key or registered runtime.
+
 ## Message schema compatibility
 
 Agent message parts use the canonical tool-call shape with a `tool-` prefixed
