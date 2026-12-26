@@ -529,6 +529,37 @@ describe("external-import-rewriter", () => {
       assertEquals(out.includes(`"veryfront/knowledge"`), false);
     });
 
+    it("keeps earlier framework imports of a project without its own copy", async () => {
+      const runningPackage = {
+        packageUrl: new URL("file:///opt/host/node_modules/veryfront/package.json"),
+        exports: { "./agent": { import: "./esm/src/agent/public.js" } },
+      };
+      const rewrite = (files: Record<string, string>) =>
+        rewriteNodeExternalImports(
+          [
+            `import { createConversationRecord } from "veryfront/agent";`,
+            `import { NOT_FOUND } from "veryfront/errors/general";`,
+          ].join("\n"),
+          "/srv/app",
+          createFakeFileSystem(files),
+          new Map(),
+          { loadRunningPackage: () => Promise.resolve(runningPackage) },
+        );
+
+      const hosted = await rewrite({});
+      assertStringIncludes(hosted, "/opt/host/node_modules/veryfront/esm/src/agent/index.js");
+      assertStringIncludes(hosted, "veryfront/esm/src/errors/error-registry/general.js");
+
+      // A project that installs the package gets the exports of its version.
+      const installed = await rewrite({
+        "/srv/app/node_modules/veryfront/package.json": JSON.stringify({
+          exports: { "./agent": { import: "./esm/src/agent/public.js" } },
+        }),
+      });
+      assertStringIncludes(installed, "/opt/host/node_modules/veryfront/esm/src/agent/public.js");
+      assertStringIncludes(installed, `from "veryfront/errors/general"`);
+    });
+
     it("still falls back when the running package throws an unprintable value", async () => {
       // The warning converts what was thrown to text; a value that cannot be
       // converted must not abort the fallback.

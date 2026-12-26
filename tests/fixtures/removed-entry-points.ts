@@ -1,52 +1,6 @@
-/**
- * Import paths that left the package exports. Projects on the hosted
- * platform may still import them, so the runtime keeps resolving every one.
- */
-export const REMOVED_ENTRY_POINTS = [
-  "veryfront/agent/pause-checkpoint",
-  "veryfront/runtime/managed-recovery-snapshot",
-  "veryfront/agent/executor-runtime",
-  "veryfront/agent/managed-broker",
-  "veryfront/agent/trusted-broker",
-  "veryfront/agent/identity",
-  "veryfront/channels/control-plane",
-  "veryfront/channels/invoke",
-  "veryfront/workflow/registry",
-  "veryfront/workflow/claude-code/types",
-  "veryfront/workflow/discovery",
-  "veryfront/events/canonical-v1",
-  "veryfront/observability/otlp-setup",
-  "veryfront/errors/general",
-  "veryfront/errors/module",
-  "veryfront/utils",
-  "veryfront/utils/logger",
-  "veryfront/release-assets",
-  "veryfront/provider/veryfront-cloud/cli-context",
-  "veryfront/provider/shared",
-  "veryfront/provider/openai-reasoning",
-  "veryfront/provider/types",
-  "veryfront/integrations/diagnostics",
-  "veryfront/extensions/types",
-  "veryfront/extensions/distributed",
-  "veryfront/extensions/distributed/agent-memory-support",
-  "veryfront/extensions/distributed/cache-support",
-  "veryfront/extensions/distributed/rate-limit-support",
-  "veryfront/extensions/distributed/routing-invalidation-support",
-  "veryfront/extensions/dev-ui",
-  "veryfront/extensions/dev-ui/protocol",
-  "veryfront/extensions/rendering",
-  "veryfront/extensions/compat",
-  "veryfront/extensions/first-party-import",
-  "veryfront/extensions/websocket",
-  "veryfront/platform",
-  "veryfront/platform/path",
-  "veryfront/scaffold",
-  "veryfront/chat/message-prep",
-  "veryfront/server/http-broker",
-  "veryfront/server/http-runtime",
-  "veryfront/server/http-resolver",
-  "veryfront/server/http-host",
-] as const;
+import { REMOVED_ENTRY_POINTS } from "#veryfront/platform/compat/earlier-package-exports.ts";
+
+export { REMOVED_ENTRY_POINTS };
 
 /** Names that left an entry point whose path stayed, with one example each. */
 export const REMOVED_NAMES = {

@@ -2,6 +2,7 @@ import { isCompiledBinary, serverLogger } from "#veryfront/utils";
 import { redactedErrorMessage } from "./path-redaction.ts";
 import type { FileSystem } from "#veryfront/platform/compat/fs.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { resolveEarlierFrameworkImport } from "#veryfront/platform/compat/earlier-package-exports.ts";
 import { isDeno, isNode } from "#veryfront/platform/compat/runtime.ts";
 import { rewriteNpmImports } from "#veryfront/transforms/npm-import-rewrites.ts";
 import { resolveContainedPackagePath } from "#veryfront/transforms/import-rewriter/package-resolution.ts";
@@ -254,6 +255,18 @@ export async function rewriteNodeExternalImports(
       const subpath = specifier === "veryfront" ? "." : "./" + specifier.slice("veryfront/".length);
 
       if (runningPackage) {
+        // Only a hosted project has no copy of its own.
+        projectExports ??= await loadVeryfrontExportsMap(projectDir, fs);
+        const earlier = Object.keys(projectExports).length === 0
+          ? resolveEarlierFrameworkImport(
+            specifier,
+            new URL("esm/src/platform/compat/module.js", runningPackage.packageUrl).href,
+          )
+          : null;
+        if (earlier) {
+          replacements.set(specifier, earlier);
+          continue;
+        }
         try {
           const resolved = resolveVeryfrontPackageExport(specifier, runningPackage);
           logger.debug(`Resolved ${specifier} from the running package`);
