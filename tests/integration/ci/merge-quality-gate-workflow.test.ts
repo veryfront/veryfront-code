@@ -795,6 +795,135 @@ describe("merge quality gate workflow", () => {
     for (const result of results) assertEquals(result.status, "fulfilled", String(result));
   });
 
+  it("retries the coverage transfer once only for a pre-send connection timeout", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "jobs");
+    for (
+      const [job, action] of [["coverage-shards", "upload"], ["coverage", "download"]] as const
+    ) {
+      const steps = asRecord(jobs[job], job).steps as YamlRecord[];
+      const transfers = steps.filter((step) =>
+        String(step.uses).startsWith(`actions/${action}-artifact@`)
+      );
+      assertEquals(transfers.length, 2, job);
+      const [first, retry] = transfers;
+      assert(first && retry);
+      assertEquals(first.id, "transfer");
+      assertEquals(first["continue-on-error"], true);
+      assertStringIncludes(
+        String(asRecord(first.env, "env").NODE_OPTIONS),
+        "--import=./scripts/ci/coverage-connection.mjs",
+      );
+      assertEquals(retry.id, "retry");
+      assertEquals(retry.uses, first.uses);
+      assertEquals(retry.with, first.with);
+      assertEquals(retry["continue-on-error"], undefined);
+      for (const step of transfers) assertEquals(step["timeout-minutes"], 4);
+      if (action === "upload") {
+        assertEquals(asRecord(first.with, "upload")["if-no-files-found"], "error");
+      }
+      const gate = steps[steps.indexOf(retry) + 1];
+      assert(gate);
+      assertEquals(gate.run, "exit 1");
+      assertEquals(gate["continue-on-error"], undefined);
+      for (
+        const [outcome, timeout, second, shouldRetry, shouldFail] of [
+          ["success", "", "skipped", false, false],
+          ["failure", "", "skipped", false, true],
+          ["failure", "true", "success", true, false],
+          ["failure", "true", "failure", true, true],
+          ["failure", "true", "skipped", true, true],
+        ] as const
+      ) {
+        const context = {
+          "steps.transfer.outcome": outcome,
+          "steps.transfer.outputs.connect_timeout": timeout,
+          "steps.retry.outcome": second,
+        };
+        assertEquals(evaluateWorkflowCondition(String(retry.if), context), shouldRetry);
+        assertEquals(evaluateWorkflowCondition(String(gate.if), context), shouldFail);
+        assertEquals(
+          evaluateWorkflowCondition(String(retry.if), context, {
+            success: false,
+            failure: true,
+            cancelled: false,
+          }),
+          false,
+        );
+      }
+    }
+  });
+
+  it("distinguishes a failed connection from an ambiguous artifact write", async () => {
+    const directory = await makeTempDir();
+    try {
+      const output = `${directory}/outputs`;
+      for (
+        const [method, code, syscall, expected, repeat = "once"] of [
+          ["CreateArtifact", "ETIMEDOUT", "connect", true],
+          ["ListArtifacts", "ETIMEDOUT", "connect", true],
+          ["FinalizeArtifact", "ETIMEDOUT", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "read", false],
+          ["CreateArtifact", "ECONNREFUSED", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "", false],
+          ["CreateArtifact", "aggregate", "connect", true],
+          ["ListArtifacts", "aggregate", "connect", true],
+          ["CreateArtifact", "aggregate-mixed", "connect", false],
+          ["CreateArtifact", "aggregate-read", "connect", false],
+          ["CreateArtifact", "aggregate-empty", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "connect", false, "twice"],
+        ] as const
+      ) {
+        await Deno.writeTextFile(output, "");
+        // Fail lookup locally before any packets leave the process.
+        const result = await new Deno.Command("node", {
+          args: [
+            "-e",
+            `
+            const [method, code, syscall, repeat] = process.argv.slice(1);
+            for (let i = 0; i < (repeat === "twice" ? 2 : 1); i++) {
+              const request = require("node:https").request({
+                host: "fixture.invalid",
+                method: "POST",
+                path: "/twirp/github.actions.results.api.v1.ArtifactService/" + method,
+                lookup: (_, options, done) => {
+                  let error = Object.assign(new Error(), {code, syscall});
+                  if (code.startsWith("aggregate")) {
+                    const errors = code === "aggregate-empty" ? [] : [
+                      Object.assign(new Error(), {code: "ETIMEDOUT", syscall: "connect"}),
+                      Object.assign(new Error(), {
+                        code: code === "aggregate-mixed" ? "ECONNREFUSED" : "ETIMEDOUT",
+                        syscall: code === "aggregate-read" ? "read" : "connect",
+                      }),
+                    ];
+                    error = Object.assign(new AggregateError(errors), {code: "ETIMEDOUT"});
+                  }
+                  process.nextTick(done, error);
+                },
+              });
+              request.on("error", () => { process.exitCode = 1; });
+              request.end();
+            }
+          `,
+            method,
+            code,
+            syscall,
+            repeat,
+          ],
+          env: {
+            GITHUB_OUTPUT: output,
+            NODE_OPTIONS: "--import=./scripts/ci/coverage-connection.mjs",
+          },
+          signal: AbortSignal.timeout(10_000),
+        }).output();
+        assertEquals(result.code, 1);
+        assertEquals(new TextDecoder().decode(result.stderr), "");
+        assertEquals(await Deno.readTextFile(output), expected ? "connect_timeout=true\n" : "");
+      }
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
   it("uploads raw shard reports so block ids are normalized only in the final merge", async () => {
     const jobs = asRecord((await readWorkflow()).jobs, "cicd workflow jobs");
     const shards = asRecord(jobs["coverage-shards"], "coverage shards job");
