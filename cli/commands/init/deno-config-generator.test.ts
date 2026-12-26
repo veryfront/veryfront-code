@@ -3,6 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { join } from "veryfront/platform/path";
 
 import { createDenoConfig } from "./deno-config-generator.ts";
@@ -21,20 +22,21 @@ describe("deno-config-generator", () => {
       }
     });
 
-    it("writes standard developer tasks through pinned Deno npm specs", async () => {
+    it("writes standard developer tasks with the starter npm range", async () => {
       const tmpDir = await Deno.makeTempDir();
       try {
         await createDenoConfig(tmpDir);
         const parsed = JSON.parse(
           await Deno.readTextFile(join(tmpDir, "deno.json")),
         );
-        assertEquals(parsed.tasks.dev, `deno run -A npm:veryfront@${VERSION} dev`);
-        assertEquals(parsed.tasks.build, `deno run -A npm:veryfront@${VERSION} build`);
+        const range = firstPartyVersions(VERSION).starter;
+        assertEquals(parsed.tasks.dev, `deno run -A npm:veryfront@${range} dev`);
+        assertEquals(parsed.tasks.build, `deno run -A npm:veryfront@${range} build`);
         assertEquals(
           parsed.tasks.start,
-          `deno run -A npm:veryfront@${VERSION} serve`,
+          `deno run -A npm:veryfront@${range} serve`,
         );
-        assertEquals(parsed.tasks.eval, `deno run -A npm:veryfront@${VERSION} eval`);
+        assertEquals(parsed.tasks.eval, `deno run -A npm:veryfront@${range} eval`);
         assertEquals(parsed.tasks.preview, undefined);
       } finally {
         await Deno.remove(tmpDir, { recursive: true });
