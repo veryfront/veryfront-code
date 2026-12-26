@@ -410,6 +410,39 @@ describe("project browser exchange", () => {
       400,
     );
   });
+  it("keeps optional exchange failures anonymous while a protected gate stays closed", async () => {
+    const preview = { ...context, error: undefined };
+    for (
+      const [exchange, status] of [[() => Promise.resolve(null), 401], [
+        () => Promise.reject(new Error("unavailable")),
+        503,
+      ]] as const
+    ) {
+      const start = await begin(navigation("/story?q=1"), preview, exchange);
+      const challenge = new URL(start!.headers.get("location")!).searchParams.get(
+        "code_challenge",
+      )!;
+      const cookie = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+      const callback = navigation(
+        "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+        shared + "; " + cookie,
+      );
+      const fallback = await projectSessionResponse(callback, preview, exchange);
+      assertEquals(fallback?.headers.get("location"), origin + "/story?q=1");
+      assertEquals(fallback!.headers.getSetCookie()[0]!.includes("Max-Age=0"), true);
+      const anonymous = fallback!.headers.getSetCookie()[1]!.split(";")[0]!;
+      assertEquals(anonymous.startsWith("__Host-authToken=anonymous~"), true);
+      assertEquals(
+        await projectSessionResponse(
+          navigation("/story?q=1", shared + "; " + anonymous),
+          preview,
+          exchange,
+        ),
+        undefined,
+      );
+      assertEquals((await projectSessionResponse(callback, context, exchange))?.status, status);
+    }
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);

@@ -217,6 +217,19 @@ export async function projectSessionResponse(
     if (ctx.error && !protectedRedirect && ctx.error.status !== 403) {
       return refuse(ctx.error.status);
     }
+    const anonymous = () =>
+      redirect(
+        state.destination.href,
+        clear,
+        HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes +
+          "; Max-Age=60",
+      );
+
+    const onFailure = (status: number) =>
+      !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot &&
+        !ctx.hasProjectSession
+        ? anonymous()
+        : refuse(status);
     if (url.searchParams.has("begin")) {
       if (codes.length || state.callbackMarker !== null) return refuse(400);
       // Sample the same path before and after the API visit. An application's
@@ -237,7 +250,7 @@ export async function projectSessionResponse(
           state.pageDigests,
         ]),
       );
-      if (pending.length > 3800) return refuse(414);
+      if (pending.length > 3800) return onFailure(414);
       return redirect(target.href, name + "=" + pending + "; " + attributes + "; Max-Age=120");
     }
     if (!state.callbackMarker) return refuse(400);
@@ -249,13 +262,7 @@ export async function projectSessionResponse(
           HOST_SESSION + "=; " + attributes + "; Max-Age=0",
         );
       }
-      // Anonymous public previews must not bounce indefinitely on a stale legacy cookie.
-      return redirect(
-        state.destination.href,
-        clear,
-        HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes +
-          "; Max-Age=60",
-      );
+      return anonymous();
     }
     if (!valuePattern.test(codes[0]!)) return refuse(400);
     try {
@@ -265,12 +272,12 @@ export async function projectSessionResponse(
         code: codes[0]!,
         code_verifier: state.verifier,
       }, req.signal);
-      if (!result) return refuse(401);
+      if (!result) return onFailure(401);
       // A freshly paired login supersedes both pre-login markers. Losing
       // that cookie on sign-out must invalidate the proof immediately.
       const current = await sessionChangeMarker(cookie);
       const paired = await matchingSession(cookie, result.sessionDigest);
-      if (!paired && current !== state.callbackMarker) return refuse(409);
+      if (!paired && current !== state.callbackMarker) return onFailure(409);
       // A pairing is continuous only if the page saw that same session or
       // the API just established it. A cookie scoped only to the callback
       // cannot extend access to the page or its assets.
@@ -291,14 +298,14 @@ export async function projectSessionResponse(
         if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
       }
       const credential = HOST_SESSION + "=" + result.token + "~" + [...markers].join("~");
-      if (credential.length > 4000) return refuse(431);
+      if (credential.length > 4000) return onFailure(431);
       return redirect(
         state.destination.href,
         clear,
         credential + "; " + attributes + "; Max-Age=" + maxAge,
       );
     } catch {
-      return refuse(503);
+      return onFailure(503);
     }
   }
   const preview = !ctx.error && !ctx.projectProbe && ctx.environment === "preview" &&
