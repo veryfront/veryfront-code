@@ -306,10 +306,12 @@ class ShapeWalk {
 
   /** The type of the index signature that still covers a removed property. */
   #indexFor(type: ts.Type, property: ts.Symbol): ts.Type | undefined {
-    const isSymbol = String(property.escapedName).startsWith("__@");
-    const isNumber = String(Number(property.name)) === property.name;
-    const covering = isSymbol ? ts.TypeFlags.ESSymbol : ts.TypeFlags.String |
-      (isNumber ? ts.TypeFlags.Number : 0);
+    let covering = ts.TypeFlags.String;
+    if (String(property.escapedName).startsWith("__@")) {
+      covering = ts.TypeFlags.ESSymbol;
+    } else if (String(Number(property.name)) === property.name) {
+      covering |= ts.TypeFlags.Number;
+    }
     return this.checker.getIndexInfosOfType(type)
       .find((info) => (info.keyType.flags & covering) !== 0)?.type;
   }
