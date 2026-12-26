@@ -1548,6 +1548,21 @@ jobs:
           echo "stable_release_requested=${STABLE_RELEASE_REQUESTED}" >> $GITHUB_OUTPUT
 
           if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # An unchanged stable version skips both publishers. Once npm has
+            # that version, the next main push needs an RC line to reach staging.
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              metadata=$(curl --fail --silent --show-error --max-time 20 \
+                https://registry.npmjs.org/veryfront/latest)
+              if ! latest=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$metadata"); then
+                echo "::error::Cannot determine the stable version of veryfront on npm" >&2
+                exit 1
+              fi
+              if [[ "$VERSION" == "$latest" ]]; then
+                next="${VERSION%.*}.$((${VERSION##*.} + 1))-rc"
+                echo "::error::stable $VERSION already published; open the $next line" >&2
+                exit 1
+              fi
+            fi
             echo "is_stable=true" >> $GITHUB_OUTPUT
             if [[ "$STABLE_RELEASE_REQUESTED" == "true" ]]; then
               echo "::notice::Stable release requested: $VERSION → will publish as latest"

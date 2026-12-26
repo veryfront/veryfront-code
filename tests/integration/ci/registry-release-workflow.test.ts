@@ -931,6 +931,59 @@ printf '%064d  %s\n' 0 "$1"
     );
   });
 
+  it("rejects a main push at the published stable version even without release intent", async () => {
+    const jobs = await readJobs();
+    const detect = namedStep(
+      asRecord(jobs["version-check"], "version check"),
+      "Detect release type",
+    );
+    const run = async (version: string, latest: string, event = "push", requested = false) => {
+      return await withTempDir(async (cwd) => {
+        await Deno.writeTextFile(`${cwd}/deno.json`, JSON.stringify({ version }));
+        const script = String(detect.run)
+          .replaceAll("${{ github.event_name }}", event)
+          .replaceAll("${{ github.event.before }}", "previous");
+        const output = await new Deno.Command("bash", {
+          cwd,
+          args: [
+            "-ec",
+            `bash() { echo "$REQUESTED"; }
+             curl() {
+               [[ "$*" == *https://registry.npmjs.org/veryfront/latest* ]] || return 1
+               echo "$REGISTRY_RESPONSE"
+             }
+             ${script}`,
+          ],
+          env: {
+            GITHUB_EVENT_NAME: event,
+            GITHUB_OUTPUT: `${cwd}/outputs`,
+            MAINTENANCE_RELEASE_NUMBER: "",
+            REQUESTED: String(requested),
+            REGISTRY_RESPONSE: latest,
+          },
+        }).output();
+        return { code: output.code, stderr: decoder.decode(output.stderr) };
+      });
+    };
+
+    const published = JSON.stringify({ version: "0.1.1294" });
+    const stale = await run("0.1.1294", published);
+    assertEquals(stale.code, 1);
+    assertStringIncludes(
+      stale.stderr,
+      "stable 0.1.1294 already published; open the 0.1.1295-rc line",
+    );
+    assertEquals((await run("0.1.1294", published, "push", true)).code, 1);
+    assertEquals((await run("0.1.1295", published, "push", true)).code, 0);
+    assertEquals((await run("0.1.1295", published)).code, 0);
+    const invalid = await run("0.1.1294", "{}");
+    assertEquals(invalid.code, 1);
+    assertStringIncludes(invalid.stderr, "Cannot determine the stable version");
+    assertEquals((await run("0.1.1294", '{"version":"invalid"}')).code, 1);
+    assertEquals((await run("0.1.1295-rc", "{}")).code, 0);
+    assertEquals((await run("0.1.1294", "{}", "workflow_dispatch", true)).code, 0);
+  });
+
   it("enforces numeric prerelease identifiers without rejecting alphanumeric identifiers", async () => {
     for (
       const version of [
