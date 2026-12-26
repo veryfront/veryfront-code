@@ -5,17 +5,28 @@ import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 import { toolDefinition } from "./local-tool-source.ts";
 
-// Match the API version of the examples in persona-inquiry-templates.test.ts.
+// Match the API version of the examples in persona-reads.test.ts.
 // https://docs.withpersona.com/2026-09-29/api-reference/inquiry-templates/retrieve-an-inquiry-template
 const version = "2026-09-29";
 const inquiry = { inquiryId: "inq_ABC123" };
 const template = { inquiryTemplateId: "itmpl_ABC123" };
+const batchJob = { batchJobId: "mprtpr_XYZ789" };
 const inputs: Record<string, Record<string, string>> = {
   persona__list_inquiries: {},
   persona__get_inquiry: inquiry,
+  persona__list_user_audit_logs: {},
+  persona__get_user_audit_log: { userAuditLogId: "ual_ABC123" },
+  persona__search_webhook_events: {},
   persona__list_inquiry_templates: {},
   persona__get_inquiry_template: template,
   persona__list_inquiry_template_versions: template,
+  persona__list_importers: {},
+  persona__get_importer: { importerId: "mprt_ABC123" },
+  persona__get_batch_job: batchJob,
+  persona__list_batch_job_errors: batchJob,
+  persona__list_workflow_runs: {},
+  persona__get_workflow_run: { workflowRunId: "wfr_XYZ789" },
+  persona__list_workflow_versions: { workflowId: "wfl_ABC123" },
   persona__approve_inquiry: inquiry,
   persona__decline_inquiry: inquiry,
 };

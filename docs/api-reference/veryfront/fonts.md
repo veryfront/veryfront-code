@@ -2,6 +2,7 @@
 title: "veryfront/fonts"
 description: "Load Google Fonts as a React component."
 order: 13
+status: stable
 ---
 
 ## Import

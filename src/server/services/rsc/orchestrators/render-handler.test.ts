@@ -4,6 +4,7 @@ import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/te
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE } from "#veryfront/errors/error-registry/server.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { RenderHandler } from "./render-handler.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
@@ -62,6 +63,24 @@ for (const cause of ["abort", "deadline"]) {
 
 describe("server/services/rsc/orchestrators/render-handler", () => {
   describe("handle", () => {
+    it("keeps malformed frontmatter out of render error logs", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set("/project/app/page.mdx", "---\ntitle: [SourceMarker\n---\n# Hello");
+      const handler = new RenderHandler("/project", () => null, "production", "app", { adapter });
+      const records: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+      try {
+        const response = await handler.handle("/", new URLSearchParams());
+        assertEquals(response.status, 500);
+        assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+        assertEquals(records.find((entry) => entry.message === "Render error:")?.context, {
+          rule: "frontmatter",
+        });
+      } finally {
+        unsubscribe();
+      }
+    });
+
     it("propagates storage failures raised after snapshot validation to the transport boundary", async () => {
       const adapter = createMockAdapter();
       adapter.fs.files.set(

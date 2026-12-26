@@ -104,13 +104,21 @@ export function registerHostedToolApprovalCapability(
   capabilities.set(target, freeze({ runId: input.runId, gate: bound }));
 }
 
-/** Carry only the already-admitted host capability across framework-owned copies. */
+/**
+ * Carry only the already-admitted host capability across framework-owned copies. `wrap`, from the
+ * host only, gives the copy the gate as one session runs it (its run budget's approval hold).
+ */
 export function inheritHostedToolApprovalCapability(
   target: ToolApprovalCarrier,
   source: ToolApprovalCarrier,
+  wrap?: (gate: ToolApprovalGate) => ToolApprovalGate,
 ): void {
   const capability = capabilities.get(source);
-  if (capability) capabilities.set(target, capability);
+  if (!capability) return;
+  capabilities.set(
+    target,
+    wrap ? freeze({ runId: capability.runId, gate: wrap(capability.gate) }) : capability,
+  );
 }
 
 /** Public run identifiers alone cannot create an approval channel. */
