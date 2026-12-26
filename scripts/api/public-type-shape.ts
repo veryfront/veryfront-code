@@ -301,18 +301,7 @@ class ShapeWalk {
       const type = this.#typeOf(property);
       const other = others.get(property.escapedName);
       if (!other) {
-        const index = this.#indexFor(after, property);
-        if (index) {
-          if (
-            position === "output" && index.isReadonly && !isReadonly(property)
-          ) {
-            this.#report("became-readonly", name, "is now `readonly`.");
-          }
-          this.#next(pair, type, index.type, name);
-        } // `key?: never` only forbids the key, so nobody can be using it.
-        else if (!isAlways(type, NO_VALUE)) {
-          this.#report("member-removed", name, "is gone.");
-        }
+        this.#compareRemoved(pair, property, type, name);
         continue;
       }
       if (
@@ -324,6 +313,28 @@ class ShapeWalk {
       }
       this.#next(pair, type, this.#typeOf(other), name);
     }
+  }
+
+  /** A removed property can still be covered by an index signature. */
+  #compareRemoved(
+    pair: Pair,
+    property: ts.Symbol,
+    type: ts.Type,
+    name: string,
+  ): void {
+    const index = this.#indexFor(pair.after, property);
+    if (!index) {
+      // `key?: never` only forbids the key, so nobody can be using it.
+      if (!isAlways(type, NO_VALUE)) {
+        this.#report("member-removed", name, "is gone.");
+      }
+      return;
+    }
+    const isOutput = pair.position === "output";
+    if (isOutput && index.isReadonly && !isReadonly(property)) {
+      this.#report("became-readonly", name, "is now `readonly`.");
+    }
+    this.#next(pair, type, index.type, name);
   }
 
   /** The index signature that still covers a removed property. */
