@@ -331,6 +331,37 @@ describe("project session across proxy, API and CLI", () => {
               ?.status,
             302,
           );
+          const pageScopes = await visit("/dashboard", "authToken=page; " + shared);
+          const entry = new URL(pageScopes.headers.get("location")!);
+          const cookiesAtCallback = "; authToken=callback; " + shared;
+          const scopeStart = await visit(
+            entry.pathname + entry.search,
+            pageScopes.headers.getSetCookie()[0]!.split(";")[0]! + cookiesAtCallback,
+          );
+          const scopeChallenge = new URL(scopeStart.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const scopes = await visit(
+            "/_vf/project-session?code=" + "d".repeat(43) + "&state=" +
+              await sessionDigest(scopeChallenge),
+            scopeStart.headers.getSetCookie()[0]!.split(";")[0]! + cookiesAtCallback,
+          );
+          const scopeCookie = scopes.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          const common = scopeCookie + "; " + shared;
+          assertEquals(await visit("/dashboard", "authToken=page; " + common), undefined);
+          assertEquals(
+            (await handler.processRequest(resource("/assets/page.js", common))).error,
+            undefined,
+          );
+          assertEquals(await handler.getTokenForApi(resource("/_vf/api/project", common)), token);
+          assertEquals(
+            await handler.getTokenForApi(
+              resource("/_vf/api/project", common + "; authToken=new-login"),
+            ),
+            undefined,
+          );
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);

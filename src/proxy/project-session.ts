@@ -251,15 +251,22 @@ export async function projectSessionResponse(
       const markers = new Set([current]);
       if (state.callbackMarker === current && state.marker !== current) {
         markers.add(state.marker);
-        if (independent) markers.add(await sessionChangeMarker(""));
+        if (independent) {
+          // Other paths can receive any subset, including just the root
+          // cookie. These fingerprints cannot grant preview user access.
+          for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {
+            markers.add("+" + digest);
+          }
+        }
         if (pagePaired && !paired) markers.add(await pairedPathMarker(state.destination.pathname));
         if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
       }
+      const credential = HOST_SESSION + "=" + result.token + "~" + [...markers].join("~");
+      if (credential.length > 4000) return refuse(431);
       return redirect(
         state.destination.href,
         clear,
-        HOST_SESSION + "=" + result.token + "~" + [...markers].join("~") + "; " +
-          attributes + "; Max-Age=" + maxAge,
+        credential + "; " + attributes + "; Max-Age=" + maxAge,
       );
     } catch {
       return refuse(503);

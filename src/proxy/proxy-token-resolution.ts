@@ -230,7 +230,10 @@ export async function resolveProxyRequestToken(
         // marker must not mask sign-out on the path that held the session.
         const unchanged = url.pathname === "/_vf/project-session"
           ? markers[0] === current
-          : markers.includes(current);
+          : markers.includes(current) || (markers.some((m) => m.startsWith("+")) &&
+            (await legacySessionDigests(cookies)).every((digest) =>
+              markers.includes("+" + digest)
+            ));
         if (
           projectSession.independentUntil <= Date.now() / 1000 ||
           (markers.length > 0 && !unchanged) || await lostPathSession(url.pathname, markers)
