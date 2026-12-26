@@ -1,7 +1,9 @@
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
-import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { filterPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
+import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
+import type { ToolDefinition, ToolExecutionContext } from "#veryfront/tool/types.ts";
 
 // Host-only associations of a tool execution context. They are never own
 // properties of the context, so application code handed the context (a tool's
@@ -457,6 +459,48 @@ export function isTerminalRunToolName(name: string): boolean {
     "fail_run",
     "veryfront__fail_run",
   ].includes(name);
+}
+
+// These branches constrain the same argument object. Never descend into
+// property values: user output can legitimately contain a run_id.
+function currentRunArguments(schema: JsonSchema): JsonSchema {
+  const result = { ...schema };
+  if (schema.properties) {
+    const { run_id: _run, idempotency_key: _key, ...properties } = schema.properties;
+    result.properties = properties;
+  }
+  if (Array.isArray(schema.required)) {
+    result.required = filterPrivateArray(
+      schema.required,
+      (key) => key !== "run_id" && key !== "idempotency_key",
+    );
+  }
+  for (const key of ["if", "then", "else"]) {
+    const branch = schema[key];
+    if (branch && typeof branch === "object" && !Array.isArray(branch)) {
+      result[key] = currentRunArguments(branch as JsonSchema);
+    }
+  }
+  for (const key of ["oneOf", "allOf", "anyOf"]) {
+    const branches = schema[key];
+    if (Array.isArray(branches)) {
+      result[key] = mapPrivateArray(
+        branches,
+        (branch) => branch && typeof branch === "object" ? currentRunArguments(branch) : branch,
+      );
+    }
+  }
+  return result;
+}
+
+/** The host selects the run and derives the key. Keep shared discovery intact. */
+export function currentRunToolDefinitions(tools: ToolDefinition[]): ToolDefinition[] {
+  return mapPrivateArray(tools, (tool) => {
+    if (!isTerminalRunToolName(tool.name)) return tool;
+    const parameters = currentRunArguments(tool.parameters);
+    if (parameters.properties) parameters.additionalProperties = false;
+    return { ...tool, parameters };
+  });
 }
 
 /** Called only after selecting a trusted platform source and enforcing tool policy. */

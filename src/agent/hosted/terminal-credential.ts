@@ -5,7 +5,6 @@ import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
 import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
 import {
   appendPrivateArray,
-  filterPrivateArray,
   forEachPrivateArray,
   mapPrivateArray,
 } from "#veryfront/security/private-array.ts";
@@ -63,17 +62,14 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   bindTerminalRunResponseIdentity,
+  currentRunToolDefinitions,
   hasCurrentTerminalRunCredentialAuthority,
   isTerminalRunToolName,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
   terminalToolCallIdHeaderValue,
 } from "../runtime/terminal-run-control.ts";
 import { type RemoteMCPToolSourceConfig } from "#veryfront/tool/remote-mcp.ts";
-import type {
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
-} from "#veryfront/tool/types.ts";
+import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { copyNativeHeaders } from "#veryfront/platform/compat/http/native-request-init.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import { createProjectScopedMcpUrl } from "../service/project-scoped-mcp-url.ts";
@@ -244,31 +240,6 @@ export function hostedTerminalRunFinalizer(
   };
 }
 
-/**
- * The general MCP catalogue also serves editors who choose a run. Here the host
- * binds the run and derives the idempotency key from the tool call. Keep those
- * fields out of model arguments without changing the shared discovery cache.
- */
-function currentRunToolDefinition(tool: ToolDefinition): ToolDefinition {
-  if (!isTerminalRunToolName(tool.name) || !tool.parameters.properties) return tool;
-  const { run_id: _run, idempotency_key: _key, ...properties } = tool.parameters.properties;
-  const required = tool.parameters.required;
-  return {
-    ...tool,
-    parameters: {
-      ...tool.parameters,
-      properties,
-      additionalProperties: false,
-      ...(required
-        ? {
-          required: filterPrivateArray(required, (key) =>
-            key !== "run_id" && key !== "idempotency_key"),
-        }
-        : {}),
-    },
-  };
-}
-
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -354,8 +325,7 @@ export function hostedTerminalToolSourceFactory(
     return {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, mutation, terminal], context),
-      listTools: async (context) =>
-        mapPrivateArray(await ordinary.listTools(context), currentRunToolDefinition),
+      listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
       executeTool: async (name, args, context) => {
         if (isTerminalRunToolName(name)) return terminal.executeTool(name, args, context);
         if (
