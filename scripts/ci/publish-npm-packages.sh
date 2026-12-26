@@ -823,7 +823,7 @@ rc_tag_settle_decision() {
 
 fetch_npm_abbreviated_packument() {
   local package_name="$1" registry path response status
-  registry="$(npm config get registry 2>/dev/null)" || return 1
+  registry="${2-$(npm config get registry 2>/dev/null)}" || return 1
   [[ -n "${registry}" ]] || return 1
   path="$(jq -nr --arg name "${package_name}" '$name | @uri')" || return 1
   response="$(curl --silent --max-time "$(( (NPM_GIT_HEAD_LOOKUP_TIMEOUT_MS + 999) / 1000 ))" \
@@ -837,20 +837,41 @@ fetch_npm_abbreviated_packument() {
   printf '%s' "${response%$'\n'*}"
 }
 
+# Read the union of the recorded package sets once per round. Each child
+# writes its own document and HTTP outcome. A missing result is never a 404.
+fetch_rc_packuments() {
+  local workdir="$1" entry package_name index=0 pid failed=false registry
+  local -a pids=()
+  shift
+  for entry in "$@"; do
+    cat "${workdir}/${entry%% *}.packages" || exit 1
+  done | sed '/^$/d' | LC_ALL=C sort -u > "${workdir}/names" || return 1
+  # Avoid starting a copy of npm for every package at once.
+  registry="$(npm config get registry 2>/dev/null)" || registry=""
+  while IFS= read -r package_name; do
+    index=$((index + 1))
+    (
+      fetch_status=0
+      fetch_npm_abbreviated_packument "${package_name}" "${registry}" > "${workdir}/packument.${index}" || fetch_status=$?
+      echo "${fetch_status}" > "${workdir}/packument.${index}.status"
+    ) &
+    pids+=("$!")
+  done < "${workdir}/names"
+  [[ "${#pids[@]}" -gt 0 ]] || return 1
+  for pid in "${pids[@]}"; do
+    wait "${pid}" || failed=true
+  done
+  [[ "${failed}" == false ]]
+}
+
 # own: after publishing, wait for this run's versions and rc tags.
 # prior: before choosing any tag, refuse to publish while an earlier run's rc
 # write is still landing. A publisher that timed out in its own settle wait
 # releases the lock, so this check must not trust that it held (#4564).
-# abandon: like own for an earlier run's intent that is past its abandon age,
-# except that a package npm does not show $VERSION for counts as settled and
-# is listed in RC_ABANDONED_PACKAGES_FILE when that is set. A version that is
-# visible must still settle, and lagging or unreadable packages still fail.
-# A previously deferred intent can stop at the first blocker. Publication
-# still requires two complete, consecutive settled rounds.
-run_rc_tag_settle() {
-  local scope="${1:-own}" deferred="${2:-false}"
+run_rc_tag_settle() (
+  local scope="${1:-own}" deferred="${2:-false}" package_dir
   require_env VERSION
-  validate_npm_core_publish_suspended
+  validate_npm_core_publish_suspended || return 1
   case "${scope}" in
     own | prior | abandon) ;;
     *)
@@ -862,111 +883,164 @@ run_rc_tag_settle() {
     echo "Maintenance releases never move the rc tag; skipping the rc tag settle wait."
     return 0
   fi
-  # A package that settles can lag again when a delayed write lands, so every
-  # package stays under observation until two consecutive rounds find the
-  # whole batch settled.
-  local -a names=() unsettled=() absent=()
-  local package_dir package_name round document decision target fetch_status settled_rounds=0
+  # Keep workdir in the subshell. Bash 3.2 can clear locals before EXIT.
+  workdir="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "${workdir}"' EXIT
   if [[ -n "${RC_SETTLE_PACKAGES:-}" ]]; then
-    # The package set an earlier run recorded, not today's package_dirs.
-    while IFS= read -r package_name; do
-      [[ -n "${package_name}" ]] && names+=("${package_name}")
-    done <<< "${RC_SETTLE_PACKAGES}"
+    printf '%s\n' "${RC_SETTLE_PACKAGES}" > "${workdir}/current.packages" || return 1
   else
-    while IFS= read -r package_dir; do
-      names+=("$(jq -r '.name' "${package_dir}/package.json")")
-    done < <(package_dirs)
+    package_dirs | while IFS= read -r package_dir; do
+      jq -er '.name' "${package_dir}/package.json" || exit 1
+    done > "${workdir}/current.packages" || return 1
   fi
+  settle_rc_batch "${scope}" "${deferred}" "${workdir}" "current - ${VERSION}"
+)
+
+# Each entry is "<artifact id> <run id> <version>". Evaluate every pending
+# intent against the same fresh snapshot. Keep the consecutive-round count
+# per intent, since a delayed tag write can reset one without affecting others.
+settle_rc_batch() {
+  local scope="$1" deferred="$2" workdir="$3"
+  shift 3
+  local -a entries=("$@") clean=() pids=()
+  local round i artifact_id run_id candidate status failed
   for round in $(seq 1 "${NPM_RC_TAG_SETTLE_ROUNDS}"); do
-    unsettled=()
-    absent=()
-    for package_name in "${names[@]}"; do
-      if [[ "${deferred}" == true && "${#unsettled[@]}" -gt 0 ]]; then
-        break
+    if [[ "${scope}" != own ]]; then
+      fetch_rc_packuments "${workdir}" "${entries[@]}" || return 1
+    fi
+    for i in "${!entries[@]}"; do
+      read -r artifact_id run_id candidate <<< "${entries[i]}"
+      VERSION="${candidate}" check_rc_tag_round "${scope}" "${deferred}" "${workdir}" \
+        "${artifact_id}" "${round}" "${clean[i]:-false}" "${run_id}" &
+      pids[i]=$!
+    done
+    # Always reap the whole round. A hard error takes precedence over a hold.
+    failed=0
+    for i in "${!entries[@]}"; do
+      status=0
+      wait "${pids[i]}" || status=$?
+      if [[ "${status}" -eq 0 ]]; then
+        if [[ "${clean[i]:-false}" == true ]]; then
+          unset 'entries[i]'
+        else
+          clean[i]=true
+        fi
+        continue
       fi
+      clean[i]=false
+      if [[ "${status}" -ne "${RC_NOT_SETTLED_STATUS}" ]]; then
+        failed=1
+      elif [[ "${deferred}" != true && "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
+        continue
+      elif [[ "${failed}" -eq 0 ]]; then
+        failed="${RC_NOT_SETTLED_STATUS}"
+      fi
+      if [[ "${scope}" == abandon && "${entries[i]%% *}" != current ]]; then
+        read -r artifact_id run_id candidate <<< "${entries[i]}"
+        refuse_rc_intent "${artifact_id}" "${run_id}" "${candidate}"
+      fi
+    done
+    [[ "${failed}" -eq 0 ]] || return "${failed}"
+    [[ "${#entries[@]}" -gt 0 ]] || return 0
+    sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
+  done
+  return "${RC_NOT_SETTLED_STATUS}"
+}
+
+# A previously deferred intent can stop at the first blocker. A clean round
+# only settles the intent if the previous round was also clean.
+check_rc_tag_round() {
+  local scope="$1" deferred="$2" workdir="$3" artifact_id="$4" round="$5" was_clean="$6" run_id="$7"
+  local -a unsettled=() absent=()
+  local package_name index document decision target fetch_status
+  while IFS= read -r package_name; do
+    [[ -n "${package_name}" ]] || continue
+    if [[ "${deferred}" == true && "${#unsettled[@]}" -gt 0 ]]; then
+      break
+    fi
+    if [[ "${scope}" == own ]]; then
       fetch_status=0
       document="$(fetch_npm_abbreviated_packument "${package_name}")" || fetch_status=$?
-      if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
-        # A package npm has never seen has no earlier rc write to wait for.
-        continue
-      fi
-      if [[ "${fetch_status}" -eq 2 && "${scope}" == abandon ]]; then
-        absent+=("${package_name}")
-        continue
-      fi
-      if [[ "${fetch_status}" -eq 2 ]]; then
-        echo "${package_name} is not on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-        unsettled+=("${package_name}")
-        continue
-      fi
-      if [[ "${fetch_status}" -ne 0 ]]; then
-        echo "::warning::Could not read the npm packument for ${package_name}; retrying."
-        unsettled+=("${package_name}")
-        continue
-      fi
-      if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision "${scope}")"; then
-        echo "::error::Could not evaluate the rc tag for ${package_name}@${VERSION}." >&2
-        return 1
-      fi
-      case "${decision}" in
-        settled) ;;
-        absent)
-          if [[ "${scope}" != abandon ]]; then
-            echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
-            return 1
-          fi
-          absent+=("${package_name}")
-          ;;
-        unknown)
-          echo "::warning::npm shows no attestations for ${package_name}, so its CI-published RCs cannot be told apart; retrying (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-          unsettled+=("${package_name}")
-          ;;
-        wait)
-          echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-          unsettled+=("${package_name}")
-          ;;
-        lagging\ *)
-          target="${decision#lagging }"
-          echo "${package_name} rc is behind ${target}; waiting for npm to apply the rc tag (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
-          unsettled+=("${package_name}")
-          ;;
-        *)
+    else
+      index="$(grep -nxF -- "${package_name}" "${workdir}/names" | cut -d: -f1)" || return 1
+      read -r fetch_status < "${workdir}/packument.${index}.status" || return 1
+      document="$(<"${workdir}/packument.${index}")" || return 1
+    fi
+    if [[ "${fetch_status}" -eq 2 && "${scope}" == prior ]]; then
+      # A package npm has never seen has no earlier rc write to wait for.
+      continue
+    fi
+    if [[ "${fetch_status}" -eq 2 && "${scope}" == abandon ]]; then
+      absent+=("${package_name}")
+      continue
+    fi
+    if [[ "${fetch_status}" -eq 2 ]]; then
+      echo "${package_name} is not on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+      unsettled+=("${package_name}")
+      continue
+    fi
+    if [[ "${fetch_status}" -ne 0 ]]; then
+      echo "::warning::Could not read the npm packument for ${package_name}; retrying."
+      unsettled+=("${package_name}")
+      continue
+    fi
+    if ! decision="$(printf '%s' "${document}" | rc_tag_settle_decision "${scope}")"; then
+      echo "::error::Could not evaluate the rc tag for ${package_name}@${VERSION}." >&2
+      return 1
+    fi
+    case "${decision}" in
+      settled) ;;
+      absent)
+        if [[ "${scope}" != abandon ]]; then
           echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
           return 1
-          ;;
-      esac
-    done
-    if [[ "${#unsettled[@]}" -eq 0 ]]; then
-      settled_rounds=$((settled_rounds + 1))
-      if [[ "${settled_rounds}" -ge 2 ]]; then
-        if [[ "${scope}" == abandon && -n "${RC_ABANDONED_PACKAGES_FILE:-}" ]]; then
-          if [[ "${#absent[@]}" -gt 0 ]]; then
-            printf '%s\n' "${absent[@]}" > "${RC_ABANDONED_PACKAGES_FILE}"
-          else
-            : > "${RC_ABANDONED_PACKAGES_FILE}"
-          fi
         fi
-        echo "rc tags are settled for every published package (${scope})."
-        return 0
+        absent+=("${package_name}")
+        ;;
+      unknown)
+        echo "::warning::npm shows no attestations for ${package_name}, so its CI-published RCs cannot be told apart; retrying (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+        unsettled+=("${package_name}")
+        ;;
+      wait)
+        echo "${package_name}@${VERSION} is not visible on npm yet (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+        unsettled+=("${package_name}")
+        ;;
+      lagging\ *)
+        target="${decision#lagging }"
+        echo "${package_name} rc is behind ${target}; waiting for npm to apply the rc tag (round ${round}/${NPM_RC_TAG_SETTLE_ROUNDS})."
+        unsettled+=("${package_name}")
+        ;;
+      *)
+        echo "::error::Unexpected rc tag decision \"${decision}\" for ${package_name}." >&2
+        return 1
+        ;;
+    esac
+  done < "${workdir}/${artifact_id}.packages" || return 1
+  if [[ "${#unsettled[@]}" -eq 0 ]]; then
+    if [[ "${was_clean}" == true ]]; then
+      echo "rc tags are settled for every published package (${scope})."
+      if [[ "${scope}" == abandon && "${artifact_id}" == current && -n "${RC_ABANDONED_PACKAGES_FILE:-}" ]]; then
+        : > "${RC_ABANDONED_PACKAGES_FILE}" || return 1
+        if [[ "${#absent[@]}" -gt 0 ]]; then
+          printf '%s\n' "${absent[@]}" > "${RC_ABANDONED_PACKAGES_FILE}" || return 1
+        fi
+      elif [[ "${scope}" == abandon && "${run_id}" != - && "${#absent[@]}" -gt 0 ]]; then
+        echo "::warning::Run ${run_id} recorded ${VERSION} more than $((NPM_RC_INTENT_ABANDON_AFTER_SECONDS / 3600)) hours ago and npm still does not show it for: ${absent[*]}. Treating that publication as abandoned. If it lands later, rc falls behind and publishing stops until rc is corrected."
       fi
-    elif [[ "${deferred}" == true ]]; then
-      echo "Previously deferred intent is still blocked by ${unsettled[*]}."
-      return "${RC_NOT_SETTLED_STATUS}"
-    else
-      settled_rounds=0
+      return 0
     fi
-    if [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
-      sleep "${NPM_RC_TAG_SETTLE_DELAY_SECONDS}"
-    fi
-  done
-  local -a pending=("${unsettled[@]}")
-  if [[ "${#pending[@]}" -eq 0 ]]; then
-    pending=("(settled only in the final round)")
+    [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]] && return 0
+    unsettled=("(settled only in the final round)")
+  elif [[ "${deferred}" == true ]]; then
+    echo "Previously deferred intent is still blocked by ${unsettled[*]}."
+    return "${RC_NOT_SETTLED_STATUS}"
+  elif [[ "${round}" -lt "${NPM_RC_TAG_SETTLE_ROUNDS}" ]]; then
+    return "${RC_NOT_SETTLED_STATUS}"
   fi
   if [[ "${scope}" == prior ]]; then
-    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
+    echo "::error::An earlier RC's rc tag has not settled after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${unsettled[*]}. Refusing to publish ${VERSION}, because a stale rc would let it move rc backwards." >&2
   else
-    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${pending[*]}" >&2
+    echo "::error::rc tags did not settle at or above ${VERSION} after ${NPM_RC_TAG_SETTLE_ROUNDS} rounds: ${unsettled[*]}" >&2
   fi
   return "${RC_NOT_SETTLED_STATUS}"
 }
@@ -1122,10 +1196,16 @@ read_current_epoch() {
   printf '%s\n' "${now}"
 }
 
-run_rc_unsettled_check() {
+refuse_rc_intent() {
+  local artifact_id="$1" run_id="$2" pending_version="$3"
+  echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+}
+
+run_rc_unsettled_check() (
   require_env VERSION GITHUB_REPOSITORY GITHUB_RUN_ID
-  local unsettled workdir artifact_id run_id intent_epoch pending_version pending_packages settle_status
-  local now settle_scope abandoned deferred markers
+  local unsettled artifact_id run_id intent_epoch pending_version pending_packages settle_status
+  local now deferred markers entry
+  local -a abandoned=() recent=()
   if ! [[ "${NPM_RC_INTENT_ABANDON_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::NPM_RC_INTENT_ABANDON_AFTER_SECONDS must be a positive whole number of seconds." >&2
     return 1
@@ -1134,7 +1214,9 @@ run_rc_unsettled_check() {
     echo "::error::Refusing to publish ${VERSION}." >&2
     return 1
   fi
-  workdir="$(mktemp -d)"
+  # Keep workdir in the subshell. Bash 3.2 can clear locals before EXIT.
+  workdir="$(mktemp -d)" || return 1
+  trap 'rm -rf -- "${workdir}"' EXIT
   if ! unsettled="$(read_unsettled_rc_intents "${workdir}")"; then
     echo "::error::Refusing to publish ${VERSION}." >&2
     return 1
@@ -1142,12 +1224,24 @@ run_rc_unsettled_check() {
   local active="${RC_PUBLICATION_MARKER:-${workdir}/rc-publication}.deferred"
   while read -r artifact_id run_id intent_epoch pending_version; do
     [[ -n "${artifact_id}" ]] || continue
-    pending_packages="$(cat "${workdir}/${artifact_id}.packages")"
-    settle_scope=own
-    deferred=false
     if (( now - intent_epoch >= NPM_RC_INTENT_ABANDON_AFTER_SECONDS )); then
-      settle_scope=abandon
-    elif ! markers="$(gh api --paginate \
+      echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
+      abandoned+=("${artifact_id} ${run_id} ${pending_version}")
+    else
+      recent+=("${artifact_id} ${run_id} ${pending_version}")
+    fi
+  done <<< "${unsettled}"
+  if [[ "${#abandoned[@]}" -gt 0 ]]; then
+    validate_npm_core_publish_suspended || return 1
+    settle_rc_batch abandon false "${workdir}" "${abandoned[@]}" || return $?
+  fi
+  # Only one recent intent at a time can own the deferral marker.
+  for entry in "${recent[@]:-}"; do
+    [[ -n "${entry}" ]] || continue
+    read -r artifact_id run_id pending_version <<< "${entry}"
+    pending_packages="$(cat "${workdir}/${artifact_id}.packages")" || return 1
+    deferred=false
+    if ! markers="$(gh api --paginate \
       "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=rc-publication-deferred-${artifact_id}&per_page=100" \
       --jq '.artifacts[] | select(.expired | not) | .id')"; then
       echo "::error::Could not list deferrals for intent ${artifact_id}." >&2
@@ -1161,26 +1255,19 @@ run_rc_unsettled_check() {
     fi
     echo "Run ${run_id} did not confirm ${pending_version} on npm; checking that it has landed."
     settle_status=0
-    (VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
-      RC_ABANDONED_PACKAGES_FILE="${workdir}/${artifact_id}.abandoned" \
-      run_rc_tag_settle "${settle_scope}" "${deferred}") || settle_status=$?
+    VERSION="${pending_version}" RC_SETTLE_PACKAGES="${pending_packages}" NPM_MAINTENANCE_RELEASE=false \
+      run_rc_tag_settle own "${deferred}" || settle_status=$?
     if [[ "${settle_status}" -ne 0 ]]; then
-      echo "::error::Run ${run_id} may still land ${pending_version} on npm. Refusing to publish ${VERSION}. Re-run that run's prerelease job, or delete intent artifact ${artifact_id} once ${pending_version} can no longer land." >&2
+      refuse_rc_intent "${artifact_id}" "${run_id}" "${pending_version}"
       if [[ "${settle_status}" -eq "${RC_NOT_SETTLED_STATUS}" ]]; then
         return "${RC_NOT_SETTLED_STATUS}"
       fi
       return 1
     fi
     : > "${active}"
-    if [[ "${settle_scope}" == abandon ]]; then
-      abandoned="$(paste -sd ' ' "${workdir}/${artifact_id}.abandoned")"
-      if [[ -n "${abandoned}" ]]; then
-        echo "::warning::Run ${run_id} recorded ${pending_version} more than $((NPM_RC_INTENT_ABANDON_AFTER_SECONDS / 3600)) hours ago and npm still does not show it for: ${abandoned}. Treating that publication as abandoned. If it lands later, rc falls behind and publishing stops until rc is corrected."
-      fi
-    fi
-  done <<< "${unsettled}"
+  done
   echo "Every earlier RC publication has settled."
-}
+)
 
 # Report every RC publication npm acknowledged at least
 # NPM_RC_HOLD_ALERT_AFTER_SECONDS ago and has not settled, as one JSON line
@@ -1193,7 +1280,7 @@ run_rc_unsettled_check() {
 run_rc_hold_report() {
   require_env GITHUB_REPOSITORY
   local now unsettled workdir artifact_id run_id intent_epoch pending_version package_name index decision
-  local -a missing=() details=() names=()
+  local -a missing=() details=()
   if ! [[ "${NPM_RC_HOLD_ALERT_AFTER_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
     echo "::error::NPM_RC_HOLD_ALERT_AFTER_SECONDS must be a positive whole number of seconds." >&2
     return 1
@@ -1210,18 +1297,7 @@ run_rc_hold_report() {
   done <<< "${unsettled}"
   [[ "${#due[@]}" -gt 0 ]] || return 0
   local entry
-  for entry in "${due[@]}"; do
-    cat "${workdir}/${entry%% *}.packages"
-  done | sed '/^$/d' | sort -u > "${workdir}/names"
-  while IFS= read -r package_name; do names+=("${package_name}"); done < "${workdir}/names"
-  for index in "${!names[@]}"; do
-    (
-      fetch_status=0
-      fetch_npm_abbreviated_packument "${names[${index}]}" > "${workdir}/packument.${index}" || fetch_status=$?
-      echo "${fetch_status}" > "${workdir}/packument.${index}.status"
-    ) &
-  done
-  wait
+  fetch_rc_packuments "${workdir}" "${due[@]}" || return 1
   for entry in "${due[@]}"; do
     read -r artifact_id run_id intent_epoch pending_version <<< "${entry}"
     missing=()
@@ -1229,7 +1305,6 @@ run_rc_hold_report() {
     while IFS= read -r package_name; do
       [[ -n "${package_name}" ]] || continue
       index="$(grep -nxF -- "${package_name}" "${workdir}/names" | cut -d: -f1)"
-      index=$((index - 1))
       decision=unreadable
       if [[ "$(cat "${workdir}/packument.${index}.status" 2>/dev/null)" == 0 ]]; then
         decision="$(VERSION="${pending_version}" rc_tag_settle_decision own < "${workdir}/packument.${index}" 2>/dev/null)" ||

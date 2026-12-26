@@ -32,10 +32,11 @@
  *      out of project-controlled hooks
  *  11. the Linux Actions opt-in runs the retained header/body credential probes
  *      in separate installed-package Node processes with cleared environments
+ *  12. the canonical artifact on the minimum Node leg creates, typechecks,
+ *      renders, builds and serves a starter on the minimum versions of Node,
+ *      Deno and Bun
  *
- * The runtime under test stays the packed npm artifact under the ambient Node
- * version: this orchestrator only spawns `npm`, `node`, and `deno eval`
- * against the installed package; it never imports the repository's runtime
+ * This orchestrator never imports the repository's runtime
  * sources into the smoke path. A `deno eval` against the repository config
  * writes the Runs operation fixtures as JSON data for the consumer.
  *
@@ -43,7 +44,14 @@
  */
 
 import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
-import { fromFileUrl } from "#std/path";
+import { dirname, fromFileUrl } from "#std/path";
+import {
+  CURRENT_NPM_SMOKE_NODE_RELEASE_LINE,
+  MINIMUM_BUN_VERSION,
+  MINIMUM_DENO_VERSION,
+  MINIMUM_NODE_VERSION,
+  MINIMUM_REACT_VERSION,
+} from "../build/runtime-support.ts";
 import {
   installedCredentialProbeProfile,
   runInstalledCredentialProbes,
@@ -1769,29 +1777,220 @@ function pumpStream(
   })().catch(() => {});
 }
 
-function startDevServer(workDir: string, port: string): DevServer {
-  const child = new Deno.Command("node", {
-    args: [
-      "node_modules/veryfront/bin/veryfront.js",
-      "dev",
+// The reusable public-pool workflow is loaded from main. Keep the checks in
+// the checked-out smoke so the first merge group exercises the candidate.
+export async function checkMinimumRuntimes(
+  workDir: string,
+  specs: string[],
+): Promise<void> {
+  const node = await runChecked("Node version", "node", ["--version"], {
+    cwd: workDir,
+    timeoutMs: 30_000,
+  });
+  // The other matrix leg runs the existing Node smoke on the current line.
+  if (node.stdout.startsWith(`v${CURRENT_NPM_SMOKE_NODE_RELEASE_LINE}.`)) {
+    return;
+  }
+
+  const fixture = `${workDir}/runtime-tools`;
+  await Deno.mkdir(fixture);
+  for (const file of ["package.json", "package-lock.json"]) {
+    await Deno.copyFile(
+      `${ROOT_DIR}/tests/node/minimum-runtimes/${file}`,
+      `${fixture}/${file}`,
+    );
+  }
+  await runChecked("install pinned smoke runtimes", "npm", [
+    "ci",
+    "--ignore-scripts",
+    "--include=optional",
+    "--no-audit",
+    "--no-fund",
+  ], { cwd: fixture, timeoutMs: 180_000 });
+  const modules = `${fixture}/node_modules`;
+  const mac = Deno.build.os === "darwin";
+  const deno = mac ? "@deno/darwin-arm64" : "@deno/linux-x64-glibc";
+  const bun = mac ? "@oven/bun-darwin-aarch64" : "@oven/bun-linux-x64";
+  const runtimes = [
+    ["node", "node", MINIMUM_NODE_VERSION],
+    ["deno", `${modules}/${deno}/deno`, MINIMUM_DENO_VERSION],
+    ["bun", `${modules}/${bun}/bin/bun`, MINIMUM_BUN_VERSION],
+  ] as const;
+  for (const [runtime, executable, version] of runtimes) {
+    await checkMinimumStarter(workDir, runtime, executable, version, specs);
+  }
+}
+
+/** Exercise the installed bin directly so a shebang cannot substitute Node. */
+async function checkMinimumStarter(
+  workDir: string,
+  runtime: "node" | "deno" | "bun",
+  executable: string,
+  version: string,
+  specs: string[],
+): Promise<void> {
+  const name = `minimum-${runtime}`;
+  const cwd = `${workDir}/${name}`;
+  const label = `${runtime} ${version}`;
+  const env = {
+    ...(runtime === "node"
+      ? {}
+      : { PATH: `${dirname(executable)}:${Deno.env.get("PATH")}` }),
+    CI: "1",
+    VERYFRONT_NO_UPDATE_CHECK: "1",
+  };
+  const exec = (step: string, dir: string, ...args: string[]) =>
+    runChecked(`${label} ${step}`, executable, args, {
+      cwd: dir,
+      env,
+      timeoutMs: 120_000,
+    });
+  const actual = await exec("version", workDir, "--version");
+  const reported =
+    actual.stdout.trim().replace(/^(deno |v)/, "").split(/\s+/)[0];
+  if (reported !== version) {
+    fail(`Expected ${label}, got ${actual.stdout}`);
+  }
+  console.log(`== ${label}: create and typecheck minimal starter`);
+  // npm owns the installed local tarballs. Deno auto mode resolves them again.
+  const runner = runtime === "deno"
+    ? ["run", "-A", "--node-modules-dir=manual"]
+    : [];
+  const cli = [...runner, "node_modules/veryfront/bin/veryfront.js"];
+  await exec(
+    "init",
+    workDir,
+    ...cli,
+    "init",
+    name,
+    "--template",
+    "minimal",
+    "--runtime",
+    runtime,
+    "--skip-install",
+    "--skip-env-prompt",
+  );
+  await runChecked(`${label} install`, "npm", [
+    "install",
+    "--no-audit",
+    "--no-fund",
+    "--ignore-scripts",
+    "--save-exact",
+    ...specs.map((spec) => `${workDir}/${spec}`),
+    `react@${MINIMUM_REACT_VERSION}`,
+    `react-dom@${MINIMUM_REACT_VERSION}`,
+  ], { cwd, timeoutMs: 180_000 });
+  await exec(
+    "typecheck",
+    cwd,
+    ...runner,
+    "node_modules/typescript/bin/tsc",
+    "--noEmit",
+  );
+  if (runtime === "deno") {
+    await Deno.copyFile(
+      `${ROOT_DIR}/tests/node/minimum-runtimes/deno-cli.mjs`,
+      `${cwd}/deno-cli.mjs`,
+    );
+  }
+  const starterCli = runtime === "deno" ? [...runner, "deno-cli.mjs"] : cli;
+  for (const mode of ["dev", "serve"]) {
+    if (mode === "serve") {
+      console.log(`== ${label}: build`);
+      await exec("build", cwd, ...starterCli, "build");
+    }
+    const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+    const port = String(listener.addr.port);
+    listener.close();
+    const server = startServer(cwd, executable, [
+      ...starterCli,
+      mode,
       "--port",
       port,
-      "--no-hmr",
-    ],
-    cwd: workDir,
-    env: {
-      CI: "1",
-      NO_COLOR: "1",
-      NODE_ENV: "development",
-      LOG_FORMAT: "text",
-      VERYFRONT_NO_UPDATE_CHECK: "1",
-      VF_DISABLE_LRU_INTERVAL: "1",
-      SSR_TRANSFORM_PER_PROJECT_LIMIT: "0",
-      REVALIDATION_PER_PROJECT_LIMIT: "0",
-      ANTHROPIC_API_KEY: "npm-smoke-key",
-      ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/api/npm-black-hole`,
-      VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS: "true",
-    },
+      ...(mode === "dev" ? ["--no-hmr"] : []),
+    ], env);
+    try {
+      await checkMinimumStarterPage(
+        server,
+        `http://127.0.0.1:${port}/`,
+        `${label} ${mode}`,
+      );
+    } finally {
+      await stopDevServer(server);
+    }
+  }
+}
+
+export async function checkMinimumStarterPage(
+  server: Pick<DevServer, "exited" | "log">,
+  url: string,
+  label: string,
+  request = fetchWithTimeout,
+): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  let page;
+  while (!server.exited() && Date.now() < deadline) {
+    try {
+      page = await request(url, 30_000, {
+        headers: { accept: "text/html" },
+      });
+      break;
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        fail(`${label}: starter request failed (${error})`, server.log());
+      }
+      await budgetedDelay(250, label);
+    }
+  }
+  if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
+    fail(
+      `${label}: expected the starter home page (HTTP ${
+        page?.status ?? "unavailable"
+      })`,
+      server.log(),
+    );
+  }
+  console.log(
+    `== ${label} GET / returned 200 and the starter heading`,
+  );
+}
+
+function startDevServer(workDir: string, port: string): DevServer {
+  return startServer(workDir, "node", [
+    "node_modules/veryfront/bin/veryfront.js",
+    "dev",
+    "--port",
+    port,
+    "--no-hmr",
+  ], {
+    CI: "1",
+    NO_COLOR: "1",
+    NODE_ENV: "development",
+    LOG_FORMAT: "text",
+    VERYFRONT_NO_UPDATE_CHECK: "1",
+    VF_DISABLE_LRU_INTERVAL: "1",
+    SSR_TRANSFORM_PER_PROJECT_LIMIT: "0",
+    REVALIDATION_PER_PROJECT_LIMIT: "0",
+    ANTHROPIC_API_KEY: "npm-smoke-key",
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/api/npm-black-hole`,
+    VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS: "true",
+  });
+}
+
+// Servers are detached. The signal handler must also stop the starter that
+// is running when the job is cancelled.
+let activeServer: DevServer | undefined;
+
+function startServer(
+  cwd: string,
+  executable: string,
+  args: string[],
+  env: Record<string, string>,
+): DevServer {
+  const child = new Deno.Command(executable, {
+    args,
+    cwd,
+    env,
     stdin: "null",
     stdout: "piped",
     stderr: "piped",
@@ -1804,7 +2003,7 @@ function startDevServer(workDir: string, port: string): DevServer {
     exited = true;
     return result;
   });
-  return {
+  activeServer = {
     child,
     exited: () => exited,
     status,
@@ -1814,6 +2013,7 @@ function startDevServer(workDir: string, port: string): DevServer {
       pumpStream(child.stderr, chunks),
     ],
   };
+  return activeServer;
 }
 
 function killDevServer(server: DevServer, signal: Deno.Signal): void {
@@ -1837,6 +2037,7 @@ async function stopDevServer(server: DevServer | undefined): Promise<void> {
   if (!server.exited()) killDevServer(server, "SIGKILL");
   await server.status.catch(() => {});
   await Promise.all(server.pumps);
+  if (server === activeServer) activeServer = undefined;
 }
 
 function delay(ms: number): Promise<void> {
@@ -2149,11 +2350,7 @@ async function checkManagedBroker(workDir: string): Promise<void> {
 }
 
 async function runSmoke(workDir: string): Promise<void> {
-  let devServer: DevServer | undefined;
-  const shutdown = async () => {
-    await stopDevServer(devServer);
-    devServer = undefined;
-  };
+  const shutdown = () => stopDevServer(activeServer);
   const signalHandlers = new Map<Deno.Signal, () => void>();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     const handler = () => {
@@ -2263,6 +2460,10 @@ async function runSmoke(workDir: string): Promise<void> {
       console.log(JSON.stringify(result));
     }
 
+    if (!plan.registryMode && Deno.env.get("VF_NPM_PACK_DIR")) {
+      await checkMinimumRuntimes(workDir, plan.rootInstallSpecs);
+    }
+
     await checkRootInstall(workDir);
     await checkOptionalPeer(workDir, plan.registryVersion);
     await checkExtensionVersions(workDir);
@@ -2278,7 +2479,7 @@ async function runSmoke(workDir: string): Promise<void> {
     await writeStarterFixtures(workDir);
     const devPort = Deno.env.get("VF_NPM_SSR_SMOKE_PORT") || "43119";
     const devUrl = `http://127.0.0.1:${devPort}/`;
-    devServer = startDevServer(workDir, devPort);
+    const devServer = startDevServer(workDir, devPort);
     const { csrfToken } = await checkStarterDevServer(devServer, devUrl);
     await checkWorkflowTimeout(devServer, devUrl, csrfToken);
     await checkStarterCdnMarkdown(devServer, devUrl);
