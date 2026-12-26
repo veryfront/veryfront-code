@@ -11,11 +11,15 @@ subscribe("http.client.request.created", () => {
   requests++;
 });
 
+const isConnectTimeout = (error) =>
+  error?.code === "ETIMEDOUT" && error.syscall === "connect";
+
 subscribe("http.client.request.error", ({ request, error }) => {
+  const attempts = error instanceof AggregateError ? error.errors : [error];
   if (
     request.method === "POST" &&
     (request.path === service + "CreateArtifact" || request.path === service + "ListArtifacts") &&
-    error.code === "ETIMEDOUT" && error.syscall === "connect"
+    attempts.length > 0 && attempts.every(isConnectTimeout)
   ) {
     connectTimeout = true;
   }

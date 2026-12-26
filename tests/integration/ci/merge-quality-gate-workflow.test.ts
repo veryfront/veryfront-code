@@ -865,6 +865,11 @@ describe("merge quality gate workflow", () => {
           ["CreateArtifact", "ETIMEDOUT", "read", false],
           ["CreateArtifact", "ECONNREFUSED", "connect", false],
           ["CreateArtifact", "ETIMEDOUT", "", false],
+          ["CreateArtifact", "aggregate", "connect", true],
+          ["ListArtifacts", "aggregate", "connect", true],
+          ["CreateArtifact", "aggregate-mixed", "connect", false],
+          ["CreateArtifact", "aggregate-read", "connect", false],
+          ["CreateArtifact", "aggregate-empty", "connect", false],
           ["CreateArtifact", "ETIMEDOUT", "connect", false, "twice"],
         ] as const
       ) {
@@ -880,7 +885,20 @@ describe("merge quality gate workflow", () => {
                 host: "fixture.invalid",
                 method: "POST",
                 path: "/twirp/github.actions.results.api.v1.ArtifactService/" + method,
-                lookup: (_, options, done) => process.nextTick(done, Object.assign(new Error(), {code, syscall})),
+                lookup: (_, options, done) => {
+                  let error = Object.assign(new Error(), {code, syscall});
+                  if (code.startsWith("aggregate")) {
+                    const errors = code === "aggregate-empty" ? [] : [
+                      Object.assign(new Error(), {code: "ETIMEDOUT", syscall: "connect"}),
+                      Object.assign(new Error(), {
+                        code: code === "aggregate-mixed" ? "ECONNREFUSED" : "ETIMEDOUT",
+                        syscall: code === "aggregate-read" ? "read" : "connect",
+                      }),
+                    ];
+                    error = Object.assign(new AggregateError(errors), {code: "ETIMEDOUT"});
+                  }
+                  process.nextTick(done, error);
+                },
               });
               request.on("error", () => { process.exitCode = 1; });
               request.end();
