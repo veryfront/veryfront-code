@@ -82,6 +82,15 @@ function checkPolicy(policy: SourcePath | null | undefined, subject: string): vo
   }
 }
 
+function definitionId(config: SourcePath, path: string): string {
+  const id = property(config, "id")?.node;
+  if (id?.type === "StringLiteral") return id.value as string;
+  if (id?.type === "TemplateLiteral" && (id.expressions as unknown[]).length === 0) {
+    return (id.quasis as { value: { cooked: string } }[])[0]!.value.cooked;
+  }
+  return filenameToId(path);
+}
+
 function checkDefinition(call: SourcePath, path: string): void {
   const callee = call.get("callee");
   const isAgent = callee.referencesImport("veryfront/agent", "agent") ||
@@ -94,14 +103,7 @@ function checkDefinition(call: SourcePath, path: string): void {
   ) return;
 
   const config = literal(call.get("arguments.0"));
-  const id = property(config, "id")?.node;
-  const name = JSON.stringify(
-    id?.type === "StringLiteral"
-      ? id.value
-      : id?.type === "TemplateLiteral" && (id.expressions as unknown[]).length === 0
-      ? (id.quasis as { value: { cooked: string } }[])[0]!.value.cooked
-      : filenameToId(path),
-  );
+  const name = JSON.stringify(definitionId(config, path));
   if (!isAgent) {
     checkPolicy(property(config, "approval"), `${path}: Tool ${name} approval`);
     return;
@@ -186,6 +188,19 @@ export async function validateSourceApprovals(
   }
 }
 
+async function resolveProjectDirectory(root: string, dir: string): Promise<string | undefined> {
+  let directory: string;
+  try {
+    directory = await realPath(join(root, dir));
+  } catch (error) {
+    if (isNotFoundError(error)) return undefined;
+    throw error;
+  }
+  const local = relative(root, directory).replaceAll("\\", "/");
+  if (isAbsolute(local) || local === ".." || local.startsWith("../")) return undefined;
+  return directory;
+}
+
 async function* discoverySources(
   projectDir: string,
   config: VeryfrontConfig,
@@ -194,15 +209,8 @@ async function* discoverySources(
   const context = { platform: detectPlatform() };
   const root = await realPath(projectDir);
   for (const dir of new Set([...toolDirs, ...agentDirs])) {
-    let directory: string;
-    try {
-      directory = await realPath(join(root, dir));
-    } catch (error) {
-      if (isNotFoundError(error)) continue;
-      throw error;
-    }
-    const local = relative(root, directory).replaceAll("\\", "/");
-    if (isAbsolute(local) || local === ".." || local.startsWith("../")) continue;
+    const directory = await resolveProjectDirectory(root, dir);
+    if (!directory) continue;
     for (const file of await findTypeScriptFiles(directory, context)) {
       yield {
         path: relative(root, file.slice("file://".length)),
