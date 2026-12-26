@@ -174,7 +174,7 @@ function recordFromEntries<T>(entries: readonly (readonly [string, T])[]): Recor
   return result;
 }
 
-function ownDataValue(value: HostToolSet[string], key: PropertyKey): unknown {
+function ownDataValue(value: object, key: PropertyKey): unknown {
   try {
     const descriptor = apply(objectGetOwnPropertyDescriptor, Object, [value, key]);
     return descriptor && objectHasOwn(descriptor, "value") ? descriptor.value : undefined;
@@ -220,6 +220,11 @@ export type HostedChatRuntimeAllowedToolNames = HostedRuntimeAllowedToolNames;
 /** Service-operator authorization ceiling for Framework-owned host tools. */
 export type HostedHostToolPolicy = {
   readonly allow: readonly string[];
+  /** Additional startup preferences for broad deferred chats. Never grants tool access. */
+  readonly optionalEagerToolsByScope?: {
+    readonly account?: readonly string[];
+    readonly project?: readonly string[];
+  };
 };
 
 /** Result returned from hosted chat runtime tool assembly. */
@@ -551,6 +556,20 @@ function activeProjectId(
   taskContext: Omit<HostedChatRuntimeToolAssemblyContext, "authToken">,
 ): string | null {
   return taskContext.projectId || null;
+}
+
+function scopedStartupTools(
+  policy: HostedHostToolPolicy | undefined,
+  taskContext: Omit<HostedChatRuntimeToolAssemblyContext, "authToken">,
+): readonly string[] {
+  if (!policy) return [];
+  const scopes = ownDataValue(policy, "optionalEagerToolsByScope");
+  if (typeof scopes !== "object" || scopes === null) return [];
+  const scope = activeProjectId(taskContext) === null ? "account" : "project";
+  return snapshotConfiguredToolBootstrapNames(
+    ownDataValue(scopes, scope),
+    "optionalBootstrapTools",
+  );
 }
 
 function activeBranchId(
@@ -1422,11 +1441,22 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   // tool search. The name comes only from the knowledge source listing, which
   // already applied the allow and deny selectors, and the optional bootstrap
   // path below still requires it to be in the authorized catalog.
-  const optionalBootstrapNames = toolLoadingMode === "deferred" &&
+  const sharedBootstrapNames = toolLoadingMode === "deferred" &&
       includesValue(knowledgeRemoteToolNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME) &&
       !includesValue(configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME)
     ? [...configuredOptionalBootstrapNames, FRAMEWORK_KNOWLEDGE_TOOL_NAME]
     : configuredOptionalBootstrapNames;
+  // Scope preferences follow authored and knowledge tools. An explicit selector
+  // owns its startup list even when the author defers that list.
+  const optionalBootstrapNames = toolLoadingMode === "deferred" && explicitAllowedToolNames === null
+    ? [
+      ...sharedBootstrapNames,
+      ...mapValues(
+        scopedStartupTools(input.hostToolPolicy, input.taskContext),
+        (name) => resolveRenamedPlatformToolName(name, isAuthorizedToolName),
+      ),
+    ]
+    : sharedBootstrapNames;
   const availableToolNames = toolLoadingMode === "deferred"
     ? authorizedToolNames
     : selectProviderCompatibleToolNames(providerVisibleAuthorizedToolNames, {
