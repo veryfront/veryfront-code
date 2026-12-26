@@ -188,12 +188,28 @@ export async function projectSessionResponse(
     const name = SESSION_FLOW + "-" + ids[0];
     const state = flowState(cookie, origin, name);
     const codes = url.searchParams.getAll("code");
+    if (
+      !state && !ctx.error && ctx.environment === "preview" && url.searchParams.has("begin") &&
+      !codes.length && readPlatformCookie(cookie, name) === undefined
+    ) {
+      // Cookies can be disabled in an embedded preview. The optional
+      // exchange must not prevent an already public page from loading.
+      const path = url.searchParams.get("return");
+      if (!path?.startsWith("/")) return refuse(400);
+      const destination = new URL(path, origin);
+      if (
+        destination.origin !== origin || destination.username || destination.password ||
+        destination.pathname === callback
+      ) return refuse(400);
+      destination.search += (destination.search ? "&" : "?") + "__vf_preview_anonymous=1";
+      return redirect(destination.href);
+    }
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
     const clear = name + "=; " + attributes + "; Max-Age=0";
     // A previous proof may still be visible on the callback path alone.
     // Yield to a newly installed session only, or the two paths can loop.
     if (
-      (ctx.hasProjectSession || ctx.error?.status === 403) &&
+      readPlatformCookie(cookie, HOST_SESSION) &&
       state.hostMarker !== await hostMarker()
     ) {
       return redirect(state.destination.href, clear);
@@ -227,7 +243,11 @@ export async function projectSessionResponse(
     if (!state.callbackMarker) return refuse(400);
     if (!codes.length) {
       if (protectedRedirect || ctx.error?.status === 403) {
-        return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
+        return redirect(
+          buildProxyAuthRedirectUrl(state.destination, ctx.host),
+          clear,
+          HOST_SESSION + "=; " + attributes + "; Max-Age=0",
+        );
       }
       // Anonymous public previews must not bounce indefinitely on a stale legacy cookie.
       return redirect(
@@ -282,7 +302,7 @@ export async function projectSessionResponse(
     }
   }
   const preview = !ctx.error && !ctx.projectProbe && ctx.environment === "preview" &&
-    !ctx.hasProjectSession &&
+    !ctx.hasProjectSession && url.searchParams.get("__vf_preview_anonymous") !== "1" &&
     readPlatformCookie(cookie, LEGACY_SESSION) !== undefined &&
     readPlatformCookie(cookie, HOST_SESSION) !== "anonymous~" + await sessionChangeMarker(cookie);
   if (!protectedRedirect && !preview) return;
@@ -306,6 +326,9 @@ export async function projectSessionResponse(
   if (pendingLength > 3800) return preview ? undefined : refuse(414);
   const target = new URL(callback, origin);
   const id = await sessionDigest(await sessionDigest(verifier));
+  if (preview) {
+    target.searchParams.set("return", normalizeProxyOriginFormPath(url.pathname) + url.search);
+  }
   target.searchParams.set("begin", "1");
   target.searchParams.set("state", id);
   const name = SESSION_FLOW + "-" + id;

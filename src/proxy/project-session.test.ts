@@ -368,6 +368,48 @@ describe("project browser exchange", () => {
     assertEquals(await projectSessionResponse(atLimit, publicPage, exchange), undefined);
     assertEquals((await projectSessionResponse(atLimit, context, exchange))?.status, 414);
   });
+  it("expires the previously installed proof when sign-in is required again", async () => {
+    const exchange = () => Promise.reject();
+    const flow = await begin(navigation("/dashboard", local), context, exchange);
+    const challenge = new URL(flow!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const signedOut = await projectSessionResponse(
+      navigation(
+        "/_vf/project-session?state=" + await sessionDigest(challenge),
+        local + "; " + flow!.headers.getSetCookie()[0]!.split(";")[0]!,
+      ),
+      context,
+      exchange,
+    );
+    assertEquals(
+      signedOut?.headers.getSetCookie().some((c) =>
+        c.startsWith("__Host-authToken=;") && c.includes("Max-Age=0")
+      ),
+      true,
+    );
+  });
+  it("keeps a public page available when the browser refuses the first flow cookie", async () => {
+    const preview = { ...context, error: undefined };
+    const exchange = () => Promise.reject();
+    const first = await projectSessionResponse(navigation("/read?a=1"), preview, exchange);
+    const path = new URL(first!.headers.get("location")!);
+    const withoutCookie = navigation(path.pathname + path.search);
+    const fallback = await projectSessionResponse(withoutCookie, preview, exchange);
+    assertEquals(fallback?.status, 302);
+    const next = new URL(fallback!.headers.get("location")!);
+    assertEquals(next.origin + next.pathname, origin + "/read");
+    assertEquals(next.searchParams.get("a"), "1");
+    assertEquals(
+      await projectSessionResponse(navigation(next.pathname + next.search), preview, exchange),
+      undefined,
+    );
+    assertEquals((await projectSessionResponse(withoutCookie, context, exchange))?.status, 400);
+    path.searchParams.set("return", "//outside.invalid");
+    assertEquals(
+      (await projectSessionResponse(navigation(path.pathname + path.search), preview, exchange))
+        ?.status,
+      400,
+    );
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);
