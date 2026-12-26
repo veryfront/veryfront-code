@@ -43,7 +43,7 @@
       {
         "step": 1,
         "title": "Create an API key",
-        "description": "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to log time, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
+        "description": "In Keito, open Settings > API & Developers and create a key: a personal API key for members and managers, or an integration key for owners and administrators. Choose All permitted operations to write records, or a read-only key to only read. Keito shows the key once. Set it as KEITO_API_KEY.",
         "url": "https://app.keito.ai"
       },
       {
@@ -61,7 +61,9 @@
       "Every request sends Authorization: Bearer <API_KEY> and Keito-Account-Id: <COMPANY_ID>.",
       "Keito refuses changes to approved, invoiced or locked time entries. Check is_locked and is_billed before you update an entry.",
       "Personal read-only sync keys cannot read tasks or write time. Use a full-access key to log time.",
-      "Create Time Entry and Update Time Entry are writes and need write authority; the other tools are read-only."
+      "Creating or updating time entries, creating draft invoices and recording payments require write access. Other tools are read-only.",
+      "To create drafts, use an owner or administrator key, or a manager key with permission to edit drafts. Recording payments requires permission to manage invoices.",
+      "Record Invoice Payment only logs money already received. It never charges the client or sends a thank-you email. Check the invoice before retrying a write."
     ],
     "documentation": "https://keito.ai/docs/api-reference/overview"
   },
@@ -1208,6 +1210,166 @@
             "in": "path",
             "description": "Keito invoice ID (from keito__list_invoices)",
             "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "keito__create_invoice",
+      "name": "Create Invoice",
+      "description": "Create draft invoice",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/invoices",
+        "body": {
+          "client_id": {
+            "type": "string",
+            "description": "Keito client ID from keito__list_clients",
+            "required": true
+          },
+          "number": {
+            "type": "string",
+            "description": "Unique invoice number in this workspace"
+          },
+          "subject": {
+            "type": "string",
+            "description": "Invoice subject"
+          },
+          "issue_date": {
+            "type": "string",
+            "description": "Issue date (YYYY-MM-DD), defaults to today"
+          },
+          "due_date": {
+            "type": "string",
+            "description": "Due date (YYYY-MM-DD), defaults to the applicable payment terms"
+          },
+          "currency": {
+            "type": "string",
+            "description": "Invoice currency code"
+          },
+          "purchase_order": {
+            "type": "string",
+            "description": "Purchase order reference"
+          },
+          "tax": {
+            "type": "number",
+            "description": "Tax rate"
+          },
+          "tax2": {
+            "type": "number",
+            "description": "Secondary tax rate"
+          },
+          "discount": {
+            "type": "number",
+            "description": "Invoice discount"
+          },
+          "notes": {
+            "type": "string",
+            "description": "Invoice notes"
+          },
+          "line_items": {
+            "type": "array",
+            "description": "Explicit invoice lines. Use non-negative quantities and unit prices even for credits.",
+            "inputSchema": {
+              "type": "array",
+              "description": "Explicit invoice lines. Use non-negative quantities and unit prices even for credits.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "unit_price": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "charge",
+                      "credit"
+                    ]
+                  },
+                  "taxed": {
+                    "type": "boolean"
+                  },
+                  "taxed2": {
+                    "type": "boolean"
+                  },
+                  "project_id": {
+                    "type": "string",
+                    "description": "Keito project for this client"
+                  },
+                  "sort_order": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "keito__record_invoice_payment",
+      "name": "Record Invoice Payment",
+      "description": "Record payment on open invoice",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://app.keito.ai/api/v2/invoices/{invoiceId}/payments",
+        "params": {
+          "invoiceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Open Keito invoice ID from keito__list_invoices. Drafts cannot receive payments.",
+            "required": true
+          }
+        },
+        "body": {
+          "amount": {
+            "type": "number",
+            "description": "Amount already received in the invoice currency, at most the outstanding balance",
+            "required": true,
+            "inputSchema": {
+              "type": "number",
+              "description": "Amount already received in the invoice currency, at most the outstanding balance",
+              "minimum": 0.01,
+              "maximum": 99999999.99
+            }
+          },
+          "paid_at": {
+            "type": "string",
+            "description": "Payment timestamp (ISO 8601), defaults to now"
+          },
+          "notes": {
+            "type": "string",
+            "description": "Payment notes"
+          },
+          "transaction_id": {
+            "type": "string",
+            "description": "Existing transaction reference"
+          },
+          "payment_gateway": {
+            "type": "string",
+            "description": "Name of the gateway that processed the payment"
+          },
+          "send_thank_you": {
+            "type": "boolean",
+            "description": "Disable automatic thank-you email",
+            "default": false,
+            "fixed": true
           }
         }
       }
