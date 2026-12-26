@@ -1,4 +1,8 @@
-import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertNotEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   comparePublicTypes,
@@ -218,6 +222,20 @@ describe("comparePublicTypes", () => {
         "global types changed",
       ],
     );
+  });
+
+  it("gives a change another digest when a new private type changes", () => {
+    const old = tree({ entry: "export interface A { x: 1 }" });
+    const digest = (p: string) => {
+      const next = tree({
+        entry: 'import { P } from "./p.js";\nexport interface A { x: P }',
+        p: `export type P = ${p};`,
+      });
+      return comparePublicTypes(old, next, ["./a"]).breaks
+        .find(({ name }) => name === "A")?.digest;
+    };
+    assertEquals(digest("1"), digest("1"));
+    assertNotEquals(digest("1"), digest("2"));
   });
 
   it("compares only guarded exports", () => {

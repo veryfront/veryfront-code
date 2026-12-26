@@ -9,9 +9,9 @@
       "./conversations#ListConversationsParams changed"
     ],
     "digests": {
-      "./conversations#ConversationDetails changed": "a6f0b45e238a",
-      "./conversations#CreateConversationInput changed": "30aa8117c580",
-      "./conversations#ListConversationsParams changed": "8a37e8fa08c5"
+      "./conversations#ConversationDetails changed": "e05dac6a22df",
+      "./conversations#CreateConversationInput changed": "935d9fa65733",
+      "./conversations#ListConversationsParams changed": "59cd82eda424"
     }
   },
   {
@@ -21,7 +21,7 @@
       "src/api/contract/api.generated#components changed"
     ],
     "digests": {
-      "src/api/contract/api.generated#components changed": "adaf10c7453a"
+      "src/api/contract/api.generated#components changed": "122c6a38da3f"
     }
   },
   {
@@ -35,10 +35,10 @@
       "src/agent/schemas/agent.schema#getMessageSchema changed"
     ],
     "digests": {
-      "src/agent/schemas/agent.schema#getAgentContextSchema changed": "3831886cd6e1",
-      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "50b4c7a7ad5f",
-      "src/agent/schemas/agent.schema#getMessagePartSchema changed": "4e02d3e2b30f",
-      "src/agent/schemas/agent.schema#getMessageSchema changed": "58bc62f44dfd"
+      "src/agent/schemas/agent.schema#getAgentContextSchema changed": "0c8d6a8c5102",
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "49cb238ddbe0",
+      "src/agent/schemas/agent.schema#getMessagePartSchema changed": "e0d3f11493f5",
+      "src/agent/schemas/agent.schema#getMessageSchema changed": "5f34b5594936"
     }
   },
   {
@@ -49,7 +49,7 @@
       "./sandbox#CommandResult changed"
     ],
     "digests": {
-      "./sandbox#CommandResult changed": "d03fc1212756"
+      "./sandbox#CommandResult changed": "460f31b7e64d"
     }
   },
   {
@@ -63,10 +63,10 @@
       "src/integrations/schema#getIntegrationToolSchema changed"
     ],
     "digests": {
-      "./integrations#IntegrationConfigSchema changed": "5fdb85ca904e",
-      "./integrations#IntegrationToolSchema changed": "dbe4b4a9019a",
-      "src/integrations/schema#getIntegrationConfigSchema changed": "bb0fe69d52b0",
-      "src/integrations/schema#getIntegrationToolSchema changed": "bbee4b744e67"
+      "./integrations#IntegrationConfigSchema changed": "1b3ad484552c",
+      "./integrations#IntegrationToolSchema changed": "1c996f8f483e",
+      "src/integrations/schema#getIntegrationConfigSchema changed": "c97b41c633a6",
+      "src/integrations/schema#getIntegrationToolSchema changed": "d8d38b09c310"
     }
   }
 ]

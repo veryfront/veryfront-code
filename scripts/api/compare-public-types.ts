@@ -154,71 +154,92 @@ function changedExports(
   before: DeclarationGraph,
   after: DeclarationGraph,
 ): PublicBreak[] {
-  const breaks: PublicBreak[] = [];
-  /** Changed declaration to the exports it reaches. */
-  const changed = new Map<string, string[]>();
-  const publicName = new Map<string, GuardedExport>();
-  const roots = [
-    ...guarded,
-    { entry: GLOBAL_TYPES, before: GLOBAL_TYPES, after: GLOBAL_TYPES },
+  const kept = guarded.filter((item) => item.after !== undefined);
+  return [
+    ...guarded.filter((item) => item.after === undefined).map((
+      { entry, name },
+    ) => ({
+      entry,
+      name,
+      kind: "export-removed" as const,
+      detail: "The export is gone.",
+    })),
+    ...kept.filter((item) => item.after !== item.before).map((item) => ({
+      entry: item.entry,
+      name: item.name,
+      kind: "changed" as const,
+      detail: `It is now ${item.after}, was ${item.before}.`,
+      digest: digest(item.after!, before, after),
+    })),
+    ...changedDeclarations(kept, before, after),
   ];
-  for (const item of roots) {
-    const { entry, before: target } = item;
-    const isExport = "name" in item;
-    const label = isExport ? `${entry}#${item.name}` : entry;
-    if (isExport) {
-      const declaration = target.replace(/^type /, "");
-      if (!publicName.has(declaration)) publicName.set(declaration, item);
-      if (item.after === undefined) {
-        breaks.push({
-          entry,
-          name: item.name,
-          kind: "export-removed",
-          detail: "The export is gone.",
-        });
+}
+
+/** Report each changed declaration once, with the exports it reaches. */
+function changedDeclarations(
+  guarded: GuardedExport[],
+  before: DeclarationGraph,
+  after: DeclarationGraph,
+): PublicBreak[] {
+  const roots = new Map([[GLOBAL_TYPES, GLOBAL_TYPES]]);
+  const publicName = new Map<string, GuardedExport>();
+  for (const item of guarded) {
+    roots.set(`${item.entry}#${item.name}`, item.before);
+    const declaration = declarationName(item.before);
+    if (!publicName.has(declaration)) publicName.set(declaration, item);
+  }
+  const changed = new Map<string, string[]>();
+  for (const [label, target] of roots) {
+    for (const name of reachable(before, target)) {
+      // Whatever referred to a missing declaration has changed as well.
+      if (!after.declarations.has(name) || isSame(name, before, after)) {
         continue;
       }
-      if (item.after !== target) {
-        breaks.push({
-          entry,
-          name: item.name,
-          kind: "changed",
-          detail: `It is now ${item.after}, was ${target}.`,
-          digest: digest(item.after),
-        });
-      }
-    }
-    for (const name of reachable(before, target)) {
-      const now = after.declarations.get(name);
-      // Whatever referred to a missing declaration has changed as well.
-      if (!now || now.text === before.declarations.get(name)!.text) continue;
-      const reached = changed.get(name);
-      if (reached) reached.push(label);
-      else changed.set(name, [label]);
+      changed.set(name, [...changed.get(name) ?? [], label]);
     }
   }
-  for (const [declaration, reached] of changed) {
+  return [...changed].map(([declaration, reached]) => {
     const [module, name] = declaration.split("#");
     const { entry, name: exported } = publicName.get(declaration) ??
       { entry: module!.replace(/^\/esm\//, ""), name };
     const others = reached.length > 3 ? ` and ${reached.length - 3} more` : "";
-    const was = before.declarations.get(declaration)!.text;
-    const now = after.declarations.get(declaration)!.text;
-    breaks.push({
+    const difference = firstDifference(
+      before.declarations.get(declaration)!.text,
+      after.declarations.get(declaration)!.text,
+    );
+    return {
       entry,
       name: exported,
       kind: "changed",
-      detail: `${firstDifference(was, now)}\n    Reaches ${
+      detail: `${difference}\n    Reaches ${
         reached.slice(0, 3).join(", ")
       }${others}.`,
-      digest: digest(now),
-    });
-  }
-  return breaks;
+      digest: digest(declaration, before, after),
+    };
+  });
 }
 
-function digest(text: string): string {
-  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+function isSame(
+  name: string,
+  before: DeclarationGraph,
+  after: DeclarationGraph,
+): boolean {
+  return before.declarations.get(name)?.text ===
+    after.declarations.get(name)?.text;
+}
+
+/** Covers a declaration and everything new or changed that it refers to. */
+function digest(
+  target: string,
+  before: DeclarationGraph,
+  after: DeclarationGraph,
+): string {
+  const texts = [...reachable(after, target)]
+    .filter((name) => !isSame(name, before, after))
+    .map((name) => `${name}\n${after.declarations.get(name)!.text}`)
+    .sort();
+  return createHash("sha256").update([target, ...texts].join("\n"))
+    .digest("hex").slice(0, 12);
 }
 
 /** Where two declarations start to differ, with a little context. */
@@ -230,9 +251,14 @@ function firstDifference(was: string, now: string): string {
   return `Was: ${show(old)}\n    Now: ${show(current)}`;
 }
 
+/** A type-only export refers to the same declaration. */
+function declarationName(target: string): string {
+  return target.replace(/^type /, "");
+}
+
 function reachable(graph: DeclarationGraph, target: string): Set<string> {
   const seen = new Set<string>();
-  const queue = [target.replace(/^type /, "")];
+  const queue = [declarationName(target)];
   for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
     const declaration = graph.declarations.get(name);
     if (!declaration || seen.has(name)) continue; // `react`, for example.
