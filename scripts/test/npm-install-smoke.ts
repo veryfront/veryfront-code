@@ -1974,6 +1974,10 @@ export async function writePublishedTypesProject(cwd: string): Promise<void> {
         strict: true,
         noEmit: true,
         skipLibCheck: false,
+        // Load only what the declarations refer to. By default TypeScript also
+        // loads every installed `@types` package, and `@types/mdx` does not
+        // compile with the React 19 types.
+        types: [],
       },
       files: ["index.ts"],
     }),
