@@ -37,6 +37,7 @@ import {
 import {
   createCancellationStatusReader,
   observeProjectRunCancellation,
+  readCancellationRequested,
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
@@ -1563,13 +1564,28 @@ async function executeTaskRun(
   request: ProjectRunExecuteRequest,
   execute: (control?: TaskDeadlineControl) => Promise<ProjectRunExecuteResponse>,
   clock: TaskDeadlineClock,
-  acknowledgeNotStarted?: () => Promise<void>,
+  acknowledgeStop?: (recheckCancellation?: boolean) => Promise<void>,
 ): Promise<ProjectRunExecuteResponse> {
-  if (!request.deadlineAt) return execute();
+  let execution: Promise<ProjectRunExecuteResponse> | undefined;
+  const acknowledgeSettlement = async () =>
+    execution
+      ? primordialPromiseThen(
+        execution,
+        (result) => acknowledgeStop?.(!result.success),
+        () => acknowledgeStop?.(true),
+      )
+      : acknowledgeStop?.(true);
+  if (!request.deadlineAt) {
+    execution = execute();
+    try {
+      return await execution;
+    } finally {
+      await acknowledgeSettlement();
+    }
+  }
   const deadline = TaskDateParse(request.deadlineAt);
   const controller = new TaskAbortController();
   let expired = false;
-  let executionStarted = false;
   const signal = controller.signal;
   const error = TIMEOUT_ERROR.create({
     detail: request.kind === "tool"
@@ -1603,11 +1619,8 @@ async function executeTaskRun(
       };
       arm();
     });
-    executionStarted = true;
-    const result = await Promise.race([
-      expiration,
-      execute(control),
-    ]);
+    execution = execute(control);
+    const result = await Promise.race([expiration, execution]);
     control.throwIfExpired();
     return result;
   } catch (error_) {
@@ -1616,7 +1629,12 @@ async function executeTaskRun(
     return { success: false, error: error.message, error_code: "RUN_TIMEOUT" };
   } finally {
     clock.clearTimer(timer);
-    if (!executionStarted) await acknowledgeNotStarted?.();
+    // Fix the outcome before status I/O. A timeout does not prove execution stopped.
+    if (expired && execution) {
+      void primordialPromiseCatch(acknowledgeSettlement(), () => {});
+    } else {
+      await acknowledgeSettlement();
+    }
   }
 }
 
@@ -2689,7 +2707,7 @@ async function executeWorkflowRun(
   ctx: HandlerContext,
   signal: AbortSignal,
   deps: ProjectRunExecuteHandlerDeps,
-  acknowledgeStop?: () => Promise<void>,
+  acknowledgeStop?: (recheckCancellation?: boolean) => Promise<void>,
   acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
   releaseStop?: () => void,
   runAgentNode?: ReturnType<typeof createWorkflowAgentNodeRunner>,
@@ -2714,7 +2732,7 @@ async function executeWorkflowRun(
 
     if (!workflow) {
       // An initial dispatch has no execution to stop; a resume may still run elsewhere.
-      if (!request.resume) await acknowledgeStop?.();
+      if (!request.resume) await acknowledgeStop?.(true);
       return {
         success: false,
         error: `Workflow not found: ${workflowId}`,
@@ -2777,7 +2795,7 @@ async function executeWorkflowRun(
     // elsewhere, so it drops its local registration without claiming settlement.
     if (!executionEntered) {
       if (request.resume) releaseStop?.();
-      else await acknowledgeStop?.();
+      else await acknowledgeStop?.(true);
     }
   }
 }
@@ -2789,7 +2807,7 @@ async function runDiscoveredWorkflow(
   signal: AbortSignal,
   deps: ProjectRunExecuteHandlerDeps,
   startedAt: number,
-  acknowledgeStop?: () => Promise<void>,
+  acknowledgeStop?: (recheckCancellation?: boolean) => Promise<void>,
   acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
   releaseStop?: () => void,
   runAgentNode?: ReturnType<typeof createWorkflowAgentNodeRunner>,
@@ -2839,7 +2857,7 @@ async function runDiscoveredWorkflow(
       },
     );
   } catch (error) {
-    if (!request.resume) await acknowledgeStop?.();
+    if (!request.resume) await acknowledgeStop?.(true);
     else releaseStop?.();
     throw error;
   }
@@ -2850,12 +2868,13 @@ async function runDiscoveredWorkflow(
   let stopped: Promise<boolean> | undefined;
   let stopAcknowledgement: Promise<void> | undefined;
   let releaseCancellationDelivery = () => {};
+  let recheckCancellation = true;
   const acknowledgeSettledStop = () => {
     if (stopped === undefined || stopAcknowledgement !== undefined) return;
     stopAcknowledgement = primordialPromiseThen(stopped, async (confirmed) => {
       releaseCancellationDelivery();
       // Without ownership evidence this pod never ran the execution: retire, never acknowledge.
-      if (confirmed) await acknowledgeStop?.();
+      if (confirmed) await acknowledgeStop?.(recheckCancellation);
       else releaseStop?.();
     });
   };
@@ -2863,7 +2882,7 @@ async function runDiscoveredWorkflow(
     client.register(workflow.definition);
     // A first dispatch has no durable run yet. A resume must cancel its persisted run below.
     if (isAbortSignalAborted(signal) && !request.resume) {
-      await acknowledgeStop?.();
+      await acknowledgeStop?.(true);
       return {
         success: false,
         error: "Workflow run cancelled",
@@ -2952,6 +2971,7 @@ async function runDiscoveredWorkflow(
         ? { run: cancellationResult }
         : resumed;
       if ("timedOut" in outcome) {
+        recheckCancellation = false;
         // The resumed execution keeps running durably, so the run did not
         // fail: keep the canonical run waiting and have the control plane
         // dispatch it again soon. That dispatch names no pending wait, so it
@@ -2991,7 +3011,7 @@ async function runDiscoveredWorkflow(
         if (failure) {
           // Input parsing happens before the workflow backend creates a run,
           // so this typed failure proves that no lifecycle was admitted.
-          await acknowledgeStop?.();
+          await acknowledgeStop?.(true);
           return failure;
         }
         throw error;
@@ -3057,6 +3077,7 @@ async function runDiscoveredWorkflow(
     }
     const durationMs = Math.max(0, deps.now() - startedAt);
 
+    recheckCancellation = run.status !== "completed" && run.status !== "waiting";
     // The cancel can arrive after the last poll, while the pause is persisted.
     if (run.status === "waiting" && isAbortSignalAborted(signal)) {
       await client.cancel(request.runId);
@@ -3162,7 +3183,7 @@ async function runDiscoveredWorkflow(
     };
   } finally {
     // Initial preparation did not admit execution; resumes can still run remotely.
-    if (!request.resume && !executionStarted) await acknowledgeStop?.();
+    if (!request.resume && !executionStarted) await acknowledgeStop?.(true);
     const captureStopped = async (): Promise<boolean> => {
       try {
         return await (client.waitForExecutionStopped?.(request.runId) ?? false);
@@ -4421,15 +4442,15 @@ function createRunStopAcknowledger(
       return;
     }
     try {
-      const response = await readStatus(ReflectApply(RunStopTimeout, AbortSignal, [1_000]));
-      if (response.status !== 200) {
+      const signal = ReflectApply(RunStopTimeout, AbortSignal, [1_000]) as AbortSignal;
+      const response = await readStatus(signal);
+      if (response.status !== 200 || !response.body) {
         await cancelAcknowledgementBody(response);
         return;
       }
-      const body = await readRunReply(response);
       if (
-        isRecord(body) && ObjectValues(body).length === 1 &&
-        getOwnDataProperty(body, "stop_requested") === true
+        await readCancellationRequested(response.body, signal) &&
+        expiresAt > RunStopObserverNow() && !isAbortSignalAborted(signal)
       ) cancellationObserved = true;
     } catch {
       // An unavailable or refused observation cannot establish cancellation.
@@ -4487,7 +4508,7 @@ function createRunStopAcknowledger(
     acknowledge: async (recheckCancellation = false) => {
       stopped = true;
       // A child can report cancellation before the parent's transport is aborted.
-      // Re-read after an unsuccessful task settles; successful attempts stay retired.
+      // Failed attempts spend up to one extra second checking for a committed stop.
       if (recheckCancellation) {
         settlementObservation ??= observeSettledCancellation();
         await settlementObservation;
@@ -7159,94 +7180,85 @@ async function executeProjectRun(
     return executeTaskRun(
       request,
       async (control) => {
-        let success = false;
-        try {
-          const signal = control
-            ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[req.signal, control.signal]])
-            : req.signal;
-          const execute = async (
-            lifecycle?: TaskExecutionLifecycle,
-          ): Promise<ProjectRunExecuteResponse> => {
-            switch (request.target) {
-              case "task:eval":
-                return await executeEvalTaskRun(
-                  request,
-                  ctx,
-                  req,
-                  req.signal,
-                  deps,
-                  control,
-                  retainedEventToken,
-                  onExecutionOwned,
-                );
-              case "task:knowledge-ingest":
-                return await deps.executeKnowledgeIngest({
-                  request,
-                  ctx,
-                  req,
-                  signal,
-                  eventToken: retainedEventToken,
-                  onExecutionOwned,
-                });
-              case "task:release-asset-build":
-                return await deps.executeReleaseAssetBuild({
-                  request,
-                  ctx,
-                  req,
-                  signal,
-                  onExecutionOwned,
-                });
-              case "task:dependency-artifact-build":
-                return await deps.executeDependencyArtifactBuild({
-                  request,
-                  ctx,
-                  req,
-                  signal,
-                  onExecutionOwned,
-                });
-              case "task:style-artifact-build":
-                return await deps.executeStyleArtifactBuild({
-                  request,
-                  ctx,
-                  req,
-                  signal,
-                  onExecutionOwned,
-                });
-              default:
-                return await executeDiscoveredTaskRun({
-                  request,
-                  ctx,
-                  signal,
-                  deps,
-                  control,
-                  runChild: async (child) => {
-                    const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-                    return await createTaskChildRunner({
-                      runId: request.runId,
-                      projectId: request.projectId,
-                      apiUrl,
-                      eventToken: retainedEventToken,
-                      authToken: getRuntimeApiToken(req, ctx),
-                      signal,
-                      fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
-                      sleep: deps.sleep,
-                    })(child);
-                  },
-                  onCompleted,
-                  onExecutionOwned,
-                  captureSchemas,
-                  lifecycle,
-                });
-            }
-          };
-          const result = observeExecution
-            ? await observeExecution(execute, signal)
-            : await execute();
-          success = result.success;
-          return result;
-        } finally {
-          await acknowledgeStop?.(!success);
-        }
+        const signal = control
+          ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[req.signal, control.signal]])
+          : req.signal;
+        const execute = async (
+          lifecycle?: TaskExecutionLifecycle,
+        ): Promise<ProjectRunExecuteResponse> => {
+          switch (request.target) {
+            case "task:eval":
+              return await executeEvalTaskRun(
+                request,
+                ctx,
+                req,
+                req.signal,
+                deps,
+                control,
+                retainedEventToken,
+                onExecutionOwned,
+              );
+            case "task:knowledge-ingest":
+              return await deps.executeKnowledgeIngest({
+                request,
+                ctx,
+                req,
+                signal,
+                eventToken: retainedEventToken,
+                onExecutionOwned,
+              });
+            case "task:release-asset-build":
+              return await deps.executeReleaseAssetBuild({
+                request,
+                ctx,
+                req,
+                signal,
+                onExecutionOwned,
+              });
+            case "task:dependency-artifact-build":
+              return await deps.executeDependencyArtifactBuild({
+                request,
+                ctx,
+                req,
+                signal,
+                onExecutionOwned,
+              });
+            case "task:style-artifact-build":
+              return await deps.executeStyleArtifactBuild({
+                request,
+                ctx,
+                req,
+                signal,
+                onExecutionOwned,
+              });
+            default:
+              return await executeDiscoveredTaskRun({
+                request,
+                ctx,
+                signal,
+                deps,
+                control,
+                runChild: async (child) => {
+                  const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+                  return await createTaskChildRunner({
+                    runId: request.runId,
+                    projectId: request.projectId,
+                    apiUrl,
+                    eventToken: retainedEventToken,
+                    authToken: getRuntimeApiToken(req, ctx),
+                    signal,
+                    fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+                    sleep: deps.sleep,
+                  })(child);
+                },
+                onCompleted,
+                onExecutionOwned,
+                captureSchemas,
+                lifecycle,
+              });
+          }
+        };
+        return observeExecution ? await observeExecution(execute, signal) : await execute();
       },
       taskClock,
       acknowledgeStop,

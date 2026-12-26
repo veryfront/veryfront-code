@@ -1,3 +1,8 @@
+import {
+  addAbortSignalListenerOnce,
+  isAbortSignalAborted,
+  removeAbortSignalListener,
+} from "#veryfront/platform/compat/abort-signal.ts";
 import type { RunEgressReply } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import {
@@ -80,6 +85,41 @@ export function createCancellationStatusReader(
     );
 }
 
+/** Both polling and the final check require the same bounded affirmative reply. */
+export async function readCancellationRequested(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const reader = getPrivateStreamReader(body);
+  const cancel = () => {
+    void primordialPromiseCatch(reader.cancel(), () => {});
+  };
+  addAbortSignalListenerOnce(signal, cancel);
+  try {
+    const bytes = new PrivateUint8Array(MAX_RESPONSE_BYTES);
+    let length = 0;
+    while (!isAbortSignalAborted(signal)) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      const size = privateByteLength(chunk.value);
+      if (length + size > MAX_RESPONSE_BYTES) return false;
+      setPrivateBytes(bytes, chunk.value, length);
+      length += size;
+    }
+    if (isAbortSignalAborted(signal)) return false;
+    const result: unknown = privateJsonParse(
+      createPrivateTextDecoder("utf-8", { fatal: true })
+        .decode(privateByteSubarray(bytes, 0, length)),
+    );
+    return result !== null && typeof result === "object" && keys(result).length === 1 &&
+      ownDescriptor(result, "stop_requested")?.value === true;
+  } finally {
+    removeAbortSignalListener(signal, cancel);
+    cancel();
+    reader.releaseLock();
+  }
+}
+
 /** Observe one retained attempt capability; never publish stop-settlement evidence. */
 export function observeProjectRunCancellation(input: {
   readStatus(signal: AbortSignal): Promise<RunEgressReply>;
@@ -96,13 +136,11 @@ export function observeProjectRunCancellation(input: {
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let requestController: AbortController | undefined;
   let requestTimer: ReturnType<typeof setTimeout> | undefined;
-  let cancelRead: (() => void) | undefined;
   const dispose = () => {
     active = false;
     clearTimer(pollTimer);
     clearTimer(requestTimer);
     if (requestController) apply(abort, requestController, []);
-    cancelRead?.();
   };
   const live = () => active && now() < expiresAt;
   const ignore = (promise: Promise<unknown>) => {
@@ -120,7 +158,6 @@ export function observeProjectRunCancellation(input: {
     const timeout = requestTimer = setTimer(() => {
       expired = true;
       apply(abort, controller, []);
-      cancelRead?.();
     }, min(timeoutMs, expiresAt - now()));
     try {
       const { body, status } = await readStatus(signal);
@@ -129,33 +166,10 @@ export function observeProjectRunCancellation(input: {
         if (status === 404) dispose();
         return;
       }
-      const reader = getPrivateStreamReader(body);
-      cancelRead = () => ignore(reader.cancel());
-      const bytes = new PrivateUint8Array(MAX_RESPONSE_BYTES);
-      let length = 0;
-      try {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          const size = privateByteLength(chunk.value);
-          if (length + size > MAX_RESPONSE_BYTES) return;
-          setPrivateBytes(bytes, chunk.value, length);
-          length += size;
-        }
-        const result: unknown = privateJsonParse(
-          createPrivateTextDecoder("utf-8", { fatal: true })
-            .decode(privateByteSubarray(bytes, 0, length)),
-        );
-        if (result === null || typeof result !== "object" || keys(result).length !== 1) return;
-        if (ownDescriptor(result, "stop_requested")?.value === true && live() && !expired) {
-          // End observation before invoking local cancellation. No run-id tombstone or ACK.
-          dispose();
-          onStopRequested();
-        }
-      } finally {
-        cancelRead = undefined;
-        ignore(reader.cancel());
-        reader.releaseLock();
+      if (await readCancellationRequested(body, signal) && live() && !expired) {
+        // End observation before invoking local cancellation. No run-id tombstone or ACK.
+        dispose();
+        onStopRequested();
       }
     } catch {
       /* Refusal, malformed data and unavailable transport never request a stop. */
