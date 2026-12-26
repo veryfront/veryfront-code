@@ -27665,6 +27665,53 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "gmail__get_auto_forwarding",
+      "name": "Get Auto Forwarding",
+      "description": "Get auto-forwarding settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/autoForwarding",
+      },
+    }, {
+      "id": "gmail__list_forwarding_addresses",
+      "name": "List Forwarding Addresses",
+      "description": "List forwarding addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["forwardingAddresses"],
+            "collectionName": "forwarding addresses",
+            "itemFields": [{ "name": "verificationStatus" }],
+            "omitted": "forwarding email addresses",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_forwarding_address",
+      "name": "Get Forwarding Address",
+      "description": "Get forwarding address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses/{forwardingEmail}",
+        "params": {
+          "forwardingEmail": {
+            "type": "string",
+            "in": "path",
+            "description": "Forwarding email address from List Forwarding Addresses",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "summarize_emails",
