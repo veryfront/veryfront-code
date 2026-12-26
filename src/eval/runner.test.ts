@@ -1949,6 +1949,46 @@ describe("eval/runner", () => {
 });
 
 describe("expected error outcomes", () => {
+  it("fails an oversized hosted tool diagnostic even when an error is expected", async () => {
+    // Two JSON quotes and 524,287 two-byte characters fill exactly 1 MiB.
+    const boundary = "é".repeat(524_287);
+    const oversized = boundary + "!";
+    const graded: number[] = [];
+    const definition = evalTool({
+      target: "tool:test",
+      dataset: ["boundary", "oversized", "thrown"].map((id) => ({
+        id,
+        input: {},
+        expectedOutcome: "error" as const,
+      })),
+      check({ record }) {
+        graded.push(record.error?.length ?? 0);
+      },
+    });
+    const adapters = {
+      tool: ({ example }: { example: { id: string } }) => {
+        if (example.id === "thrown") throw new Error(oversized);
+        return {
+          output: undefined,
+          outcome: "error" as const,
+          error: example.id === "boundary" ? boundary : oversized,
+        };
+      },
+    };
+    const hosted = await runHostedEval(definition, { adapters });
+    assertEquals(hosted.summary.failed, 2);
+    assertEquals(hosted.records[0]?.error === boundary, true);
+    for (const record of hosted.records.slice(1)) {
+      assertEquals(record.outcome, undefined);
+      assertEquals(record.error, "Run output is 1048577 bytes, over the limit of 1048576 bytes");
+      assertEquals(record.trace.toolCalls[0]?.error, record.error);
+    }
+    assertEquals(graded, hosted.records.map((record) => record.error?.length));
+    const local = await runEval(definition, { adapters });
+    assertEquals(local.summary.failed, 1);
+    assertEquals(local.records[1]?.error === oversized, true);
+  });
+
   it("passes a declared terminal error and keeps its error and trace", async () => {
     const definition = evalAgent({
       target: "agent:test",

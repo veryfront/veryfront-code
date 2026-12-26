@@ -176,7 +176,8 @@ A project run of `task:eval` resolves `tool:classify_support_case` and
 `classify_support_case` to the same tool in the project's source. It calls the
 tool directly once per example and repetition. It does not start an agent.
 If the tool is missing, the run fails before grading. Each hosted tool output
-must fit the 1 MiB JSON run output limit. A larger output fails that case.
+and each tool error message must fit the 1 MiB limit when encoded as JSON.
+Exceeding either limit fails the case, even if the example expects an error.
 
 Each hosted tool case has 25 seconds for input mapping, execution, and grading.
 If a case exceeds this limit, the runner marks it as failed and signals

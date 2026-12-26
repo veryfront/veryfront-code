@@ -10,6 +10,7 @@ import {
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { EVAL_RECORD_TIMEOUT } from "#veryfront/errors";
+import { checkRunOutputLimit } from "#veryfront/task/run-output-limit.ts";
 import { awaitAbortable, throwIfAborted as throwIfEvalAborted } from "#veryfront/utils/abort.ts";
 import { normalizeTimerDurationMs } from "#veryfront/utils/timer.ts";
 import {
@@ -521,9 +522,11 @@ function throwIfModelAccessDenied(
   if (denial) throw createEvalModelAccessDeniedError(definition.id, denial, error, refusedCall);
 }
 
+type RecordOptions = RunEvalOptions & { hostedTool: boolean };
+
 async function runRecord(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
@@ -569,6 +572,22 @@ async function runRecord(
       completed: false,
       error: stringifyEvalError(error),
     };
+  }
+
+  // A thrown tool error can have no output. Bound its diagnostic before it
+  // reaches grading and the trace. An overrun is never an expected tool error.
+  if (options.hostedTool && result.error !== undefined) {
+    const tooLarge = checkRunOutputLimit(result.error);
+    if (tooLarge) {
+      const { toolCallId, durationMs } = result as EvalToolAdapterResult;
+      result = {
+        toolCallId,
+        durationMs,
+        output: undefined,
+        completed: false,
+        error: tooLarge.message,
+      };
+    }
   }
 
   const output = definition.targetKind === "tool"
@@ -714,7 +733,7 @@ async function waitForToolCleanup(
  */
 async function runRecordWithinTimeout(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
@@ -893,7 +912,11 @@ async function executeEval(
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
-  const recordOptions = concurrency === 1 ? options : { ...options, signal };
+  const recordOptions = {
+    adapters: options.adapters,
+    signal: concurrency === 1 ? options.signal : signal,
+    hostedTool: hosted && definition.targetKind === "tool",
+  };
   let nextIndex = 0;
   let failed = false;
   let failure: unknown;
@@ -933,7 +956,7 @@ async function executeEval(
       durationMs: Date.now() - startedAt,
     });
     if (
-      hosted && definition.targetKind === "tool" && timedOutWork !== undefined && nextIndex < total
+      recordOptions.hostedTool && timedOutWork !== undefined && nextIndex < total
     ) {
       return await waitForToolCleanup(timedOutWork, signal);
     }
