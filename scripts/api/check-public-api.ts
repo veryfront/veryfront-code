@@ -15,11 +15,7 @@
 import { existsSync } from "#std/fs";
 import { parseArgs } from "#std/flags";
 import { fromFileUrl, join } from "#std/path";
-import {
-  comparePublicTypes,
-  type PublicBreak,
-  readPackageTree,
-} from "./compare-public-types.ts";
+import { comparePublicTypes, readPackageTree } from "./compare-public-types.ts";
 import {
   type ApprovedBreaks,
   breakKey,
@@ -28,6 +24,7 @@ import {
   isStable,
   judge,
   type PublicApiPolicy,
+  type PublicBreak,
   stableEntries,
   unreleasedApprovals,
 } from "./public-api-policy.ts";

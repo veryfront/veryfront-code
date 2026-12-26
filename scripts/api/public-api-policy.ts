@@ -9,11 +9,32 @@
  * - `remove`: repeats another entry point and is planned for removal.
  */
 
-import {
-  type PublicBreak,
-  REMOVED,
-  textDigest,
-} from "./compare-public-types.ts";
+import { createHash } from "node:crypto";
+
+export type BreakKind =
+  | "entry-removed"
+  | "export-removed"
+  | "changed"
+  | "no-longer-stable"
+  | "contract-test-changed";
+
+export interface PublicBreak {
+  /** An entry point such as `./agent`, or the module of a private declaration. */
+  entry: string;
+  /** Absent when the whole entry point is gone. */
+  name?: string;
+  kind: BreakKind;
+  detail: string;
+  /** Identifies the new state, so an approval covers no later change. */
+  digest: string;
+}
+
+/** The digest of something that is gone: it cannot change any further. */
+export const REMOVED = "removed";
+
+export function textDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
 
 export type EntryStatus = "stable" | "beta" | "internal" | "remove";
 

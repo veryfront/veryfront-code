@@ -1,6 +1,5 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { PublicBreak } from "./compare-public-types.ts";
 import {
   contractTestBreaks,
   demotions,
@@ -8,6 +7,7 @@ import {
   judge,
   policyProblems,
   type PublicApiPolicy,
+  type PublicBreak,
   unreleasedApprovals,
 } from "./public-api-policy.ts";
 
