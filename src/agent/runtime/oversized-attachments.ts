@@ -37,6 +37,10 @@ import {
 const hasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 
+/** An upload reference alone does not give the model access to the document. */
+export const OMITTED_UPLOAD_NOTICE =
+  "Some attachment content was omitted because of size. Read missing content with an available tool before using it. If you cannot access it, tell the user.";
+
 /** The most attachments remembered; the oldest is forgotten first. */
 const MAX_RECORDED_ATTACHMENTS = 1024;
 

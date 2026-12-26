@@ -149,7 +149,6 @@ import {
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import {
   buildAttachmentContextFromParts,
-  buildRefusedAttachmentContext,
   convertToTextGenerationRuntimeRequestMessages,
 } from "./text-generation-runtime-message-converter.ts";
 import {
@@ -524,6 +523,7 @@ import {
   enforceProviderRequestBudget,
   inspectProviderRequestBudget,
   memoizeRequestBudgetInspection,
+  type ProviderRequestBudgetInput,
   type ServedRequestLimit,
 } from "./final-request-budget.ts";
 import { projectHistoricalToolResultsForBudget } from "./aggregate-tool-result-projection.ts";
@@ -2843,8 +2843,7 @@ function projectOversizedAttachments(messages: Message[], context?: number): Mes
       message.parts,
       (part) => !isOversizedAttachment(part, context),
     );
-    const annotation = buildAttachmentContextFromParts(message.parts) ||
-      buildRefusedAttachmentContext(message.parts, getTextFromParts(message.parts), context);
+    const annotation = buildAttachmentContextFromParts(message.parts, context);
     if (annotation) pushPrivateArray(parts, { type: "text", text: annotation });
     const projected = { ...message, parts };
     propagateSyntheticMessageMarks(message, projected);
@@ -2887,7 +2886,7 @@ async function fitRuntimeStepRequestToServedBudget(input: {
 }): Promise<{
   modelMessages: Message[];
   plan: ToolExposurePlan;
-  servedLimit: ServedRequestLimit | undefined;
+  budgetFor: (request: ReturnType<typeof assembleRuntimeStepRequest>) => ProviderRequestBudgetInput;
   /**
    * Apply and checkpoint schema evictions. Call only once the request has
    * passed final enforcement and provider-request validation, so a rejected
@@ -2901,30 +2900,32 @@ async function fitRuntimeStepRequestToServedBudget(input: {
   let modelMessages = projectOversizedAttachments(input.modelMessages, servedLimit?.context);
   let plan = input.plan;
   let commitToolExposure = async () => {};
+  // Inspection, initial dispatch and upload recovery must use the same served limits.
+  const budgetFor = (
+    request: ReturnType<typeof assembleRuntimeStepRequest>,
+  ): ProviderRequestBudgetInput => ({
+    model: input.languageModel,
+    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
+    ...(input.providerOptions === undefined ? {} : { providerOptions: input.providerOptions }),
+    system: request.providerSystemPrompt,
+    messages: request.providerMessages,
+    tools: request.runtimeTools,
+    responseFormat: input.responseFormat,
+    limit: servedLimit,
+    requestedOutputTokens: input.requestedOutputTokens,
+    explicitOutputTokens: input.explicitOutputTokens,
+    additionalOutputTokens: input.additionalOutputTokens,
+  });
   if (servedLimit?.context === undefined) {
-    return { modelMessages, plan, servedLimit, commitToolExposure };
+    return { modelMessages, plan, budgetFor, commitToolExposure };
   }
-  const inspect = memoizeRequestBudgetInspection((
-    messages: Message[],
-    candidatePlan: ToolExposurePlan,
-  ) => {
-    const request = input.assembleRequest(messages, candidatePlan);
-    // Inspect the effective wire request, so native provider controls decide
-    // whether compaction is needed, exactly as final enforcement does.
-    return inspectProviderRequestBudget({
-      model: input.languageModel,
-      ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
-      ...(input.providerOptions === undefined ? {} : { providerOptions: input.providerOptions }),
-      system: request.providerSystemPrompt,
-      messages: request.providerMessages,
-      tools: request.runtimeTools,
-      responseFormat: input.responseFormat,
-      limit: servedLimit,
-      requestedOutputTokens: input.requestedOutputTokens,
-      explicitOutputTokens: input.explicitOutputTokens,
-      additionalOutputTokens: input.additionalOutputTokens,
-    });
-  }, () => (input.toolResultContext?.size ?? 0) > 0);
+  const inspect = memoizeRequestBudgetInspection(
+    (
+      messages: Message[],
+      candidatePlan: ToolExposurePlan,
+    ) => inspectProviderRequestBudget(budgetFor(input.assembleRequest(messages, candidatePlan))),
+    () => (input.toolResultContext?.size ?? 0) > 0,
+  );
   if (input.supportsToolCalling && input.toolResultContext) {
     modelMessages = projectHistoricalToolResultsForBudget({
       sourceMessages: input.sourceMessages,
@@ -2959,7 +2960,7 @@ async function fitRuntimeStepRequestToServedBudget(input: {
       };
     }
   }
-  return { modelMessages, plan, servedLimit, commitToolExposure };
+  return { modelMessages, plan, budgetFor, commitToolExposure };
 }
 
 function shouldHandleToolResultRead(input: {
@@ -5393,21 +5394,7 @@ export class AgentRuntime {
           });
           // Reject an over-budget request before the turn is accepted, so a
           // rejected input is rolled back instead of committed to memory.
-          const budgetFor = (messages: typeof providerMessages) =>
-            enforceProviderRequestBudget({
-              model: languageModel,
-              ...(reasoning === undefined ? {} : { reasoning }),
-              ...(providerOptions === undefined ? {} : { providerOptions }),
-              system: providerSystemPrompt,
-              messages,
-              tools: runtimeTools,
-              responseFormat: outputSchema?.responseFormat,
-              limit: fittedRequest.servedLimit,
-              requestedOutputTokens,
-              explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-              additionalOutputTokens,
-            });
-          let { maxOutputTokens } = budgetFor(providerMessages);
+          let { maxOutputTokens } = enforceProviderRequestBudget(fittedRequest.budgetFor(request));
           await validateProviderRequest(
             providerSystemPrompt,
             modelMessages,
@@ -5448,8 +5435,10 @@ export class AgentRuntime {
             if (!recordOversizedAttachmentsOnRefusal(error, modelMessages)) throw error;
             throwIfAborted(abortSignal);
             const references = projectOversizedAttachments(modelMessages);
-            providerMessages = assembleRequest(references).providerMessages;
-            maxOutputTokens = budgetFor(providerMessages).maxOutputTokens;
+            const retry = assembleRequest(references);
+            providerMessages = retry.providerMessages;
+            maxOutputTokens =
+              enforceProviderRequestBudget(fittedRequest.budgetFor(retry)).maxOutputTokens;
             await validateProviderRequest(providerSystemPrompt, references);
             result = await dispatch();
           }
@@ -6975,21 +6964,7 @@ export class AgentRuntime {
       const genAiProviderName = resolveRuntimeGenAiProviderName(effectiveModel);
       // Reject an over-budget request before the turn is accepted, so a
       // rejected input is rolled back instead of committed to memory.
-      const budgetFor = (messages: typeof providerMessages) =>
-        enforceProviderRequestBudget({
-          model: languageModel,
-          ...(reasoning === undefined ? {} : { reasoning }),
-          ...(providerOptions === undefined ? {} : { providerOptions }),
-          system: providerSystemPrompt,
-          messages,
-          tools: runtimeTools,
-          responseFormat: outputSchema?.responseFormat,
-          limit: fittedRequest.servedLimit,
-          requestedOutputTokens,
-          explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-          additionalOutputTokens,
-        });
-      let { maxOutputTokens } = budgetFor(providerMessages);
+      let { maxOutputTokens } = enforceProviderRequestBudget(fittedRequest.budgetFor(request));
       await validateProviderRequest(
         providerSystemPrompt,
         modelMessages,
@@ -7317,10 +7292,11 @@ export class AgentRuntime {
 
           if (replaceUploads) {
             // Reopen the stream once with a smaller, separately validated request.
-            if (providerStreamRetryAttempts > 0) throw error;
             const references = projectOversizedAttachments(modelMessages);
-            providerMessages = assembleRequest(references).providerMessages;
-            maxOutputTokens = budgetFor(providerMessages).maxOutputTokens;
+            const retry = assembleRequest(references);
+            providerMessages = retry.providerMessages;
+            maxOutputTokens =
+              enforceProviderRequestBudget(fittedRequest.budgetFor(retry)).maxOutputTokens;
             await validateProviderRequest(providerSystemPrompt, references);
           } else if (!hasRetryableProviderCause(error)) {
             throw error;

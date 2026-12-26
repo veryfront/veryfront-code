@@ -100,6 +100,7 @@ describe("final model request budget", () => {
       assertEquals(prompt.match(/"type":"file"/g)?.length, 1);
       assert(prompt.includes('"filename":"boundary.pdf"'));
       assert(prompt.includes(String.raw`upload_id=\"over\"`));
+      assert(prompt.includes("content was omitted"));
       assertEquals(messages[0]?.parts.length, 2);
     });
   }

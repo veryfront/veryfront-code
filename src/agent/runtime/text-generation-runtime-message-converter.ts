@@ -38,7 +38,11 @@ import { assertProviderReachableAttachment } from "./attachment-reachability.ts"
 import { createProviderToolResultOutput, isProviderChildToolResult } from "./message-adapter.ts";
 import { buildDataFileAnnotation } from "#veryfront/chat/types.ts";
 import { getTextFromParts, getToolArguments, type Message, type ToolCallPart } from "../types.ts";
-import { annotationNamesUpload, isOversizedAttachment } from "./oversized-attachments.ts";
+import {
+  annotationNamesUpload,
+  isOversizedAttachment,
+  OMITTED_UPLOAD_NOTICE,
+} from "./oversized-attachments.ts";
 import {
   isProviderReplayDelivered,
   markProviderReplayDelivered,
@@ -219,8 +223,10 @@ function getTextGenerationToolResultPart(
 }
 
 /** @internal Provider-visible text annotation shared with input validation. */
-export function buildAttachmentContextFromParts(parts: Message["parts"]): string {
-  if (privateTextIncludes(getTextFromParts(parts), "<uploaded_files>")) return "";
+export function buildAttachmentContextFromParts(parts: Message["parts"], context?: number): string {
+  const text = getTextFromParts(parts);
+  const annotated = privateTextIncludes(text, "<uploaded_files>");
+  let omitted = false;
   const refs = flatMapPrivateArray(parts, (part) => {
     const type = getStringPartField(part, "type");
     if (type !== "file" && type !== "image") return [];
@@ -229,6 +235,10 @@ export function buildAttachmentContextFromParts(parts: Message["parts"]): string
     if (!mediaType) return [];
 
     const uploadId = getStringPartField(part, "uploadId") ?? getStringPartField(part, "upload_id");
+    const oversized = isOversizedAttachment(part, context);
+    if (oversized) omitted = true;
+    // Keep an existing annotation, adding only references needed to find omitted files.
+    if (annotated && (!oversized || annotationNamesUpload(text, uploadId))) return [];
     const uploadPath = getStringPartField(part, "uploadPath") ??
       getStringPartField(part, "upload_path");
     const url = getStringPartField(part, "url");
@@ -245,7 +255,8 @@ export function buildAttachmentContextFromParts(parts: Message["parts"]): string
     }];
   });
 
-  return refs.length > 0 ? buildDataFileAnnotation(refs) : "";
+  const annotation = buildDataFileAnnotation(refs);
+  return omitted ? annotation + "\n\n" + OMITTED_UPLOAD_NOTICE : annotation;
 }
 
 function appendReadableAttachmentContext(text: string, attachmentContext: string): string {
@@ -268,9 +279,7 @@ function appendReadableAttachmentContext(text: string, attachmentContext: string
 /** @internal Exact text projection shared with input validation. */
 export function getUserTextWithAttachmentContext(parts: Message["parts"]): string {
   const text = getTextFromParts(parts);
-  return privateTextIncludes(text, "<uploaded_files>")
-    ? text
-    : appendReadableAttachmentContext(text, buildAttachmentContextFromParts(parts));
+  return appendReadableAttachmentContext(text, buildAttachmentContextFromParts(parts));
 }
 
 /** @internal Text metadata sent in native attachment parts, independent of annotations. */
@@ -336,56 +345,17 @@ export interface TextGenerationRuntimeConversionOptions {
   requireInternetReachableAttachments?: boolean;
 }
 
-/**
- * References for attachments refused as too large that the message's own
- * `<uploaded_files>` annotation does not name. A message without an
- * annotation gets every reference from `buildAttachmentContextFromParts`, so
- * this is empty for it.
- */
-export function buildRefusedAttachmentContext(
-  parts: Message["parts"],
-  text: string,
-  context?: number,
-): string {
-  if (!privateTextIncludes(text, "<uploaded_files>")) return "";
-  const refs = flatMapPrivateArray(parts, (part) => {
-    const type = getStringPartField(part, "type");
-    if ((type !== "file" && type !== "image") || !isOversizedAttachment(part, context)) return [];
-    const mediaType = getStringPartField(part, "mediaType");
-    const uploadId = getStringPartField(part, "uploadId") ?? getStringPartField(part, "upload_id");
-    if (!mediaType || annotationNamesUpload(text, uploadId)) return [];
-    const uploadPath = getStringPartField(part, "uploadPath") ??
-      getStringPartField(part, "upload_path");
-    const url = getStringPartField(part, "url");
-    return [{
-      __proto__: null,
-      name: getStringPartField(part, "filename") ?? (type === "image" ? "image" : "file"),
-      mediaType,
-      ...(uploadId ? { uploadId } : {}),
-      ...(uploadPath ? { path: uploadPath } : {}),
-      ...(url && !privateTextStartsWith(url, "data:") ? { url } : {}),
-    }];
-  });
-  return refs.length > 0 ? buildDataFileAnnotation(refs) : "";
-}
-
 function convertUserRuntimeMessage(
   msg: Message,
   requireInternetReachableAttachments: boolean,
 ): TextGenerationRuntimeMessage {
   const fileParts = getUserFileParts(msg.parts, requireInternetReachableAttachments);
   if (fileParts.length === 0) {
-    const text = getUserTextWithAttachmentContext(msg.parts);
-    return {
-      role: "user",
-      content: text + buildRefusedAttachmentContext(msg.parts, getTextFromParts(msg.parts)),
-    };
+    return { role: "user", content: getUserTextWithAttachmentContext(msg.parts) };
   }
 
   const text = getTextFromParts(msg.parts);
-  const attachmentContext = privateTextIncludes(text, "<uploaded_files>")
-    ? buildRefusedAttachmentContext(msg.parts, text)
-    : buildAttachmentContextFromParts(msg.parts);
+  const attachmentContext = buildAttachmentContextFromParts(msg.parts);
   const content: Array<TextGenerationRuntimeTextPart | TextGenerationRuntimeFilePart> = [];
   if (text.length > 0) pushPrivateArray(content, { type: "text", text });
   appendPrivateArray(content, fileParts);

@@ -127,8 +127,11 @@ turn. When the request contains uploaded files, the agent can now make one
 smaller request in the same turn using their `<uploaded_files>` references.
 It does this before any answer, tool call or usage is committed. Later calls
 in the same runtime process use those references too. A measured upload over
-half the served model context goes by reference from the first call. Inline
-`data:` and URL-only attachments keep their native parts.
+half the served model context goes by reference from the first call. The
+prompt tells the model to read omitted content with a tool or tell the user
+if it cannot access the file. A stream that already retried a transient
+failure reports the size refusal and uses references on the next turn.
+Inline `data:` and URL-only attachments keep their native parts.
 
 If the refusal persists, the agent reports `REQUEST_TOO_LARGE` (status 413)
 and names an attached file as the likely cause. If you match on

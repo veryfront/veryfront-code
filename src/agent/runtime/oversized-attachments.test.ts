@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert";
 import { afterEach, describe, it } from "#veryfront/testing/bdd";
-import { ProviderRequestTooLargeError } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import {
+  ProviderOverloadedError,
+  ProviderRequestTooLargeError,
+} from "#veryfront/provider/runtime-loader/provider-http.ts";
 import type { ProviderModelMessage } from "../../chat/types.ts";
 import type { Message } from "../types.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
@@ -114,6 +117,7 @@ describe("an attachment the provider refused as too large", () => {
       for (const call of model.calls.slice(1)) {
         const prompt = JSON.stringify(call.prompt);
         assertEquals(prompt.includes('"type":"file"'), false);
+        assertEquals(prompt.includes("content was omitted"), true);
         assertEquals(prompt.includes(String.raw`upload_id=\"upload-report-1\"`), true);
       }
     });
@@ -133,6 +137,31 @@ describe("an attachment the provider refused as too large", () => {
       }]), ProviderRequestTooLargeError);
     assertEquals(model.callCount, 2);
     assertEquals(JSON.stringify(model.calls[1]?.prompt).includes('"type":"file"'), false);
+  });
+
+  it("shares the stream retry limit between overload and an upload refusal", async () => {
+    const model = scriptedModel([
+      () => {
+        throw new ProviderOverloadedError({
+          provider: "openai",
+          status: 503,
+          message: "Temporarily overloaded",
+          retryable: true,
+        });
+      },
+      () => {
+        throw tooLarge();
+      },
+    ], { only: "stream" });
+    const stream = await runtimeFor(model).stream([{
+      id: "request",
+      role: "user",
+      parts: [UPLOADED_PDF],
+    }]);
+    const body = await new Response(stream).text();
+    assertEquals(body.includes("REQUEST_TOO_LARGE"), true);
+    assertEquals(model.callCount, 2);
+    assertEquals(isOversizedAttachment(UPLOADED_PDF), true);
   });
 
   it("does not reopen a stream after delivering text", async () => {
@@ -161,6 +190,7 @@ describe("an attachment the provider refused as too large", () => {
     assertEquals(partTypes(after).includes("file"), false);
     const text = runtimeText(after);
     assertEquals(text.includes("<uploaded_files>"), true);
+    assertEquals(text.includes("content was omitted"), true);
     assertEquals(text.includes('upload_id="upload-report-1"'), true);
     assertEquals(text.includes('path="uploads/report.pdf"'), true);
   });
@@ -191,6 +221,7 @@ describe("an attachment the provider refused as too large", () => {
       ? content
       : parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
     assertEquals(text.includes('upload_id="upload-report-1"'), true);
+    assertEquals(text.includes("content was omitted"), true);
   });
 
   it("adds the reference when runtime parts built elsewhere carry no annotation", () => {
@@ -230,6 +261,7 @@ describe("an attachment the provider refused as too large", () => {
     });
     const serialized = JSON.stringify(after);
     assertEquals(serialized.includes('"type":"file"'), false);
+    assertEquals(serialized.includes("content was omitted"), true);
     assertEquals(serialized.includes('upload_id=\\"upload-report-1\\"'), true);
   });
 
