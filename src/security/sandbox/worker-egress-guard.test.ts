@@ -24,7 +24,7 @@ import {
   WORKER_INTERNAL_EGRESS_OVERRIDE_ENV,
   WorkerEgressBlockedError,
 } from "./worker-egress-guard.ts";
-import type { WorkerEgressFetch } from "./worker-egress-guard.ts";
+import type { WorkerEgressFetch } from "./worker-egress-types.ts";
 import {
   ARRAY_WRITE_ROUTES,
   HEADER_METHODS,

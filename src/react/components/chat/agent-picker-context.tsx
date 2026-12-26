@@ -1,3 +1,4 @@
+import type * as React from "react";
 import { createStrictContext } from "../create-strict-context.ts";
 
 /** Shared selection and open state exposed to `AgentPicker.*` sub-parts. */
@@ -16,10 +17,11 @@ export interface AgentPickerContextValue {
   onManage?: () => void;
 }
 
-const [AgentPickerContext, useAgentPickerStrict] = createStrictContext<AgentPickerContextValue>(
-  "useAgentPicker",
-  "an AgentPicker",
-);
+// The explicit type keeps the factory's own type parameter out of the published declaration.
+const [AgentPickerContext, useAgentPickerStrict]: readonly [
+  React.Context<AgentPickerContextValue | null>,
+  () => AgentPickerContextValue,
+] = createStrictContext<AgentPickerContextValue>("useAgentPicker", "an AgentPicker");
 
 /**
  * Read the enclosing `<AgentPicker>`'s selection and open state (selected id,

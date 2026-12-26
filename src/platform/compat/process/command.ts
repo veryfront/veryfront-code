@@ -122,8 +122,19 @@ export type SyncProbeRunner = (cmd: string, args: string[]) => string | undefine
 /** The parts of the host process that a process-state probe reads. */
 export type ProcessStateHost = Pick<RuntimeProcess, "kill" | "platform">;
 
+/**
+ * The part of `Deno.Command` a probe needs. Declared here because published
+ * declarations resolve `Deno` to @deno/shim-deno, which lacks `Command`.
+ */
+export interface DenoProbeRuntime {
+  Command: new (
+    command: string,
+    options: { args: string[]; stdin: "null"; stdout: "piped"; stderr: "null" },
+  ) => { outputSync(): { success: boolean; stdout: Uint8Array } };
+}
+
 /** A probe runner that uses Deno's synchronous subprocess API. */
-export function createDenoProbeRunner(deno: Pick<typeof Deno, "Command">): SyncProbeRunner {
+export function createDenoProbeRunner(deno: DenoProbeRuntime): SyncProbeRunner {
   return (probeCmd, probeArgs) => {
     const output = new deno.Command(probeCmd, {
       args: probeArgs,
