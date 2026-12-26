@@ -21729,9 +21729,16 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
     const calls: string[] = [];
     const controller = new AbortController();
     const reply = Promise.withResolvers<Response>();
-    const watchdog = setTimeout(() => controller.abort(), 1_000);
+    let decisionSignal: AbortSignal | undefined;
+    const watchdog = setTimeout(() => {
+      controller.abort();
+      reply.resolve(Response.json({ stop: false }));
+    }, 1_000);
     try {
-      await withMockFetch(() => reply.promise, async () => {
+      await withMockFetch((_input, init) => {
+        decisionSignal = observeFetchRequestInit(init).signal ?? undefined;
+        return reply.promise;
+      }, async () => {
         const pending = dispatch(
           createHandler(backend, threeSteps(calls), {
             workflowPauseDecisionTimeoutMs: 20,
@@ -21739,19 +21746,17 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
           undefined,
           controller.signal,
         );
-        // The old implementation needs a reply to end its unbounded wait.
-        const lateReply = setTimeout(() => reply.resolve(Response.json({ stop: false })), 200);
-        try {
-          const held = await pending;
-          assertEquals(held.status, "waiting");
-          assertEquals(held.waiting_reason, "manual_pause");
-          reply.resolve(Response.json({ stop: false }));
-          await delay(30);
-          assertEquals(calls, ["first"]);
-          assertEquals((await backend.getRun(runId))?.status, "waiting");
-        } finally {
-          clearTimeout(lateReply);
-        }
+        // Dispatch can take longer than the decision deadline. Release the reply
+        // only after the actual pause request expired and the boundary was held.
+        const held = await pending;
+        assertEquals(controller.signal.aborted, false);
+        assertEquals(decisionSignal?.aborted, true);
+        assertEquals(held.status, "waiting");
+        assertEquals(held.waiting_reason, "manual_pause");
+        reply.resolve(Response.json({ stop: false }));
+        await delay(30);
+        assertEquals(calls, ["first"]);
+        assertEquals((await backend.getRun(runId))?.status, "waiting");
       });
     } finally {
       clearTimeout(watchdog);
