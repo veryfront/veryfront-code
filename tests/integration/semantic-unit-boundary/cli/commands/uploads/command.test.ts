@@ -17,6 +17,7 @@ import {
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { createFileSystem } from "veryfront/internal/platform";
 import { writeStreamExclusive } from "#veryfront/platform/compat/fs.ts";
 import { VeryfrontError } from "veryfront/errors";
 import {
