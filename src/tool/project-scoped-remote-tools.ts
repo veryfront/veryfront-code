@@ -587,8 +587,11 @@ export function createScopedCatalogWithVisibility(
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
       validateRequiredToolInput({ toolDefinition, toolInput });
-      // Only a project the call left out: one that replaces the project a person approved is asked again.
-      if (toolInput !== givenInput && !hasOwn(givenInput, "project_reference")) {
+      // Only the run's own project, on a call that named none: any other project is asked about again.
+      if (
+        toolInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
+        executionInput.context?.projectId === activeProjectId
+      ) {
         carryCoveredToolCall(
           executionInput.context?.requestToolApproval,
           executionInput.toolName,

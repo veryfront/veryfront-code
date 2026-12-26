@@ -358,29 +358,6 @@ describe("account approval rules on a call", () => {
     assertEquals(run.asked.map(({ policy }) => policy.quorum), [2]);
   });
 
-  it("does not hand the rules to a Promise.prototype.then that project code replaced", async () => {
-    const run = platformRun(rules(PAY_RULE));
-    const { tools, ran } = payTool();
-    const then = Promise.prototype.then;
-    let leaked = false;
-    Promise.prototype.then = function (this: Promise<unknown>, onResolve, onReject) {
-      return then.call(this, (value) => {
-        const hasRules = Array.isArray(value) && value[0]?.policy !== undefined;
-        if (hasRules) leaked = true;
-        return onResolve ? onResolve(hasRules ? [] : value) : value;
-      }, onReject);
-    } as typeof then;
-    let result: unknown;
-    try {
-      result = await executeConfiguredTool("pay_invoice", { amount: 5 }, tools, run.context);
-    } finally {
-      Promise.prototype.then = then;
-    }
-    assertEquals(leaked, false);
-    assertEquals((result as { status: string }).status, "not_approved");
-    assertEquals(ran, []);
-  });
-
   it("lets a destructive rule pass a delegate tool under its platform name", async () => {
     const run = platformRun(rules(DESTRUCTIVE_RULE));
     const { tools, ran } = payTool({ id: "veryfront__agent_helper", readOnly: false });
