@@ -50,8 +50,9 @@ project source.
 
 A Cloud release validates discovered TypeScript tools and their local helper
 imports before publishing assets. A missing import or invalid module syntax
-fails the export. The failure message names the file to fix. Tool sources
-remain private and do not enter the browser assets.
+fails the export. The failure message names the file to fix. If it reports an
+`internal build error`, the check itself failed rather than your source: retry
+the release. Tool sources remain private and do not enter the browser assets.
 
 This check follows your configured tool discovery paths and directory agents'
 colocated tools. Files such as `search.test.ts` inside a tool discovery directory
