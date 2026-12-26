@@ -1,4 +1,4 @@
-import { remoteMcpRefusalStatus } from "#veryfront/tool/remote-mcp.ts";
+import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
   getCatalogToolDefinition,
   isCatalogPaymentTool,
@@ -92,6 +92,7 @@ import {
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import {
   getRuntimeDefaultExposedMcpSelection,
+  isDelegatedPlatformSource,
   type RuntimeDefaultExposedMcpSelection,
 } from "./mcp-server-tool-sources.ts";
 
@@ -1532,12 +1533,14 @@ export async function getAvailableTools(
   let integrationDiscovery: RemoteIntegrationToolDiscoveryResult | undefined;
   let integrationCatalogDiscovered = false;
   let sourceListFailed = false;
-  let platformRefusal: 401 | 403 | undefined;
+  let childCatalogFailure: { status?: number } | undefined;
   const definitionsBySource = createPrivateMap<RemoteToolSource, SourceDefinitions>();
   const remoteDefs = strictConfiguredToolsOnly ? [] : await getRemoteToolDefinitions({
     onSourceListFailure: (source, error) => {
       sourceListFailed = true;
-      if (hasTrustedPlatformSource(source)) platformRefusal ??= remoteMcpRefusalStatus(error);
+      if (isDelegatedPlatformSource(source)) {
+        childCatalogFailure = { status: remoteMcpHttpStatus(error) };
+      }
     },
     onSourceDefinitions: (source, definitions) => definitionsBySource.set(source, definitions),
     discoveredIntegrationToolNames,
@@ -1570,14 +1573,16 @@ export async function getAvailableTools(
   const unloadablePlatformToolNames: string[] = [];
   // A run with no trusted platform source (a deployed or local app without a
   // platform credential) cannot load any `veryfront__*` reference. A run that has
-  // one keeps narrowing the selection to what that source authorizes.
+  // one normally narrows to its authorized catalog. An admitted delegate must
+  // report missing required tools before calling its model.
   let hasPlatformToolSource = false;
+  let hasChildCatalog = false;
   const runRemoteToolSources = options?.remoteToolSources ?? [];
   for (let index = 0; index < runRemoteToolSources.length; index++) {
     if (!intrinsicHasOwn(runRemoteToolSources, index)) continue;
     if (hasTrustedPlatformSource(runRemoteToolSources[index]!)) {
       hasPlatformToolSource = true;
-      break;
+      if (isDelegatedPlatformSource(runRemoteToolSources[index]!)) hasChildCatalog = true;
     }
   }
   const configuredAuthorizationToolNames = createPrivateMap<string, string>();
@@ -1697,7 +1702,7 @@ export async function getAvailableTools(
     ) {
       if (
         entry === true && !strictConfiguredToolsOnly &&
-        (!hasPlatformToolSource || platformRefusal) &&
+        (!hasPlatformToolSource || hasChildCatalog) &&
         !trustedPlatformRemoteToolNames.has(name) &&
         isReservedPlatformToolName(name) && !isSwitchedOffRenamedTool(name) &&
         !resolveVisibleRegistryTool(name, options?.callerAgentId) &&
@@ -1801,11 +1806,19 @@ export async function getAvailableTools(
   }
 
   if (unloadablePlatformToolNames.length > 0) {
-    if (platformRefusal) {
+    if (hasChildCatalog) {
+      const status = childCatalogFailure?.status;
+      const reason = status === 401 || status === 403
+        ? "refused access for this run"
+        : childCatalogFailure
+        ? "could not be read"
+        : "does not offer the requested tools for this run";
+      const code = status === undefined ? "" : ` (HTTP ${status})`;
       throw toError(createError({
         type: "agent",
-        message:
-          `The Veryfront platform tool catalog refused access for this run (HTTP ${platformRefusal}).`,
+        message: `The Veryfront platform tool catalog ${reason}${code}. Unavailable tools: ${
+          unloadablePlatformToolNames.join(", ")
+        }.`,
       }));
     }
     throwUnloadablePlatformToolsError(unloadablePlatformToolNames);

@@ -34,7 +34,10 @@ import {
   hasTrustedPlatformPolicyToolDefinition,
 } from "./skill-policy-enforcement.ts";
 import { SKILL_TOOL_IDS } from "#veryfront/skill/types.ts";
-import { bindRemoteToolSourceToProject } from "./mcp-server-tool-sources.ts";
+import {
+  bindRemoteToolSourceToProject,
+  delegatedRuntimeRemoteToolSources,
+} from "./mcp-server-tool-sources.ts";
 import { createEphemeralAgent } from "../factory.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
 import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
@@ -2683,6 +2686,58 @@ it("fails loudly when no trusted platform source can load a named platform tool"
   assertEquals(
     await getAvailableTools({ veryfront__get_file: false }, { includeIntegrationTools: false }),
     [],
+  );
+});
+
+it("keeps root catalog narrowing when a trusted source refuses access", async () => {
+  const refused = markTrustedPlatformSource(createRemoteMCPToolSource({
+    id: "refused",
+    endpoint: "https://api.test/mcp",
+  }));
+  const empty = markTrustedPlatformSource({
+    id: "empty",
+    listTools: async () => [],
+    executeTool: async () => ({}),
+  });
+  await withMockFetch(async () => new Response(null, { status: 403 }), async () => {
+    for (const remoteToolSources of [[refused], [refused, empty], [empty, refused]]) {
+      assertEquals(
+        await getAvailableTools({ veryfront__create_file: true }, {
+          includeIntegrationTools: false,
+          remoteToolSources,
+        }),
+        [],
+      );
+    }
+  });
+});
+
+it("reports a child discovery failure only when no trusted source serves the tool", async () => {
+  const sources = delegatedRuntimeRemoteToolSources(markTrustedPlatformSource({
+    id: "child",
+    listTools: async () => {
+      throw new Error("transport unavailable");
+    },
+    executeTool: async () => ({}),
+  }));
+  const fallback = markTrustedPlatformSource({
+    id: "other",
+    listTools: async () => [{
+      name: "veryfront__get_file",
+      description: "Read",
+      parameters: { type: "object" as const, properties: {} },
+    }],
+    executeTool: async () => ({}),
+  });
+  const options = { includeIntegrationTools: false, remoteToolSources: [...sources, fallback] };
+  await assertRejects(
+    () => getAvailableTools({ veryfront__create_file: true }, options),
+    Error,
+    "catalog could not be read",
+  );
+  assertEquals(
+    (await getAvailableTools({ veryfront__get_file: true }, options)).map((tool) => tool.name),
+    ["veryfront__get_file"],
   );
 });
 

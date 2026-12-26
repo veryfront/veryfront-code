@@ -2222,9 +2222,7 @@ function isTrustedDeploymentMcpEndpoint(
   return false;
 }
 
-/** @internal Read only the status of an HTTP refusal, never the remote response body. */
-export function remoteMcpRefusalStatus(error: unknown): 401 | 403 | undefined {
-  return error instanceof RemoteMCPHttpError && (error.status === 401 || error.status === 403)
-    ? error.status
-    : undefined;
+/** @internal Return only the HTTP status, never the remote response body. */
+export function remoteMcpHttpStatus(error: unknown): number | undefined {
+  return error instanceof RemoteMCPHttpError ? error.status : undefined;
 }
