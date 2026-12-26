@@ -6,6 +6,22 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Worker claim and lease results include an outcome
+
+When you construct typed SDK responses for `claimAgentWorkerRun`, include
+`outcome: "idle"` or `outcome: "claimed"`. For `renewAgentWorkerRunLease`, include
+`outcome: "renewed"`, `outcome: "lease_lost"` or `outcome: "run_terminal"`.
+The generated types now match the API response contract.
+
+The external worker client returns `null` and clears its stored claim when a
+renewal reports lease loss or a terminal run, even if a run is returned. An idle
+claim returns `null`. Its public method return types stay unchanged, and responses
+from older APIs without `outcome` keep their existing behavior.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Conversation categories and the responding agent field removed
 
 Remove `type` from calls to `Conversation.create` and `Conversation.list`.
