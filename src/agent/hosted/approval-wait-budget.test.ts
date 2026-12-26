@@ -5,6 +5,8 @@ import {
   APPROVAL_WAIT_ALLOWANCE_MS,
   APPROVAL_WAIT_GRACE_MS,
   APPROVAL_WAIT_MAX_MS,
+  APPROVAL_WAIT_REPORT_MARGIN_MS,
+  approvalWaitEndsBy,
   approvalWaitWindowEnd,
   createApprovalWaitBudget,
 } from "./approval-wait-budget.ts";
@@ -157,5 +159,17 @@ describe("approval wait budget", () => {
         now: () => 0,
         onChange: () => {},
       }), TypeError);
+  });
+});
+
+describe("approval wait end before the run stops", () => {
+  it("ends the margin before the stop, or at once with less budget left than the margin", () => {
+    const margin = APPROVAL_WAIT_REPORT_MARGIN_MS;
+    // Two minutes of budget left; the hold moves the stop ten minutes on.
+    assertEquals(approvalWaitEndsBy(0, 2 * MINUTE, 12 * MINUTE), 12 * MINUTE - margin);
+    // Exactly the margin left still waits.
+    assertEquals(approvalWaitEndsBy(0, margin, 10 * MINUTE), 10 * MINUTE - margin);
+    // Ten seconds left: releasing the hold would leave only those ten seconds to report.
+    assertEquals(approvalWaitEndsBy(0, 10_000, 10 * MINUTE), 0);
   });
 });

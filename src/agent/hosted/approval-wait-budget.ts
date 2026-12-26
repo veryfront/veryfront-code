@@ -50,9 +50,16 @@ export const APPROVAL_WAIT_REPORT_MARGIN_MS = 60_000;
 /** When the session running a wait stops as things stand, in epoch milliseconds. */
 export type SessionStopsAt = () => number;
 
-/** The latest a wait may run in a session that stops at `stopsAt`. */
-export function approvalWaitEndsBy(stopsAt: number): number {
-  return stopsAt - APPROVAL_WAIT_REPORT_MARGIN_MS;
+/**
+ * The latest a wait that began at `at` may run. `stopsBefore` is when the session stopped before
+ * the wait was held, `stopsAfter` once it was. Settling a wait shortens its pause, so the time the
+ * run has left to report is then the budget it had left when the wait began: a wait begun with less
+ * than the margin left ends at once. Otherwise it ends the margin before the session's stop.
+ */
+export function approvalWaitEndsBy(at: number, stopsBefore: number, stopsAfter: number): number {
+  return stopsBefore - at < APPROVAL_WAIT_REPORT_MARGIN_MS
+    ? at
+    : stopsAfter - APPROVAL_WAIT_REPORT_MARGIN_MS;
 }
 
 /** What a held wait waits for, beyond the person's decision. */

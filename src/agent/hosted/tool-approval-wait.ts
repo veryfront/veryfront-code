@@ -23,6 +23,8 @@ import {
   type SessionStopsAt,
 } from "./approval-wait-budget.ts";
 
+const RUN_ENDING: unique symbol = Symbol("run ending");
+
 /** What a session lends a gate: a hold on its budget, and when it stops. */
 export type ToolApprovalWaitSession = {
   holdApprovalWait?: HoldApprovalWait;
@@ -60,10 +62,14 @@ export function holdToolApprovalWaits(
     // The request expires this long after it opens; the gate reads its own expiry the same way.
     const expiresInSeconds = request.policy.expiresInSeconds ??
       DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS;
+    const stopsBefore = stopsAt?.();
     const release = hold?.(at + expiresInSeconds * 1000);
     try {
-      // Read once the hold moved the session's stop: the wait never runs into it.
-      const endsBy = stopsAt ? approvalWaitEndsBy(stopsAt()) : Infinity;
+      // Read again once the hold moved the session's stop: the wait never runs into it, and the
+      // run keeps time to report once it settles.
+      const endsBy = stopsAt && stopsBefore !== undefined
+        ? approvalWaitEndsBy(at, stopsBefore, stopsAt())
+        : Infinity;
       if (!Number.isFinite(endsBy)) return await gate(request, signal);
       // Too close to the session's stop to wait at all: nobody is asked.
       if (endsBy <= at) return { approved: false, outcome: "expired" };
@@ -72,11 +78,20 @@ export function holdToolApprovalWaits(
         () => runEnding.abort(new DOMException("The run is about to stop", "TimeoutError")),
         endsBy - at,
       );
+      const ended = new Promise<typeof RUN_ENDING>((resolve) =>
+        runEnding.signal.addEventListener("abort", () => resolve(RUN_ENDING), { once: true })
+      );
+      let asked: ReturnType<ToolApprovalGate> | undefined;
       try {
-        return await gate(
+        asked = gate(
           request,
           signal ? joinPrivateAbortSignals(signal, runEnding.signal) : runEnding.signal,
         );
+        const settled = await Promise.race([asked, ended]);
+        if (settled !== RUN_ENDING) return settled;
+        // The gate withdraws its request in the background; the run's report does not wait on it.
+        asked.catch(() => {});
+        return { approved: false, outcome: "expired" };
       } catch (error) {
         // The gate withdrew the request when its signal ended; the call did not run.
         if (runEnding.signal.aborted && !signal?.aborted) {

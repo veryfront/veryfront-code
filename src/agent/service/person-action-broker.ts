@@ -465,13 +465,21 @@ async function holdingApprovalWait<T>(
   approval: OpenedApproval,
   options: HostedPersonActionOptions | undefined,
   scope: ApprovalWaitScope,
+  now: () => number,
   wait: (endsByMs: number | undefined) => Promise<T>,
 ): Promise<T> {
+  const at = now();
+  const stopsBefore = options?.sessionStopsAt?.();
   const release = options?.holdApprovalWait?.(approval.expiresAtMs, scope);
   try {
-    // Read once the hold moved the session's stop: the wait never runs into it.
-    const stopsAt = options?.sessionStopsAt?.();
-    return await wait(stopsAt === undefined ? undefined : approvalWaitEndsBy(stopsAt));
+    // Read again once the hold moved the session's stop: the wait never runs into it, and the
+    // run keeps time to report once it settles.
+    const stopsAfter = options?.sessionStopsAt?.();
+    return await wait(
+      stopsBefore === undefined || stopsAfter === undefined
+        ? undefined
+        : approvalWaitEndsBy(at, stopsBefore, stopsAfter),
+    );
   } finally {
     release?.();
   }
@@ -498,6 +506,7 @@ async function settleApproval(
         approval,
         options,
         { includesExecution: true },
+        scope.clock.now,
         (endsByMs) =>
           waitForDelegatedApproval(
             approvalReader(scope, approval.approvalId, waitSignal),
@@ -538,6 +547,7 @@ async function settleDelegatedApproval(
       approval,
       options,
       {},
+      scope.clock.now,
       (endsByMs) =>
         waitForDelegatedApproval(
           approvalReader(scope, approval.approvalId, waitSignal),

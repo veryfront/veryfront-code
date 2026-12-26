@@ -113,7 +113,7 @@ describe("project tool approval waits", () => {
         return () => events.push("release");
       },
       stopsAt: () => {
-        // Read once the wait is held, so the stop includes the pause.
+        // Read before the wait is held (the budget left to report) and once it is (the pause).
         events.push("stops at");
         return stopsAt;
       },
@@ -126,7 +126,49 @@ describe("project tool approval waits", () => {
     // The gate's signal ended, which withdraws its request.
     assertEquals(pending.seen[0]!.aborted, true);
     assertEquals(await decision, { approved: false, outcome: "expired" });
-    assertEquals(events, ["hold", "stops at", "release"]);
+    assertEquals(events, ["stops at", "hold", "stops at", "release"]);
+  });
+
+  it("answers at once when the run is ending, without waiting for the gate to withdraw", async () => {
+    const time = manualClock();
+    let withdrawn = false;
+    // A gate whose withdrawal never finishes.
+    const gate = holdToolApprovalWaits(
+      (_request, signal) =>
+        new Promise(() => {
+          signal?.addEventListener("abort", () => {
+            withdrawn = true;
+          }, { once: true });
+        }),
+      { stopsAt: () => START + 3 * MINUTE },
+      time.clock,
+    );
+    const decision = gate(request());
+    await Promise.resolve();
+    time.advanceTo(START + 3 * MINUTE - APPROVAL_WAIT_REPORT_MARGIN_MS);
+    assertEquals(await decision, { approved: false, outcome: "expired" });
+    assertEquals(withdrawn, true);
+  });
+
+  it("asks nobody when less budget is left than the run needs to report, however far a hold moves the stop", async () => {
+    const time = manualClock();
+    let asked = 0;
+    let stop = START + 10_000;
+    const gate = holdToolApprovalWaits(() => {
+      asked += 1;
+      return Promise.resolve({ approved: true, outcome: "approved" });
+    }, {
+      // Ten seconds of budget left; the hold moves the stop by its whole window.
+      holdApprovalWait: () => {
+        stop += 2 * MINUTE + 15_000;
+        return () => {
+          stop = START + 10_000;
+        };
+      },
+      stopsAt: () => stop,
+    }, time.clock);
+    assertEquals(await gate(request(120)), { approved: false, outcome: "expired" });
+    assertEquals(asked, 0);
   });
 
   it("asks nobody when the session stops too soon to wait", async () => {

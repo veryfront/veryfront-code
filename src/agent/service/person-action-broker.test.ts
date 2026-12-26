@@ -337,7 +337,7 @@ describe("managed broker person actions", () => {
           return () => events.push("release");
         },
         sessionStopsAt() {
-          // Read once the wait is held, so the stop it reads includes the pause.
+          // Read before the wait is held (the budget left to report) and once it is (the pause).
           events.push("stops at");
           return stopsAt;
         },
@@ -351,7 +351,7 @@ describe("managed broker person actions", () => {
         ),
         true,
       );
-      assertEquals(events, ["hold", "stops at", "release"]);
+      assertEquals(events, ["stops at", "hold", "stops at", "release"]);
       // A minute before the session stops, from when the card opened at 10:00.
       assertEquals(f.sleeps.reduce((sum, ms) => sum + ms, 0), 2 * 60_000);
     });
