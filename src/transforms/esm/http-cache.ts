@@ -848,6 +848,8 @@ function cacheHttpImports(
     if (!currentAccumulator?.complete || currentAccumulator.bundles.size === 0) {
       return { code: rewrittenCode };
     }
+    if (requestOptions.recordManifest === false) return { code: rewrittenCode };
+
     const bundles = [...currentAccumulator.bundles.values()].sort((left, right) =>
       left.hash.localeCompare(right.hash)
     );
