@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type {
   DocumentExtractionOptions,
   DocumentExtractionProgressEvent,
-} from "veryfront/extensions/compat";
+} from "veryfront/internal/extensions/compat";
 import type { NativeExtractionMode } from "./native-extraction.ts";
 
 export interface NodeExtractionProcessOverrides {

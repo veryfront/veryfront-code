@@ -14,6 +14,7 @@ import {
   bumpVersionAssignments,
   getNewVersion,
 } from "./release-version.ts";
+import { assertReleaseAllowed } from "./release-policy.mjs";
 import { exit, getArgs } from "../src/platform/compat/process.ts";
 import { promptUser } from "../cli/utils/index.ts";
 
@@ -242,6 +243,7 @@ async function runRelease() {
 	console.log(`Current version: ${currentVersion}`);
 	const newVersion = getNewVersion(currentVersion, versionArg!);
 	console.log(`Target version:  ${newVersion}`);
+	assertReleaseAllowed(newVersion, "Release target");
 
 	if (DRY_RUN) {
 		console.log("DRY RUN: No changes will be made.");

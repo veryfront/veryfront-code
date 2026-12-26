@@ -6,7 +6,7 @@ import {
   createIsolatedSsrRendererProvider,
   type IsolatedSsrRendererProvider,
   IsolatedSsrRendererProviderName,
-} from "veryfront/extensions/rendering";
+} from "veryfront/internal/extensions/rendering";
 import extensionPackage from "../deno.json" with { type: "json" };
 import {
   resolveReactSsrWorkerModuleUrl,

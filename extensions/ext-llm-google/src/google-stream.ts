@@ -9,7 +9,7 @@ import {
   type RuntimeUsage,
   StreamFragmentBuffer,
   stringifyJsonValue,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   createGoogleToolCallCorrelationRegistry,
   GOOGLE_CODE_EXECUTION_TOOL_NAME,

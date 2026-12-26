@@ -208,6 +208,7 @@ async function listedApprovalOrigin(
         mcpServerId: serverId,
         title: ownToolTitle(definition),
         inputSchema: definition.parameters,
+        sensitiveArguments: definition.sensitiveArguments,
       };
     }
   } catch {
@@ -357,6 +358,7 @@ function hostApprovalOrigin(
     ...(serverId === undefined ? {} : { mcpServerId: serverId }),
     title: ownToolTitle(definition.mcp, definition),
     inputSchema: definition.inputSchemaJson,
+    sensitiveArguments: definition.sensitiveArguments,
   };
 }
 

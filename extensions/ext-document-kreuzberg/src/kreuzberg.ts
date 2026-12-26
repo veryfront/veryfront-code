@@ -9,7 +9,7 @@
  * @module extensions/ext-document-kreuzberg/kreuzberg
  */
 
-import type { KreuzbergExtractor } from "veryfront/extensions/compat";
+import type { KreuzbergExtractor } from "veryfront/internal/extensions/compat";
 import { isDeno } from "./runtime.ts";
 
 type KreuzbergModule = KreuzbergExtractor & {

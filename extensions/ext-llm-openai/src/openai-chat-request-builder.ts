@@ -1,14 +1,12 @@
 import {
+  type ModelRuntimeCallOptions,
+  type ModelRuntimeToolDefinition,
+  type OpenAICompatibleChatRequest,
+  type RemoteFileUrlPolicy,
   toOpenAICompatibleMessages,
   toOpenAICompatibleTools,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type {
-  ModelRuntimeCallOptions,
-  ModelRuntimeToolDefinition,
-  OpenAICompatibleChatRequest,
-  RemoteFileUrlPolicy,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   rejectsOpenAISamplingParams,
   resolveOpenAIReasoningConfig,

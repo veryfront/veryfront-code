@@ -3,7 +3,7 @@ import type { WebSocket, WebSocketServer } from "ws";
 import {
   captureNodeWebSocketServer,
   createNodeWebSocketServerProvider,
-} from "veryfront/extensions/websocket";
+} from "veryfront/internal/extensions/websocket";
 
 /** Preserve the transport contract for both native-optimized and portable ws. */
 export function createWsProvider(

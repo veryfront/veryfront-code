@@ -1,6 +1,6 @@
 /** Browser entry used only to generate the extension-owned Dev UI bundle. */
 
-import { DEV_UI_KIND_ATTRIBUTE } from "veryfront/extensions/dev-ui/protocol";
+import { DEV_UI_KIND_ATTRIBUTE } from "veryfront/internal/extensions/dev-ui/protocol";
 import { App as DashboardApp } from "./dashboard/App.tsx";
 import { DEV_UI_STYLES, DEV_UI_STYLES_SHA256 } from "./dev-ui-styles.generated.ts";
 import { mountReactApp } from "./mount-react-app.tsx";

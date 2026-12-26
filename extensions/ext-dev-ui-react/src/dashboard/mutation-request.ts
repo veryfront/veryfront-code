@@ -2,7 +2,7 @@ import {
   DASHBOARD_CSRF_HEADER_NAME,
   DASHBOARD_CSRF_META_NAME,
   DASHBOARD_CSRF_TOKEN_PATTERN,
-} from "veryfront/extensions/dev-ui/protocol";
+} from "veryfront/internal/extensions/dev-ui/protocol";
 
 interface DashboardMetaQueryRoot {
   querySelector(selector: string): {

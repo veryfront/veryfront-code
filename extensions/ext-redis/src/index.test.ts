@@ -1,10 +1,10 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { ExtensionContext } from "veryfront/extensions/types";
+import type { ExtensionContext } from "veryfront/extensions";
 import {
   type RedisRuntimeProvider,
   RedisRuntimeProviderName,
-} from "veryfront/extensions/distributed";
+} from "veryfront/internal/extensions/distributed";
 import extRedis from "./index.ts";
 
 function createContext(provided: Map<string, unknown>): ExtensionContext {

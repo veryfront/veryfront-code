@@ -5,7 +5,7 @@ import {
   createDevUiAssetProvider,
   type DevUiAssetProvider,
   DevUiAssetProviderName,
-} from "veryfront/extensions/dev-ui";
+} from "veryfront/internal/extensions/dev-ui";
 import extensionPackage from "../deno.json" with { type: "json" };
 import { DEV_UI_BROWSER_BUNDLE } from "./dev-ui-bundle.generated.ts";
 

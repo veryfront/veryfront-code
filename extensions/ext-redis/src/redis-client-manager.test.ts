@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { RedisClient } from "veryfront/extensions/distributed";
+import type { RedisClient } from "veryfront/internal/extensions/distributed";
 import {
   createRedisClientManager,
   openRedisClient,

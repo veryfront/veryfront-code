@@ -461,6 +461,12 @@ preview the next stable patch with `deno task release patch --dry-run`.
 Use `deno task release patch` to prepare the release commit. You can also
 specify `minor`, `major` or an explicit version such as `1.2.3`.
 
+Only 0.x versions can be released without approval. The release task, lint and
+the release workflow refuse version 1.0 or higher, prereleases included, until
+`@kwakayama` approves that exact release. The release pull request then adds the
+version to `APPROVED_VERSIONS` in `scripts/release-policy.mjs` and links the
+approval.
+
 The stable release task runs
 `deno task release:changelog` after updating the version. If you prepare the
 version bump directly in a release PR, run the same step after setting the

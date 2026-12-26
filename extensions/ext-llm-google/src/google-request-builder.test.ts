@@ -3,7 +3,10 @@ import { convertToTextGenerationRuntimeMessages } from "#veryfront/agent/runtime
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { RuntimeAssistantContentPart, RuntimePromptMessage } from "veryfront/provider/shared";
+import type {
+  RuntimeAssistantContentPart,
+  RuntimePromptMessage,
+} from "veryfront/internal/provider/shared";
 import {
   buildGoogleGenerateContentRequest,
   type RuntimeToolDefinition,

@@ -423,6 +423,7 @@ it("project approval delivers the tool's title and argument titles to the host g
         gate: (input) => {
           assertEquals(input.toolTitle, "Transfer funds");
           assertEquals(input.argumentTitles, { amount: "Amount" });
+          assertEquals(input.sensitiveArguments, ["amount"]);
           return Promise.resolve(approved);
         },
       });
@@ -434,6 +435,7 @@ it("project approval delivers the tool's title and argument titles to the host g
         ...request,
         toolTitle: "Transfer funds",
         argumentTitles: { amount: "Amount" },
+        sensitiveArguments: ["amount"],
       }),
       approved,
     );
@@ -442,6 +444,7 @@ it("project approval delivers the tool's title and argument titles to the host g
   }
   // The progress frame stays small: the titles travel with the arguments, through the nonce.
   assertEquals(JSON.stringify(notices).includes("Transfer funds"), false);
+  assertEquals(JSON.stringify(notices).includes("sensitiveArguments"), false);
 });
 
 it("project approval asks again when a wrapper's inner gate names other approvers", async () => {

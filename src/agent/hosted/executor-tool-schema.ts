@@ -1,3 +1,4 @@
+import { snapshotSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import {
   describeToolApproval,
   readToolApprovalMetadata,
@@ -39,6 +40,7 @@ const definitionKeys = createPrivateSet([
   "annotations",
   "discovery",
   "approval",
+  "sensitiveArguments",
   "registeredMcpServer",
 ]);
 
@@ -207,7 +209,7 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     if (
       entry !== undefined ||
       (key !== "title" && key !== "annotations" && key !== "discovery" && key !== "outputSchema" &&
-        key !== "approval" && key !== "registeredMcpServer")
+        key !== "approval" && key !== "sensitiveArguments" && key !== "registeredMcpServer")
     ) {
       defineOwnDataProperty(record, key, entry, { enumerable: true });
     }
@@ -233,6 +235,7 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
   const approval = data.approval === undefined
     ? undefined
     : executorToolApproval(data.approval, data.name);
+  const sensitiveArguments = executorSensitiveArguments(data);
   return {
     name: data.name,
     description: data.description,
@@ -242,8 +245,24 @@ export function executorToolDefinition(value: unknown, limits: ExecutorToolLimit
     ...(data.annotations === undefined ? {} : { annotations: data.annotations }),
     ...(discovery === undefined ? {} : { discovery }),
     ...(approval === undefined ? {} : { approval }),
+    ...(sensitiveArguments === undefined ? {} : { sensitiveArguments }),
     ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
   };
+}
+
+/** A definition's sensitive arguments, validated as `tool()` validates them; anything else is invalid. */
+function executorSensitiveArguments(
+  data: { name?: JsonValue; parameters?: JsonValue; sensitiveArguments?: JsonValue },
+): readonly string[] | undefined {
+  try {
+    return snapshotSensitiveArguments(
+      data.sensitiveArguments,
+      data.name as string,
+      data.parameters,
+    );
+  } catch {
+    throw new TypeError("Invalid executor tool sensitive arguments");
+  }
 }
 
 /** A definition's published approval, validated as `tool()` validates a policy; anything else is invalid. */

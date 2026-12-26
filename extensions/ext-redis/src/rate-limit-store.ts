@@ -1,5 +1,5 @@
 import { createError, isVeryfrontError, TIMEOUT_ERROR, toError } from "veryfront/errors";
-import { serverLogger } from "veryfront/utils/logger";
+import { serverLogger } from "veryfront/internal/utils/logger";
 import { ClientClosedError, createClient } from "redis";
 import {
   MAX_TIMER_DELAY_MS,
@@ -9,7 +9,7 @@ import {
   requireRateLimitKey,
   requireRateLimitWindowMs,
   unrefTimer,
-} from "veryfront/extensions/distributed/rate-limit-support";
+} from "veryfront/internal/extensions/distributed/rate-limit-support";
 
 const logger = serverLogger.component("redis-ratelimit");
 
