@@ -238,7 +238,13 @@ describe("HTML navigation", () => {
         new Request(origin + path, {
           headers: { cookie, accept: "text/html,application/xhtml+xml" },
         });
-      const start = await projectSessionResponse(html("/page", ""), context, exchange);
+      const preflight = await projectSessionResponse(html("/page", ""), context, exchange);
+      const target = new URL(preflight!.headers.get("location")!);
+      const start = await projectSessionResponse(
+        html(target.pathname + target.search, preflight!.headers.getSetCookie()[0]!.split(";")[0]!),
+        context,
+        exchange,
+      );
       assertEquals(start?.status, 302);
       const challenge = new URL(start!.headers.get("location")!).searchParams.get(
         "code_challenge",

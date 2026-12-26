@@ -91,9 +91,12 @@ function flowState(cookie: string, origin: string, name: string) {
   if (!value) return;
   try {
     const state: unknown = JSON.parse(value);
-    if (!Array.isArray(state) || state.length !== 4) return;
-    const [verifier, returnPath, projectId, marker] = state;
+    if (!Array.isArray(state) || state.length !== 6) return;
+    const [verifier, returnPath, projectId, marker, callbackMarker, hostMarker] = state;
     if (
+      (callbackMarker !== null &&
+        (typeof callbackMarker !== "string" || !valuePattern.test(callbackMarker))) ||
+      typeof hostMarker !== "string" || !valuePattern.test(hostMarker) ||
       typeof marker !== "string" || !valuePattern.test(marker) ||
       typeof verifier !== "string" || !valuePattern.test(verifier) ||
       typeof returnPath !== "string" || !returnPath.startsWith("/") || typeof projectId !== "string"
@@ -103,7 +106,7 @@ function flowState(cookie: string, origin: string, name: string) {
       destination.origin !== origin || destination.pathname === callback || destination.username ||
       destination.password
     ) return;
-    return { verifier, destination, projectId, marker };
+    return { verifier, destination, projectId, marker, callbackMarker, hostMarker, returnPath };
   } catch {
     return;
   }
@@ -126,6 +129,7 @@ export async function projectSessionResponse(
   const navigates = req.method === "GET" && isBrowserNavigation(req) &&
     (dest === null || dest === "document" || dest === "iframe");
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
+  const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
   if (completing) {
     const ids = url.searchParams.getAll("state");
     if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
@@ -134,7 +138,38 @@ export async function projectSessionResponse(
     const codes = url.searchParams.getAll("code");
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
     const clear = name + "=; " + attributes + "; Max-Age=0";
-    if (ctx.hasProjectSession) return redirect(state.destination.href, clear);
+    // A previous proof may still be visible on the callback path alone.
+    // Yield to a newly installed session only, or the two paths can loop.
+    if (
+      (ctx.hasProjectSession || ctx.error?.status === 403) &&
+      state.hostMarker !== await hostMarker()
+    ) {
+      return redirect(state.destination.href, clear);
+    }
+    if (ctx.error && !protectedRedirect) return refuse(ctx.error.status);
+    if (url.searchParams.has("begin")) {
+      if (codes.length || state.callbackMarker !== null) return refuse(400);
+      // Sample the same path before and after the API visit. An application's
+      // page can receive a different set of cookies from this callback.
+      const target = new URL("https://api." + match[2] + "/auth/project/session");
+      target.searchParams.set("host", ctx.host);
+      const challenge = await sessionDigest(state.verifier);
+      if (await sessionDigest(challenge) !== ids[0]) return refuse(400);
+      target.searchParams.set("code_challenge", challenge);
+      const pending = encodeURIComponent(
+        JSON.stringify([
+          state.verifier,
+          state.returnPath,
+          state.projectId,
+          state.marker,
+          await sessionChangeMarker(cookie),
+          state.hostMarker,
+        ]),
+      );
+      if (pending.length > 3800) return refuse(414);
+      return redirect(target.href, name + "=" + pending + "; " + attributes + "; Max-Age=120");
+    }
+    if (!state.callbackMarker) return refuse(400);
     if (!codes.length) {
       if (protectedRedirect) {
         return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
@@ -159,7 +194,7 @@ export async function projectSessionResponse(
       // A newer login or sign-out wins. A path-scoped extra cookie is harmless
       // when the API-signed session is still present on the callback.
       if (
-        state.marker !== await sessionChangeMarker(cookie) &&
+        state.callbackMarker !== await sessionChangeMarker(cookie) &&
         !await matchingSession(cookie, result.sessionDigest)
       ) return refuse(409);
       return redirect(
@@ -186,14 +221,16 @@ export async function projectSessionResponse(
       normalizeProxyOriginFormPath(url.pathname) + url.search,
       ctx.projectId,
       await sessionChangeMarker(cookie),
+      null,
+      await hostMarker(),
     ]),
   );
   if (state.length > 3800) return refuse(414);
-  const target = new URL("https://api." + match[2] + "/auth/project/session");
-  target.searchParams.set("host", ctx.host);
-  const challenge = await sessionDigest(verifier);
-  target.searchParams.set("code_challenge", challenge);
-  const name = SESSION_FLOW + "-" + await sessionDigest(challenge);
+  const target = new URL(callback, origin);
+  const id = await sessionDigest(await sessionDigest(verifier));
+  target.searchParams.set("begin", "1");
+  target.searchParams.set("state", id);
+  const name = SESSION_FLOW + "-" + id;
   return redirect(target.href, name + "=" + state + "; " + attributes + "; Max-Age=120");
 }
 

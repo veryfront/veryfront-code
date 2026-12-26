@@ -156,6 +156,57 @@ describe("project browser exchange", () => {
     new Request(origin + path, {
       headers: { cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
     });
+  async function begin(
+    request: Request,
+    ctx: ProxyContext,
+    exchange: Parameters<typeof projectSessionResponse>[2],
+    callbackCookies = request.headers.get("cookie") ?? "",
+  ) {
+    const preflight = await projectSessionResponse(request, ctx, exchange);
+    const target = new URL(preflight!.headers.get("location")!);
+    assertEquals(target.origin + target.pathname, origin + "/_vf/project-session");
+    const flow = preflight!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const headers = new Headers(request.headers);
+    headers.set("cookie", [flow, callbackCookies].filter(Boolean).join("; "));
+    return projectSessionResponse(new Request(target, { headers }), ctx, exchange);
+  }
+  it("accepts a trusted API session with a stale cookie scoped only to the initial page", async () => {
+    const exchange = () =>
+      Promise.resolve({ token: "proof", sessionDigest: "d".repeat(43), expires_in: 300 });
+    const start = await begin(navigation("/dashboard"), context, exchange, "");
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const result = await projectSessionResponse(
+      navigation(
+        "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+        flow,
+      ),
+      context,
+      exchange,
+    );
+    assertEquals(result?.headers.get("location"), origin + "/dashboard");
+    assertEquals(
+      result?.headers.getSetCookie().some((v) => v.startsWith("__Host-authToken=proof~")),
+      true,
+    );
+  });
+  it("leaves a newer project cookie alone on a denied overlapping callback", async () => {
+    const exchange = () => Promise.reject();
+    const start = await begin(navigation("/second", ""), context, exchange);
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const response = await projectSessionResponse(
+      navigation(
+        "/_vf/project-session?state=" + await sessionDigest(challenge),
+        flow + "; " + local,
+      ),
+      { ...context, error: { status: 403, message: "Denied" } },
+      exchange,
+    );
+    assertEquals(response?.headers.getSetCookie().map((v) => v.split("=")[0]), [
+      flow.split("=")[0],
+    ]);
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);
@@ -174,7 +225,7 @@ describe("project browser exchange", () => {
         sessionDigest: await sessionDigest("fixture"),
       };
     };
-    const start = await projectSessionResponse(
+    const start = await begin(
       navigation("//attacker.invalid/page?a=b", ""),
       context,
       exchange,
@@ -234,7 +285,7 @@ describe("project browser exchange", () => {
       expires_in: 300,
       sessionDigest: await sessionDigest("legacy-fixture"),
     });
-    const start = await projectSessionResponse(navigation("/page"), context, exchange);
+    const start = await begin(navigation("/page"), context, exchange);
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
     const callback = "/_vf/project-session?code=" + "s".repeat(43) + "&state=" +
@@ -264,7 +315,7 @@ describe("project browser exchange", () => {
   it("returns an anonymous preview once when a legacy cookie applies only to the initial path", async () => {
     const preview = { ...context, error: undefined };
     const exchange = () => Promise.reject();
-    const start = await projectSessionResponse(navigation("/dashboard"), preview, exchange);
+    const start = await begin(navigation("/dashboard"), preview, exchange, "");
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
     const response = await projectSessionResponse(
@@ -286,7 +337,7 @@ describe("project browser exchange", () => {
   });
   it("preserves the host proof when a second tab finishes anonymously", async () => {
     const exchange = () => Promise.reject();
-    const start = await projectSessionResponse(navigation("/second"), context, exchange);
+    const start = await begin(navigation("/second"), context, exchange);
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
     const response = await projectSessionResponse(
@@ -314,7 +365,7 @@ describe("project browser exchange", () => {
       });
     const exchange = () =>
       Promise.resolve({ token: "proof", sessionDigest: "d".repeat(43), expires_in: 300 });
-    const start = await projectSessionResponse(frame("/frame", ""), context, exchange);
+    const start = await begin(frame("/frame", ""), context, exchange);
     const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
     const flow = start!.headers.getSetCookie()[0]!;
     const response = await projectSessionResponse(
@@ -338,7 +389,7 @@ describe("project browser exchange", () => {
     const exchange = () =>
       Promise.resolve({ token: "proof", sessionDigest: "d".repeat(43), expires_in: 3600 });
     const flows = await Promise.all(["/first", "/second"].map(async (path) => {
-      const start = await projectSessionResponse(navigation(path, ""), context, exchange);
+      const start = await begin(navigation(path, ""), context, exchange);
       const challenge = new URL(start!.headers.get("location")!).searchParams.get(
         "code_challenge",
       )!;
