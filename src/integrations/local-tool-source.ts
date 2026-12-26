@@ -904,6 +904,7 @@ export function toolDefinition(
   const parameterEntries = objectEntries(endpoint.params ?? {});
   for (let index = 0; index < parameterEntries.length; index++) {
     const [name, parameter] = parameterEntries[index]!;
+    if (getOwnPropertyDescriptor(parameter, "fixed")?.value === true) continue;
     properties[name] = inputPropertySchema(parameter, credentialNames);
     if (parameter.required) append(required, name);
   }

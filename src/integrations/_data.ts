@@ -54221,6 +54221,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "page[limit]": {
             "type": "number",
             "in": "query",
@@ -54243,6 +54251,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54261,6 +54277,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "pageSize": {
             "type": "number",
             "in": "query",
@@ -54291,6 +54315,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "path",
@@ -54310,6 +54342,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "query",
@@ -54347,6 +54387,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/approve",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54365,6 +54413,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/decline",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
