@@ -215,6 +215,7 @@
     "./server/http-runtime": "./src/server/isolated-http/application-runtime.ts",
     "./server/http-resolver": "./src/server/isolated-http/hosted-http-resolver.ts",
     "./server/http-host": "./src/server/isolated-http/hosted-http-composition.ts",
+    "./internal/agent": "./src/agent/index.ts",
     "./internal/agent/pause-checkpoint": "./src/agent/pause-checkpoint.ts",
     "./internal/runtime/managed-recovery-snapshot": "./src/runtime/managed-recovery-snapshot.ts",
     "./internal/agent/executor-runtime": "./src/agent/hosted/executor-runtime-entrypoint.ts",

@@ -463,6 +463,9 @@
     "./server/http-host": {
       "status": "internal"
     },
+    "./internal/agent": {
+      "status": "internal"
+    },
     "./internal/agent/pause-checkpoint": {
       "status": "internal"
     },
