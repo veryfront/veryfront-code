@@ -228,6 +228,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 **Beta:** this import path can change in a minor release.
 
+Evals that run against a deployed agent service.
+
 ```ts
 import {
   assertCompleted,

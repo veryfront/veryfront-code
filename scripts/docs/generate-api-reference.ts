@@ -14,6 +14,7 @@
 import type { EntryStatus } from "../api/public-api-policy.ts";
 import {
   documentedExports,
+  readBetaNames,
   readEntryStatuses,
   SYNTHETIC_PARENTS,
 } from "./entry-statuses.ts";
@@ -797,6 +798,8 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // ---------------------------------------------------------------------------
 
 let entryStatuses = new Map<string, EntryStatus>();
+/** Beta names on stable import paths, by import path. */
+let betaNames = new Map<string, Set<string>>();
 
 const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
   beta: "**Beta:** this import path can change in a minor release.",
@@ -819,6 +822,15 @@ function pageStatus(
 function statusNote(exportPath: string): string | undefined {
   const status = entryStatuses.get(exportPath);
   return status && STATUS_NOTES[status];
+}
+
+/** The table text of an export, marked when it is less stable than its path. */
+function descriptionCell(
+  exportPath: string,
+  item: { name: string; description: string },
+): string {
+  const note = betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
+  return escapeMarkdownTableCell(`${note}${item.description}`.trim());
 }
 
 const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
@@ -905,6 +917,7 @@ function createDeepImport(
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
   entryStatuses = readEntryStatuses(ROOT);
+  betaNames = readBetaNames(ROOT);
   const exports = documentedExports<string>(
     denoConfig.exports ?? {},
     entryStatuses,
@@ -2592,7 +2605,7 @@ function generateMD(
       lines.push("|------|-------------|--------|");
       for (const e of items) {
         lines.push(
-          `| \`${e.name}\` | ${escapeMarkdownTableCell(e.description)} | ${
+          `| \`${e.name}\` | ${descriptionCell(entry.exportPath, e)} | ${
             sourceCell(e)
           } |`,
         );
@@ -2652,7 +2665,7 @@ function generateMD(
         for (const item of items) {
           lines.push(
             `| \`${item.name}\` | ${
-              escapeMarkdownTableCell(item.description)
+              descriptionCell(di.deep.exportPath, item)
             } | ${sourceCell(item)} |`,
           );
         }

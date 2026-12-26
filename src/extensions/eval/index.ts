@@ -1,6 +1,7 @@
 /**
  * Eval category barrel: eval report exporter contracts.
  *
+ * @beta
  * @module extensions/eval
  */
 

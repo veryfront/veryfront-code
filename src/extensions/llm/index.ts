@@ -6,6 +6,7 @@
  * re-export that fails ESM resolution. Reserve plain `export { ... }` for
  * runtime values.
  *
+ * @beta
  * @module extensions/llm
  */
 

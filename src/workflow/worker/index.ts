@@ -16,6 +16,8 @@
  *
  * A workflow run can be backed by a run executor without introducing another
  * user-visible execution type.
+ *
+ * @beta
  */
 
 // In-process worker (single-tenant / trusted code)

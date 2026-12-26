@@ -2,6 +2,7 @@
  * Auth contracts, including the required generation-owned, fail-closed React
  * Server Action authorization provider.
  *
+ * @beta
  * @module extensions/auth
  */
 

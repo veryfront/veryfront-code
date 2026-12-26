@@ -17,6 +17,18 @@ export function readEntryStatuses(root: string): Map<string, EntryStatus> {
   );
 }
 
+/** The names on stable entry points that are still beta, by entry point. */
+export function readBetaNames(root: string): Map<string, Set<string>> {
+  const policy: PublicApiPolicy = JSON.parse(
+    Deno.readTextFileSync(`${root}/scripts/api/public-api.json`),
+  );
+  return new Map(
+    Object.entries(policy.entries).flatMap(([entry, { unstableExports }]) =>
+      unstableExports ? [[entry, new Set(unstableExports)] as const] : []
+    ),
+  );
+}
+
 /**
  * Drop the internal entry points. They are for Veryfront's own packages and
  * hosts, so the public reference leaves them out.

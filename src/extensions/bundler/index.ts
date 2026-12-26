@@ -1,6 +1,7 @@
 /**
  * Bundler category barrel — Bundler contract, module lexer, and resolver helper.
  *
+ * @beta
  * @module extensions/bundler
  */
 
