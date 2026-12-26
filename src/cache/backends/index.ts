@@ -46,6 +46,7 @@ export {
   isDiskCacheConfigured,
   isDistributedBackend,
   isLocalDevDiskCacheEnabled,
+  isMemoryCacheConfigured,
   isPersistentLocalCacheEnabled,
   localDevCodeCacheBackend,
 } from "./factory.ts";

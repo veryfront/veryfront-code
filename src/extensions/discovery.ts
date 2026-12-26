@@ -49,6 +49,7 @@ export interface DiscoveredPackageExtension {
 
 /** @internal Package discovery result retaining volatile filesystem identity. */
 export interface BoundDiscoveredPackageExtension extends DiscoveredPackageExtension {
+  packageVersion?: unknown;
   binding: BoundExtensionEntrypoint;
 }
 
@@ -467,7 +468,13 @@ async function tryReadPackageMeta(
       owner,
       selectedEntrypoint,
     );
-    return { packageName, importTarget: binding.path, metadata, binding };
+    return {
+      packageName,
+      packageVersion: readOwnDataProperty(pkg, "version"),
+      importTarget: binding.path,
+      metadata,
+      binding,
+    };
   } catch (error) {
     throw new TypeError(
       `Extension package ${quotedPath(packageName)} has an unsafe import target`,

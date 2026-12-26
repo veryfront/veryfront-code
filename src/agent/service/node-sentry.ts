@@ -1,4 +1,4 @@
-import { isMissingFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
+import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import {
   type ApplicationErrorContext,
   type ApplicationErrorReporter,
@@ -322,35 +322,10 @@ function warnAboutMissingDsnOnce(): void {
   console.warn(MISSING_DSN_WARNING);
 }
 
-async function loadNodeSentryExtension(): Promise<SentryExtensionModule> {
-  let sourceError: unknown;
-  for (
-    const sourceSpecifier of [
-      "../../../extensions/ext-observability-sentry/src/node.ts",
-      "../../../extensions/ext-observability-sentry/src/node.js",
-    ]
-  ) {
-    try {
-      return await import(sourceSpecifier) as SentryExtensionModule;
-    } catch (error) {
-      if (
-        !isMissingFirstPartyExtensionModule(error, ["extensions/ext-observability-sentry/src/node"])
-      ) {
-        throw error;
-      }
-      sourceError ??= error;
-    }
-  }
-
-  try {
-    return await import("@veryfront/ext-observability-sentry/node") as SentryExtensionModule;
-  } catch (error) {
-    if (!isMissingFirstPartyExtensionModule(error, ["@veryfront/ext-observability-sentry/node"])) {
-      throw error;
-    }
-    if (error instanceof Error && sourceError !== undefined && error.cause === undefined) {
-      error.cause = sourceError;
-    }
-    throw error;
-  }
+function loadNodeSentryExtension(): Promise<SentryExtensionModule> {
+  return importFirstPartyExtensionModule<SentryExtensionModule>(
+    "ext-observability-sentry",
+    "@veryfront/ext-observability-sentry",
+    { sourceEntry: "node", packageSubpath: "node" },
+  );
 }
