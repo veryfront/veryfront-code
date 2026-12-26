@@ -19,6 +19,7 @@ import {
   COMPILATION_ERROR,
   createError,
   FILE_NOT_FOUND,
+  MDX_COMPILE_ERROR,
   SSG_GENERATION_ERROR,
   toError,
   VeryfrontError,
@@ -49,6 +50,7 @@ import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import {
   getAttachedDataResponseMetadata,
   unwrapDataResponseMetadataError,
+  wrapDataResponseMetadataError,
 } from "#veryfront/data/response-metadata.ts";
 import { notFound } from "#veryfront/data/helpers.ts";
 import { createNotFoundLikeError } from "#veryfront/platform/adapters/fs/veryfront/read-operations-helpers.ts";
@@ -79,6 +81,7 @@ const SNAPSHOT_B_PIN_KEY = cacheKeyForDependencies(SNAPSHOT_B_DEPENDENCIES);
 function createPipeline(
   pagePath: string,
   overrides: Partial<RenderPipelineConfig> = {},
+  preparePageBundles?: RenderPipelineConfig["pageRenderer"]["preparePageBundles"],
 ): RenderPipeline {
   const config: RenderPipelineConfig = {
     pageResolver: {
@@ -95,10 +98,10 @@ function createPipeline(
       persistResult: async () => {},
     } as any,
     pageRenderer: {
-      preparePageBundles: async () => ({
+      preparePageBundles: preparePageBundles ?? (async () => ({
         pageElement: {},
         pageBundle: {},
-      }),
+      })),
     } as any,
     layoutOrchestrator: {
       collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
@@ -1947,6 +1950,36 @@ describe("RenderPipeline behavior", () => {
       Error,
       "Critical page module(s) failed to load",
     );
+  });
+
+  it("keeps MDX errors in page data but out of metadata and CSS fallback logs", async () => {
+    const entries = captureLogs();
+    const slug = "/mdx-source-error";
+    const failure = MDX_COMPILE_ERROR.create({ detail: "Invalid <SourceMarker>" });
+    const pipeline = createPipeline(
+      "/project/pages/mdx-source-error.mdx",
+      {},
+      () => Promise.reject(failure),
+    );
+    // The CSS render can carry the same failure with request-local response headers.
+    pipeline.renderPage = () =>
+      Promise.reject(wrapDataResponseMetadataError(failure, {
+        headers: { "x-page": "test" },
+      }));
+    const data = await pipeline.resolvePageData(slug, {
+      projectId: "mdx-source-error",
+      request: new Request(`http://localhost${slug}`),
+      url: new URL(`http://localhost${slug}`),
+    });
+
+    assertEquals(data.frontmatter, {});
+    assertEquals(data.headings, []);
+    assertStringIncludes(data.cssError ?? "", "SourceMarker");
+    assertEquals(JSON.stringify(entries).includes("SourceMarker"), false);
+    for (const message of ["Frontmatter/headings extraction failed", "CSS generation failed"]) {
+      const record = entries.find((entry) => entry.message === message);
+      assertEquals(record?.context?.rule, "mdx-compile-error");
+    }
   });
 
   it("resolvePageData includes mdx frontmatter and headings from prepared bundles", async () => {

@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "2e6fb37cfb8ad186aff4ff3c3ef82188a4a133729794b924fcc61b31628d3ee3",
+  "sha256": "79cc01f25925d404448f0ad6dec88dd188c2960eed7e428b0278edb69a6347d6",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -19,5 +19,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "0611fc5a4073977ff454393b2884746fab2937e1085f945a09cba017628110c6",
     "change": "Apply only the nullable requested_by_user_id field on ExactAgentRunSummary."
+  },
+  "conversationResponses": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10062,
+    "commit": "62794bdbb58893abe1fd554fa28bb7b55aaf982f",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "a4124f969862e7fad41885ed37eb985aeaff9f19ba6e63dbd6851664a273c6e5",
+    "change": "Remove type and responding_agent_id only from conversation list, create, get and update response records."
   }
 }

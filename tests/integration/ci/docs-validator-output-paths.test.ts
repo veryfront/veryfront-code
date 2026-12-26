@@ -40,6 +40,9 @@ describe("docs validator output paths", () => {
   it("the API reference validator reports root-relative paths", async () => {
     await withFixture({
       "deno.json": JSON.stringify({ exports: { "./agent": "./src/agent/index.ts" } }),
+      "scripts/api/public-api.json": JSON.stringify({
+        entries: { "./agent": { status: "stable" } },
+      }),
       "docs/api-reference/veryfront/extra.md": "| `thing` | Handle things. | more |\n",
     }, async (root) => {
       const { code, output } = await runValidator("scripts/docs/validate-api-reference.ts", root);

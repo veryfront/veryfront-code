@@ -19,17 +19,22 @@ Remove imports of `ConversationType` from `veryfront/conversations` and
 `respondingAgentId`. Use `participants` for membership and the message's
 `senderType` and `senderId` to identify its author.
 
+If you use `veryfront/api/execution`, stop reading `type` and
+`responding_agent_id` on records from `createConversation`, `listConversations`,
+`getConversation` and `updateConversation`. Use `conversation.agent?.id` to
+identify the displayed agent.
+
 The `veryfront/agent` export `buildHostedChildConversationBody` is removed.
 Use `bootstrapHostedChildRun` with the parent run's admission capability.
 The run creates its own child conversation.
 
 Affected exports
 
-- `./conversations#Conversation type-changed`
-- `./conversations#Conversation value-changed`
-- `./conversations#ConversationDetails type-changed`
-- `./conversations#ConversationPage type-changed`
+- `./conversations#ConversationDetails changed`
 - `./conversations#ConversationType export-removed`
+- `./conversations#CreateConversationInput changed`
+- `./conversations#ListConversationsParams changed`
+- `src/api/contract/api.generated#operations changed`
 
 ### Changed: An agent run summary can have no requesting user
 
@@ -38,8 +43,7 @@ another agent. Handle this case when reading a run summary.
 
 Affected exports
 
-- `./api/client#callOperation value-changed`
-- `./api/execution#createExecutionApi value-changed`
+- `src/api/contract/api.generated#components changed`
 
 ### Changed: Recover oversized uploads in the same turn
 

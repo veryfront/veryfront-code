@@ -29,6 +29,8 @@ const requestSchema = defineSchema((v) =>
       id: v.number().int().positive().max(Number.MAX_SAFE_INTEGER),
       bytes: v.number().int().positive().max(MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES),
     }).strict().optional(),
+    stepKind: v.enum(["task-child-start", "workflow-node-start", "workflow-node-finish"] as const)
+      .optional(),
     observationDigest: v.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict()
 );
@@ -47,17 +49,25 @@ const unavailable = () => new Error("Run credential egress unavailable");
 // Schema snapshots share run.events but do not use an observation retry key.
 function resolveObservationKey(
   route: HostRoute,
-  request: { body?: string; bodyRef?: { id: number; bytes: number }; observationDigest?: string },
+  request: {
+    body?: string;
+    bodyRef?: { id: number; bytes: number };
+    observationDigest?: string;
+    stepKind?: string;
+  },
 ): string | undefined {
   const append = route.method === "POST" && route.credential === "eventToken" &&
     (route.id === "run.events" || route.id === "run.embedding-contexts");
   if (request.bodyRef && (!append || request.body !== undefined)) throw unavailable();
+  if (request.stepKind !== undefined && (route.id !== "run.events" || !request.observationDigest)) {
+    throw unavailable();
+  }
   if (request.observationDigest === undefined) {
     if (route.id === "run.embedding-contexts") throw unavailable();
     return undefined;
   }
   if (!append || (request.body === undefined && !request.bodyRef)) throw unavailable();
-  return `project-runtime-observation:${request.observationDigest}`;
+  return `${request.stepKind ?? "project-runtime-observation"}:${request.observationDigest}`;
 }
 
 /** The channel enforces sequence and credit. Refuse truncated and oversized bodies before fetch. */
@@ -85,7 +95,7 @@ async function readAppendBody(
  * Host-only reverse operation for fixed GET and JSON POST destinations. The authenticated
  * executor chooses a logical route, never a URL, method or header. Route admission
  * belongs to the project-free broker, not to project configuration or channel data.
- * Installed HTTPS runs use this operation for observations, schema capture and stop calls.
+ * Installed HTTPS runs use this operation for observations, child steps, schema capture and stop calls.
  */
 export function createRunCredentialEgressOperation(options: {
   vault: RunCredentialVault;

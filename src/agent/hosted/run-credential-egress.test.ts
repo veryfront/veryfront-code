@@ -140,6 +140,10 @@ describe("host run credential egress", () => {
     const observationDigest = "ab".repeat(32);
     const append = { routeId: "run.events", body: "{}", observationDigest };
     const invalid: JsonValue[] = [
+      { ...append, stepKind: "task-child" },
+      { ...append, stepKind: "workflow-node-start\r\nx-other: value" },
+      { ...append, routeId: "run.embedding-contexts", stepKind: "task-child-start" },
+      { routeId: "run.events", body: "{}", stepKind: "workflow-node-finish" },
       { ...append, observationDigest: "a".repeat(63) },
       { ...append, observationDigest: "g".repeat(64) },
       { ...append, observationDigest: observationDigest + "\r\nx-other: value" },

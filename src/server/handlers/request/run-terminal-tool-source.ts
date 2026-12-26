@@ -23,8 +23,7 @@ import type {
 } from "#veryfront/tool";
 import {
   createPlatformRemoteMCPToolSourceFactoryWithTransport,
-  MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
-  shareRemoteMCPProtocolState,
+  createSharedPlatformMCPConfig,
 } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
@@ -61,15 +60,7 @@ export function createRunPlatformToolSource(
   });
   // Only the ordinary source runs discovery; the credential-specialized
   // sources reuse the protocol and header annotations it records.
-  // Ask the platform to bound each schema before the strict reader checks
-  // the whole catalog. One oversized input would hide every run tool.
-  const shared = shareRemoteMCPProtocolState({
-    ...config,
-    listMeta: {
-      ...config.listMeta,
-      "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
-    },
-  });
+  const shared = createSharedPlatformMCPConfig(config);
   const ordinary = createSource(shared);
   let mutationSource: RemoteToolSource | null = null;
   if (fileWriter) {

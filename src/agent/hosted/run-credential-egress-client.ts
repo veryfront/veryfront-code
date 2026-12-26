@@ -61,11 +61,14 @@ export function createExecutorRunStopTransport(
   });
 }
 
+export type RunStepKind = "task-child-start" | "workflow-node-start" | "workflow-node-finish";
+
 export type RunEventAppend = (
   endpoint: "events" | "embedding-contexts",
   body: string,
   signal: AbortSignal,
   observationDigest?: string,
+  stepKind?: RunStepKind,
 ) => Promise<RunEgressReply>;
 
 /** One body registry per installed executor. The broker pulls each large append once. */
@@ -85,12 +88,12 @@ export function createExecutorRunEventTransport(channel: Pick<ExecutorChannel, "
       }
     },
   };
-  const append: RunEventAppend = async (endpoint, body, signal, observationDigest) => {
+  const append: RunEventAppend = async (endpoint, body, signal, observationDigest, stepKind) => {
     if (endpoint !== "events" && endpoint !== "embedding-contexts") throw unavailable();
     const routeId = `run.${endpoint}`;
     // Even six JSON bytes per UTF-16 unit fit inline for small appends.
     if (body.length <= 128 * 1024) {
-      return await readEgressReply(channel, routeId, { body, signal, observationDigest });
+      return await readEgressReply(channel, routeId, { body, signal, observationDigest, stepKind });
     }
     const bytes = utf8ByteLength(body, MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES);
     if (bytes > MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES) throw unavailable();
@@ -101,6 +104,7 @@ export function createExecutorRunEventTransport(channel: Pick<ExecutorChannel, "
         bodyRef: { id, bytes },
         signal,
         observationDigest,
+        stepKind,
       });
     } finally {
       bodies.delete(id);
@@ -156,7 +160,7 @@ export async function requestRunCredentialEgress(
 async function readEgressReply(
   channel: Pick<ExecutorChannel, "stream">,
   routeId: string,
-  options: RunEgressOptions & { bodyRef?: { id: number; bytes: number } },
+  options: RunEgressOptions & { bodyRef?: { id: number; bytes: number }; stepKind?: RunStepKind },
 ) {
   const cancellation = new NativeAbortController();
   const local: AbortSignal = apply(signalGetter, cancellation, []);
@@ -181,11 +185,13 @@ async function readEgressReply(
     const observationDigest = hasOwn(options, "observationDigest")
       ? options.observationDigest
       : undefined;
+    const stepKind = hasOwn(options, "stepKind") ? options.stepKind : undefined;
     const timeoutMs = hasOwn(options, "timeoutMs") ? options.timeoutMs : undefined;
     iterator = channel.stream("vf.egress", {
       routeId,
       ...(bodyRef === undefined ? {} : { bodyRef }),
       ...(bodyText === undefined ? {} : { body: bodyText }),
+      ...(stepKind === undefined ? {} : { stepKind }),
       ...(observationDigest === undefined ? {} : { observationDigest }),
     }, { signal, timeoutMs });
     const first = await iterator.next();
