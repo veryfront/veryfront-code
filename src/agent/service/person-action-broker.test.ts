@@ -328,6 +328,34 @@ describe("managed broker person actions", () => {
       }
     });
 
+    it("stops waiting before the session stops, and says the card may still be approved", async () => {
+      const events: string[] = [];
+      const stopsAt = Date.parse("2026-12-21T10:03:00.000Z");
+      const f = waiting([status("pending")], {
+        holdApprovalWait() {
+          events.push("hold");
+          return () => events.push("release");
+        },
+        sessionStopsAt() {
+          // Read once the wait is held, so the stop it reads includes the pause.
+          events.push("stops at");
+          return stopsAt;
+        },
+      });
+      const outcome = await f.admitted();
+      assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+      assertEquals(
+        !outcome.ok && outcome.reason?.startsWith(
+          "This run reached its time limit before the person decided, so it stopped waiting. " +
+            "The approval card may still be open",
+        ),
+        true,
+      );
+      assertEquals(events, ["hold", "stops at", "release"]);
+      // A minute before the session stops, from when the card opened at 10:00.
+      assertEquals(f.sleeps.reduce((sum, ms) => sum + ms, 0), 2 * 60_000);
+    });
+
     it("pauses nothing for a request that needs no approval", async () => {
       const events: string[] = [];
       const f = fixture({
@@ -716,6 +744,23 @@ describe("managed broker delegated requests", () => {
         ]);
         assertEquals(requestsOf(f).length, sentAgain ? 2 : 1);
       }
+    });
+
+    it("stops waiting before the session stops, sends nothing, and says an approval now lapses", async () => {
+      const f = waiting([status("pending")], answered, {
+        sessionStopsAt: () => Date.parse("2026-12-21T10:03:00.000Z"),
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(
+        !outcome.ok && outcome.reason?.startsWith(
+          "This run reached its time limit before the person decided, so it stopped waiting. " +
+            "Nothing was sent, and an approval given now will not send it.",
+        ),
+        true,
+      );
+      assertEquals(requestsOf(f).length, 1);
+      assertEquals(f.sleeps.reduce((sum, ms) => sum + ms, 0), 2 * 60_000);
     });
 
     it("answers the API's refusal of the request sent again, and sends it no third time", async () => {

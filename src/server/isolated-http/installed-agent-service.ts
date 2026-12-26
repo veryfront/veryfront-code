@@ -26,6 +26,7 @@ import {
   type InstalledProjectAgentSessionOptions,
 } from "./installed-agent-session.ts";
 import { createCanonicalManagedBrokerService } from "#veryfront/agent/service/canonical-managed-service.ts";
+import { hasBrokerOwnedToolApproval } from "#veryfront/agent/service/managed-broker-handler.ts";
 import { createCanonicalBrokerAuthorizer } from "#veryfront/agent/service/canonical-broker-authorization.ts";
 import { createTrustedManagedExecutorBroker } from "#veryfront/agent/service/trusted-managed-broker.ts";
 import { prepareCanonicalBrokerModel } from "#veryfront/agent/service/canonical-model-policy.ts";
@@ -328,9 +329,11 @@ export function createInstalledCanonicalAgentService(options: {
         throw new TypeError("Installed canonical agents require release sources");
       }
       // A published agent acting for its person may wait on the person's approval card; the
-      // canonical broker opens person actions for exactly these runs.
-      const approvalWaits = accountAgentPublications &&
-        runScope.scopeKind === "account-agent-publication" && readBrokerCredential !== undefined;
+      // canonical broker opens person actions for exactly these runs. A run the broker opens a
+      // tool approval channel for may wait on a checker for a project tool's own `approval`.
+      const approvalWaits = (accountAgentPublications &&
+        runScope.scopeKind === "account-agent-publication" && readBrokerCredential !== undefined) ||
+        hasBrokerOwnedToolApproval(ingress, run.runId);
       const session = resolveSession(
         ingress.executor,
         preparationSignal,

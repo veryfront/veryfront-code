@@ -5,14 +5,15 @@ import type { HostedPersonAction, HostedPersonActionOptions } from "./project-pe
 import type { HoldApprovalWait } from "./approval-wait-budget.ts";
 
 describe("person action capability", () => {
-  it("lends each call the session's approval-wait hold", async () => {
+  it("lends each call the session's approval-wait hold and when the session stops", async () => {
     const seen: Array<HostedPersonActionOptions | undefined> = [];
     const act: HostedPersonAction = (_input, _signal, options) => {
       seen.push(options);
       return Promise.resolve({ ok: true, status: 200, body: null });
     };
     const hold: HoldApprovalWait = () => () => {};
-    const lent = lendApprovalWaitHold(act, hold)!;
+    const stopsAt = () => 1_000;
+    const lent = lendApprovalWaitHold(act, { holdApprovalWait: hold, stopsAt })!;
     await lent(
       {
         toolName: "t",
@@ -23,11 +24,16 @@ describe("person action capability", () => {
     );
     assertEquals(seen.length, 1);
     assertStrictEquals(seen[0]?.holdApprovalWait, hold);
+    assertStrictEquals(seen[0]?.sessionStopsAt, stopsAt);
   });
 
-  it("leaves the capability as it is without a hold, and lends nothing without a capability", () => {
+  it("leaves the capability as it is without a session, and lends nothing without a capability", () => {
     const act: HostedPersonAction = () => Promise.resolve({ ok: true, status: 200, body: null });
     assertStrictEquals(lendApprovalWaitHold(act, undefined), act);
-    assertEquals(lendApprovalWaitHold(undefined, () => () => {}), undefined);
+    assertStrictEquals(lendApprovalWaitHold(act, {}), act);
+    assertEquals(
+      lendApprovalWaitHold(undefined, { holdApprovalWait: () => () => {} }),
+      undefined,
+    );
   });
 });

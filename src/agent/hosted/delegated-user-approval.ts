@@ -168,8 +168,11 @@ export type DelegatedApprovalOutcome =
   | { status: "denied" | "expired" | "executed" | "failed" | "unknown"; result: unknown }
   /** The status route stopped answering for this run: the outcome is not known. */
   | { status: "lost"; approved: boolean }
-  /** The wait ran out while the action had been approved, or the card's state never settled. */
-  | { status: "timed_out"; approved: boolean };
+  /**
+   * The wait ran out while the action had been approved, or the card's state never settled.
+   * `runEnding`: it ended early, at `endsByMs`, because the run itself is about to stop.
+   */
+  | { status: "timed_out"; approved: boolean; runEnding?: true };
 
 /**
  * How the wait for an approval ended when the caller sends the approved request itself
@@ -187,7 +190,12 @@ export type DelegatedApprovalWaitOptions = {
    * request: the caller sends it itself. A delegated request's approval runs nothing at decision
    * time, so its broker claims it by sending the same request again.
    */
-  stopWhenApproved: true;
+  stopWhenApproved?: true;
+  /**
+   * End the wait by this instant (epoch milliseconds) whatever the card says, because the run
+   * stops soon after: the wait then ends `timed_out` with `runEnding`.
+   */
+  endsByMs?: number;
 };
 
 /** An ISO instant as epoch milliseconds, or undefined for anything else. */
@@ -225,6 +233,7 @@ export function waitForDelegatedApproval(
   expiresAtMs: number | undefined,
   abortSignal: AbortSignal | undefined,
   clock: DelegatedApprovalClock,
+  options?: DelegatedApprovalWaitOptions & { stopWhenApproved?: undefined },
 ): Promise<DelegatedApprovalOutcome>;
 export function waitForDelegatedApproval(
   read: DelegatedApprovalStatusRead,
@@ -245,7 +254,11 @@ export async function waitForDelegatedApproval(
   const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
   let decisionEndsAtMs = capDecisionEnd(expiresAtMs, latestDecisionEndsAtMs);
   let approvedAtMs: number | undefined;
-  let delayMs = APPROVAL_POLL_FIRST_MS;
+  const endsByMs = options?.endsByMs !== undefined && Number.isFinite(options.endsByMs)
+    ? options.endsByMs
+    : Infinity;
+  // A run about to stop still reads the card once, in case the person already decided.
+  let delayMs = Math.min(APPROVAL_POLL_FIRST_MS, Math.max(1, endsByMs - clock.now()));
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
@@ -272,8 +285,15 @@ export async function waitForDelegatedApproval(
         break;
     }
     const now = clock.now();
-    const waitEndsAtMs = approvalWaitEndsAtMs(approvedAtMs, decisionEndsAtMs);
-    if (now >= waitEndsAtMs) return { status: "timed_out", approved: approvedAtMs !== undefined };
+    const ownEndAtMs = approvalWaitEndsAtMs(approvedAtMs, decisionEndsAtMs);
+    const waitEndsAtMs = Math.min(ownEndAtMs, endsByMs);
+    if (now >= waitEndsAtMs) {
+      return {
+        status: "timed_out",
+        approved: approvedAtMs !== undefined,
+        ...(endsByMs < ownEndAtMs ? { runEnding: true as const } : {}),
+      };
+    }
     delayMs = Math.min(delayMs, Math.max(1, waitEndsAtMs - now));
   }
 }

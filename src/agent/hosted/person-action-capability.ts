@@ -7,7 +7,7 @@
 import type { AdmitExecutorToolCall } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { HostedPersonAction } from "./project-person-action.ts";
-import type { HoldApprovalWait } from "./approval-wait-budget.ts";
+import type { HoldApprovalWait, SessionStopsAt } from "./approval-wait-budget.ts";
 
 const capabilities = createPrivateWeakStore<AdmitExecutorToolCall, HostedPersonAction>();
 const freeze = Object.freeze;
@@ -28,14 +28,21 @@ export function hasHostedPersonActionCapability(admitToolCall: AdmitExecutorTool
 
 /**
  * The capability as one session runs it: each call may pause the session's run budget while it
- * waits on the person's approval card. Without a hold, the capability as it is.
+ * waits on the person's approval card, and ends that wait before the session stops. Without a
+ * session to lend, the capability as it is.
  */
 export function lendApprovalWaitHold(
   act: HostedPersonAction | undefined,
-  holdApprovalWait: HoldApprovalWait | undefined,
+  session: { holdApprovalWait?: HoldApprovalWait; stopsAt?: SessionStopsAt } | undefined,
 ): HostedPersonAction | undefined {
-  if (!act || !holdApprovalWait) return act;
-  return freeze((input, signal) => act(input, signal, { holdApprovalWait }));
+  const holdApprovalWait = session?.holdApprovalWait;
+  const sessionStopsAt = session?.stopsAt;
+  if (!act || (!holdApprovalWait && !sessionStopsAt)) return act;
+  const options = freeze({
+    ...(holdApprovalWait ? { holdApprovalWait } : {}),
+    ...(sessionStopsAt ? { sessionStopsAt } : {}),
+  });
+  return freeze((input, signal) => act(input, signal, options));
 }
 
 /** The person-action capability of this admission writer, if the broker opened one. */

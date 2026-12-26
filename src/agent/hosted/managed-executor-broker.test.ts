@@ -1813,13 +1813,15 @@ function trustedFixture(
     sourceIntegrationPolicy?:
       import("#veryfront/integrations/source-policy.ts").SourceIntegrationPolicyManifest;
     withoutSourcePolicy?: boolean;
+    /** The allocation's lifetime and hard deadline; two minutes by default. */
+    hardDeadlineMs?: number;
   } = {},
 ) {
   const f = fixture({
     owner: scope.owner,
     executionProfile: agentOptions.executionProfile,
-    allocationLifetimeMs: 120_000,
-    hardDeadlineMs: 120_000,
+    allocationLifetimeMs: agentOptions.hardDeadlineMs ?? 120_000,
+    hardDeadlineMs: agentOptions.hardDeadlineMs ?? 120_000,
   });
   const privateMarker = "synthetic-private-broker-runtime";
   const steeringEntered = Promise.withResolvers<void>();
@@ -2250,6 +2252,28 @@ describe("broker-local trusted runtime", () => {
       assertEquals(f.projectWire.includes("requestToolApproval"), false);
     });
   }
+
+  it("asks no checker when the session stops too soon to wait for one, and says nobody approved in time", async () => {
+    // A minute less a second of session left: less than the minute a wait leaves for the report.
+    const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+      approval: true,
+      hardDeadlineMs: 59_000,
+    });
+    let requests = 0;
+    registerHostedToolApprovalCapability(f.input, {
+      runId: "run-1",
+      apiUrl: "https://approval.example.test",
+      authToken: "synthetic-private-approval-token",
+      fetch: (() => {
+        requests++;
+        return Promise.reject(new Error("no checker is asked"));
+      }) as typeof fetch,
+    });
+    const chunks = await drainTrustedFixture(f);
+    assertEquals(requests, 0);
+    assertEquals(f.executions, 0);
+    assertStringIncludes(JSON.stringify(chunks), "Nobody approved the inspect call in time.");
+  });
 
   it("carries approved identity and current skill availability across both channel hops", async () => {
     const observed: ToolExecutionContext[] = [];

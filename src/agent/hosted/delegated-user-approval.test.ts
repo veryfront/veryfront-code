@@ -8,6 +8,7 @@ import {
   HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
   HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+  waitForDelegatedApproval,
 } from "./delegated-user-approval.ts";
 import type { HostedDelegatedUserApi } from "./delegated-user-http.ts";
 
@@ -256,5 +257,41 @@ describe("agent/hosted/delegated-user-approval long-running tools", () => {
         HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
       );
     }
+  });
+});
+
+describe("agent/hosted/delegated-user-approval wait before the run stops", () => {
+  const pending = () => Promise.resolve({ status: 200, body: { status: "pending" } });
+
+  it("ends by the given instant, says the run is ending, and still reads the card once", async () => {
+    for (const [endsInMs, waitedMs] of [[90_000, 90_000], [-5_000, 1]] as const) {
+      const clock = fakeClock();
+      let reads = 0;
+      const outcome = await waitForDelegatedApproval(
+        () => {
+          reads += 1;
+          return pending();
+        },
+        START_MS + 10 * 60_000,
+        undefined,
+        clock,
+        { endsByMs: START_MS + endsInMs },
+      );
+      assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+      assertEquals(clock.now() - START_MS, waitedMs);
+      assert(reads >= 1);
+    }
+  });
+
+  it("is a plain time-out when the card's own end comes first", async () => {
+    const clock = fakeClock();
+    const outcome = await waitForDelegatedApproval(
+      pending,
+      START_MS + 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS + 5 * 60_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false });
   });
 });

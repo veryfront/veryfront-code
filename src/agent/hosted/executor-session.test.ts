@@ -33,7 +33,7 @@ import {
 } from "../service/broker-ingress.test-helpers.ts";
 import { managedStart } from "../../../tests/fixtures/managed-executor-start.ts";
 import { createManagedBrokerPersistence } from "./managed-broker-persistence.ts";
-import { APPROVAL_WAIT_ALLOWANCE_MS } from "./approval-wait-budget.ts";
+import { APPROVAL_WAIT_ALLOWANCE_MS, APPROVAL_WAIT_GRACE_MS } from "./approval-wait-budget.ts";
 
 const request = {
   allocationId: "11111111-1111-4111-8111-111111111111",
@@ -853,6 +853,33 @@ describe("hosted executor session", () => {
       assertEquals(session.signal.aborted, false);
       f.time.advanceBy(1);
       assertEquals((await session.closed).reason, "expired");
+      await f.peerClosed();
+    });
+
+    it("reports when it stops: the budget as a held wait moves it, then the hard deadline", async () => {
+      const { f, session } = await running();
+      assertEquals(session.stopsAt!(), budgetDeadlineAt);
+      f.time.advanceBy(MINUTE);
+      const openedAt = f.clock.now();
+      const release = session.holdApprovalWait!(openedAt + 10 * MINUTE);
+      assertEquals(session.stopsAt!(), budgetDeadlineAt + 10 * MINUTE + APPROVAL_WAIT_GRACE_MS);
+      f.time.advanceBy(2 * MINUTE);
+      release();
+      assertEquals(session.stopsAt!(), budgetDeadlineAt + 2 * MINUTE);
+      // A wait with its execution, held late, reaches the hard deadline and no further.
+      session.holdApprovalWait!(undefined, { includesExecution: true });
+      assertEquals(session.stopsAt!(), budgeted.hardDeadlineAt);
+      await session.close("completed");
+      await f.peerClosed();
+    });
+
+    it("reports its hard deadline as when it stops without a budget", async () => {
+      const f = fixture();
+      f.returned.expiresAt = request.hardDeadlineAt;
+      const session = f.start();
+      await session.ready;
+      assertEquals(session.stopsAt!(), request.hardDeadlineAt);
+      await session.close("completed");
       await f.peerClosed();
     });
 

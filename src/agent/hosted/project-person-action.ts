@@ -46,7 +46,7 @@ import {
   type PersonActions,
 } from "#veryfront/tool/as-person.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
-import type { HoldApprovalWait } from "./approval-wait-budget.ts";
+import type { HoldApprovalWait, SessionStopsAt } from "./approval-wait-budget.ts";
 import {
   EXECUTOR_TOOL_LIMITS,
   EXECUTOR_TOOL_MAX_PAYLOAD_BYTES,
@@ -650,6 +650,8 @@ export type HostedPersonAction = (
 export type HostedPersonActionOptions = {
   /** Pause the session's run budget while the person's approval card is waited on. */
   holdApprovalWait?: HoldApprovalWait;
+  /** When the session stops; a wait ends early enough before it for the run to report it. */
+  sessionStopsAt?: SessionStopsAt;
 };
 
 /**

@@ -546,11 +546,17 @@ consuming run. Missing, ambiguous or mismatched source bindings fail closed.
 
 `lifetimeMs` is the run's budget. A published agent's run that acts for its
 person can wait on the person's approval card for up to ten minutes, and on
-Veryfront running an approved action for up to six minutes more. That wait does
-not count toward the budget. For those runs the allocation reaches at most one
-such wait (sixteen minutes and fifteen seconds) past the budget, and never past
-the run's own deadline or the executor's 24-hour limit. Every other run still
-ends at its budget.
+Veryfront running an approved action for up to six minutes more. A run can also
+wait for a checker to approve a call to a project tool declared with `approval`.
+Neither wait counts toward the budget. For runs that can wait, the allocation
+reaches at most one such wait (sixteen minutes and fifteen seconds) past the
+budget, and never past the run's own deadline or the executor's 24-hour limit.
+A run with no wait still ends at its budget.
+
+A wait never runs into the end of the run. If the run would stop first, for
+example because its own deadline is shorter, the wait ends a minute before the
+run stops. The tool then answers that the approval did not settle in time, so
+the agent can tell the person instead of the run being cut off.
 HTTP application variables are not forwarded to the agent executor.
 
 The default allocation lifetime is five minutes and preparation defaults to thirty
