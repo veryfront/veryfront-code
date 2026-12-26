@@ -28,6 +28,8 @@ Deno.test("account approval rules hold when project code replaced Promise.protot
   const emptyRules = (value: unknown) =>
     Array.isArray(value) && value[0]?.policy !== undefined ? [] : value;
   let result: unknown;
+  // Replacing it is what this test is about.
+  // oxlint-disable-next-line unicorn/no-thenable
   Object.defineProperty(Promise.prototype, "then", {
     ...thenDescriptor,
     value(
@@ -48,6 +50,7 @@ Deno.test("account approval rules hold when project code replaced Promise.protot
       requestToolApproval,
     });
   } finally {
+    // oxlint-disable-next-line unicorn/no-thenable
     Object.defineProperty(Promise.prototype, "then", thenDescriptor);
   }
   assertEquals((result as { status: string }).status, "not_approved");
