@@ -79,5 +79,30 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "6958abecf579"
     }
+  },
+  {
+    "reason": "Tools can name sensitive arguments, whose values only approvers may read, with an optional sensitiveArguments field.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./tool#DynamicToolConfig changed",
+      "./tool#HostToolDefinition changed",
+      "./tool#Tool changed",
+      "./tool#ToolApprovalRequest changed",
+      "./tool#ToolConfig changed",
+      "./tool#ToolDefinition changed",
+      "./workflow#WorkflowToolApprovalCall changed",
+      "src/tool/approval#ToolApprovalOrigin changed"
+    ],
+    "digests": {
+      "./tool#DynamicToolConfig changed": "69fec47282c4",
+      "./tool#HostToolDefinition changed": "1ebe413893be",
+      "./tool#Tool changed": "2b85c727c6ce",
+      "./tool#ToolApprovalRequest changed": "9d9fffffd7f9",
+      "./tool#ToolConfig changed": "470f6e81ac87",
+      "./tool#ToolDefinition changed": "a3d6eadf3a43",
+      "./workflow#WorkflowToolApprovalCall changed": "1a44a3dea4fe",
+      "src/tool/approval#ToolApprovalOrigin changed": "418969efbb6a"
+    }
   }
 ]
