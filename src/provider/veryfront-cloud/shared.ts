@@ -1,3 +1,4 @@
+import type { CreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { CONFIG_INVALID, createError, NOT_SUPPORTED, toError } from "#veryfront/errors";
 import {
@@ -570,16 +571,20 @@ function sendOnNeutralRoute(
   ) as Promise<Response>;
 }
 
+interface NeutralRefusalShape {
+  field: "code" | "slug";
+  value: string;
+  renames?: ReadonlyMap<string, string>;
+  limitKind?: CreditLimitKind;
+}
+
 /**
  * Neutral refusal code -> the vendor-route problem body field names, so every
  * existing refusal classifier reads a neutral refusal the way it reads the
  * vendor route's. `slug` refusals carry their amounts under unit-explicit names
  * on the neutral surfaces; the vendor route names them `balance`/`required`.
  */
-const NEUTRAL_REFUSAL_SHAPES: ReadonlyMap<
-  string,
-  { field: "code" | "slug"; value: string; renames?: ReadonlyMap<string, string> }
-> = new Map([
+const NEUTRAL_REFUSAL_SHAPES: ReadonlyMap<string, NeutralRefusalShape> = new Map([
   ["gateway_project_required", { field: "code", value: "gateway_project_required" }],
   ["eu_inference_policy", { field: "code", value: "eu_inference_policy" }],
   ["account-model-denied", { field: "code", value: "account-model-denied" }],
@@ -589,16 +594,19 @@ const NEUTRAL_REFUSAL_SHAPES: ReadonlyMap<
   ["insufficient-credits", {
     field: "slug",
     value: "insufficient-credits",
+    limitKind: "account_balance",
     renames: new Map([["balance_credits", "balance"], ["required_credits", "required"]]),
   }],
   ["agent-run-credit-limit", {
     field: "slug",
     value: "insufficient-credits",
+    limitKind: "agent_run",
     renames: new Map([["remaining_run_credits", "balance"], ["required_credits", "required"]]),
   }],
   ["provider-spend-limit", {
     field: "slug",
     value: "insufficient-credits",
+    limitKind: "provider_spend",
     renames: new Map([["remaining_usd", "balance"], ["required_usd", "required"]]),
   }],
   ["ai-budget-exceeded", {
@@ -645,7 +653,7 @@ function readGoogleRefusalCode(error: Record<string, unknown>): string | undefin
  * Veryfront `ErrorInfo` reason), or undefined for any other body, including
  * every upstream provider error, which is left exactly as it arrived.
  */
-function toVendorRouteRefusal(body: unknown): Record<string, unknown> | undefined {
+function toVendorRouteRefusal(body: unknown, status: number): Record<string, unknown> | undefined {
   if (!isJsonRecord(body)) return undefined;
   const error = readOwn(body, "error");
   if (!isJsonRecord(error)) return undefined;
@@ -653,7 +661,7 @@ function toVendorRouteRefusal(body: unknown): Record<string, unknown> | undefine
   const code = typeof envelopeCode === "string" ? envelopeCode : readGoogleRefusalCode(error);
   if (code === undefined) return undefined;
   const shape = IntrinsicReflectApply(MapPrototypeGet, NEUTRAL_REFUSAL_SHAPES, [code]) as
-    | { field: "code" | "slug"; value: string; renames?: ReadonlyMap<string, string> }
+    | NeutralRefusalShape
     | undefined;
   if (!shape) return undefined;
 
@@ -671,6 +679,11 @@ function toVendorRouteRefusal(body: unknown): Record<string, unknown> | undefine
     }
   }
   refusal[shape.field] = shape.value;
+  // Neutral 402s encode the kind in the code and omit the redundant limit.
+  // The shared problem slug alone cannot distinguish the three limits.
+  if (status === 402 && shape.value === "insufficient-credits" && shape.limitKind) {
+    refusal.limit = { kind: shape.limitKind };
+  }
   return refusal;
 }
 
@@ -740,7 +753,7 @@ async function normalizeNeutralGatewayRefusal(response: Response): Promise<Respo
       NEUTRAL_REFUSAL_MAX_BYTES,
     );
     if (truncated) return passThrough();
-    refusal = toVendorRouteRefusal(JSONParse(text));
+    refusal = toVendorRouteRefusal(JSONParse(text), status);
   } catch {
     return passThrough();
   }
