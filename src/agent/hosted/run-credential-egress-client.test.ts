@@ -6,6 +6,7 @@ import { createExecutorChannel, type ExecutorChannel } from "../executor/channel
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import {
+  createExecutorRunEventTransport,
   createExecutorRunStopTransport,
   requestRunCredentialEgress,
 } from "./run-credential-egress-client.ts";
@@ -102,6 +103,7 @@ describe("executor run credential egress client", () => {
     });
     const requests: Request[] = [];
     const operation = createRunCredentialEgressOperation({
+      stream: (...args): AsyncIterableIterator<JsonValue> => broker.stream(...args),
       vault,
       signal: owner.signal,
       allowedOrigins: ["https://api.example.test"],
@@ -122,11 +124,15 @@ describe("executor run credential egress client", () => {
     });
     const forward = new TransformStream<Uint8Array, Uint8Array>();
     const backward = new TransformStream<Uint8Array, Uint8Array>();
-    const caller = createExecutorChannel({
+    const events = createExecutorRunEventTransport({
+      stream: (...args): AsyncIterableIterator<JsonValue> => caller.stream(...args),
+    });
+    const caller: ExecutorChannel = createExecutorChannel({
+      operations: new Map([["project.run.event-body", events.bodyOperation]]),
       binding,
       transport: { readable: backward.readable, writable: forward.writable },
     });
-    const broker = createExecutorChannel({
+    const broker: ExecutorChannel = createExecutorChannel({
       binding,
       transport: { readable: forward.readable, writable: backward.writable },
       operations: new Map([["vf.egress", operation]]),
@@ -153,18 +159,29 @@ describe("executor run credential egress client", () => {
       assertEquals(requests[0]!.headers.has("Idempotency-Key"), false);
 
       const observationDigest = "ab".repeat(32);
-      const body = '{"events":[{"type":"STEP_STARTED","stepId":"first"}]}';
-      const options = { body, observationDigest };
-      for (let attempt = 1; attempt <= 2; attempt++) {
-        const reply = await requestRunCredentialEgress(caller, "run.events", options);
-        assertEquals(await reply.text(), "hello 世界");
-        const sent = requests[attempt]!;
+      const small = '{"events":[{"type":"STEP_STARTED","stepId":"first"}]}';
+      const body = JSON.stringify({
+        events: Array.from({ length: 10 }, (_, index) => ({
+          type: "TEXT_MESSAGE_CONTENT",
+          messageId: String(index),
+          delta: "🌊".repeat(30_000),
+        })),
+      });
+      for (const payload of [small, small, body, body]) {
+        const reply = await events.append("events", payload, owner.signal, observationDigest);
+        assertEquals(await new Response(reply.body).text(), "hello 世界");
+        const sent = requests.at(-1)!;
         assertEquals(
           sent.headers.get("Idempotency-Key"),
           `project-runtime-observation:${observationDigest}`,
         );
-        assertEquals(await sent.text(), body);
+        assertEquals(await sent.text(), payload);
       }
+      await assertRejects(() =>
+        events.append("events", "x".repeat(10 * 1024 * 1024 + 1), owner.signal, observationDigest)
+      );
+      await assertRejects(() => Array.fromAsync(broker.stream("project.run.event-body", 1)));
+      assertEquals(requests.length, 5);
     } finally {
       owner.abort();
       vault.close();

@@ -23131,6 +23131,8 @@ describe("installed captured framework task execution", () => {
   for (
     const scenario of [
       "accepted",
+      "host-events",
+      "host-unavailable",
       "cancel-task",
       "pause-workflow",
       "internal-task",
@@ -23145,7 +23147,9 @@ describe("installed captured framework task execution", () => {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
       const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
-      const accepted = scenario === "accepted" || internal || cancel || pause;
+      const hosted = scenario === "host-events" || scenario === "host-unavailable";
+      const accepted = scenario === "accepted" || internal || cancel || pause ||
+        scenario === "host-events";
       const calls: string[] = [];
       const entered = Promise.withResolvers<void>();
       const projectId = "10000000-1000-4000-8000-100000000001",
@@ -23200,6 +23204,7 @@ describe("installed captured framework task execution", () => {
         attemptId,
         kind: body.kind,
         ...(cancel || pause ? { hostStopExpiresAt } : {}),
+        ...(hosted ? { hostEvents: true } : {}),
         target: body.target,
         runtimeConfiguration: reference,
         requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
@@ -23255,6 +23260,31 @@ describe("installed captured framework task execution", () => {
         undefined,
         installation,
         stop?.transport,
+        hosted
+          ? async (endpoint: string, text: string, _signal: AbortSignal, digest?: string) => {
+            calls.push(endpoint);
+            if (scenario === "host-unavailable") throw new Error("Missing host");
+            const payload = JSON.parse(text);
+            if (payload.schema_snapshot) {
+              assertEquals(digest, undefined);
+              schemaAcks++;
+            } else {
+              assert(/^[a-f0-9]{64}$/.test(digest ?? ""));
+              cursor += payload.events.length;
+            }
+            return {
+              status: 200,
+              body: Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: payload.events.length,
+                ...(payload.schema_snapshot
+                  ? { schema_snapshot_ack: { version: 1, outcome: "stored" } }
+                  : {}),
+              }).body,
+            };
+          }
+          : undefined,
       );
       const eventToken = createProjectRunEventToken({
         runId,
@@ -23316,8 +23346,10 @@ describe("installed captured framework task execution", () => {
       try {
         const operation = runtime.operations.get("project.run.execute");
         assert(operation?.mode === "stream");
+        let direct = 0;
         const response = await withMockFetch(
           async (url, init) => {
+            if (hosted) direct++;
             assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
             const payload = requestJsonBody(init);
             if (payload?.schema_snapshot) {
@@ -23346,6 +23378,11 @@ describe("installed captured framework task execution", () => {
               deadline: Date.now() + 10000,
             })),
         );
+        if (hosted) {
+          assertEquals(direct, 0);
+          assertEquals(calls[0], "events");
+          if (accepted) assert(calls.length >= 2);
+        }
         if (cancel) {
           assertEquals(executions, 1);
           assertEquals(calls, ["run.cancellation-status", "settled", "run.cancellation-ack"]);

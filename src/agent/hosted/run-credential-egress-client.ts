@@ -1,4 +1,11 @@
-import type { ExecutorCallOptions, ExecutorChannel } from "../executor/channel.ts";
+import { MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES } from "../conversation/run-event-limits.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
+import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import type {
+  ExecutorCallOptions,
+  ExecutorChannel,
+  ExecutorOperation,
+} from "../executor/channel.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { PrivateUint8Array } from "#veryfront/security/private-bytes.ts";
@@ -14,6 +21,8 @@ import {
   throwIfAbortSignalAborted,
 } from "#veryfront/platform/compat/abort-signal.ts";
 
+const BODY_CHUNK_CHARS = 32 * 1024;
+const slice = String.prototype.slice;
 const decode = atob;
 const NativeAbortController = AbortController;
 const NativeHeaders = Headers;
@@ -24,16 +33,16 @@ const setHeader = Headers.prototype.set;
 const signalGetter = Object.getOwnPropertyDescriptor(AbortController.prototype, "signal")!.get!;
 const abortController = AbortController.prototype.abort;
 
-export interface RunStopReply {
+export interface RunEgressReply {
   readonly status: number;
   readonly body: ReadableStream<Uint8Array> | null;
 }
 
 export interface RunStopTransport {
   readonly expiresAt: number | undefined;
-  readStatus(signal: AbortSignal): Promise<RunStopReply>;
-  acknowledgeCancellation(signal: AbortSignal): Promise<RunStopReply>;
-  acknowledgePause(signal: AbortSignal): Promise<RunStopReply>;
+  readStatus(signal: AbortSignal): Promise<RunEgressReply>;
+  acknowledgeCancellation(signal: AbortSignal): Promise<RunEgressReply>;
+  acknowledgePause(signal: AbortSignal): Promise<RunEgressReply>;
 }
 
 /** Only fixed operations cross the installed application boundary. */
@@ -50,6 +59,54 @@ export function createExecutorRunStopTransport(
     acknowledgePause: (signal: AbortSignal) =>
       readEgressReply(channel, "run.pause-ack", { signal }),
   });
+}
+
+export type RunEventAppend = (
+  endpoint: "events" | "embedding-contexts",
+  body: string,
+  signal: AbortSignal,
+  observationDigest?: string,
+) => Promise<RunEgressReply>;
+
+/** One body registry per installed executor. The broker pulls each large append once. */
+export function createExecutorRunEventTransport(channel: Pick<ExecutorChannel, "stream">) {
+  const bodies = createPrivateMap<number, string>();
+  let nextId = 0;
+  const bodyOperation: ExecutorOperation = {
+    mode: "stream",
+    async *handle(id, context) {
+      if (typeof id !== "number") throw unavailable();
+      const body = bodies.get(id);
+      if (!body) throw unavailable();
+      bodies.delete(id);
+      for (let offset = 0; offset < body.length; offset += BODY_CHUNK_CHARS) {
+        throwIfAbortSignalAborted(context.signal);
+        yield apply(slice, body, [offset, offset + BODY_CHUNK_CHARS]) as string;
+      }
+    },
+  };
+  const append: RunEventAppend = async (endpoint, body, signal, observationDigest) => {
+    if (endpoint !== "events" && endpoint !== "embedding-contexts") throw unavailable();
+    const routeId = `run.${endpoint}`;
+    // Even six JSON bytes per UTF-16 unit fit inline for small appends.
+    if (body.length <= 128 * 1024) {
+      return await readEgressReply(channel, routeId, { body, signal, observationDigest });
+    }
+    const bytes = utf8ByteLength(body, MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES);
+    if (bytes > MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES) throw unavailable();
+    const id = ++nextId;
+    bodies.set(id, body);
+    try {
+      return await readEgressReply(channel, routeId, {
+        bodyRef: { id, bytes },
+        signal,
+        observationDigest,
+      });
+    } finally {
+      bodies.delete(id);
+    }
+  };
+  return Object.freeze({ append, bodyOperation });
 }
 
 const headSchema = defineSchema((v) =>
@@ -99,7 +156,7 @@ export async function requestRunCredentialEgress(
 async function readEgressReply(
   channel: Pick<ExecutorChannel, "stream">,
   routeId: string,
-  options: RunEgressOptions,
+  options: RunEgressOptions & { bodyRef?: { id: number; bytes: number } },
 ) {
   const cancellation = new NativeAbortController();
   const local: AbortSignal = apply(signalGetter, cancellation, []);
@@ -120,12 +177,14 @@ async function readEgressReply(
   try {
     throwIfAbortSignalAborted(signal);
     const bodyText = hasOwn(options, "body") ? options.body : undefined;
+    const bodyRef = hasOwn(options, "bodyRef") ? options.bodyRef : undefined;
     const observationDigest = hasOwn(options, "observationDigest")
       ? options.observationDigest
       : undefined;
     const timeoutMs = hasOwn(options, "timeoutMs") ? options.timeoutMs : undefined;
     iterator = channel.stream("vf.egress", {
       routeId,
+      ...(bodyRef === undefined ? {} : { bodyRef }),
       ...(bodyText === undefined ? {} : { body: bodyText }),
       ...(observationDigest === undefined ? {} : { observationDigest }),
     }, { signal, timeoutMs });

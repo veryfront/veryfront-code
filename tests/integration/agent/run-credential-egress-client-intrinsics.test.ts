@@ -13,7 +13,7 @@ it("ignores inherited observation metadata and deadlines on stop requests", asyn
     },
   }, null);
   const signal = new AbortController().signal;
-  for (const key of ["observationDigest", "body", "timeoutMs"]) {
+  for (const key of ["observationDigest", "body", "bodyRef", "timeoutMs"]) {
     const original = Object.getOwnPropertyDescriptor(Object.prototype, key);
     try {
       Object.defineProperty(Object.prototype, key, {

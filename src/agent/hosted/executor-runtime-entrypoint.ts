@@ -1,4 +1,7 @@
-import { createExecutorRunStopTransport } from "./run-credential-egress-client.ts";
+import {
+  createExecutorRunEventTransport,
+  createExecutorRunStopTransport,
+} from "./run-credential-egress-client.ts";
 import { constants } from "node:fs";
 import { installExecutorMetricsExporter } from "./executor-metrics-exporter.ts";
 import { open } from "node:fs/promises";
@@ -211,6 +214,7 @@ export async function startExecutorRuntimeEntrypoint(
         runtimeSignal.throwIfAborted();
         return createExecutorProjectRunApplicationRuntime({
           hostStop,
+          hostEvents: input.hostEvents ? createExecutorRunEventTransport(connected) : undefined,
           installation: input,
           configuration: admitted.configuration,
           credentials: admitted.credentials,

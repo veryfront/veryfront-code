@@ -14,7 +14,11 @@ import {
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 
 const binding = { allocationId: "allocation-a", invocationId: "invocation-a", generation: 1 };
-function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
+function setup(
+  transport?: typeof fetch,
+  expiresAtMs = Date.now() + 60_000,
+  stream?: Parameters<typeof createRunCredentialEgressOperation>[0]["stream"],
+) {
   const owner = new AbortController();
   const vault = createRunCredentialVault({
     binding,
@@ -49,6 +53,7 @@ function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
   }];
   const operation = createRunCredentialEgressOperation({
     vault,
+    stream,
     signal: owner.signal,
     allowedOrigins: ["https://api.example.test"],
     routes,
@@ -145,6 +150,69 @@ describe("host run credential egress", () => {
       { routeId: "run.events", observationDigest },
     ];
     for (const value of invalid) await assertRejects(() => collect(operation, value, context));
+    assertEquals(requests.length, 0);
+  });
+  it("refuses incomplete, oversized, mixed or misrouted append streams before fetch", async () => {
+    let chunks: JsonValue[] = [];
+    let reads = 0;
+    const { operation, context, requests } = setup(
+      undefined,
+      undefined,
+      async function* (name, id) {
+        assertEquals(name, "project.run.event-body");
+        assertEquals(id, 1);
+        reads++;
+        yield* chunks;
+      },
+    );
+    const bodyRef = { id: 1, bytes: 4 };
+    const request = { routeId: "run.events", bodyRef };
+    for (
+      const invalid of [
+        { ...request, routeId: "status" },
+        { ...request, routeId: "events" },
+        { ...request, routeId: "run.embedding-contexts" },
+        { ...request, body: "{}" },
+        { ...request, bodyRef: { id: 1, bytes: 10485761 } },
+      ]
+    ) {
+      await assertRejects(() => collect(operation, invalid, context));
+    }
+    assertEquals(reads, 0);
+    for (chunks of [[], [""], ["a"], ["a", "bcd"], ["🌊1"], [42], ["a".repeat(32769)]]) {
+      await assertRejects(() => collect(operation, request, context));
+    }
+    assertEquals(requests.length, 0);
+    chunks = ["🌊"];
+    await collect(operation, {
+      ...request,
+      routeId: "run.embedding-contexts",
+      observationDigest: "a".repeat(64),
+    }, context);
+    assertEquals(await requests[0]!.text(), "🌊");
+    assertEquals(requests[0]!.url, "https://api.example.test/runs/fixed/embedding-contexts");
+  });
+  it("cancels a pending append read on revocation without fetching", async () => {
+    const started = Promise.withResolvers<AbortSignal>();
+    const { operation, context, requests, vault } = setup(
+      undefined,
+      undefined,
+      async function* (_name, _id, options) {
+        const signal = options!.signal!;
+        started.resolve(signal);
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        );
+        yield "{}";
+      },
+    );
+    const rejected = assertRejects(() =>
+      collect(operation, { routeId: "run.events", bodyRef: { id: 1, bytes: 2 } }, context)
+    );
+    const signal = await started.promise;
+    vault.close();
+    await rejected;
+    assert(signal.aborted);
     assertEquals(requests.length, 0);
   });
   it("budgets request bodies by encoded channel-frame bytes, not UTF-16 units", async () => {
