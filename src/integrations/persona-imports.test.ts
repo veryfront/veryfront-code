@@ -91,7 +91,11 @@ describe("Persona importer and batch job reads", () => {
     const row = (number: number) => ({
       type: "batch-job-row-error",
       id: `${batchJobId}:${number}`,
-      attributes: { "row-number": number, "error-message": "Invalid field", row: {} },
+      attributes: {
+        "row-number": number,
+        "error-message": "Invalid field",
+        row: { reference_id: `test-${number}` },
+      },
     });
     const meta = {
       "error-count": 2,

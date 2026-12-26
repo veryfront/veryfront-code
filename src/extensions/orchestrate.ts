@@ -14,6 +14,7 @@ import * as defaultDiscovery from "./discovery.ts";
 import type { BoundExtensionEntrypoint } from "./entrypoint-identity.ts";
 import { loadExtensionFactory as defaultLoadFactory } from "./factory-loader.ts";
 import { FIRST_PARTY_DEFERRED_BUILTIN_EXTENSION_POLICIES } from "./first-party-defaults.ts";
+import { assertCompatibleExtensionVersion } from "./package-version.ts";
 import { ExtensionLoader } from "./loader.ts";
 import type {
   Extension,
@@ -121,6 +122,7 @@ interface FactoryLoadTarget {
 }
 
 interface PackageLoadCandidate {
+  packageVersion?: unknown;
   packageName: string;
   metadata: defaultDiscovery.PackageMetadata;
   target: FactoryLoadTarget;
@@ -248,6 +250,7 @@ async function orchestrateExtensionGeneration(
     ]);
     packageHits = discoveredPackages.map((hit) => ({
       packageName: hit.packageName,
+      packageVersion: hit.packageVersion,
       metadata: hit.metadata,
       target: { path: hit.binding.path, binding: hit.binding },
     }));
@@ -268,7 +271,10 @@ async function orchestrateExtensionGeneration(
       !disabled.extensionNames.has(hit.packageName) &&
       !isDeferredBuiltinPackageHit(hit, ordinaryBuiltinExtensionNames)
     )
-    .map((hit) => hit.target);
+    .map((hit) => {
+      assertCompatibleExtensionVersion(hit.packageName, hit.packageVersion);
+      return hit.target;
+    });
 
   // Project paths have the shape `<projectDir>/extensions/<name>/src/index.ts`
   // (or `<projectDir>/extensions/<name>/index.ts`). `mergeExtensions` is the

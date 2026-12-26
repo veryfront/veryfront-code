@@ -54221,6 +54221,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "page[limit]": {
             "type": "number",
             "in": "query",
@@ -54231,6 +54239,42 @@ export const connectors: IntegrationConfig[] = [
             "type": "string",
             "in": "query",
             "description": "Optional inquiry status filter",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextCursor from the previous result to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Reference ID associated with the inquiry's account",
+            "queryName": "filter[reference-id]",
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "description": "Persona account ID (act_...)",
+            "queryName": "filter[account-id]",
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp",
+            "queryName": "filter[created-at-start]",
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp",
+            "queryName": "filter[created-at-end]",
           },
         },
       },
@@ -54243,6 +54287,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54261,6 +54313,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "pageSize": {
             "type": "number",
             "in": "query",
@@ -54291,6 +54351,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "path",
@@ -54310,6 +54378,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryTemplateId": {
             "type": "string",
             "in": "query",
@@ -54348,6 +54424,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/importers",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "pageSize": {
             "type": "number",
             "in": "query",
@@ -54378,6 +54462,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/importers/{importerId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "importerId": {
             "type": "string",
             "in": "path",
@@ -54397,10 +54489,19 @@ export const connectors: IntegrationConfig[] = [
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "batchJobId": {
             "type": "string",
             "in": "path",
-            "description": "Persona batch job ID (mprtpr_...)",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response",
             "required": true,
             "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
           },
@@ -54409,17 +54510,26 @@ export const connectors: IntegrationConfig[] = [
     }, {
       "id": "persona__list_batch_job_errors",
       "name": "List Batch Job Errors",
-      "description": "List batch job errors",
+      "description": "List batch errors (possible personal data)",
       "requiresWrite": false,
       "kind": "read",
       "endpoint": {
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}/errors",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "batchJobId": {
             "type": "string",
             "in": "path",
-            "description": "Persona batch job ID (mprtpr_...)",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response. Error rows may include personal data from the original submission.",
             "required": true,
             "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
           },
@@ -54452,6 +54562,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/approve",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54470,6 +54588,14 @@ export const connectors: IntegrationConfig[] = [
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/decline",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -54517,6 +54643,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+        "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",
