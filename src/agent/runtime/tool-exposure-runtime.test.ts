@@ -1086,3 +1086,58 @@ it("advertises and loads a connected app subgroup in one search before execution
   ]);
   assertEquals(executed, [name]);
 });
+
+it("reaches a platform tool past the first ten with one listed range query", async () => {
+  const name = "veryfront__list_files";
+  const names = [
+    ...Array.from({ length: 10 }, (_, i) => `veryfront__file_${i}`),
+    name,
+  ];
+  const query = "veryfront__projects__files__#veryfront__file_9..veryfront__list_files";
+  const model = scriptedModel([
+    { toolCalls: [{ id: "search", name: "veryfront__tool_search", input: { query } }] },
+    { toolCalls: [{ id: "list", name, input: {} }] },
+    { text: "Done." },
+  ], { modelId: "hosted/platform-ranges", only: "generate" });
+  const executed: string[] = [];
+  const assistant = agent(
+    {
+      id: "platform-ranges",
+      model: "hosted/platform-ranges",
+      system: "Use tools.",
+      skills: false,
+      tools: true,
+      __vfAllowedRemoteTools: names,
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve(names.map((id): ToolDefinition => ({
+            name: id,
+            discovery: { version: 1, type: "platform", domain: "projects", resource: "Files" },
+            description: "File operation",
+            parameters: { type: "object", properties: { limit: { type: "integer" } } },
+          }))),
+        executeTool: (id: string) => {
+          executed.push(id);
+          return Promise.resolve({ ok: true });
+        },
+      })],
+      maxSteps: 3,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "List files" });
+  assert((model.systemPrompts()[0] ?? "").includes(`query: "${query}"`));
+  assertEquals(model.systemPrompts()[0]!.includes("File operation"), false);
+  assertEquals(model.systemPrompts()[1]!.includes(query), false);
+  assertEquals(model.systemPrompts()[1]!.split("Authorized tool resource groups").length, 2);
+  assertEquals(response.toolCalls.map((call) => call.status), ["completed", "completed"]);
+  const group = response.toolCalls[0]!.result as {
+    matches: { name: string; signature?: string }[];
+  };
+  assertEquals(group.matches.map((m) => [m.name, m.signature]), [
+    ["veryfront__file_9", "(limit?: integer)"],
+    [name, "(limit?: integer)"],
+  ]);
+  assertEquals(executed, [name]);
+});
