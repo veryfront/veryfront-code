@@ -1,7 +1,7 @@
 import { extract } from "#std/front-matter/yaml.ts";
 import type { VeryfrontConfig } from "../config/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import type { ASTNode, CodeParser } from "../extensions/parser/code-parser.ts";
+import type { ASTNode, CodeParser, NodePath } from "../extensions/parser/code-parser.ts";
 import { loadDefaultCodeParser } from "../extensions/parser/defaults.ts";
 import { detectPlatform } from "../platform/core-platform.ts";
 import { isNotFoundError, realPath } from "../platform/compat/fs.ts";
@@ -13,8 +13,7 @@ import { createProjectDiscoveryConfig } from "./project-discovery-config.ts";
 
 // Use the first-party Babel parser's binding information. A local function
 // named tool (including a shadowed import) is not a Veryfront definition.
-interface SourcePath {
-  node: ASTNode;
+interface SourcePath extends NodePath {
   get(key: string): SourcePath;
   referencesImport(source: string, name: string): boolean;
   scope: {
@@ -173,7 +172,7 @@ export async function validateSourceApprovals(
       const ast = await parser.parse({ code: content, filePath: path });
       parser.traverse(ast, {
         CallExpression(call) {
-          checkDefinition(call as unknown as SourcePath, path);
+          checkDefinition(call as SourcePath, path);
         },
       });
     } catch (error) {
