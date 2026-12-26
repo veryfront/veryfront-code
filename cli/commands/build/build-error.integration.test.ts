@@ -23,6 +23,21 @@ describe("cli build", () => {
     });
   });
 
+  it("rejects a Markdown agent rule without approvers before building pages", async () => {
+    await withTestContext("build-invalid-markdown-approval", async ({ projectDir }) => {
+      await Deno.mkdir(`${projectDir}/agents`, { recursive: true });
+      await writeTextFile(
+        `${projectDir}/agents/pay.md`,
+        "---\nname: Pay\ndescription: d\ntool-approval:\n  - tools: [transfer]\n---\nPay things.",
+      );
+      await assertRejects(
+        () => buildCommand({ projectDir, dryRun: true }),
+        VeryfrontError,
+        'agents/pay.md: Agent "pay" toolApproval[0] names no approvers',
+      );
+    });
+  });
+
   it("exits with error on invalid config when main", async () => {
     await withTestContext("build-invalid-config", async (context) => {
       await writeTextFile(

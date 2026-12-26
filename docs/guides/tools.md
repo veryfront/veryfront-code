@@ -886,14 +886,16 @@ While `veryfront dev` runs, you test gated tools in your local chat: the waiting
 
 ### Name who approves
 
-Every `approval` names its approvers. There is no default approver: only the people the tool names decide the call, and the account's Owners and Admins approve only when the list names them, for example with `role("owner")` or `role("admin")`.
+Every `approval` names its approvers. There is no default approver. Owners and Admins can approve only if you name them, for example with `role("owner")` or `role("admin")`.
 
-`veryfront build` checks tool and agent definitions in your discovery directories. `veryfront push` and the startup sync in connected `veryfront dev` check the source you upload. If a literal `approval` policy or `toolApproval` rule omits `approvers`, the command stops before it writes build output or uploads files. The runtime checks computed policies when it defines the tool or agent.
+`veryfront build` checks tool and agent definitions in your discovery directories. `veryfront push` and the startup sync in connected `veryfront dev` check the source you upload, including definitions outside those directories.
 
-For example, `approval: {}` on the following tool produces this error.
+Name `approvers` in each literal `approval` policy and each agent's `toolApproval` rule. This includes `tool-approval` rules in Markdown frontmatter. If you omit the list, the command stops before it writes build output or uploads files. The runtime checks computed policies when it defines the tool or agent.
+
+If you set `approval: {}` in `tools/pay-invoice.ts`, the CLI reports the file and the missing approvers.
 
 ```text
-Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
+tools/pay-invoice.ts: Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
 ```
 
 ```ts

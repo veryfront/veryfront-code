@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
-import { validateBuildApprovals, validateSourceApprovals } from "./approval-validation.ts";
+import { validateSourceApprovals } from "./approval-validation.ts";
 
 function check(content: string) {
   return validateSourceApprovals([{ path: "tools/pay-invoice.ts", content }]);
@@ -73,25 +73,40 @@ describe("source approval validation", () => {
     `);
   });
 
-  it("follows configured build discovery roots and disabled discovery", async () => {
-    const projectDir = await Deno.makeTempDir();
-    try {
-      await Deno.mkdir(`${projectDir}/custom`);
-      await Deno.writeTextFile(
-        `${projectDir}/custom/pay.ts`,
-        'import { tool } from "veryfront/tool"; export default tool({ approval: {} });',
-      );
-      const paths = ["custom"];
-      await validateBuildApprovals(projectDir, {
-        ai: { tools: { discovery: { enabled: false, paths } } },
-      });
-      await assertRejects(
-        () => validateBuildApprovals(projectDir, { ai: { tools: { discovery: { paths } } } }),
-        VeryfrontError,
-        'Tool "pay" approval names no approvers',
-      );
-    } finally {
-      await Deno.remove(projectDir, { recursive: true });
-    }
+  it("leaves duplicate bindings to the compiler and checks the next source", async () => {
+    await assertRejects(
+      () =>
+        validateSourceApprovals([
+          {
+            path: "broken.ts",
+            content: 'import { tool } from "veryfront/tool"; function tool() {} // approval',
+          },
+          {
+            path: "examples/demo.ts",
+            content:
+              'import { tool } from "veryfront/tool"; export const x = () => tool({ id: `pay`, approval: {} });',
+          },
+        ]),
+      VeryfrontError,
+      'examples/demo.ts: Tool "pay" approval names no approvers',
+    );
+  });
+
+  it("checks directory agents by id and accepts a named Markdown approver", async () => {
+    const path = "agents/send-money/AGENT.md";
+    const content = "---\nname: Pay\ndescription: d\ntoolApproval:\n  - tools: [transfer]\n";
+    await validateSourceApprovals([{
+      path,
+      content: content + "    approvers: [{kind: role, role: admin}]\n---\nPay things.",
+    }]);
+    await assertRejects(
+      () =>
+        validateSourceApprovals([{
+          path,
+          content: content + "    approvers: []\n---\nPay things.",
+        }]),
+      VeryfrontError,
+      'agents/send-money/AGENT.md: Agent "send-money" toolApproval[0] names no approvers',
+    );
   });
 });

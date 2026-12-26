@@ -1,3 +1,4 @@
+import { extract } from "#std/front-matter/yaml.ts";
 import type { VeryfrontConfig } from "../config/index.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { ASTNode, CodeParser } from "../extensions/parser/code-parser.ts";
@@ -7,7 +8,7 @@ import { isNotFoundError, realPath } from "../platform/compat/fs.ts";
 import { isAbsolute, join, relative } from "#veryfront/compat/path";
 import { namesNoApproversDetail } from "../tool/approval.ts";
 import { filenameToId } from "./discovery-utils.ts";
-import { findTypeScriptFiles, readDiscoveryTextFile } from "./file-discovery.ts";
+import { findMarkdownFiles, findTypeScriptFiles, readDiscoveryTextFile } from "./file-discovery.ts";
 import { createProjectDiscoveryConfig } from "./project-discovery-config.ts";
 
 // Use the first-party Babel parser's binding information. A local function
@@ -94,26 +95,68 @@ function checkDefinition(call: SourcePath, path: string): void {
 
   const config = literal(call.get("arguments.0"));
   const id = property(config, "id")?.node;
-  const name = JSON.stringify(id?.type === "StringLiteral" ? id.value : filenameToId(path));
+  const name = JSON.stringify(
+    id?.type === "StringLiteral"
+      ? id.value
+      : id?.type === "TemplateLiteral" && (id.expressions as unknown[]).length === 0
+      ? (id.quasis as { value: { cooked: string } }[])[0]!.value.cooked
+      : filenameToId(path),
+  );
   if (!isAgent) {
-    checkPolicy(property(config, "approval"), `Tool ${name} approval`);
+    checkPolicy(property(config, "approval"), `${path}: Tool ${name} approval`);
     return;
   }
   const rules = property(config, "toolApproval");
   if (rules?.node?.type !== "ArrayExpression") return;
   (rules.node.elements as unknown[]).forEach((_, index) => {
-    checkPolicy(literal(rules.get(`elements.${index}`)), `Agent ${name} toolApproval[${index}]`);
+    checkPolicy(
+      literal(rules.get(`elements.${index}`)),
+      `${path}: Agent ${name} toolApproval[${index}]`,
+    );
   });
 }
 
 type Source = { path: string; content: string };
+
+// Markdown agents use either <id>.md or <id>/AGENT.md. Only inspect the
+// approval field so unrelated, unfinished agent settings cannot block a push.
+function checkMarkdownAgent(path: string, content: string): void {
+  if (!/tool-approval|toolApproval/.test(content)) return;
+  const segments = path.split("/");
+  const file = segments.pop()!;
+  if (file === "SKILL.md") return;
+  const id = file === "AGENT.md" ? segments.pop() : file.slice(0, -3);
+  if (!id || id === "." || id === ".." || !/^[a-zA-Z0-9._-]+$/.test(id)) return;
+  let attrs: Record<string, unknown>;
+  try {
+    attrs = extract(content).attrs;
+  } catch {
+    // As with TypeScript, leave syntax errors to the existing parser diagnostics.
+    return;
+  }
+  const rules = attrs["tool-approval"] ?? attrs.toolApproval;
+  if (!Array.isArray(rules)) return;
+  rules.forEach((rule, index) => {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) return;
+    if (rule.approvers == null || (Array.isArray(rule.approvers) && !rule.approvers.length)) {
+      throw INVALID_ARGUMENT.create({
+        detail: namesNoApproversDetail(`${path}: Agent "${id}" toolApproval[${index}]`),
+      });
+    }
+  });
+}
 
 /** Check the exact source snapshot, without importing or running project modules. */
 export async function validateSourceApprovals(
   files: Iterable<Source> | AsyncIterable<Source>,
 ): Promise<void> {
   let parser: CodeParser | undefined;
-  for await (const { path, content } of files) {
+  for await (const { path: sourcePath, content } of files) {
+    const path = sourcePath.replaceAll("\\", "/");
+    if (path.endsWith(".md")) {
+      checkMarkdownAgent(path, content);
+      continue;
+    }
     if (
       !/\.[cm]?[jt]sx?$/.test(path) || /\.(?:spec|test)\.[cm]?[jt]sx?$/.test(path) ||
       !content.includes("veryfront") || !/approval|toolApproval/.test(content)
@@ -124,19 +167,22 @@ export async function validateSourceApprovals(
         detail: "Install @veryfront/ext-parser-babel to check tool approvals.",
       });
     }
-    let ast: ASTNode;
     try {
-      ast = await parser.parse({ code: content, filePath: path });
+      const ast = await parser.parse({ code: content, filePath: path });
+      parser.traverse(ast, {
+        CallExpression(call) {
+          checkDefinition(call as unknown as SourcePath, path);
+        },
+      });
     } catch (error) {
-      // Syntax diagnostics belong to the compiler. A push can include work in progress.
-      if (error instanceof SyntaxError) continue;
+      // Babel also diagnoses duplicate declarations while building scopes.
+      // Let the compiler report those, but propagate approval and internal errors.
+      if (
+        error instanceof SyntaxError ||
+        (error instanceof TypeError && error.message.startsWith("Duplicate declaration "))
+      ) continue;
       throw error;
     }
-    parser.traverse(ast, {
-      CallExpression(call) {
-        checkDefinition(call as unknown as SourcePath, path);
-      },
-    });
   }
 }
 
@@ -158,7 +204,17 @@ async function* discoverySources(
     const local = relative(root, directory).replaceAll("\\", "/");
     if (isAbsolute(local) || local === ".." || local.startsWith("../")) continue;
     for (const file of await findTypeScriptFiles(directory, context)) {
-      yield { path: file, content: await readDiscoveryTextFile(file, context) };
+      yield {
+        path: relative(root, file.slice("file://".length)),
+        content: await readDiscoveryTextFile(file, context),
+      };
+    }
+    if (!agentDirs.includes(dir)) continue;
+    for (const file of await findMarkdownFiles(directory, context)) {
+      const filename = file.slice("file://".length);
+      const candidate = relative(directory, filename).replaceAll("\\", "/");
+      if (candidate === "AGENT.md" || !/^(?:[^/]+\.md|[^/]+\/AGENT\.md)$/.test(candidate)) continue;
+      yield { path: relative(root, filename), content: await readDiscoveryTextFile(file, context) };
     }
   }
 }
