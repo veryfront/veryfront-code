@@ -524,7 +524,8 @@ This approves every reported change. For unrelated changes, add
 
 Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and
 [write an upgrade note](#write-an-upgrade-note) that lists each break key. A maintainer reviews the approval with the pull
-request. An approval counts until the next release contains it. Add
+request. An approval covers the declaration as it was approved: change it again and
+it needs another one. It counts until the next release contains it. Add
 `--compatible` only when no project has to change anything. After 1.0, any other
 approved break also needs a new major version.
 

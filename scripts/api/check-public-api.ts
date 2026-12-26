@@ -241,6 +241,13 @@ async function main(): Promise<number> {
       migration,
       ...args.compatible ? { compatible: true } : {},
       breaks: keys,
+      digests: Object.fromEntries(
+        verdict.unapproved.flatMap((item) =>
+          item.digest && keys.includes(breakKey(item))
+            ? [[breakKey(item), item.digest]]
+            : []
+        ),
+      ),
     });
     Deno.writeTextFileSync(
       join(ROOT, APPROVALS_PATH),

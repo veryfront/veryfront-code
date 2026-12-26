@@ -10,6 +10,7 @@
  * A change is reported once, where it is made, not for every export it reaches.
  */
 
+import { createHash } from "node:crypto";
 import { walkSync } from "#std/fs/walk";
 import { join, relative } from "#std/path";
 import {
@@ -40,6 +41,8 @@ export interface PublicBreak {
   name?: string;
   kind: BreakKind;
   detail: string;
+  /** Identifies the new declaration, so an approval covers no later change. */
+  digest?: string;
 }
 
 export interface PublicComparison {
@@ -181,6 +184,7 @@ function changedExports(
           name: item.name,
           kind: "changed",
           detail: `It is now ${item.after}, was ${target}.`,
+          digest: digest(item.after),
         });
       }
     }
@@ -198,16 +202,32 @@ function changedExports(
     const { entry, name: exported } = publicName.get(declaration) ??
       { entry: module!.replace(/^\/esm\//, ""), name };
     const others = reached.length > 3 ? ` and ${reached.length - 3} more` : "";
+    const was = before.declarations.get(declaration)!.text;
+    const now = after.declarations.get(declaration)!.text;
     breaks.push({
       entry,
       name: exported,
       kind: "changed",
-      detail: `The declaration changed. It reaches ${
+      detail: `${firstDifference(was, now)}\n    Reaches ${
         reached.slice(0, 3).join(", ")
       }${others}.`,
+      digest: digest(now),
     });
   }
   return breaks;
+}
+
+function digest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+/** Where two declarations start to differ, with a little context. */
+function firstDifference(was: string, now: string): string {
+  const [old, current] = [was.split(" "), now.split(" ")];
+  const index = old.findIndex((word, position) => word !== current[position]);
+  const start = Math.max(0, (index < 0 ? old.length : index) - 4);
+  const show = (words: string[]) => words.slice(start, start + 12).join(" ");
+  return `Was: ${show(old)}\n    Now: ${show(current)}`;
 }
 
 function reachable(graph: DeclarationGraph, target: string): Set<string> {

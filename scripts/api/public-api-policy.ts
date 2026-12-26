@@ -37,6 +37,8 @@ export interface ApprovedBreaks {
   compatible?: boolean;
   /** `<entry>#<export> <kind>`, as the check prints it. */
   breaks: string[];
+  /** For each changed declaration, the version of it that was approved. */
+  digests?: Record<string, string>;
 }
 
 const STATUSES = new Set<string>(["stable", "beta", "internal", "remove"]);
@@ -182,14 +184,16 @@ export function judge(
   approvals: ApprovedBreaks[],
   versions: { previous: string; next: string },
 ): Verdict {
-  const approvalFor = new Map<string, ApprovedBreaks>();
+  const approvalFor = new Map<string, ApprovedBreaks[]>();
   for (const approval of approvals) {
     if (!approval.reason?.trim() || !approval.migration?.trim()) {
       throw new Error(
         "Every approval in scripts/api/approved-breaks.json needs a reason and a migration.",
       );
     }
-    for (const key of approval.breaks) approvalFor.set(key, approval);
+    for (const key of approval.breaks) {
+      approvalFor.set(key, [...approvalFor.get(key) ?? [], approval]);
+    }
   }
   // Before 1.0 a minor or patch release may still break, once approved.
   const previousMajor = major(versions.previous);
@@ -204,13 +208,17 @@ export function judge(
   const used = new Set<string>();
   for (const item of breaks) {
     const key = breakKey(item);
-    const approval = approvalFor.get(key);
+    const approvals = approvalFor.get(key) ?? [];
+    // An approval of an earlier version stays: its migration still applies.
+    if (approvals.length > 0) used.add(key);
+    const approval = approvals.find(({ digests }) =>
+      digests?.[key] === item.digest
+    );
     if (!approval) {
       verdict.unapproved.push(item);
       continue;
     }
-    used.add(key);
-    if (approval.compatible === true || majorIsFree) {
+    if (approvals.every(({ compatible }) => compatible) || majorIsFree) {
       verdict.approved.push(item);
     } else verdict.needsMajor.push(item);
   }

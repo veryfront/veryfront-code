@@ -127,12 +127,14 @@ describe("comparePublicTypes", () => {
       tree({ entry, p: "export type P = number;" }),
       ["./a"],
     );
-    assertEquals(result.breaks, [{
-      entry: "p",
-      name: "P",
-      kind: "changed",
-      detail: "The declaration changed. It reaches ./a#A, ./a#b.",
-    }]);
+    assertEquals(
+      result.breaks.map(({ entry, name, detail }) => [entry, name, detail]),
+      [[
+        "p",
+        "P",
+        "Was: export type /esm/p#P = string ;\n    Now: export type /esm/p#P = number ;\n    Reaches ./a#A, ./a#b.",
+      ]],
+    );
   });
 
   it("keeps symbols with the same name in different modules apart", () => {

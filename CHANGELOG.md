@@ -25,16 +25,10 @@ The run creates its own child conversation.
 
 Affected exports
 
-- `./conversations#Conversation member-removed`
-- `./conversations#Conversation type-changed`
-- `./conversations#Conversation value-changed`
-- `./conversations#ConversationDetails member-removed`
-- `./conversations#ConversationDetails type-changed`
-- `./conversations#ConversationPage member-removed`
-- `./conversations#ConversationPage type-changed`
+- `./conversations#ConversationDetails changed`
 - `./conversations#ConversationType export-removed`
-- `./conversations#CreateConversationInput member-removed`
-- `./conversations#ListConversationsParams member-removed`
+- `./conversations#CreateConversationInput changed`
+- `./conversations#ListConversationsParams changed`
 
 ### Changed: An agent run summary can have no requesting user
 
@@ -43,8 +37,7 @@ another agent. Handle this case when reading a run summary.
 
 Affected exports
 
-- `./api/client#callOperation value-changed`
-- `./api/execution#createExecutionApi value-changed`
+- `src/api/contract/api.generated#components changed`
 
 ### Changed: Recover oversized uploads in the same turn
 

@@ -97,6 +97,29 @@ describe("public API policy", () => {
     assertEquals(unreleasedApprovals([again], [approval]), [again]);
   });
 
+  it("does not let an approval cover a later change", () => {
+    const versions = { previous: "1.0.0", next: "1.0.1" };
+    const change: PublicBreak = { ...removed, kind: "changed", digest: "one" };
+    const name = "./tool#tool changed";
+    const first = {
+      ...approval,
+      compatible: true,
+      breaks: [name],
+      digests: { [name]: "one" },
+    };
+    assertEquals(judge([change], [first], versions).approved, [change]);
+    const later = { ...change, digest: "two" };
+    const verdict = judge([later], [first], versions);
+    assertEquals([verdict.unapproved, verdict.unusedApprovals], [[later], []]);
+    // One compatible approval does not hide that another one is not.
+    const second = { ...first, compatible: false, digests: { [name]: "two" } };
+    assertEquals(judge([later], [first, second], versions).needsMajor, [later]);
+    assertEquals(
+      judge([{ ...change }], [first, second], versions).needsMajor,
+      [change],
+    );
+  });
+
   it("needs a reason, and names approvals that match nothing", () => {
     const versions = { previous: "0.1.1", next: "0.1.2" };
     assertThrows(
