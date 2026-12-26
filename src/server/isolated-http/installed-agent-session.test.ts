@@ -16,6 +16,8 @@ import {
   createInstalledProjectAgentSessionResolver,
   type InstalledProjectAgentSessionOptions,
 } from "./installed-agent-session.ts";
+import { APPROVAL_WAIT_ALLOWANCE_MS } from "#veryfront/agent/hosted/approval-wait-budget.ts";
+import { EXECUTOR_MAX_TIMEOUT_MS } from "#veryfront/agent/executor/protocol.ts";
 
 const sourceId = "00000000-0000-4000-8000-000000000099";
 const environmentId = "00000000-0000-4000-8000-000000000098";
@@ -130,6 +132,41 @@ describe("installed project agent sessions", () => {
     assertEquals(session.request.requestedAt, 1000);
     assertEquals(session.request.hardDeadlineAt, 1300);
     assertEquals(session.request.prepareDeadlineAt, 1300);
+  });
+  it("lets a run that may wait on approval cards reach one card wait past its budget, and no further", async () => {
+    const resolve = createInstalledProjectAgentSessionResolver(host());
+    const signal = new AbortController().signal;
+    const budget = 1000 + 300_000;
+    // No run deadline: the budget, then one card wait more.
+    const open = resolve(await executor(), signal, { approvalWaits: true });
+    assertEquals(open.budgetDeadlineAt, budget);
+    assertEquals(open.request.hardDeadlineAt, budget + APPROVAL_WAIT_ALLOWANCE_MS);
+    assertEquals(open.request.prepareDeadlineAt, 1000 + 30_000);
+    // The run's own deadline still bounds the allocation.
+    const bounded = resolve(await executor(budget + 60_000), signal, { approvalWaits: true });
+    assertEquals(bounded.budgetDeadlineAt, budget);
+    assertEquals(bounded.request.hardDeadlineAt, budget + 60_000);
+    // A run deadline inside the budget leaves nothing to pause.
+    const short = resolve(await executor(1500), signal, { approvalWaits: true });
+    assertEquals(short.request.hardDeadlineAt, 1500);
+    assertEquals("budgetDeadlineAt" in short, false);
+    // Any other run keeps its five minutes, with no budget to pause.
+    const other = resolve(await executor(), signal);
+    assertEquals(other.request.hardDeadlineAt, budget);
+    assertEquals("budgetDeadlineAt" in other, false);
+  });
+  it("never asks for more than the executor's own ceiling, however long the budget", async () => {
+    const resolve = createInstalledProjectAgentSessionResolver({
+      ...host(),
+      lifetimeMs: EXECUTOR_MAX_TIMEOUT_MS - 60_000,
+    });
+    const session = resolve(
+      await executor(1000 + EXECUTOR_MAX_TIMEOUT_MS + 3_600_000),
+      new AbortController().signal,
+      { approvalWaits: true },
+    );
+    assertEquals(session.request.hardDeadlineAt, 1000 + EXECUTOR_MAX_TIMEOUT_MS);
+    assertEquals(session.budgetDeadlineAt, 1000 + EXECUTOR_MAX_TIMEOUT_MS - 60_000);
   });
   for (const mismatch of ["owner", "project", "environment", "release", "branch"] as const) {
     it(`refuses an uninstalled ${mismatch} before allocation`, async () => {
