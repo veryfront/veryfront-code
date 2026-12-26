@@ -180,7 +180,7 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
         {
           name: "an unclosed inline tag with frontmatter",
           content: "---\ntitle: MetadataMarker\n---\nhello <SourceMarker>",
-          diagnostic: { rule: "end-tag-mismatch", line: 1, column: 1 },
+          diagnostic: { rule: "end-tag-mismatch", bodyLine: 1, column: 1 },
           wrapped: true,
         },
         {
@@ -304,6 +304,33 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
         } else {
           unregisterContract(YamlParserProviderName);
         }
+      }
+    });
+
+    it("redacts unpositioned parser errors without wrapping them", async () => {
+      const previous = tryResolveContract<ContentProcessor>("ContentProcessor");
+      const failure = Object.assign(new Error("SourceMarker"), {
+        source: "remark-mdx",
+        ruleId: "unexpected-token",
+      });
+      registerContract("ContentProcessor", {
+        ...previous,
+        compileMdx() {
+          throw failure;
+        },
+      });
+      const records: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+      try {
+        const error = await assertRejects(() => compileMDXRuntime("production", "/project", ""));
+        assertStrictEquals(error, failure);
+        assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+        assertEquals(records.find((entry) => entry.component === "mdx-compiler")?.context, {
+          rule: "unexpected-token",
+        });
+      } finally {
+        unsubscribe();
+        registerContract("ContentProcessor", previous);
       }
     });
 

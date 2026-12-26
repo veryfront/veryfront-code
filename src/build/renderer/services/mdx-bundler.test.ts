@@ -1,5 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  refreshLoggerConfig,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertExists, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { makeTempDirWithOptions, mkdir, remove, writeTextFile } from "#veryfront/testing/index.ts";
@@ -143,6 +150,37 @@ function renderEmittedComponent(
 }
 
 describe("build/renderer/services/mdx-bundler", () => {
+  for (
+    const [rule, content] of [
+      ["frontmatter", "---\ntitle: [SourceMarker\n---\n# Hello"],
+      ["end-tag-mismatch", "hello <SourceMarker>"],
+    ] as const
+  ) {
+    it(`returns ${rule} errors without logging source or paths in either bundler`, async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      setLogLevel(LogLevel.DEBUG);
+      try {
+        const path = "/project/PathMarker.mdx";
+        const result = createBundleResult();
+        await bundleMdx({ path, content }, createOptions(), result, () => Promise.resolve(""));
+        const direct = await bundleMDXWithOptions({
+          filePath: path,
+          content,
+          projectDir: "/project",
+        });
+
+        assertStringIncludes(result.errors[0]!.message, "SourceMarker");
+        assertStringIncludes(direct.errors?.[0]?.message ?? "", "SourceMarker");
+        assertEquals(JSON.stringify(entries).includes("Marker"), false);
+        assertEquals(entries.filter((entry) => entry.context?.rule === rule).length, 2);
+      } finally {
+        unsubscribe();
+        refreshLoggerConfig();
+      }
+    });
+  }
+
   describe("bundleMdx", () => {
     it("should compile simple MDX content", async () => {
       const source = { path: "/tmp/test-project/pages/test.mdx", content: "# Hello World" };

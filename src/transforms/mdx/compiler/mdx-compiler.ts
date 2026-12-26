@@ -6,7 +6,13 @@ import type {
   ContentProcessingResult,
   ContentProcessor,
 } from "#veryfront/extensions/content/index.ts";
-import { MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
+import {
+  MARKDOWN_COMPILE_ERROR,
+  MDX_COMPILE_ERROR,
+  RENDER_ERROR,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { isFrontmatterSyntaxError } from "./frontmatter-extractor.ts";
 
@@ -15,7 +21,8 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 
-function readOwnDataProperty(value: Error, key: PropertyKey): unknown {
+function readOwnDataProperty(value: unknown, key: PropertyKey): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
   try {
     const descriptor = ReflectGetOwnPropertyDescriptor(value, key);
     if (
@@ -30,7 +37,8 @@ function readOwnDataProperty(value: Error, key: PropertyKey): unknown {
   return undefined;
 }
 
-function getMdxSourceDiagnostic(error: Error) {
+function getMdxSourceDiagnostic(error: unknown) {
+  if (typeof error !== "object" || error === null) return undefined;
   // The extractor marks YAML syntax errors at the throw site. Providers do
   // not expose a common position, and their messages can quote the source.
   if (isFrontmatterSyntaxError(error)) {
@@ -49,12 +57,25 @@ function getMdxSourceDiagnostic(error: Error) {
   const column = readOwnDataProperty(error, "column");
   const rule = /^[a-z][a-z0-9-]{0,63}$/.test(ruleId) ? ruleId : "mdx";
   if (Number.isSafeInteger(line) && Number.isSafeInteger(column)) {
-    return { fields: { rule, line, column }, wrap: true };
+    return { fields: { rule, bodyLine: line, column }, wrap: true };
   }
-  // A standalone unclosed tag can lack a position. Keep the original
-  // exception for callers while keeping the tag name out of the log.
-  if (source === "mdast-util-mdx-jsx" && ruleId === "end-tag-mismatch") {
-    return { fields: { rule }, wrap: false };
+  // The parser sees the extracted body. Missing positions prevent wrapping,
+  // but the parser message can still quote the source.
+  return { fields: { rule }, wrap: false };
+}
+
+/** Render failures retain the original in context.error or cause. */
+export function contentSourceDiagnostic(error: unknown) {
+  // Bound the walk even for cyclic or hostile error chains.
+  for (let depth = 0; depth < 8 && error != null; depth++) {
+    const wrapped = snapshotVeryfrontError(error);
+    if (!wrapped) return getMdxSourceDiagnostic(error)?.fields;
+    if (wrapped.slug === MDX_COMPILE_ERROR.slug || wrapped.slug === MARKDOWN_COMPILE_ERROR.slug) {
+      return getMdxSourceDiagnostic(wrapped.cause)?.fields ?? { rule: wrapped.slug };
+    }
+    error = wrapped.slug === RENDER_ERROR.slug
+      ? readOwnDataProperty(wrapped.context, "error") ?? wrapped.cause
+      : wrapped.cause;
   }
   return undefined;
 }

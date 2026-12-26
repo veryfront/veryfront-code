@@ -14,6 +14,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module build/transforms/mdx/esm-module-loader/module-fetcher
  */
 
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { type Logger, rendererLogger as globalLogger } from "#veryfront/utils";
 import { unrefTimer } from "#veryfront/compat/process.ts";
 import { waitForSharedPromise } from "#veryfront/utils/singleflight.ts";
@@ -674,7 +675,9 @@ async function doFetchAndCacheModule(
     // A cancelled resolution must fail, never fall back to a stub module that a
     // parent would then link and cache.
     throwIfAborted();
-    log.warn(`${LOG_PREFIX_MDX_LOADER} Failed to process ${normalizedPath}`, error);
+    const diagnostic = contentSourceDiagnostic(error);
+    if (diagnostic) log.warn(`${LOG_PREFIX_MDX_LOADER} Failed to process module`, diagnostic);
+    else log.warn(`${LOG_PREFIX_MDX_LOADER} Failed to process ${normalizedPath}`, error);
     if ((context.strictMissingModules ?? true) || isFatalModuleFetchError(error)) {
       throw (error instanceof Error) ? error : new Error(String(error));
     }

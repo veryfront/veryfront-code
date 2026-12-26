@@ -7,6 +7,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module transforms/mdx/esm-module-loader/module-fetcher/source-transform
  */
 
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { fingerprintImportMap } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { cacheHttpImportsToLocal } from "#veryfront/transforms/esm/http-cache.ts";
 import { loadImportMap } from "#veryfront/modules/import-map/index.ts";
@@ -64,7 +65,7 @@ export interface TransformResolvedModuleSourceInput {
   transformFrameworkSource?: TransformFrameworkSourceFn;
 }
 
-function logTransformFailure(
+function logFrameworkTransformFailure(
   input: TransformResolvedModuleSourceInput,
   transformError: unknown,
 ): void {
@@ -112,7 +113,7 @@ export async function transformResolvedModuleSource(
         input.reactPeers,
       );
     } catch (transformError) {
-      logTransformFailure(input, transformError);
+      logFrameworkTransformFailure(input, transformError);
       throw transformError;
     }
   }
@@ -148,7 +149,10 @@ export async function transformResolvedModuleSource(
       },
     );
   } catch (transformError) {
-    logTransformFailure(input, transformError);
+    input.log.error(
+      `${LOG_PREFIX_MDX_LOADER} Transform failed for module`,
+      contentSourceDiagnostic(transformError) ?? transformError,
+    );
     throw transformError;
   }
 

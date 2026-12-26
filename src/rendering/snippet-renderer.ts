@@ -1,3 +1,4 @@
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
 import {
   isExplicitlyLocalProject,
@@ -495,10 +496,7 @@ export function renderSnippet(
 
         return { html, frontmatter };
       } catch (error) {
-        logger.error("Render failed", {
-          error: error instanceof Error ? error.message : String(error),
-          stack: error instanceof Error ? error.stack : undefined,
-        });
+        logger.error("Render failed", contentSourceDiagnostic(error) ?? error);
 
         return {
           html: generateErrorHTML(error, options),

@@ -1,3 +1,4 @@
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import * as React from "react";
@@ -314,11 +315,14 @@ export class LayoutOrchestrator {
               } catch (error) {
                 throwIfAborted(signal);
                 const errorMsg = error instanceof Error ? error.message : String(error);
-                logger.error("Failed to preload MDX layout", {
-                  path: layout.path,
-                  error: errorMsg,
-                  hint: "Layout will be retried during apply phase",
-                });
+                logger.error(
+                  "Failed to preload MDX layout",
+                  contentSourceDiagnostic(error) ?? {
+                    path: layout.path,
+                    error: errorMsg,
+                    hint: "Layout will be retried during apply phase",
+                  },
+                );
                 return { type: "mdx" as const, path: layout.path, success: false, error: errorMsg };
               }
             })(),
@@ -362,6 +366,8 @@ export class LayoutOrchestrator {
 
         logger.debug("Preload complete", {
           ...summary,
+          // Callers need the failures, but they can contain source and file paths.
+          mdxFailures: mdxFailures.length,
           duration: `${summary.durationMs}ms`,
         });
 

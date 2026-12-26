@@ -8,6 +8,7 @@ import {
 import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { serverLogger, timeAsync } from "#veryfront/utils";
 import { computeSSRETag } from "../../handlers/request/ssr/etag-handler.ts";
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { SSRFailureOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import { ssrRefusalLogFields } from "#veryfront/rendering/ssr-refusal-diagnostics.ts";
 import {
@@ -588,6 +589,7 @@ export class SSRService implements SSRServiceLike {
           ...responseMetadata,
         };
       case "runtime":
+      case "server-error":
         captureApplicationError(outcome.error, {
           boundary: "ssr.render",
           method: request.method,
@@ -595,10 +597,25 @@ export class SSRService implements SSRServiceLike {
 
         logger.error("Render failed", {
           slug,
-          error: outcome.error.message,
-          stack: outcome.error.stack,
           projectSlug: ctx.projectSlug,
+          ...(contentSourceDiagnostic(outcome.error) ?? {
+            error: outcome.error.message,
+            stack: outcome.error.stack,
+          }),
         });
+
+        if (outcome.kind === "server-error") {
+          return {
+            status: HTTP_INTERNAL_SERVER_ERROR,
+            html: ErrorPages.serverError(),
+            htmlProvenance: "framework",
+            isStreaming: false,
+            cacheStrategy: "no-cache",
+            failure: outcome,
+            slug,
+            ...responseMetadata,
+          };
+        }
 
         // Dev-only overlay content includes stack details and must stay local-only.
         getErrorCollector().addRuntimeError(outcome.error.message, outcome.error.stack, {
@@ -629,29 +646,6 @@ export class SSRService implements SSRServiceLike {
             ...responseMetadata,
           };
         }
-      case "server-error":
-        captureApplicationError(outcome.error, {
-          boundary: "ssr.render",
-          method: request.method,
-        });
-
-        logger.error("Render failed", {
-          slug,
-          error: outcome.error.message,
-          stack: outcome.error.stack,
-          projectSlug: ctx.projectSlug,
-        });
-
-        return {
-          status: HTTP_INTERNAL_SERVER_ERROR,
-          html: ErrorPages.serverError(),
-          htmlProvenance: "framework",
-          isStreaming: false,
-          cacheStrategy: "no-cache",
-          failure: outcome,
-          slug,
-          ...responseMetadata,
-        };
     }
   }
 

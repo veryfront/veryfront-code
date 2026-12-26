@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { __moduleWriterInternals, buildMdxModuleCacheIdentity } from "./module-writer.ts";
 import { mdxRenderer } from "../index.ts";
@@ -219,6 +221,40 @@ describe("MDX root module cache identity", () => {
       await esbuild.stop();
     }
   });
+});
+
+it("keeps a failed MDX dependency out of module loader logs", async () => {
+  const projectDir = await Deno.makeTempDir({ prefix: "vf-mdx-content-" });
+  const records: LogEntry[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+  try {
+    await Deno.writeTextFile(`${projectDir}/broken.mdx`, "hello <SourceMarker>");
+    const error = await assertRejects(
+      () =>
+        mdxRenderer.loadModuleESM(
+          'import Child from "/_vf_modules/broken.mdx"; export default Child;',
+          {
+            adapter: denoAdapter,
+            projectId: crypto.randomUUID(),
+            projectDir,
+            projectSlug: "broken-mdx",
+            contentSourceId: crypto.randomUUID(),
+          },
+        ),
+      VeryfrontError,
+      "SourceMarker",
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "mdx-compile-error");
+    assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+    assertEquals(JSON.stringify(records).includes(projectDir), false);
+  } finally {
+    unsubscribe();
+    mdxRenderer.clearCache();
+    await Deno.remove(projectDir, { recursive: true });
+    const esbuild = await import("veryfront/extensions/bundler");
+    await esbuild.stop();
+  }
 });
 
 describe("MDX root dynamic imports", () => {
