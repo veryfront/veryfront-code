@@ -3697,3 +3697,79 @@ for (const traced of [false, true]) {
     assertEquals(await loader.execute({ inventory: {} }), { owner: "platform" });
   });
 }
+
+function scopedChatTools(
+  projectId: string | null | undefined,
+  allowedToolNames?: string[],
+  reservedToolSlots = 0,
+) {
+  const localTools = {
+    common: localTool("Shared startup tool"),
+    account_members: localTool("Account members"),
+    project_files: localTool("Project files"),
+    deferred: localTool("Deferred tool"),
+    denied: localTool("Denied tool"),
+    outside: localTool("Outside the host allowlist"),
+  };
+  const hostToolPolicy = {
+    allow: ["common", "account_members", "project_files", "deferred", "denied"],
+    optionalEagerToolsByScope: {
+      account: ["account_members", "denied", "outside", "missing"],
+      project: ["project_files", "common", "denied", "outside", "missing"],
+    },
+  };
+  return prepareConfigDerivedHostedChatRuntimeToolAssembly({
+    sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+    taskContext: { authToken: "token", model: "openai/gpt-4.1", projectId },
+    instructions: "Base",
+    localTools,
+    hostToolPolicy,
+    apiUrl: "https://api.example.com",
+    apiMcpUrl: "https://api.example.com/mcp",
+    mcpServers: [],
+    optionalBootstrapTools: ["common"],
+    deniedToolNames: ["denied"],
+    reservedToolSlots,
+    ...(allowedToolNames ? { allowedToolNames, toolLoading: "deferred" as const } : {}),
+    preloadLatestConversationUserText: false,
+  });
+}
+
+it("project chats add project startup tools to shared tools without widening the catalog", async () => {
+  const assembly = await scopedChatTools("project-1");
+  assertEquals(assembly.modelVisibleToolNames, [
+    "common",
+    "project_files",
+    "veryfront__tool_search",
+  ]);
+  assertEquals(assembly.availableToolNames, [
+    "account_members",
+    "common",
+    "deferred",
+    "project_files",
+  ]);
+});
+
+it("account chats select account startup tools for every absent project ID", async () => {
+  for (const projectId of [undefined, null, ""]) {
+    const assembly = await scopedChatTools(projectId);
+    assertEquals(assembly.modelVisibleToolNames, [
+      "account_members",
+      "common",
+      "veryfront__tool_search",
+    ]);
+    assertEquals(assembly.availableToolNames, [
+      "account_members",
+      "common",
+      "deferred",
+      "project_files",
+    ]);
+  }
+});
+
+it("scope hints leave explicit deferred maps and discovery capacity intact", async () => {
+  const explicit = await scopedChatTools("project-1", ["common", "project_files"]);
+  assertEquals(explicit.modelVisibleToolNames, ["common", "veryfront__tool_search"]);
+  const capped = await scopedChatTools("project-1", undefined, 125);
+  assertEquals(capped.modelVisibleToolNames, ["common", "veryfront__tool_search"]);
+});

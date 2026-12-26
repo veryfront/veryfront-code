@@ -318,6 +318,22 @@ Each list accepts up to 16 exact executable names. In Markdown, use
 `optional-eager-tools`. Both startup selections apply to root runs;
 hosted child runs do not inherit them.
 
+### Choose startup tools by chat level
+
+If you run a hosted chat service, set `hostToolPolicy.optionalEagerToolsByScope`
+in the service options. Use `account` for chats without a current project and
+`project` for chats with one. Each list accepts up to 16 exact tool names.
+For example, put the account roster in `account` and the file list in `project`.
+Keep tools you need in both chats in the agent's `optionalEagerTools`.
+
+The service checks both lists at startup. Use only `account` and `project`
+as keys. Hosted child runs do not inherit the parent chat's selection.
+
+The runtime selects the list for deferred chats with `tools: true`
+and no explicit tool list. It adds authorized tools after the shared startup
+tools and knowledge search, subject to the model's tool limit. A missing list
+adds no tools. The selection preserves the service and run permissions.
+
 ### Child transcripts in chat
 
 `veryfront__invoke_agent` forwards child text and tool activity through the parent
