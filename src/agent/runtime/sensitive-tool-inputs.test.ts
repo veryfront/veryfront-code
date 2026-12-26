@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { role, tool, type ToolApprovalRequest } from "#veryfront/tool";
@@ -161,6 +161,35 @@ describe("sensitive tool inputs", () => {
       assertEquals(body.includes(IBAN.slice(0, 8)), false);
       assertEquals(JSON.stringify(model.calls).includes(IBAN.slice(0, 8)), false);
     }
+  });
+
+  it("shows nothing of a call whose stream breaks off", async () => {
+    const store = createSensitiveToolInputs(() => ["iban"]);
+    const source = store.maskStream(
+      {
+        open: () => ({
+          fullStream: (async function* () {
+            yield { type: "tool-input-start", id: CALL_ID, toolName: "pay" };
+            yield { type: "tool-input-delta", id: CALL_ID, delta: JSON.stringify(ARGS) };
+            throw new Error("connection lost");
+          })(),
+        }),
+      } as unknown as Parameters<typeof store.maskStream>[0],
+    );
+    const seen: unknown[] = [];
+    await assertRejects(
+      async () => {
+        for await (const part of source.open(new AbortController().signal).fullStream) {
+          seen.push(part);
+        }
+      },
+      Error,
+      "connection lost",
+    );
+    assertEquals(seen, [
+      { type: "tool-input-start", id: CALL_ID, toolName: "pay" },
+      { type: "tool-input-delta", id: CALL_ID, delta: "{" },
+    ]);
   });
 
   it("masks a generated call, its response and its provider history", async () => {
