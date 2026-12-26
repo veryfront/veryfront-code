@@ -327,7 +327,15 @@ export function createInstalledCanonicalAgentService(options: {
       if (agentSource.type !== "release") {
         throw new TypeError("Installed canonical agents require release sources");
       }
-      const session = resolveSession(ingress.executor, preparationSignal);
+      // A published agent acting for its person may wait on the person's approval card; the
+      // canonical broker opens person actions for exactly these runs.
+      const approvalWaits = accountAgentPublications &&
+        runScope.scopeKind === "account-agent-publication" && readBrokerCredential !== undefined;
+      const session = resolveSession(
+        ingress.executor,
+        preparationSignal,
+        approvalWaits ? { approvalWaits: true } : undefined,
+      );
       const projectToolNames = [
         ...getServerResolvedProjectToolNames(ingress.executor.input.forwardedProps),
       ].filter((name) =>

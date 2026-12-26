@@ -10,6 +10,7 @@ import {
 import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import type {
   DelegatedRequestWireRequest,
+  HostedPersonActionOptions,
   PersonActionWireRequest,
 } from "../hosted/project-person-action.ts";
 import {
@@ -62,6 +63,8 @@ function approvalStatusOf(approvalId: string) {
 function fixture(input: {
   respond?: (call: Call) => Response;
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
+  /** What the session lends each call, as the managed executor broker passes it. */
+  options?: HostedPersonActionOptions;
 } = {}) {
   let nowMs = Date.parse("2026-12-21T10:00:00.000Z");
   const sleeps: number[] = [];
@@ -106,7 +109,8 @@ function fixture(input: {
       return runWithToolCallAdmissionReceipt(
         value,
         () => {},
-        () => act({ toolName: "create-project", toolCallId: "call-1", action }, signal),
+        () =>
+          act({ toolName: "create-project", toolCallId: "call-1", action }, signal, input.options),
         source,
       );
     },
@@ -120,7 +124,11 @@ function fixture(input: {
         value,
         () => {},
         () =>
-          act({ toolName: "list-orders", toolCallId: "call-1", delegatedRequest: request }, signal),
+          act(
+            { toolName: "list-orders", toolCallId: "call-1", delegatedRequest: request },
+            signal,
+            input.options,
+          ),
         source,
       );
     },
@@ -252,9 +260,10 @@ describe("managed broker person actions", () => {
         },
       });
     /** The action answers approval-required; each status read answers the next of `reads`. */
-    function waiting(reads: Array<() => Response>) {
+    function waiting(reads: Array<() => Response>, options?: HostedPersonActionOptions) {
       const remaining = [...reads];
       return fixture({
+        ...(options ? { options } : {}),
         respond: (call) => {
           if (call.url !== statusUrl) return approvalRequired();
           // The last answer repeats once the others are used.
@@ -287,6 +296,45 @@ describe("managed broker person actions", () => {
       assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
       // Backs off as the built-in agent's wait does.
       assertEquals(f.sleeps, [1_000, 2_000, 4_000]);
+    });
+
+    it("pauses the session's run budget for the wait only, until the decision settles", async () => {
+      for (
+        const [final, expected] of [
+          [status("executed", { http_status: 201, body: { id: "invitation-1" } }), true],
+          [status("expired"), false],
+        ] as const
+      ) {
+        const events: string[] = [];
+        let f: ReturnType<typeof waiting> | undefined = undefined;
+        f = waiting([status("pending"), final], {
+          holdApprovalWait(expiresAtMs) {
+            events.push(`hold ${new Date(expiresAtMs!).toISOString()} after ${f!.calls.length}`);
+            return () => events.push(`release after ${f!.calls.length}`);
+          },
+        });
+        const outcome = await f.admitted();
+        assertEquals(outcome.ok, expected);
+        // Held once the card opened, with the card's expiry; released after the last read.
+        assertEquals(events, [
+          "hold 2026-12-21T10:10:00.000Z after 1",
+          "release after 3",
+        ]);
+      }
+    });
+
+    it("pauses nothing for a request that needs no approval", async () => {
+      const events: string[] = [];
+      const f = fixture({
+        options: {
+          holdApprovalWait() {
+            events.push("hold");
+            return () => events.push("release");
+          },
+        },
+      });
+      assertEquals((await f.admitted()).ok, true);
+      assertEquals(events, []);
     });
 
     it("answers the route's refusal when the approved request was refused as it ran", async () => {
@@ -585,10 +633,15 @@ describe("managed broker delegated requests", () => {
      * The first request answers approval-required, each status read the next of `reads`, and a
      * request sent again `resent`.
      */
-    function waiting(reads: Array<() => Response>, resent: () => Response = answered) {
+    function waiting(
+      reads: Array<() => Response>,
+      resent: () => Response = answered,
+      options?: HostedPersonActionOptions,
+    ) {
       const remaining = [...reads];
       let requests = 0;
       return fixture({
+        ...(options ? { options } : {}),
         respond: (call) => {
           if (call.url === statusUrl) {
             // The last answer repeats once the others are used.
@@ -633,6 +686,27 @@ describe("managed broker delegated requests", () => {
       assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
       // Backs off as the approval of an action does.
       assertEquals(f.sleeps, [1_000, 2_000]);
+    });
+
+    it("pauses the session's run budget for the wait, not for sending it again", async () => {
+      for (const [final, sentAgain] of [[status("approved"), true], [status("expired"), false]]) {
+        const events: string[] = [];
+        let f: ReturnType<typeof waiting> | undefined = undefined;
+        f = waiting([status("pending"), final as () => Response], answered, {
+          holdApprovalWait(expiresAtMs) {
+            events.push(`hold ${new Date(expiresAtMs!).toISOString()} after ${f!.calls.length}`);
+            return () => events.push(`release after ${f!.calls.length}`);
+          },
+        });
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok, sentAgain);
+        // Released before the approved request is sent again.
+        assertEquals(events, [
+          "hold 2026-12-21T10:10:00.000Z after 1",
+          "release after 3",
+        ]);
+        assertEquals(requestsOf(f).length, sentAgain ? 2 : 1);
+      }
     });
 
     it("answers the API's refusal of the request sent again, and sends it no third time", async () => {

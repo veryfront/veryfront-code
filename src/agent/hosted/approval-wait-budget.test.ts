@@ -1,0 +1,130 @@
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  APPROVAL_WAIT_ALLOWANCE_MS,
+  APPROVAL_WAIT_GRACE_MS,
+  APPROVAL_WAIT_MAX_MS,
+  approvalWaitWindowEnd,
+  createApprovalWaitBudget,
+} from "./approval-wait-budget.ts";
+
+const MINUTE = 60_000;
+const BUDGET = 5 * MINUTE;
+
+function budget(hardDeadlineAt = BUDGET + APPROVAL_WAIT_ALLOWANCE_MS) {
+  let now = 0;
+  let changes = 0;
+  const value = createApprovalWaitBudget({
+    budgetDeadlineAt: BUDGET,
+    hardDeadlineAt,
+    now: () => now,
+    onChange: () => changes++,
+  });
+  return {
+    value,
+    advance(ms: number) {
+      now += ms;
+    },
+    get changes() {
+      return changes;
+    },
+  };
+}
+
+describe("approval wait budget", () => {
+  it("ends a wait's window at the card's expiry, at most ten minutes away, plus the grace", () => {
+    assertEquals(approvalWaitWindowEnd(1_000, 61_000), 61_000 + APPROVAL_WAIT_GRACE_MS);
+    assertEquals(
+      approvalWaitWindowEnd(1_000, 1_000 + 30 * MINUTE),
+      1_000 + APPROVAL_WAIT_MAX_MS + APPROVAL_WAIT_GRACE_MS,
+    );
+    assertEquals(
+      approvalWaitWindowEnd(1_000, undefined),
+      1_000 + APPROVAL_WAIT_MAX_MS + APPROVAL_WAIT_GRACE_MS,
+    );
+    // An expiry already past still gets the grace, never a window in the past.
+    assertEquals(approvalWaitWindowEnd(1_000, 0), 1_000 + APPROVAL_WAIT_GRACE_MS);
+    assertEquals(approvalWaitWindowEnd(1_000, Number.NaN), approvalWaitWindowEnd(1_000, undefined));
+  });
+
+  it("keeps the budget's own end while nothing is held", () => {
+    const b = budget();
+    assertEquals(b.value.deadlineAt(), BUDGET);
+  });
+
+  it("does not count the time a wait was held", () => {
+    const b = budget();
+    b.advance(10_000);
+    const release = b.value.hold(10_000 + APPROVAL_WAIT_MAX_MS);
+    // While held, the end allows the whole window.
+    assertEquals(b.value.deadlineAt(), BUDGET + APPROVAL_WAIT_ALLOWANCE_MS);
+    b.advance(6 * MINUTE);
+    release();
+    // Settled after six minutes: exactly those six minutes are given back.
+    assertEquals(b.value.deadlineAt(), BUDGET + 6 * MINUTE);
+    release();
+    assertEquals(b.value.deadlineAt(), BUDGET + 6 * MINUTE);
+    assertEquals(b.changes, 2);
+  });
+
+  it("resumes counting once a wait outlives its window", () => {
+    const b = budget();
+    const release = b.value.hold(2 * MINUTE);
+    b.advance(9 * MINUTE);
+    release();
+    assertEquals(b.value.deadlineAt(), BUDGET + 2 * MINUTE + APPROVAL_WAIT_GRACE_MS);
+  });
+
+  it("pauses once for overlapping waits, until the last settles", () => {
+    const b = budget();
+    const first = b.value.hold(10 * MINUTE);
+    b.advance(MINUTE);
+    const second = b.value.hold(MINUTE + 3 * MINUTE);
+    b.advance(MINUTE);
+    first();
+    b.advance(MINUTE);
+    second();
+    assertEquals(b.value.deadlineAt(), BUDGET + 3 * MINUTE);
+  });
+
+  it("starts a fresh window for a wait opened after the held ones lapsed", () => {
+    const b = budget(BUDGET + 60 * MINUTE);
+    const stale = b.value.hold(MINUTE);
+    b.advance(4 * MINUTE);
+    const fresh = b.value.hold(4 * MINUTE + 10 * MINUTE);
+    b.advance(2 * MINUTE);
+    fresh();
+    stale();
+    // The stale wait's window, then the fresh wait's two minutes; never the gap between them.
+    assertEquals(b.value.deadlineAt(), BUDGET + MINUTE + APPROVAL_WAIT_GRACE_MS + 2 * MINUTE);
+  });
+
+  it("never runs past the hard deadline, however many waits", () => {
+    const b = budget();
+    for (let wait = 0; wait < 3; wait++) {
+      const release = b.value.hold(undefined);
+      b.advance(9 * MINUTE);
+      release();
+    }
+    assertEquals(b.value.deadlineAt(), BUDGET + APPROVAL_WAIT_ALLOWANCE_MS);
+  });
+
+  it("pauses nothing once the budget ended", () => {
+    const b = budget();
+    b.advance(BUDGET);
+    const release = b.value.hold(BUDGET + MINUTE);
+    assertEquals(b.value.deadlineAt(), BUDGET);
+    release();
+    assertEquals(b.changes, 0);
+  });
+
+  it("refuses a budget past its hard deadline", () => {
+    assertThrows(() =>
+      createApprovalWaitBudget({
+        budgetDeadlineAt: 2,
+        hardDeadlineAt: 1,
+        now: () => 0,
+        onChange: () => {},
+      }), TypeError);
+  });
+});

@@ -46,6 +46,7 @@ import {
   type PersonActions,
 } from "#veryfront/tool/as-person.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import type { HoldApprovalWait } from "./approval-wait-budget.ts";
 import {
   EXECUTOR_TOOL_LIMITS,
   EXECUTOR_TOOL_MAX_PAYLOAD_BYTES,
@@ -642,7 +643,14 @@ export type HostedPersonAction = (
     | { toolName: string; toolCallId: string; action: PersonActionWireRequest }
     | { toolName: string; toolCallId: string; delegatedRequest: DelegatedRequestWireRequest },
   signal: AbortSignal,
+  options?: HostedPersonActionOptions,
 ) => Promise<PersonActionOutcome>;
+
+/** What the session running the call lends the capability; never reaches project code. */
+export type HostedPersonActionOptions = {
+  /** Pause the session's run budget while the person's approval card is waited on. */
+  holdApprovalWait?: HoldApprovalWait;
+};
 
 /**
  * Host side. Consume the private request locally; neither it nor the answer reaches model or UI

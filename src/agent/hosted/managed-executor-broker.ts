@@ -1,4 +1,5 @@
 import { getHostedPersonActionCapability } from "./person-action-capability.ts";
+import type { HostedPersonAction } from "./project-person-action.ts";
 import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
 import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
 import {
@@ -542,7 +543,13 @@ export function createManagedExecutorBroker(
       if (trusted) {
         activateHostedAgentPauseCapability(input, session.signal);
         // Opened by the broker only for a bound publication run; keyed by its admission writer.
-        const personActions = getHostedPersonActionCapability(operationInput.tools.admitToolCall);
+        const capability = getHostedPersonActionCapability(operationInput.tools.admitToolCall);
+        // A wait on the person's approval card pauses this session's run budget, within its
+        // hard deadline, so an approval the person gives in time is not lost to the budget.
+        const holdApprovalWait = session.holdApprovalWait;
+        const personActions: HostedPersonAction | undefined = capability && holdApprovalWait
+          ? (request, signal) => capability(request, signal, { holdApprovalWait })
+          : capability;
         const runtimeOptions: Parameters<TrustedManagedRuntimeFactory>[0] = {
           binding: channelBinding,
           defaultTimeoutMs: Math.max(1, request.hardDeadlineAt - clock.now()),

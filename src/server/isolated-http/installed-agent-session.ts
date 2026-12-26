@@ -4,6 +4,7 @@ import { createInstalledConfigurationRegistry } from "./installed-configuration-
 import { EXECUTOR_MAX_TIMEOUT_MS } from "#veryfront/agent/executor/protocol.ts";
 import { executorNodeClock } from "#veryfront/agent/hosted/executor-node-deadline.ts";
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
+import { APPROVAL_WAIT_ALLOWANCE_MS } from "#veryfront/agent/hosted/approval-wait-budget.ts";
 import {
   getHostedExecutorAllocationRequestSchema,
   getHostedExecutorIdentifierSchema,
@@ -35,7 +36,10 @@ export type InstalledProjectAgentSessionOptions =
   >
   & Pick<Session, "ownerSignal" | "clock" | "requestTimeoutMs" | "cleanupTimeoutMs">
   & {
-    /** Whole allocation budget, including preparation; default five minutes. */
+    /**
+     * Whole allocation budget, including preparation; default five minutes. A run that may wait
+     * on a person's approval card does not spend it while it waits (see `approvalWaits`).
+     */
     lifetimeMs?: number;
     /** Default thirty seconds, clamped to the whole allocation and signed run deadline. */
     preparationMs?: number;
@@ -155,7 +159,16 @@ export function createInstalledProjectAgentSessionResolver(
     };
   };
   const resolveBoundSource = (input: Parameters<typeof select>[0]) => select(input)?.source;
-  const resolve = (executor: BrokerRuntimeAgentExecutorInput, signal: AbortSignal): Session => {
+  const resolve = (
+    executor: BrokerRuntimeAgentExecutorInput,
+    signal: AbortSignal,
+    /**
+     * The run may wait on a person's approval card (a published agent acting for its person):
+     * its allocation reaches up to one card wait past the budget, never past the run's own
+     * deadline, and the budget pauses while a wait is held.
+     */
+    sessionOptions?: { approvalWaits?: true },
+  ): Session => {
     signal.throwIfAborted();
     ownerSignal?.throwIfAborted();
     const project = executor.sourceProject ?? executor.run.project;
@@ -170,13 +183,20 @@ export function createInstalledProjectAgentSessionResolver(
     if (!selection) throw new BrokerIngressError(503, "BROKER_UNAVAILABLE");
     const { image, source } = selection;
     const now = Math.floor(clock.now());
+    // A run without its own deadline is bounded by the host's budget alone.
     const deadline = executor.run.effectiveDeadlineAt === undefined
-      ? now + lifetimeMs
+      ? now + EXECUTOR_MAX_TIMEOUT_MS
       : Date.parse(executor.run.effectiveDeadlineAt);
-    const hardDeadlineAt = Math.min(now + lifetimeMs, deadline);
-    if (!Number.isFinite(hardDeadlineAt) || hardDeadlineAt <= clock.now()) {
+    const budgetDeadlineAt = Math.min(now + lifetimeMs, deadline);
+    if (!Number.isFinite(budgetDeadlineAt) || budgetDeadlineAt <= clock.now()) {
       throw new BrokerIngressError(409, "BROKER_RUN_NOT_ACTIVE");
     }
+    const hardDeadlineAt = sessionOptions?.approvalWaits
+      ? Math.min(
+        budgetDeadlineAt + APPROVAL_WAIT_ALLOWANCE_MS,
+        deadline,
+      )
+      : budgetDeadlineAt;
     const request = parseHostedExecutorData(getHostedExecutorAllocationRequestSchema(), {
       allocationId: crypto.randomUUID(),
       invocationId: crypto.randomUUID(),
@@ -184,7 +204,7 @@ export function createInstalledProjectAgentSessionResolver(
       source: { type: "release", releaseId: source.releaseId },
       executionProfile: "project-tools",
       requestedAt: now,
-      prepareDeadlineAt: Math.min(now + preparationMs, hardDeadlineAt),
+      prepareDeadlineAt: Math.min(now + preparationMs, budgetDeadlineAt),
       hardDeadlineAt,
     });
     const session = {
@@ -197,6 +217,7 @@ export function createInstalledProjectAgentSessionResolver(
       allocator,
       connectTransport,
       clock,
+      ...(hardDeadlineAt > budgetDeadlineAt ? { budgetDeadlineAt } : {}),
       preparationSignal: signal,
       ...(ownerSignal === undefined ? {} : { ownerSignal }),
       ...(observeAttachment === undefined ? {} : { observeAttachment }),
