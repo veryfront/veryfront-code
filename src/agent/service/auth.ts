@@ -622,7 +622,7 @@ async function getAuthProvider(
 
 /** Request payload for get hosted service token from. */
 export function getHostedServiceTokenFromRequest(request: Request): string | null {
-  const cookies = readRequestHeader(request, "cookie") || "";
+  const cookies = readRequestHeader(request, "cookie") ?? "";
   const cookieMatch = ReflectApply(RegExpExec, /(?:^|;\s*)authToken=([^;]+)/, [cookies]) as
     | RegExpExecArray
     | null;
