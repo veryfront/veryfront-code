@@ -6,7 +6,11 @@ import {
   getHostedServiceTokenFromRequest,
 } from "../agent/service/auth.ts";
 import { checkProtectedProxyAccess } from "./proxy-access-control.ts";
-import { resolveProxyRequestToken, stripUserTokenCookie } from "./proxy-token-resolution.ts";
+import {
+  extractUserToken,
+  resolveProxyRequestToken,
+  stripUserTokenCookie,
+} from "./proxy-token-resolution.ts";
 import { filterProjectCookies, projectSessionResponse } from "./project-session.ts";
 import { parseProjectDomain } from "../server/utils/domain-parser.ts";
 import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
@@ -18,7 +22,7 @@ const local = "__Host-authToken=host-fixture";
 const mixed = shared + "; " + local;
 
 function resolve(cookie: string, scope: "preview" | "production") {
-  const url = new URL("https://project.example.invalid/");
+  const url = new URL("https://project.preview.localhost/");
   return resolveProxyRequestToken({
     req: new Request(url, { headers: { cookie } }),
     url,
@@ -32,7 +36,7 @@ function resolve(cookie: string, scope: "preview" | "production") {
 }
 
 async function gateStatus(cookie: string) {
-  const { userToken } = await resolve(cookie, "production");
+  const userToken = extractUserToken(cookie);
   const denial = await checkProtectedProxyAccess({
     url: new URL("https://project.example.invalid/"),
     matchingEnv: { name: "test", protected: true },
@@ -54,17 +58,30 @@ describe("project session migration", () => {
   it("keeps a protected project accessible to the host session member", async () => {
     assertEquals(await gateStatus(mixed), null);
   });
-  it("uses the host credential for the project gate despite a sibling cookie", async () => {
-    assertEquals((await resolve(mixed, "production")).userToken === "host-fixture", true);
+  it("selects only the unambiguous host credential for verification", () => {
+    assertEquals(extractUserToken(mixed), "host-fixture");
+    assertEquals(extractUserToken(local), "host-fixture");
+    assertEquals(extractUserToken(mixed + "; " + local), undefined);
   });
-  it("uses the host credential for preview access despite a sibling cookie", async () => {
-    assertEquals((await resolve(mixed, "preview")).token === "host-fixture", true);
-  });
-  it("accepts a host credential alone", async () => {
-    assertEquals((await resolve(local, "preview")).userToken === "host-fixture", true);
-  });
-  it("rejects ambiguous host cookies without falling back", async () => {
-    assertEquals((await resolve(mixed + "; " + local, "preview")).userToken === undefined, true);
+  it("never forwards the raw host proof or a competing legacy token for preview access", async () => {
+    for (const scope of ["production", "preview"] as const) {
+      const url = new URL("https://project." + scope + ".veryfront.org/");
+      for (const cookie of [mixed, local, mixed + "; " + local, shared]) {
+        const resolved = await resolveProxyRequestToken({
+          req: new Request(url, { headers: { cookie } }),
+          url,
+          scope,
+          host: url.host,
+          projectSlug: "project",
+          config: { projectSessions: true, apiClientId: "", apiClientSecret: "" },
+          tokenManager: { getToken: () => Promise.reject() },
+          tokenFetchErrorMessage: "unexpected",
+        });
+        assertEquals(resolved.userToken, undefined);
+        assertEquals(resolved.token, undefined);
+        assertEquals(resolved.projectSession, undefined);
+      }
+    }
   });
   it("keeps both credentials out of application cookies", () => {
     assertEquals(stripUserTokenCookie(mixed + "; theme=dark") === "theme=dark", true);
@@ -106,6 +123,10 @@ describe("project session migration", () => {
       getHostedServiceTokenFromRequest(new Request(url, { headers: { cookie: mixed } })),
       null,
     );
+  });
+  it("never uses a local application cookie as the remote preview credential", async () => {
+    assertEquals((await resolve(mixed, "preview")).token, "legacy-fixture");
+    assertEquals((await resolve(local, "preview")).token, undefined);
   });
   it("keeps local combined mode independent of the standalone exchange", async () => {
     const url = new URL("https://demo.preview.veryfront.org/");
@@ -269,6 +290,16 @@ describe("project browser exchange", () => {
     assertEquals(response?.headers.getSetCookie().map((v) => v.split("=")[0]), [
       flow.split("=")[0],
     ]);
+  });
+  it("preserves upstream failures when a callback has no project id", async () => {
+    for (const status of [502, 503]) {
+      const failure = await projectSessionResponse(navigation("/_vf/project-session"), {
+        ...context,
+        projectId: undefined,
+        error: { status, message: "unavailable" },
+      }, () => Promise.reject());
+      assertEquals(failure?.status, status);
+    }
   });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;

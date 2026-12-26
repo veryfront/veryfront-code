@@ -176,14 +176,15 @@ export async function resolveProxyRequestToken(
   const cookies = req.headers.get("cookie") ?? "";
   // A custom domain owns its __Host- cookies. Only its legacy platform
   // credential participates in the existing protected-environment gate.
-  let userToken = projectSlug && (!config.projectSessions || projectHost(host))
+  const hosted = projectHost(host);
+  let userToken = hosted
     ? extractUserToken(cookies)
     : readPlatformCookie(cookies, LEGACY_SESSION) ?? undefined;
   let projectSession: VerifiedProjectSession | undefined;
   const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
   const mode = req.headers.get("sec-fetch-mode");
   if (
-    projectHost(host) && (config.projectSessions || hostCookie !== undefined)
+    hosted && (config.projectSessions || hostCookie !== undefined)
   ) {
     const [proof, marker, callbackMarker] = hostCookie?.split("~") ?? [];
     projectSession = proof && config.apiBaseUrl

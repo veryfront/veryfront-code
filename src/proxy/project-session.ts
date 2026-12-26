@@ -137,6 +137,7 @@ export async function projectSessionResponse(
   const dest = req.headers.get("sec-fetch-dest");
   const navigates = req.method === "GET" && isBrowserNavigation(req) &&
     (dest === null || dest === "document" || dest === "iframe");
+  if (completing && ctx.error && ctx.error.status >= 500) return refuse(ctx.error.status);
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
   if (!exchange) return completing || protectedRedirect ? refuse(503) : undefined;

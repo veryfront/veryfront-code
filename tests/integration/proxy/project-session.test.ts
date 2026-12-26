@@ -90,6 +90,14 @@ describe("project session across proxy, API and CLI", () => {
             headers: { cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
           });
         try {
+          for (const cookie of [mixed, local]) {
+            const verified = await handler.processRequest(request(cookie));
+            assertEquals(verified.hasProjectSession, true);
+            assertEquals(verified.token, token);
+          }
+          const duplicate = await handler.processRequest(request(mixed + "; " + local));
+          assertEquals(duplicate.hasProjectSession, undefined);
+          assertEquals(duplicate.error?.status, protectedEnv ? 302 : undefined);
           const browser = request(mixed + "; authToken=matching");
           assertEquals((await handler.processRequest(browser)).token, "matching");
           assertEquals(await handler.getTokenForApi(browser), "matching");
