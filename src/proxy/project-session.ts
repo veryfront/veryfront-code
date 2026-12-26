@@ -14,7 +14,7 @@ import { normalizeProxyOriginFormPath } from "./request-path.ts";
 import { readProxyResponseJson } from "./response-body.ts";
 
 const callback = "/_vf/project-session";
-const attributes = "Path=/; Secure; HttpOnly; SameSite=Lax";
+const attributes = "Path=/; Secure; HttpOnly; SameSite=None";
 const valuePattern = /^[A-Za-z0-9_-]{43}$/;
 type ExchangeInput = { host: string; project_id: string; code: string; code_verifier: string };
 type Exchange = (input: ExchangeInput) => Promise<{ token: string; expires_in: number } | null>;
@@ -128,6 +128,7 @@ export async function projectSessionResponse(
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
     const clear = name + "=; " + attributes + "; Max-Age=0";
     if (!codes.length) {
+      if (ctx.hasProjectSession) return redirect(state.destination.href, clear);
       if (protectedRedirect) {
         return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
       }

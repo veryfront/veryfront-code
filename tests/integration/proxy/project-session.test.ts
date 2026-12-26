@@ -1,0 +1,265 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { getHostedServiceTokenFromRequest } from "#veryfront/agent/service/auth.ts";
+import { register, reset } from "#veryfront/extensions/contracts.ts";
+import type { AuthProvider } from "#veryfront/extensions/auth/index.ts";
+import { createProxyHandler, type ProxyContext } from "#veryfront/proxy/handler.ts";
+import { createMockServer } from "../../_helpers/utils.ts";
+import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
+import { createProjectExchange, projectSessionResponse } from "#veryfront/proxy/project-session.ts";
+import { sessionDigest } from "#veryfront/proxy/proxy-token-resolution.ts";
+import { parseProjectDomain } from "#veryfront/server/utils/domain-parser.ts";
+
+const shared = "authToken=legacy-fixture";
+const local = "__Host-authToken=host-fixture";
+const mixed = shared + "; " + local;
+
+describe("project session across proxy, API and CLI", () => {
+  for (const protectedEnv of [true, false]) {
+    it(
+      "binds " + (protectedEnv ? "protected" : "public") +
+        " preview pages and API requests to the same verified browser",
+      async () => {
+        const host = "demo.preview.veryfront.org";
+        const token = createTestServiceToken({ projectId: "project" }, "preview");
+        const claims = {
+          sub: "member",
+          userId: "member",
+          projectId: "project",
+          host,
+          aud: "project-proxy",
+          tokenUse: "project_session",
+          exp: Math.floor(Date.now() / 1000) + 3600,
+          independentUntil: Math.floor(Date.now() / 1000) + 300,
+          sessionDigest: "",
+        };
+        claims.sessionDigest = await sessionDigest("matching");
+        const gateClaims = {
+          sub: "member",
+          userId: "member",
+          tokenUse: "environment_access",
+          aud: "environment-gate",
+          projectId: "project",
+          environmentId: "env",
+        };
+        const gateToken = "fixture." + btoa(JSON.stringify(gateClaims)) + ".signature";
+        const provider: AuthProvider = {
+          sign: () => Promise.reject(),
+          decode: () => ({ alg: "RS256", typ: "vf-project-session+jwt" }),
+          verify: () => Promise.reject(),
+          verifyWithPublicKey: () => Promise.reject(),
+          verifyWithJwks: (value) =>
+            value === "host-fixture"
+              ? Promise.resolve(claims)
+              : value === gateToken
+              ? Promise.resolve(gateClaims)
+              : Promise.resolve({ sub: "member", userId: "member" }),
+        };
+        register<AuthProvider>("AuthProvider", provider);
+        const { server, port } = createMockServer((req) =>
+          new URL(req.url).pathname === "/internal/project-session"
+            ? Response.json({ token: "host-fixture", expires_in: 3600 })
+            : new URL(req.url).pathname === "/auth/token"
+            ? Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 })
+            : Response.json({
+              id: "project",
+              slug: "demo",
+              name: "Demo",
+              users: [{ id: "member" }],
+              environments: [{
+                id: "env",
+                name: "preview",
+                active_release_id: null,
+                protected: protectedEnv,
+              }],
+            })
+        );
+        const handler = createProxyHandler({
+          config: {
+            projectSessions: true,
+            apiBaseUrl: "http://127.0.0.1:" + port,
+            apiClientId: "client",
+            apiClientSecret: "fixture",
+            previewApiClientId: "client",
+            previewApiClientSecret: "fixture",
+          },
+        });
+        const request = (cookie: string) =>
+          new Request("https://" + host + "/", {
+            headers: { cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+          });
+        try {
+          const browser = request(mixed + "; authToken=matching");
+          assertEquals((await handler.processRequest(browser)).token, "matching");
+          assertEquals(await handler.getTokenForApi(browser), "matching");
+          const probe = (extra: Record<string, string>) =>
+            new Request("https://" + host + "/", { headers: { cookie: shared, ...extra } });
+          const confirmation = { "sec-veryfront-probe": await sessionDigest("legacy-fixture") };
+          if (!protectedEnv) {
+            const html = probe({ ...confirmation, accept: "text/html" });
+            const access = await handler.processRequest(html);
+            assertEquals(access.token, "legacy-fixture");
+            assertEquals(
+              await projectSessionResponse(html, access, () => Promise.reject()),
+              undefined,
+            );
+
+            claims.independentUntil -= 301;
+            const api = "http://127.0.0.1:" + port;
+            const exchange = createProjectExchange(
+              api,
+              "test",
+              "test",
+              new AbortController().signal,
+              api,
+            );
+            const input = {
+              host,
+              project_id: "project",
+              code: "c".repeat(43),
+              code_verifier: "v".repeat(43),
+            };
+            await assertRejects(() => exchange(input), Error, "Unverifiable project session");
+            claims.independentUntil += 301;
+            assertEquals((await exchange(input))?.token, "host-fixture");
+            claims.projectId = "prior-project";
+            const ctx = await handler.processRequest(browser);
+            assertEquals(ctx.error, undefined);
+            assertEquals(ctx.token, token);
+            assertEquals(await handler.getTokenForApi(browser), token);
+            return;
+          }
+          const previous = await sessionDigest(JSON.stringify(["previous"]));
+          const switched = request("authToken=next; " + local + "~" + previous);
+          assertEquals((await handler.processRequest(switched)).error?.status, 302);
+          assertEquals(
+            (await handler.processRequest(request("authToken=previous; " + local + "~" + previous)))
+              .error,
+            undefined,
+          );
+          assertEquals((await handler.processRequest(request(shared))).error?.status, 302);
+          assertEquals(await handler.getTokenForApi(request(shared)), undefined);
+          assertEquals((await handler.processRequest(request(mixed))).error, undefined);
+          assertEquals((await handler.processRequest(request(mixed))).token, token);
+          claims.independentUntil -= 301;
+          assertEquals((await handler.processRequest(request(mixed))).error?.status, 302);
+          assertEquals(await handler.getTokenForApi(browser), "matching");
+          claims.independentUntil += 301;
+          assertEquals((await handler.processRequest(probe({}))).error?.status, 302);
+          assertEquals(
+            (await handler.processRequest(probe({ "sec-veryfront-probe": "other" }))).error?.status,
+            302,
+          );
+          assertEquals((await handler.processRequest(probe(confirmation))).error, undefined);
+          assertEquals(
+            (await handler.processRequest(probe({ ...confirmation, "sec-fetch-mode": "navigate" })))
+              .error?.status,
+            302,
+          );
+          const receiver = createMockServer(async (req) => {
+            const headers = new Headers(req.headers);
+            headers.delete("host");
+            const routed = await handler.processRequest(
+              new Request("https://" + host + "/", { headers }),
+            );
+            return new Response(null, { status: routed.error?.status ?? 204 });
+          });
+          try {
+            for (
+              const headers of [{ cookie: shared, ...confirmation }, {
+                cookie: "authToken=" + gateToken,
+              }]
+            ) {
+              const node = await new Deno.Command("node", {
+                args: [
+                  "-e",
+                  'fetch(process.argv[1], {redirect:"manual",headers:JSON.parse(process.argv[2])}).then(r=>console.log(r.status))',
+                  "http://127.0.0.1:" + receiver.port,
+                  JSON.stringify(headers),
+                ],
+              }).output();
+              assertEquals(node.code, 0);
+              assertEquals(new TextDecoder().decode(node.stdout).trim(), "204");
+            }
+          } finally {
+            await receiver.server.shutdown();
+          }
+          assertEquals(
+            (await handler.processRequest(
+              probe({ ...confirmation, "sec-fetch-mode": "cors", "sec-fetch-site": "same-site" }),
+            )).error?.status,
+            302,
+          );
+          claims.userId = "other";
+          assertEquals((await handler.processRequest(request(mixed))).error?.status, 403);
+          claims.userId = "member";
+          claims.projectId = "other";
+          assertEquals((await handler.processRequest(browser)).error?.status, 302);
+          claims.projectId = "project";
+          claims.host = "other.preview.veryfront.org";
+          assertEquals((await handler.processRequest(browser)).error?.status, 302);
+          assertEquals(getHostedServiceTokenFromRequest(request(shared)), null);
+        } finally {
+          reset();
+          await handler.close();
+          await server.shutdown();
+        }
+      },
+    );
+  }
+});
+describe("HTML navigation", () => {
+  const host = "demo.preview.veryfront.org";
+  const origin = "https://" + host;
+  const context: ProxyContext = {
+    host,
+    projectId: "project",
+    environment: "preview",
+    parsedDomain: parseProjectDomain(host),
+    isLocalProject: false,
+    contentSourceId: "error",
+    error: { status: 302, message: "Sign in" },
+  };
+  it("handles HTML navigation without fetch metadata and stops on an unverifiable proof", async () => {
+    const { server, port } = createMockServer(() =>
+      Response.json({ token: "invalid", expires_in: 30 })
+    );
+    try {
+      const api = "http://127.0.0.1:" + port;
+      const exchange = createProjectExchange(
+        api,
+        "test",
+        "test",
+        new AbortController().signal,
+        api,
+      );
+      const html = (path: string, cookie: string) =>
+        new Request(origin + path, {
+          headers: { cookie, accept: "text/html,application/xhtml+xml" },
+        });
+      const start = await projectSessionResponse(html("/page", shared), context, exchange);
+      assertEquals(start?.status, 302);
+      const challenge = new URL(start!.headers.get("location")!).searchParams.get(
+        "code_challenge",
+      )!;
+      const cookie = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+      const request = html(
+        "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+        cookie,
+      );
+      const failure = await projectSessionResponse(request, context, exchange);
+      assertEquals(failure?.status, 503);
+      assertEquals(failure?.headers.get("location"), null);
+      assertEquals(failure?.headers.getSetCookie(), []);
+      const success = await projectSessionResponse(
+        request,
+        context,
+        () => Promise.resolve({ token: "proof", expires_in: 30 }),
+      );
+      assertEquals(success?.headers.get("location"), origin + "/page");
+    } finally {
+      await server.shutdown();
+    }
+  });
+});
