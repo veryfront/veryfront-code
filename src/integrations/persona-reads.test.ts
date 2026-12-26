@@ -135,3 +135,96 @@ describe("Persona inquiry templates", () => {
     }
   });
 });
+
+// Trimmed Persona examples. Use the same transaction type ID throughout the review.
+// https://docs.withpersona.com/api-reference/transactions/list-all-transactions
+// https://docs.withpersona.com/api-reference/transactions/retrieve-a-transaction
+// https://docs.withpersona.com/api-reference/transaction-types/retrieve-a-transaction-type
+const transactionType = { type: "transaction-type", id: "txntp_ABC123" };
+const transaction = {
+  type: "transaction",
+  id: "txn_ABC123",
+  attributes: {
+    status: "declined",
+    "reference-id": null,
+    fields: { country: { type: "string", value: "US" } },
+  },
+  relationships: {
+    "transaction-label": { data: null },
+    "transaction-type": { data: transactionType },
+    "related-objects": { data: [{ type: "account", id: "act_ABC123" }] },
+  },
+};
+
+describe("Persona transactions", () => {
+  it("lists transactions and accepts the cursor from links.next", async () => {
+    const next = "/api/v1/transactions?page%5Bafter%5D=txn_ABC123";
+    await read("persona__list_transactions", {}, "transactions", {
+      data: [transaction],
+      links: { prev: null, next },
+    });
+    await read(
+      "persona__list_transactions",
+      {
+        pageSize: 1,
+        pageAfter: new URL(next, "https://api.withpersona.com").searchParams.get("page[after]"),
+      },
+      "transactions?page%5Bsize%5D=1&page%5Bafter%5D=txn_ABC123",
+      { data: [], links: { prev: null, next: null } },
+    );
+  });
+
+  it("filters by reference and transaction type on a previous page", async () => {
+    await read(
+      "persona__list_transactions",
+      { referenceId: "order+1", transactionTypeId: transactionType.id, pageBefore: transaction.id },
+      "transactions?filter%5Breference-id%5D=order%2B1&filter%5Btransaction-type-id%5D=txntp_ABC123&page%5Bbefore%5D=txn_ABC123",
+      { data: [], links: { prev: null, next: null } },
+    );
+  });
+
+  it("retrieves a transaction with its risk status and related objects", async () => {
+    await read(
+      "persona__get_transaction",
+      { transactionId: transaction.id },
+      "transactions/txn_ABC123",
+      {
+        data: transaction,
+        included: [{ type: "account", id: "act_ABC123" }],
+      },
+    );
+  });
+
+  it("retrieves the field schemas for the linked transaction type", async () => {
+    await read(
+      "persona__get_transaction_type",
+      { transactionTypeId: transaction.relationships["transaction-type"].data.id },
+      "transaction-types/txntp_ABC123",
+      {
+        data: {
+          ...transactionType,
+          attributes: {
+            name: "Transaction Type A",
+            "field-schemas": [{ type: "string", key: "name_first", label: "Name First" }],
+          },
+        },
+      },
+    );
+  });
+
+  it("requires the correct resource ID for each lookup", async () => {
+    for (
+      const [id, key, wrongId] of [
+        ["persona__get_transaction", "transactionId", transactionType.id],
+        ["persona__get_transaction_type", "transactionTypeId", transaction.id],
+      ] as const
+    ) {
+      await assertRejects(() => read(id, {}, "", {}), Error, `"${key}" is required`);
+      await assertRejects(
+        () => read(id, { [key]: wrongId }, "", {}),
+        Error,
+        `"${key}" does not match`,
+      );
+    }
+  });
+});
