@@ -24,6 +24,7 @@ import {
   toolApprovalTitle,
 } from "./approval.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
+import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
 export interface InputRequestApprovalGateOptions {
   /** Veryfront API base URL. */
@@ -204,6 +205,20 @@ function wireArgumentTitles(
     count++;
   }
   return count > 0 ? wire : undefined;
+}
+
+/** Who reads each argument its tool marks as sensitive, for the arguments the call has; undefined when none is. */
+function wireArgumentVisibility(
+  names: readonly string[] | undefined,
+  input: Record<string, unknown>,
+): Record<string, "approvers"> | undefined {
+  const marked = sensitiveArgumentsOf(names, input);
+  if (marked === undefined) return undefined;
+  const wire: Record<string, "approvers"> = {};
+  for (let index = 0; index < marked.length; index++) {
+    setToolApprovalTitle(wire, marked[index]!, "approvers");
+  }
+  return wire;
 }
 
 /** Create an approval channel that asks a checker through the run's input requests. */
@@ -544,6 +559,10 @@ export function createInputRequestApprovalGate(
     const argumentTitles = objectHasOwn(request, "argumentTitles")
       ? wireArgumentTitles(request.argumentTitles, request.input)
       : undefined;
+    // Only the people who may decide the call read the arguments its tool marks as sensitive.
+    const argumentVisibility = objectHasOwn(request, "sensitiveArguments")
+      ? wireArgumentVisibility(request.sensitiveArguments, request.input)
+      : undefined;
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
@@ -599,6 +618,9 @@ export function createInputRequestApprovalGate(
             arguments: request.input,
             ...(toolTitle === undefined ? {} : { title: toolTitle }),
             ...(argumentTitles === undefined ? {} : { argument_titles: argumentTitles }),
+            ...(argumentVisibility === undefined
+              ? {}
+              : { argument_visibility: argumentVisibility }),
           },
           // This gate reads the decision itself; the gated call never parks for a tool result.
           delivery: "none",

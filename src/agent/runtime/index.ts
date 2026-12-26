@@ -196,6 +196,9 @@ import {
 import { StreamLifecycleFailure } from "#veryfront/agent/streaming/lifecycle/index.ts";
 import { createRepeatedToolDiscoveryGuard, rediscoveredTool } from "./repeated-tool-discovery.ts";
 import { repairToolCall } from "./repair-tool-call.ts";
+import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
+import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
+import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -445,6 +448,7 @@ import {
   executeConfiguredTool,
   getAvailableTools,
   getToolDisplay,
+  getToolSensitiveArguments,
   isDynamicTool,
   resolveConfiguredTool,
   type ToolConfigEntry,
@@ -3452,6 +3456,42 @@ function configuredCatalogHasTool(input: {
   };
 }
 
+/** The arguments a tool marks as sensitive, from the step's own definitions, its config and the registry. */
+function namedSensitiveArguments(
+  toolName: string,
+  plan: ToolExposurePlan,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
+): readonly string[] {
+  let names = getToolSensitiveArguments(toolName, toolsConfig);
+  for (let index = 0; index < plan.authorized.length; index++) {
+    const definition = plan.authorized[index]!;
+    if (definition.name !== toolName) continue;
+    names = concatPrivateArrays(names, readSensitiveArguments(definition, toolName) ?? []);
+  }
+  return names;
+}
+
+/**
+ * The arguments to hide in a call, by the name the model gave it. A platform tool also answers to
+ * its previous short name when no other tool has it, and provider history keeps the name as given.
+ */
+function stepSensitiveArguments(
+  toolName: string,
+  plan: ToolExposurePlan,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
+): readonly string[] {
+  let platformName: string | undefined;
+  for (let index = 0; index < plan.authorized.length; index++) {
+    const name = plan.authorized[index]!.name;
+    if (name === toolName) return namedSensitiveArguments(toolName, plan, toolsConfig);
+    if (platformMcpLegacyName(name) === toolName) platformName = name;
+  }
+  const names = namedSensitiveArguments(toolName, plan, toolsConfig);
+  return platformName === undefined
+    ? names
+    : concatPrivateArrays(names, namedSensitiveArguments(platformName, plan, toolsConfig));
+}
+
 async function traceConfiguredToolExecution(input: {
   mode: "generate" | "stream";
   agentId: string;
@@ -3475,6 +3515,8 @@ async function traceConfiguredToolExecution(input: {
   /** The agent's tool approval rules, applied to this call. */
   toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
   forwardedRemoteToolDefinitions?: ToolDefinition[];
+  /** Holds the values `args` has masked; the tool runs with the exact ones. */
+  sensitiveInputs?: SensitiveToolInputs;
 }): Promise<unknown> {
   admitTerminalDispatch(input.context, {
     callId: input.toolCallId,
@@ -3504,6 +3546,11 @@ async function traceConfiguredToolExecution(input: {
       const refusal = input.failures.refuse(input.toolName, input.args, hasTool);
       try {
         if (refusal !== undefined) throw refusal;
+        const exactArgs = input.sensitiveInputs?.exactInput(
+          input.toolCallId,
+          input.toolName,
+          input.args,
+        ) ?? input.args;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
@@ -3518,7 +3565,7 @@ async function traceConfiguredToolExecution(input: {
             () =>
               executeConfiguredTool(
                 input.toolName,
-                input.args,
+                exactArgs,
                 input.toolsConfig,
                 input.context,
                 input.allowedRemoteToolNames,
@@ -3558,7 +3605,8 @@ async function traceConfiguredToolExecution(input: {
           }),
         );
         return result;
-      } catch (error) {
+      } catch (thrown) {
+        const error = input.sensitiveInputs?.scrubError(input.toolCallId, thrown) ?? thrown;
         setOtelActiveSpanAttributes({
           ...buildRuntimeToolTraceAttributes({
             mode: input.mode,
@@ -5270,6 +5318,9 @@ export class AgentRuntime {
             reloadable: runtimeStepToolLoading.mode === "deferred",
           })
           : preparedStep.toolExposurePlan;
+        const sensitiveInputs = createSensitiveToolInputs((name) =>
+          stepSensitiveArguments(name, preparedStep.toolExposurePlan, runtimeToolsConfig)
+        );
         if (!startupSkillLoaded) {
           await executeStartupSkill({
             agentId: this.id,
@@ -5463,7 +5514,7 @@ export class AgentRuntime {
             result = await dispatch();
           }
           setSpanAttributes(span, buildRuntimeUsageTraceAttributes(result.usage));
-          return result;
+          return sensitiveInputs.maskResult(result);
         });
         throwIfAborted(abortSignal);
 
@@ -6029,6 +6080,7 @@ export class AgentRuntime {
                   toolName: tc.toolName,
                   toolCallId: tc.toolCallId,
                   args: toolCall.args,
+                  sensitiveInputs,
                   admittedTurn,
                   owner: currentMessages,
                   failures: this.#permanentToolFailuresFor(currentMessages),
@@ -6537,6 +6589,9 @@ export class AgentRuntime {
           reloadable: toolLoadingResolution.mode === "deferred",
         })
         : preparedStep.toolExposurePlan;
+      const sensitiveInputs = createSensitiveToolInputs((name) =>
+        stepSensitiveArguments(name, preparedStep.toolExposurePlan, this.config.tools)
+      );
       if (!startupSkillLoaded) {
         await executeStartupSkill({
           agentId: this.id,
@@ -6664,7 +6719,16 @@ export class AgentRuntime {
       });
 
       if (!resumeToolCallExecuted && this.#resumeToolCall) {
-        const resumeToolCall = this.#resumeToolCall;
+        const exactResumeToolCall = this.#resumeToolCall;
+        // Everything recorded or streamed below has the mask; only the tool gets the exact call.
+        const resumeToolCall = {
+          ...exactResumeToolCall,
+          input: sensitiveInputs.maskCall(
+            exactResumeToolCall.id,
+            exactResumeToolCall.name,
+            exactResumeToolCall.input,
+          ),
+        };
         resumeToolCallExecuted = true;
         const inputText = privateJsonStringify(resumeToolCall.input);
         const streamedCall: StreamingToolCall = {
@@ -6712,7 +6776,13 @@ export class AgentRuntime {
               candidate.calls,
               (call) =>
                 call.toolCallId === resumeToolCall.id && call.toolName === resumeToolCall.name &&
-                providerValuesEqual(call.input, resumeToolCall.input, new IntrinsicWeakMap()),
+                (providerValuesEqual(call.input, resumeToolCall.input, new IntrinsicWeakMap()) ||
+                  // A turn recorded before its tool marked the argument holds the exact call.
+                  providerValuesEqual(
+                    call.input,
+                    exactResumeToolCall.input,
+                    new IntrinsicWeakMap(),
+                  )),
             )
           ) admittedTurn = candidate;
           // A newer assistant envelope is a turn boundary, never inferred replay provenance.
@@ -6802,6 +6872,7 @@ export class AgentRuntime {
                 toolName: resumeToolCall.name,
                 toolCallId: resumeToolCall.id,
                 args: toolCall.args,
+                sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
                 failures: this.#permanentToolFailuresFor(currentMessages),
@@ -6995,7 +7066,8 @@ export class AgentRuntime {
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
       const firstCallOfUserTurn = searchFirstPending;
       searchFirstPending = false;
-      const streamSource = createRuntimeStreamSource(
+      // Outside the source's renames, so the marks are found by the name the call runs under.
+      const streamSource = sensitiveInputs.maskStream(createRuntimeStreamSource(
         (streamSignal) =>
           streamTextForObservedAgentRuntime({
             model: streamModel,
@@ -7026,7 +7098,7 @@ export class AgentRuntime {
           }),
         runtimeToolNames,
         mapPrivateArray(effectiveToolExposurePlan.authorized, (tool) => tool.name),
-      );
+      ));
 
       let state = createStreamState();
       // Hold a possible replay only while it remains a prefix of the text the
@@ -8125,6 +8197,7 @@ export class AgentRuntime {
                 toolName: tc.name,
                 toolCallId: tc.id,
                 args: toolCall.args,
+                sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
                 failures: this.#permanentToolFailuresFor(currentMessages),

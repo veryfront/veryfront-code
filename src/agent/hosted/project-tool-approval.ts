@@ -20,6 +20,8 @@ import {
   MAX_TOOL_APPROVERS,
   type ToolApprovalGate,
 } from "#veryfront/tool/approval.ts";
+import { MAX_SENSITIVE_ARGUMENTS } from "#veryfront/tool/sensitive-arguments.ts";
+import { slicePrivateArray } from "#veryfront/security/private-array.ts";
 import { MAX_TOOL_APPROVAL_SUMMARY_LENGTH } from "#veryfront/tool/approval-summary.ts";
 import type { ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import {
@@ -84,6 +86,7 @@ const getRequestSchema = defineSchema((v) =>
     toolTitle: v.string().min(1).max(MAX_TOOL_APPROVAL_TITLE_LENGTH).optional(),
     argumentTitles: v.record(v.string(), v.string().min(1).max(MAX_TOOL_APPROVAL_TITLE_LENGTH))
       .optional(),
+    sensitiveArguments: v.array(v.string().min(1)).min(1).max(MAX_SENSITIVE_ARGUMENTS).optional(),
   }).strict()
 );
 const getRequestReferenceSchema = defineSchema((v) =>
@@ -247,6 +250,10 @@ export function createProjectToolApprovalReceiver(scope: {
           ...(objectHasOwn(request, "argumentTitles") && request.argumentTitles !== undefined
             ? { argumentTitles: { ...request.argumentTitles } }
             : {}),
+          ...(objectHasOwn(request, "sensitiveArguments") &&
+              request.sensitiveArguments !== undefined
+            ? { sensitiveArguments: slicePrivateArray(request.sensitiveArguments) }
+            : {}),
         });
         const requestId = event.approvalRequestId;
         const decision = createPrivateDeferred<Decision>();
@@ -284,6 +291,7 @@ export function createProjectToolApprovalReceiver(scope: {
             policy: _policy,
             toolTitle: _toolTitle,
             argumentTitles: _argumentTitles,
+            sensitiveArguments: _sensitiveArguments,
             ...notice
           } = event;
           await context.publishDataEvent(notice);
@@ -363,6 +371,9 @@ export async function handleProjectToolApproval(event: ToolExecutionDataEvent, i
         : {}),
       ...(objectHasOwn(request, "argumentTitles") && request.argumentTitles !== undefined
         ? { argumentTitles: request.argumentTitles }
+        : {}),
+      ...(objectHasOwn(request, "sensitiveArguments") && request.sensitiveArguments !== undefined
+        ? { sensitiveArguments: request.sensitiveArguments }
         : {}),
       ...(input.publishDataEvent ? { publishDataEvent: input.publishDataEvent } : {}),
     }, gateSignal);

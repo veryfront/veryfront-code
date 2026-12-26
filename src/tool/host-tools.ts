@@ -63,6 +63,8 @@ export type HostToolDefinition = {
   delegatedPlatformTools?: ToolConfig["delegatedPlatformTools"];
   /** Preview, not yet active: source-owned delegated capability declarations; grant nothing. */
   actsForPerson?: ToolConfig["actsForPerson"];
+  /** Arguments whose values only the tool and a call's approvers read. */
+  sensitiveArguments?: ToolConfig["sensitiveArguments"];
   title?: string;
   description?: string;
   display?: ToolConfig["display"];
@@ -160,6 +162,7 @@ function snapshotHostToolDefinition(value: unknown): Record<string, unknown> | u
     "discovery",
     "display",
     "mcp",
+    "sensitiveArguments",
   ];
   for (let index = 0; index < prototypeFields.length; index++) {
     const key = prototypeFields[index]!;
@@ -354,6 +357,7 @@ export function createToolsFromHostDefinitions(
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
           actsForPerson: definition.actsForPerson,
+          sensitiveArguments: definition.sensitiveArguments,
         };
         materializedTool = dynamicTool(config);
       } else if (isSchemaLike(definition.inputSchema)) {
@@ -367,6 +371,7 @@ export function createToolsFromHostDefinitions(
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
           actsForPerson: definition.actsForPerson,
+          sensitiveArguments: definition.sensitiveArguments,
         };
         materializedTool = tool(config);
         if (definition.outputSchemaJson !== undefined) {
@@ -432,6 +437,7 @@ export function createToolsFromHostDefinitions(
           const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext, {
             title: ownToolTitle(gatedTool.mcp, definition),
             inputSchema: gatedTool.inputSchemaJson,
+            sensitiveArguments: gatedTool.sensitiveArguments,
           });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);

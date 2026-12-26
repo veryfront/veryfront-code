@@ -60,6 +60,14 @@ export interface ToolConfig<TInput = any, TOutput = any> {
   approval?: ToolApproval;
 
   /**
+   * Top-level arguments whose values only this tool and the people who may approve a call read,
+   * such as `["iban"]`. The runtime hides them from the chat stream, the message history and later
+   * model calls, which see `[hidden: sensitive argument]`. An `approval.summary` cannot name them.
+   * What the tool returns or logs is not hidden.
+   */
+  sensitiveArguments?: readonly string[];
+
+  /**
    * Input schema produced via `defineSchema((v) => …)` (or any
    * `SchemaValidator`-backed builder), or a raw JSON Schema object for
    * dynamic/project-authored tools. Schema validators parse before `execute`;
@@ -234,6 +242,8 @@ export interface Tool<TInput = any, TOutput = any> {
   readonly actsForPerson?: readonly ActsForPersonName[];
   /** Approval policy; when set, every call waits for a checker. */
   readonly approval?: ToolApprovalPolicy;
+  /** Arguments whose values only the tool and a call's approvers read. */
+  readonly sensitiveArguments?: readonly string[];
 
   /** Input schema produced by `defineSchema` (or any SchemaValidator-backed builder). */
   inputSchema: Schema<TInput>;
@@ -317,6 +327,8 @@ export interface ToolDefinition {
    * tool is gated and whom it asks.
    */
   approval?: ToolApprovalMetadata;
+  /** Arguments whose values only the tool and a call's approvers read. */
+  sensitiveArguments?: readonly string[];
 }
 
 /**
