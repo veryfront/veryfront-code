@@ -2,7 +2,9 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontApiClient } from "./client.ts";
+import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { enablePrivateVeryfrontApiClientSourceContext, VeryfrontApiClient } from "./client.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import type { VeryfrontAPIConfig } from "./types.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -23,6 +25,73 @@ type ResolvedRetryConfig = {
 };
 
 describe("VeryfrontApiClient", () => {
+  it("discovers and reads preview API routes with the hosted project credential", async () => {
+    const file = {
+      path: "app/api/check/route.ts",
+      type: "function",
+      size: 9,
+      content: "export {}",
+      updated_at: "2026-10-02T00:00:00.000Z",
+    };
+    const projectId = "project-id";
+    const config = {
+      apiBaseUrl: "https://api.example.com",
+      apiToken: createTestServiceToken({ projectId }),
+      projectId,
+      projectSlug: "preview",
+      proxyMode: true,
+    };
+    const client = createClient(config);
+    enablePrivateVeryfrontApiClientSourceContext(client);
+    const branch = { type: "branch", name: "feature/x" } as const;
+    const urls: URL[] = [];
+    await withMockFetch(
+      ((input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        urls.push(url);
+        const base = "/projects/preview/branches/feature%2Fx/files";
+        const included = url.searchParams.get("include_server_functions") === "true";
+        if (url.pathname === base + "/" + encodeURIComponent(file.path) && included) {
+          return Promise.resolve(Response.json(file));
+        }
+        const data = url.pathname === base && included ? [file] : [];
+        return Promise.resolve(Response.json({
+          data,
+          page_info: { self: null, first: null, next: null, prev: null },
+        }));
+      }) as typeof fetch,
+      async () => {
+        const files = await client.listAllFiles({}, branch);
+        assertEquals(files.map((item) => item.path), [file.path]);
+        assertEquals(await client.getFileContent(file.path, {}, branch), file.content);
+        const bytes = await client.getFileContentBytesWithinLimit(file.path, 9, {}, branch);
+        assertEquals(new TextDecoder().decode(bytes), file.content);
+
+        await client.listAllFiles({ withoutContent: true }, branch);
+        assertEquals(urls[3]?.pathname, urls[0]?.pathname);
+        assertEquals(urls[3]?.searchParams.get("limit"), "100");
+        assertEquals(
+          urls[3]?.searchParams.get("fields"),
+          "(id,version_id,path,size,type,updated_at)",
+        );
+
+        await assertRejects(
+          () => client.listAllFiles({}, { type: "branch", name: ".." }),
+          VeryfrontError,
+        );
+        const visitor = createClient({ ...config, apiToken: "member" });
+        enablePrivateVeryfrontApiClientSourceContext(visitor);
+        await visitor.listAllFiles({}, branch);
+        await createClient(config).listAllFiles({}, branch);
+        assertEquals(urls.length, 6);
+        for (const url of urls.slice(4)) {
+          assertEquals(url.pathname, "/projects/preview/files");
+          assertEquals(url.searchParams.get("ref"), "branch:feature/x");
+        }
+      },
+    );
+  });
+
   it("does not expose the stored login token through contextual client accessors", async () => {
     setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
     try {

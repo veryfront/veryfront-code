@@ -1,4 +1,5 @@
 import { logger as baseLogger } from "#veryfront/utils";
+import { readCredentialClaim } from "../credential-claim.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import {
   cancelSharedInitialization,
@@ -183,6 +184,11 @@ export class VeryfrontApiClient {
       this.config.apiBaseUrl,
       tokenProvider,
       retryConfig,
+      undefined,
+      () =>
+        publicConfig.proxyMode === true && !!publicConfig.projectId &&
+        IntrinsicReflectApply(WeakSetPrototypeHas, sourceContextClients, [this]) &&
+        readCredentialClaim(tokenProvider(), "projectId") === publicConfig.projectId,
     );
   }
 
