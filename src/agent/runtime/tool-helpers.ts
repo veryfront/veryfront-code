@@ -1,3 +1,4 @@
+import { remoteMcpRefusalStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
   getCatalogToolDefinition,
   isCatalogPaymentTool,
@@ -724,7 +725,7 @@ async function getUnconnectedIntegrationToolDefinition(
 }
 
 async function getRemoteToolDefinitions(options?: {
-  onSourceListFailure?: () => void;
+  onSourceListFailure?: (source: RemoteToolSource, error: unknown) => void;
   includeIntegrationTools?: boolean;
   allowedRemoteToolNames?: string[];
   remoteToolSources?: RemoteToolSource[];
@@ -775,7 +776,7 @@ async function getRemoteToolDefinitions(options?: {
         ]),
       });
     } catch (error) {
-      options?.onSourceListFailure?.();
+      options?.onSourceListFailure?.(source, error);
       logger.warn("Failed to fetch remote tool definitions from source", {
         sourceId: source.id,
         error: error instanceof Error ? error.message : String(error),
@@ -1531,10 +1532,12 @@ export async function getAvailableTools(
   let integrationDiscovery: RemoteIntegrationToolDiscoveryResult | undefined;
   let integrationCatalogDiscovered = false;
   let sourceListFailed = false;
+  let platformRefusal: 401 | 403 | undefined;
   const definitionsBySource = createPrivateMap<RemoteToolSource, SourceDefinitions>();
   const remoteDefs = strictConfiguredToolsOnly ? [] : await getRemoteToolDefinitions({
-    onSourceListFailure: () => {
+    onSourceListFailure: (source, error) => {
       sourceListFailed = true;
+      if (hasTrustedPlatformSource(source)) platformRefusal ??= remoteMcpRefusalStatus(error);
     },
     onSourceDefinitions: (source, definitions) => definitionsBySource.set(source, definitions),
     discoveredIntegrationToolNames,
@@ -1693,7 +1696,9 @@ export async function getAvailableTools(
       )
     ) {
       if (
-        entry === true && !strictConfiguredToolsOnly && !hasPlatformToolSource &&
+        entry === true && !strictConfiguredToolsOnly &&
+        (!hasPlatformToolSource || platformRefusal) &&
+        !trustedPlatformRemoteToolNames.has(name) &&
         isReservedPlatformToolName(name) && !isSwitchedOffRenamedTool(name) &&
         !resolveVisibleRegistryTool(name, options?.callerAgentId) &&
         !isUnavailableOptionalRemoteTool(
@@ -1796,6 +1801,13 @@ export async function getAvailableTools(
   }
 
   if (unloadablePlatformToolNames.length > 0) {
+    if (platformRefusal) {
+      throw toError(createError({
+        type: "agent",
+        message:
+          `The Veryfront platform tool catalog refused access for this run (HTTP ${platformRefusal}).`,
+      }));
+    }
     throwUnloadablePlatformToolsError(unloadablePlatformToolNames);
   }
 

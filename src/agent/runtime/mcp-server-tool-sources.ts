@@ -508,6 +508,15 @@ function applyRemoteToolCeiling(
   return constrained;
 }
 
+/** Replace the coordinator's API binding, retaining the run's remote tool ceiling. */
+export function delegatedRuntimeRemoteToolSources(source: RemoteToolSource): RemoteToolSource[] {
+  const active = getActiveRuntimeRemoteToolSources() ?? [];
+  const ceiling = getRemoteToolSourcesCeiling(active);
+  const sources = filterPrivateArray(active, (entry) => entry.id !== source.id);
+  pushPrivateArray(sources, applyRemoteToolCeiling(source, ceiling));
+  return withRemoteToolSourceListCeiling(sources, ceiling);
+}
+
 function propagateBootstrapIdentity(
   input: RemoteToolSource,
   output: RemoteToolSource,
