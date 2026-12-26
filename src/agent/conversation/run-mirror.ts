@@ -12,6 +12,7 @@ export type ConversationRunMirrorDisableReason =
   | "run_terminal"
   | "payload_too_large"
   | "auth_rejected"
+  | "superseded_generation"
   | "invalid_acknowledgement"
   | "invalid_event_batch";
 

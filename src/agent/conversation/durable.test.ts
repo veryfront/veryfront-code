@@ -1475,6 +1475,36 @@ describe("agent/durable", () => {
       disableReason: "auth_rejected",
     });
 
+    const supersededController = createConversationRunEventQueueController({
+      canonicalRunId: CANONICAL_ID,
+      authToken: AUTH_TOKEN,
+      apiUrl: API_URL,
+      conversationId: CONVERSATION_ID,
+      runId: "run_queue_controller_superseded",
+      latestEventId: 2,
+      latestExternalEventSequence: 4,
+      maxEventsPerBatch: 2,
+    });
+
+    supersededController.enqueue([{ type: "STATE_DELTA", id: 1 }]);
+    installMockFetch(
+      (async () =>
+        jsonResponse({
+          detail: "Worker event credential belongs to a superseded execution generation",
+          slug: "authorization-denied",
+        }, 403)) as typeof fetch,
+    );
+
+    assertEquals(await supersededController.flush(), {
+      outcome: "stopped",
+      latestEventId: 2,
+      latestExternalEventSequence: 4,
+      pendingEventCount: 0,
+      consecutiveFailures: 0,
+      disabled: true,
+      disableReason: "superseded_generation",
+    });
+
     const stopController = createConversationRunEventQueueController({
       canonicalRunId: CANONICAL_ID,
       authToken: AUTH_TOKEN,

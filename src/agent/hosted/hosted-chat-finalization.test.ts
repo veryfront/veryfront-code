@@ -3631,6 +3631,9 @@ describe("agent/hosted-chat-finalization", () => {
       "ignorable_append_rejection",
       "payload_too_large",
       "auth_rejected",
+      // A fenced worker may still be the generation whose finalize the API defers (a pause it
+      // acknowledged, a cancellation claim), so this stop must not skip finalization either.
+      "superseded_generation",
     ];
 
     for (const disableReason of otherReasons) {
