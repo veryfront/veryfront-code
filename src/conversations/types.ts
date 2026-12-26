@@ -6,17 +6,6 @@
  */
 import type { VeryfrontApiTransport } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
-/** Kind of conversation. */
-export type ConversationType =
-  | "chat"
-  | "default_chat"
-  | "plan"
-  | "research"
-  | "agent_task"
-  | "support"
-  | "channel"
-  | "project_agent";
-
 /** Lifecycle status of a conversation. */
 export type ConversationStatus = "active" | "archived" | "deleted";
 
@@ -100,10 +89,6 @@ export interface ConversationDetails {
   id: string;
   /** Project the conversation belongs to; `null` for a conversation without a project. */
   projectId: string | null;
-  /** Responding agent ID, or `null` when the API omits it. */
-  respondingAgentId: string | null;
-  /** Legacy conversation type. Defaults to `chat` when the API omits it. */
-  type: ConversationType;
   title: string | null;
   summary: string | null;
   status: ConversationStatus;
@@ -183,8 +168,6 @@ export type ConversationParticipantPage = ConversationPageOf<ConversationPartici
 export interface ListConversationsParams {
   /** Project ID or slug. Omit it to list the conversations the credential can read by default. */
   projectReference?: string;
-  /** Conversation type to match, for example `chat`. */
-  type?: string;
   /** Up to 20 participant IDs. A conversation must include every one of them. */
   participantIds?: string[];
   /** Public agent ID of an agent participant. */
@@ -225,8 +208,6 @@ export interface CreateConversationMessageInput extends CreateConversationInitia
 export interface CreateConversationInput {
   /** Project ID or slug. */
   projectReference?: string;
-  /** Defaults to `chat`. */
-  type?: ConversationType;
   title?: string;
   /** JSON object under 64 KB. */
   metadata?: ConversationMetadata;

@@ -7,7 +7,7 @@ import { transferHostedTerminalAuthority } from "./terminal-credential.ts";
 import { type ConversationRunProjection } from "../conversation/durable.ts";
 import { type HostedChildRunIdentifiers } from "./child-status.ts";
 
-/** Input payload for hosted child conversation body. */
+/** Parent context for hosted child run admission. */
 export interface HostedChildConversationBodyInput {
   ensureProjectId?: string | null;
   parentConversationId: string;
@@ -38,26 +38,7 @@ export interface BootstrapHostedChildRunResult extends HostedChildRunIdentifiers
   status: ConversationRunProjection["status"];
 }
 
-/** Builds hosted child conversation body. */
-export function buildHostedChildConversationBody(input: HostedChildConversationBodyInput) {
-  return {
-    ...(input.ensureProjectId ? { project_id: input.ensureProjectId } : {}),
-    type: "project_agent" as const,
-    title: input.description,
-    metadata: {
-      hiddenFromChatList: true,
-      projectAgentChildRun: {
-        parentConversationId: input.parentConversationId,
-        parentRunId: input.parentRunId,
-        spawnedFromMessageId: input.parentMessageId,
-        spawnedFromToolCallId: input.spawnedFromToolCallId,
-        description: input.description,
-      },
-    },
-  };
-}
-
-/** Bootstrap hosted child run helper. */
+/** Admit a child run with the parent's capability. Admission creates its conversation. */
 export async function bootstrapHostedChildRun(
   input: BootstrapHostedChildRunInput,
 ): Promise<BootstrapHostedChildRunResult> {
