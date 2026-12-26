@@ -18,6 +18,8 @@ const inputs: Record<string, Record<string, unknown>> = {
   persona__list_user_audit_logs: {},
   persona__get_user_audit_log: { userAuditLogId: "ual_ABC123" },
   persona__search_webhook_events: {},
+  persona__list_inquiry_sessions: inquiry,
+  persona__get_inquiry_session: { inquirySessionId: "iqse_ABC123" },
   persona__list_inquiry_templates: {},
   persona__get_inquiry_template: template,
   persona__list_inquiry_template_versions: template,

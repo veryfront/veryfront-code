@@ -136,6 +136,74 @@ describe("Persona inquiry templates", () => {
   });
 });
 
+describe("Persona inquiry sessions", () => {
+  // Trimmed list and detail examples from Persona's API reference.
+  // https://docs.withpersona.com/api-reference/inquiry-sessions/list-all-inquiry-sessions
+  // https://docs.withpersona.com/api-reference/inquiry-sessions/retrieve-an-inquiry-session
+  const session = {
+    type: "inquiry-session",
+    id: "iqse_ABC123",
+    attributes: {
+      status: "expired",
+      "device-type": "desktop",
+      "device-name": null,
+      "browser-name": "Chrome",
+      "is-proxy": false,
+    },
+    relationships: {
+      inquiry: { data: { type: "inquiry", id: "inq_ABC123" } },
+      device: { data: { type: "device", id: "dev_ABC123" } },
+    },
+  };
+  const list = "persona__list_inquiry_sessions";
+  const get = "persona__get_inquiry_session";
+
+  it("lists sessions with and without an inquiry filter", async () => {
+    const payload = { data: [session], links: { prev: null, next: null } };
+    await read(list, {}, "inquiry-sessions", payload);
+    await read(
+      list,
+      { inquiryId: "inq_ABC123" },
+      "inquiry-sessions?filter%5Binquiry-id%5D=inq_ABC123",
+      payload,
+    );
+  });
+
+  it("keeps the inquiry filter when paging through sessions in either direction", async () => {
+    const filter = { inquiryId: "inq_ABC123", pageSize: 1 };
+    const path = "inquiry-sessions?filter%5Binquiry-id%5D=inq_ABC123&page%5Bsize%5D=1";
+    const next = `${path}&page%5Bafter%5D=iqse_ABC123`;
+    const prev = `${path}&page%5Bbefore%5D=iqse_XYZ789`;
+    const first = { data: [session], links: { prev: null, next: `/api/v1/${next}` } };
+    await read(list, filter, path, first);
+    await read(list, { ...filter, pageAfter: session.id }, next, {
+      data: [{ ...session, id: "iqse_XYZ789" }],
+      links: { prev: `/api/v1/${prev}`, next: null },
+    });
+    await read(list, { ...filter, pageBefore: "iqse_XYZ789" }, prev, first);
+  });
+
+  it("retrieves a session with device data and inquiry relationships", async () => {
+    await read(get, { inquirySessionId: session.id }, "inquiry-sessions/iqse_ABC123", {
+      data: session,
+    });
+  });
+
+  it("requires a session ID and rejects swapped inquiry and session IDs", async () => {
+    await assertRejects(() => read(get, {}, "", {}), Error, '"inquirySessionId" is required');
+    await assertRejects(
+      () => read(get, { inquirySessionId: "inq_ABC123" }, "", {}),
+      Error,
+      '"inquirySessionId" does not match',
+    );
+    await assertRejects(
+      () => read(list, { inquiryId: session.id }, "", {}),
+      Error,
+      '"inquiryId" does not match',
+    );
+  });
+});
+
 // Trimmed Persona examples with synthetic IDs and additional pagination links.
 // https://docs.withpersona.com/api-reference/workflows/list-all-workflow-runs
 // https://docs.withpersona.com/api-reference/workflows/retrieve-a-workflow-run

@@ -54566,6 +54566,79 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_inquiry_sessions",
+      "name": "List Inquiry Sessions",
+      "description": "List inquiry sessions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Limit sessions to this inquiry (inq_...). Omit to list sessions across the account.",
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+            "queryName": "filter[inquiry-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_inquiry_session",
+      "name": "Get Inquiry Session",
+      "description": "Get inquiry session and device details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions/{inquirySessionId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquirySessionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry session ID from List Inquiry Sessions (iqse_...)",
+            "required": true,
+            "pattern": "^iqse_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
       "id": "persona__list_inquiry_templates",
       "name": "List Inquiry Templates",
       "description": "List inquiry templates",
@@ -55146,6 +55219,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
         "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
+        "To list inquiry sessions and inspect device details, use a key with session read permission.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
         "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
         "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
