@@ -59,6 +59,10 @@ export interface CommandResult {
   stdout: string;
   stderr: string;
   exitCode: number;
+  /** Whether standard output was cut short. Omitted when the sandbox does not report it. */
+  stdoutTruncated?: boolean;
+  /** Whether standard error was cut short. Omitted when the sandbox does not report it. */
+  stderrTruncated?: boolean;
 }
 
 /** Streaming event emitted during command execution. */

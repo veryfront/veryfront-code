@@ -1,4 +1,8 @@
-import type { RunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import { copyPrivateMap } from "#veryfront/security/private-map.ts";
+import type {
+  createExecutorRunEventTransport,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import {
   type ExecutorProjectRunCredentials,
   snapshotExecutorProjectRunCredentials,
@@ -34,6 +38,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
   hostStop?: RunStopTransport;
+  hostEvents?: ReturnType<typeof createExecutorRunEventTransport>;
   projectDir: string;
   signal: AbortSignal;
 }): Promise<InstalledExecutorRuntime> {
@@ -47,6 +52,15 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
   const hostStop = options.hostStop;
+  const hostEvents = options.hostEvents;
+  if (
+    input.hostEvents === true
+      ? typeof hostEvents?.append !== "function" || hostEvents.bodyOperation?.mode !== "stream" ||
+        typeof hostEvents.bodyOperation.handle !== "function"
+      : hostEvents !== undefined
+  ) {
+    throw new TypeError("Run event transport does not match installation");
+  }
   if (
     (input.hostStopExpiresAt !== undefined) !== (hostStop !== undefined) ||
     hostStop?.expiresAt !== (input.hostStopExpiresAt ?? undefined)
@@ -71,6 +85,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   const application = await createInstalledProjectApplicationRuntime({
     installation: input,
     hostStop,
+    hostAppend: hostEvents?.append,
     configuration,
     signal,
     projectDir: options.projectDir,
@@ -152,5 +167,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   }
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
-  return { operations: runtime.operations, close, settled: retired.promise };
+  const operations = copyPrivateMap(runtime.operations);
+  if (hostEvents) operations.set("project.run.event-body", hostEvents.bodyOperation);
+  return { operations, close, settled: retired.promise };
 }

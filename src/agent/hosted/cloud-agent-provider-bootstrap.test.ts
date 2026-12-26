@@ -1,5 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { AsyncLocalStorageContextManager } from "npm:@opentelemetry/context-async-hooks@2.12.1";
 import { context as otelContext, trace } from "npm:@opentelemetry/api@1.9.1";
 import {
@@ -13,6 +14,7 @@ import {
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
 import { NodeTelemetryProviderName } from "#veryfront/extensions/observability/index.ts";
+import type { HostedHostToolPolicy } from "./chat-runtime-tool-assembly.ts";
 import { createDetachedRunTracker } from "../service/detached-run-tracker.ts";
 import { createHostedRunControlHandler } from "../service/run-control-handler.ts";
 import { createHostedServiceAuth } from "../service/auth.ts";
@@ -168,4 +170,62 @@ Deno.test("standalone hosted run denials use Node telemetry when the server shim
     trace.disable();
     await provider.shutdown();
   }
+});
+
+function resolveWithStartupTools(optionalEagerToolsByScope: unknown) {
+  return resolveNodeVeryfrontCloudAgentServiceOptions({
+    serviceName: "agent",
+    env: { OTEL_TRACES_ENABLED: "false" },
+    createBashTool: () => Promise.resolve({ tools: {} }),
+    hostToolPolicy: {
+      allow: [],
+      optionalEagerToolsByScope:
+        optionalEagerToolsByScope as HostedHostToolPolicy["optionalEagerToolsByScope"],
+    },
+  });
+}
+
+it("service startup rejects malformed chat scopes before a chat selects them", async () => {
+  for (const invalid of [[], null, { acount: ["read"] }, "project"]) {
+    await assertRejects(
+      () => resolveWithStartupTools(invalid),
+      Error,
+      "hostToolPolicy.optionalEagerToolsByScope",
+    );
+  }
+});
+
+it("service startup names the invalid scoped tool list", async () => {
+  for (const scope of ["account", "project"]) {
+    await assertRejects(
+      () => resolveWithStartupTools({ [scope]: Array(17).fill("read") }),
+      Error,
+      `hostToolPolicy.optionalEagerToolsByScope.${scope} must contain at most 16`,
+    );
+  }
+});
+
+it("service startup snapshots both scoped lists without reading accessors", async () => {
+  const account = ["read_account"];
+  const project = ["read_project"];
+  const options = await resolveWithStartupTools({ account, project });
+  account.push("other");
+  project.length = 0;
+  assertEquals(options.hostToolPolicy?.optionalEagerToolsByScope, {
+    account: ["read_account"],
+    project: ["read_project"],
+  });
+  let reads = 0;
+  await assertRejects(
+    () =>
+      resolveWithStartupTools({
+        get account() {
+          reads++;
+          return [];
+        },
+      }),
+    Error,
+    "hostToolPolicy.optionalEagerToolsByScope.account",
+  );
+  assertEquals(reads, 0);
 });

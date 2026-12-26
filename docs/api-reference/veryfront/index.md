@@ -2,6 +2,7 @@
 title: "veryfront"
 description: "Configuration, server bootstrap, routing, data fetching, and input validation."
 order: 1
+status: stable
 ---
 
 ## Import

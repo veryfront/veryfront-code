@@ -18,7 +18,6 @@ import {
   extractUploadId,
   getApiConversationSchema,
   getApiMessageSchema,
-  getConversationTypeSchema,
   getMessagePartSchema,
   getMessageStatusSchema,
   hasIncompleteToolParts,
@@ -35,7 +34,6 @@ import { convertUiMessagesToProviderModelMessages } from "./provider-message-con
 
 const apiConversationSchema = getApiConversationSchema();
 const apiMessageSchema = getApiMessageSchema();
-const conversationTypeSchema = getConversationTypeSchema();
 const messagePartSchema = getMessagePartSchema();
 const messageStatusSchema = getMessageStatusSchema();
 const GITHUB_PR_DIFF_INPUT = { owner: "veryfront", repo: "veryfront-code", pull_number: 3092 };
@@ -168,30 +166,19 @@ describe("chat/conversation schemas", () => {
       }).success,
       true,
     );
-    assertEquals(conversationTypeSchema.safeParse("project_agent").success, true);
     assertEquals(messageStatusSchema.safeParse("cancelled").success, true);
+    const conversation = {
+      id: "conv-1",
+      status: "active",
+      messageCount: 1,
+      createdBy: "user-1",
+      createdAt: "2024-01-01T00:00:00Z",
+      updatedAt: "2024-01-01T00:00:00Z",
+    };
+    assertEquals(apiConversationSchema.parse(conversation), conversation);
     assertEquals(
-      apiConversationSchema.safeParse({
-        id: "conv-1",
-        type: "default_chat",
-        status: "active",
-        messageCount: 1,
-        createdBy: "user-1",
-        createdAt: "2024-01-01T00:00:00Z",
-        updatedAt: "2024-01-01T00:00:00Z",
-      }).success,
-      true,
-    );
-    assertEquals(
-      apiConversationSchema.safeParse({
-        id: "conv-2",
-        status: "active",
-        messageCount: 0,
-        createdBy: "user-1",
-        createdAt: "2024-01-01T00:00:00Z",
-        updatedAt: "2024-01-01T00:00:00Z",
-      }).success,
-      true,
+      apiConversationSchema.parse({ ...conversation, type: "default_chat" }),
+      conversation,
     );
     assertEquals(
       apiMessageSchema.safeParse({

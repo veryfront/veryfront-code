@@ -1,6 +1,7 @@
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { encodeBase64Bytes } from "#veryfront/utils/base64url.ts";
-import type { ExecutorOperationContext } from "../executor/channel.ts";
+import { MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES } from "../conversation/run-event-limits.ts";
+import type { ExecutorChannel, ExecutorOperationContext } from "../executor/channel.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { RunCredentialVault } from "./run-credential-vault.ts";
 import { EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
@@ -16,6 +17,7 @@ import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
  */
 export const RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES = EXECUTOR_MAX_FRAME_BYTES - 2048;
 
+const BODY_CHUNK_CHARS = 32 * 1024;
 const hostFetch = globalThis.fetch;
 // Every UTF-16 unit encodes to at least one JSON byte, so the unit bound is only a cheap
 // pre-check; the encoded byte budget below is the binding limit.
@@ -23,6 +25,12 @@ const requestSchema = defineSchema((v) =>
   v.object({
     routeId: v.string().min(1).max(128),
     body: v.string().max(RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES).optional(),
+    bodyRef: v.object({
+      id: v.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      bytes: v.number().int().positive().max(MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES),
+    }).strict().optional(),
+    stepKind: v.enum(["task-child-start", "workflow-node-start", "workflow-node-finish"] as const)
+      .optional(),
     observationDigest: v.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict()
 );
@@ -41,28 +49,57 @@ const unavailable = () => new Error("Run credential egress unavailable");
 // Schema snapshots share run.events but do not use an observation retry key.
 function resolveObservationKey(
   route: HostRoute,
-  request: { body?: string; observationDigest?: string },
+  request: {
+    body?: string;
+    bodyRef?: { id: number; bytes: number };
+    observationDigest?: string;
+    stepKind?: string;
+  },
 ): string | undefined {
+  const append = route.method === "POST" && route.credential === "eventToken" &&
+    (route.id === "run.events" || route.id === "run.embedding-contexts");
+  if (request.bodyRef && (!append || request.body !== undefined)) throw unavailable();
+  if (request.stepKind !== undefined && (route.id !== "run.events" || !request.observationDigest)) {
+    throw unavailable();
+  }
   if (request.observationDigest === undefined) {
     if (route.id === "run.embedding-contexts") throw unavailable();
     return undefined;
   }
-  if (
-    route.method !== "POST" || route.credential !== "eventToken" ||
-    (route.id !== "run.events" && route.id !== "run.embedding-contexts") ||
-    request.body === undefined
-  ) throw unavailable();
-  return `project-runtime-observation:${request.observationDigest}`;
+  if (!append || (request.body === undefined && !request.bodyRef)) throw unavailable();
+  return `${request.stepKind ?? "project-runtime-observation"}:${request.observationDigest}`;
+}
+
+/** The channel enforces sequence and credit. Refuse truncated and oversized bodies before fetch. */
+async function readAppendBody(
+  stream: ExecutorChannel["stream"],
+  ref: { id: number; bytes: number },
+  signal: AbortSignal,
+  timeoutMs: number,
+) {
+  let text = "";
+  for await (const chunk of stream("project.run.event-body", ref.id, { signal, timeoutMs })) {
+    signal.throwIfAborted();
+    if (
+      typeof chunk !== "string" || !chunk.length || chunk.length > BODY_CHUNK_CHARS ||
+      text.length % BODY_CHUNK_CHARS !== 0 || text.length + chunk.length > ref.bytes
+    ) throw unavailable();
+    text += chunk;
+  }
+  signal.throwIfAborted();
+  if (utf8ByteLength(text, ref.bytes) !== ref.bytes) throw unavailable();
+  return text;
 }
 
 /**
  * Host-only reverse operation for fixed GET and JSON POST destinations. The authenticated
  * executor chooses a logical route, never a URL, method or header. Route admission
  * belongs to the project-free broker, not to project configuration or channel data.
- * Installed HTTPS runs use this operation for stop polling and acknowledgements.
+ * Installed HTTPS runs use this operation for observations, child steps, schema capture and stop calls.
  */
 export function createRunCredentialEgressOperation(options: {
   vault: RunCredentialVault;
+  stream?: ExecutorChannel["stream"];
   signal: AbortSignal;
   allowedOrigins: readonly string[];
   routes: readonly HostRoute[];
@@ -72,6 +109,8 @@ export function createRunCredentialEgressOperation(options: {
   handle(value: JsonValue, context: ExecutorOperationContext): AsyncIterable<JsonValue>;
 } {
   const vault = options.vault, owner = options.signal, transport = options.fetch ?? hostFetch;
+  const stream = options.stream;
+  let readingBody = false;
   const origins = new Set(options.allowedOrigins.map((value) => {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.origin !== value) throw unavailable();
@@ -102,12 +141,15 @@ export function createRunCredentialEgressOperation(options: {
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 86_400_000) {
         throw unavailable();
       }
+      const ref = request.data.bodyRef;
+      if (ref && (!stream || readingBody)) throw unavailable();
       const lifetime = new AbortController();
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       const cancelRead = () => {
         void reader?.cancel().catch(() => {});
       };
       let detachAbort = () => {};
+      if (ref) readingBody = true;
       try {
         const signal = AbortSignal.any([
           owner,
@@ -119,6 +161,9 @@ export function createRunCredentialEgressOperation(options: {
         signal.addEventListener("abort", cancelRead, { once: true });
         detachAbort = () => signal.removeEventListener("abort", cancelRead);
         signal.throwIfAborted();
+        const body = ref
+          ? await readAppendBody(stream!, ref, signal, Math.ceil(remaining))
+          : request.data.body;
         // Some runtimes lose the credential mode on Request. Set it at the fetch boundary too.
         const policy = { credentials: "omit" } as const;
         const outbound = vault.withCredentials(context, (credentials) => {
@@ -130,7 +175,7 @@ export function createRunCredentialEgressOperation(options: {
           return new Request(route.url, {
             method: route.method,
             headers,
-            body: route.method === "POST" ? request.data.body ?? "{}" : undefined,
+            body: route.method === "POST" ? body ?? "{}" : undefined,
             redirect: "error",
             ...policy,
             signal,
@@ -172,6 +217,7 @@ export function createRunCredentialEgressOperation(options: {
       } catch {
         throw unavailable();
       } finally {
+        if (ref) readingBody = false;
         lifetime.abort();
         detachAbort();
         try {

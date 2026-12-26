@@ -154,7 +154,7 @@ Keep its name `veryfront` and version `1.0` for compatibility with existing inst
 ### Prerequisites
 
 - **Deno 2.6+** (required)
-- **Node.js 22+** or **Bun 1.0+** (alternative runtimes for npm distribution)
+- For the npm distribution, see the [runtime requirements](docs/getting-started/installation.md#requirements).
 
 ### Installation
 
@@ -434,58 +434,52 @@ Brief description of changes
 
 ## Release Process
 
-Releases are automated via GitHub Actions. When you push a version tag, CI automatically builds and publishes to npm.
+### Write an upgrade note
 
-### Quick Release
+Add an entry under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md). Use one
+of `Breaking`, `Deprecated`, `Added`, `Changed` or `Fixed` and explain what a
+caller should do when upgrading.
 
-```bash
-# 1. Update version in deno.json (e.g., "version": "0.0.68")
-# 2. Commit and merge to main
-# 3. Create and push tag:
-git checkout main && git pull
-git tag v0.0.68
-git push origin v0.0.68
+```markdown
+### Breaking: Rename the message type
+
+Replace imports of `OldMessage` with `Message`.
+
+Affected exports
+
+- `./chat#OldMessage export-removed`
 ```
 
-CI will automatically:
+Include each new break key from `scripts/api/approved-breaks.json` in backticks
+in the relevant entry. The check ignores approvals already present in the
+previous stable tag with the same reason and migration.
 
-- Validate tag matches `deno.json` version
-- Build the npm package (`deno task build:npm`)
-- Publish to npm
-- Create a GitHub Release with auto-generated notes
+### Prepare a stable release
 
-### Using the Release Script (Alternative)
+RC builds leave the pending entries in place. From a clean release branch,
+preview the next stable patch with `deno task release patch --dry-run`.
+Use `deno task release patch` to prepare the release commit. You can also
+specify `minor`, `major` or an explicit version such as `1.2.3`.
 
-For a guided release process, use the release task:
-
-```bash
-# Patch release (0.0.1 -> 0.0.2)
-deno task release patch
-
-# Minor release (0.1.0 -> 0.2.0)
-deno task release minor
-
-# Major release (1.0.0 -> 2.0.0)
-deno task release major
-
-# Specific version
-deno task release 1.2.3
-```
-
-The script will:
-
-1. Run tests to ensure stability
-2. Update the version in `deno.json`
-3. Build the npm package
-4. Prompt to publish (or you can push the tag for CI to publish)
-
-### Dry Run
-
-Preview the release process without making changes:
+The stable release task runs
+`deno task release:changelog` after updating the version. If you prepare the
+version bump directly in a release PR, run the same step after setting the
+stable version in `deno.json`.
 
 ```bash
-deno task release patch --dry-run
+git fetch origin --tags
+deno task release:changelog
 ```
+
+Commit the generated changelog with the version bump. The task groups entries
+under the new version and UTC date and leaves an empty `Unreleased` section.
+CI replays the transformation from the parent of the version bump. If an entry
+lands before the bump, refresh the branch, restore the base changelog and run
+the task again. Later commits can add entries to `Unreleased` without changing
+the notes for this version. CI checks the dated notes again before publication.
+
+On merge, CI tags the tested commit and puts the version section above the
+generated GitHub release notes. Leave tag creation to CI.
 
 ### Version Numbering
 
@@ -495,23 +489,55 @@ We follow [Semantic Versioning](https://semver.org/):
 - **Minor** (0.x.0): New features, backward-compatible changes
 - **Major** (x.0.0): Breaking changes
 
+### Change the public API
+
+Every entry point in `deno.json` has a status in `scripts/api/public-api.json`:
+
+| Status     | Promise                                                               |
+| ---------- | --------------------------------------------------------------------- |
+| `stable`   | Follows semantic versioning.                                          |
+| `beta`     | Documented and usable, but can change in a minor release.             |
+| `internal` | For Veryfront's own packages and hosts. It can change in any release. |
+| `remove`   | Repeats another entry point and is planned for removal.               |
+
+CI compares the built package with the last npm release. It refuses every change
+to the type declaration of a stable export, including the private types that the
+declaration refers to. It also refuses a change to a released line in
+`tests/integration/public-api/`.
+
+The check does not judge whether a changed type is compatible. A new optional
+property needs an approval too, with `--compatible`. New exports, new entry points
+and new tests need none. The check reads types only: it cannot see a change in
+behavior that no contract test covers.
+
+Keep the old export working where you can: add the new one, mark the old one
+`@deprecated` with its replacement, and remove it in the next major version. If a
+break is needed, record why and what a project has to change:
+
+```bash
+deno task build:npm
+deno task public-api:check --approve --reason "<why>" --migration "<what to change>"
+```
+
+This approves every reported change. For unrelated changes, add
+`--only <entry>#<export>` and approve each one with its own reason.
+
+Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and
+[write an upgrade note](#write-an-upgrade-note) that lists each break key. A maintainer reviews the approval with the pull
+request. An approval covers the declaration or test file as it was approved: change it again and
+it needs another one. It counts until the next release contains it. Add
+`--compatible` only when no project has to change anything. After 1.0, any other
+approved break also needs a new major version.
+
 ### CI/CD Pipeline
 
-| Trigger       | Workflow   | Action                                                                 |
-| ------------- | ---------- | ---------------------------------------------------------------------- |
-| PR to main    | `cicd.yml` | Runs format, lint, typecheck, unit, integration, binary e2e tests      |
-| Push to main  | `cicd.yml` | Runs tests, builds binaries, publishes RC to npm                       |
-| Push tag `v*` | `cicd.yml` | Validates version, builds binaries, publishes to npm, updates Homebrew |
+| Trigger                     | Workflow   | Action                                                                 |
+| --------------------------- | ---------- | ---------------------------------------------------------------------- |
+| PR to main                  | `cicd.yml` | Runs format, lint, typecheck, unit, integration, binary e2e tests      |
+| RC push to main             | `cicd.yml` | Runs tests and publishes a numbered RC                                 |
+| Stable version bump on main | `cicd.yml` | Checks the changelog, publishes to npm and creates the tag and release |
 
 ### Troubleshooting
-
-**Tag doesn't match deno.json version:**
-
-```
-Error: Tag version (0.0.68) doesn't match deno.json version (0.0.67)
-```
-
-Fix: Update `deno.json` version before creating the tag.
 
 **npm publish fails:**
 

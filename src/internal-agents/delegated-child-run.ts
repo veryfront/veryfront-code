@@ -1,7 +1,20 @@
+import type { createConnectedLocalPlatformTools } from "#veryfront/agent/ag-ui/connected-local-platform-tools.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { createLivePlatformMcpSource } from "#veryfront/agent/platform-mcp-tool-source.ts";
+import {
+  bindRemoteToolSourceToProject,
+  delegatedRuntimeRemoteToolSources,
+  VERYFRONT_API_MCP_SOURCE_ID,
+} from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
+import { runWithExactRuntimeRemoteToolSources } from "#veryfront/agent/runtime/remote-tool-source-context.ts";
+import { createProjectScopedMcpUrl } from "#veryfront/agent/service/project-scoped-mcp-url.ts";
+import { createPlatformRemoteMCPToolSourceFactoryWithTransport } from "#veryfront/tool/remote-mcp.ts";
 import { instrumentConversationRunFetch } from "#veryfront/agent/conversation/durable.ts";
 import {
   acceptWorkflowInheritedRunAdmission,
   hostedInheritedInferenceModelResolver,
+  hostedInheritedInvocationCredentialReader,
+  hostedTerminalToolSourceFactory,
   RUN_TERMINAL_TOKEN_HEADER,
 } from "#veryfront/agent/hosted/terminal-credential.ts";
 import {
@@ -61,6 +74,55 @@ export interface DelegatedChildRunScope {
   run<T>(operation: () => Promise<T>): Promise<T>;
   /** End the scope; later delegate calls are refused. */
   close(): void;
+}
+
+/** Each admitted child owns its MCP sessions, including nested delegates. */
+function delegatedPlatformTools(
+  apiUrl: string,
+  transport: typeof fetch,
+): Pick<ReturnType<typeof createConnectedLocalPlatformTools>, "run" | "revoke"> {
+  const cleanups = createPrivateWeakStore<object, () => Promise<void>>();
+  const endpoint = `${apiUrl}/mcp`;
+  const createSource = createPlatformRemoteMCPToolSourceFactoryWithTransport({
+    trustedEndpoints: [endpoint],
+    requestFetch: transport,
+  });
+  return {
+    async run({ owner, scope, canonicalRunId, signal }, operation) {
+      const readToken = "runId" in owner
+        ? hostedInheritedInvocationCredentialReader(owner)
+        : undefined;
+      if (!readToken) throw new Error("Inherited child invocation authority is required");
+      let active = true;
+      const factory = hostedTerminalToolSourceFactory(owner, endpoint, createSource, () => {
+        if (!active) throw new Error("Delegated agent run has ended");
+        signal.throwIfAborted();
+        return readToken();
+      });
+      const raw = factory({
+        id: VERYFRONT_API_MCP_SOURCE_ID,
+        endpoint: createProjectScopedMcpUrl(endpoint, scope.projectId),
+      }, { kind: "veryfront-api" });
+      cleanups.set(owner, async () => {
+        active = false;
+        await raw.dispose?.();
+      });
+      const source = bindRemoteToolSourceToProject(
+        createLivePlatformMcpSource(raw, {
+          runId: canonicalRunId,
+          runIdBindsToolAuthorization: true,
+        }),
+        scope.projectId,
+      );
+      return await runWithExactRuntimeRemoteToolSources(
+        delegatedRuntimeRemoteToolSources(source),
+        operation,
+      );
+    },
+    async revoke(owner) {
+      await cleanups.get(owner)?.();
+    },
+  };
 }
 
 /**
@@ -169,6 +231,9 @@ export function createDelegatedChildRunScope(
         return { success: output.status !== "error", output, executionTime: 0 };
       },
       active,
+      false,
+      false,
+      { tools: delegatedPlatformTools(binding.apiUrl, transport), agentId: invocation.agentId },
     );
     if (!result.success) throw new Error(result.error ?? "Delegated agent failed");
     return "terminalReceipt" in child && child.terminalReceipt.outputFormat === "text-data-v1"

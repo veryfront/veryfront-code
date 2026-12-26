@@ -1,3 +1,4 @@
+import { validateBuildApprovals } from "#cli/approval-validation";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { dim } from "#cli/ui";
@@ -246,6 +247,7 @@ async function runEmbeddedBuild(projectDir: string, outputDir?: string): Promise
   // contains the project.
   const adapter = await runtime.get();
   const config = await getConfig(projectDir, adapter);
+  await validateBuildApprovals(projectDir, config);
   // `clearsOutputDir: false` because `buildEmbeddedPreset` only mkdir's and
   // writes into the target; unlike the production build it never removes it.
   // Without this, `--preset embedded -o .` — a plausible call for a preset

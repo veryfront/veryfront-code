@@ -1,5 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
@@ -293,6 +295,31 @@ describe("rendering/snippet-renderer", () => {
         clearReactVersionCache();
       }
     });
+
+    for (const content of ["hello <SourceMarker>", "<SourceMarker>"]) {
+      it(`keeps parser details out of logs for ${content}`, async () => {
+        const records: LogEntry[] = [];
+        const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+        try {
+          const { html } = await renderSnippet(content, {
+            mode: "development",
+            projectDir: "/snippet-error-project",
+            projectSlug: "snippet-source-error",
+            projectId: "snippet-error-project",
+            adapter: createMockAdapter(),
+            isLocalProject: false,
+          });
+          assertStringIncludes(html, "SourceMarker");
+          assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+          assertEquals(
+            records.find((entry) => entry.message === "Render failed")?.context?.rule,
+            "end-tag-mismatch",
+          );
+        } finally {
+          unsubscribe();
+        }
+      });
+    }
 
     /** Compile stub whose failure message carries attacker-influenced markup. */
     const failWithHostileMessage: ContentProcessor["compileMdx"] = () =>

@@ -10,7 +10,8 @@ import {
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { EVAL_RECORD_TIMEOUT } from "#veryfront/errors";
-import { throwIfAborted as throwIfEvalAborted } from "#veryfront/utils/abort.ts";
+import { checkRunOutputLimit } from "#veryfront/task/run-output-limit.ts";
+import { awaitAbortable, throwIfAborted as throwIfEvalAborted } from "#veryfront/utils/abort.ts";
 import { normalizeTimerDurationMs } from "#veryfront/utils/timer.ts";
 import {
   createEvalReportExporterRegistry,
@@ -346,14 +347,14 @@ function createMissingExporterResult(exporterId: string): EvalReportExportResult
 
 function metricEvaluationFailure(
   metric: EvalDefinition["metrics"][number],
-  error: unknown,
+  explanation: string,
 ): EvalMetricResult {
   return {
     name: metric.name,
     family: metric.family,
     severity: metric.severity,
     pass: false,
-    explanation: `Metric evaluation failed: ${stringifyEvalError(error)}`,
+    explanation,
   };
 }
 
@@ -521,9 +522,23 @@ function throwIfModelAccessDenied(
   if (denial) throw createEvalModelAccessDeniedError(definition.id, denial, error, refusedCall);
 }
 
+type RecordOptions = RunEvalOptions & { hostedTool: boolean };
+
+function diagnosticOverrun(
+  options: RecordOptions,
+  label: string,
+  message: string | undefined,
+): string | undefined {
+  if (!options.hostedTool || typeof message !== "string") return;
+  const limit = checkRunOutputLimit(message);
+  if (!limit) return;
+  const { size_bytes, limit_bytes } = limit.detail;
+  return `${label} is ${size_bytes} bytes, over the limit of ${limit_bytes} bytes`;
+}
+
 async function runRecord(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
@@ -568,6 +583,20 @@ async function runRecord(
       ...(definition.targetKind === "tool" ? { output: undefined } : { text: "" }),
       completed: false,
       error: stringifyEvalError(error),
+    };
+  }
+
+  // A thrown tool error can have no output. Bound its diagnostic before it
+  // reaches grading and the trace. An overrun is never an expected tool error.
+  const toolError = diagnosticOverrun(options, "Tool error message", result.error);
+  if (toolError) {
+    const { toolCallId, durationMs } = result as EvalToolAdapterResult;
+    result = {
+      toolCallId,
+      durationMs,
+      output: undefined,
+      completed: false,
+      error: toolError,
     };
   }
 
@@ -623,18 +652,24 @@ async function runRecord(
   for (const metric of definition.metrics) {
     stopIfTimedOut();
     try {
-      metricResults.push(
-        normalizeMetricResult(
-          metric,
-          await metric.evaluate(record, signal ? { signal } : undefined),
-        ),
+      const grade = normalizeMetricResult(
+        metric,
+        await metric.evaluate(record, signal ? { signal } : undefined),
       );
+      const overrun = diagnosticOverrun(options, "Metric explanation", grade.explanation);
+      if (overrun) {
+        metricResults.push(metricEvaluationFailure(metric, overrun));
+        evaluationErrors.push(overrun);
+      } else {
+        metricResults.push(grade);
+      }
     } catch (error) {
       // A refused judge names its metric, so the run's error says which call to fix.
       throwIfModelAccessDenied(definition, error, `metric "${metric.name}"`);
-      const failure = metricEvaluationFailure(metric, error);
-      metricResults.push(failure);
-      evaluationErrors.push(failure.explanation ?? `${metric.name} evaluation failed`);
+      const message = `Metric evaluation failed: ${stringifyEvalError(error)}`;
+      const explanation = diagnosticOverrun(options, "Metric error message", message) ?? message;
+      metricResults.push(metricEvaluationFailure(metric, explanation));
+      evaluationErrors.push(explanation);
     }
   }
   record.metrics = metricResults;
@@ -656,18 +691,18 @@ async function runRecord(
       // A check that throws on the output of a target that already failed is a
       // consequence of that failure, not a defect in the check. Say so, so the
       // report does not send the author to debug eval logic that is fine.
-      evaluationErrors.push(
-        record.error
-          ? `Eval check could not evaluate the failed target output: ${stringifyEvalError(error)}`
-          : `Eval check failed: ${stringifyEvalError(error)}`,
-      );
+      const message = record.error
+        ? `Eval check could not evaluate the failed target output: ${stringifyEvalError(error)}`
+        : `Eval check failed: ${stringifyEvalError(error)}`;
+      evaluationErrors.push(diagnosticOverrun(options, "Check error message", message) ?? message);
     }
   }
   record.checks = checks;
 
   if (evaluationErrors.length > 0) {
     delete record.outcome;
-    record.error = [record.error, ...evaluationErrors].filter(Boolean).join("; ");
+    const combined = [record.error, ...evaluationErrors].filter(Boolean).join("; ");
+    record.error = diagnosticOverrun(options, "Combined eval error", combined) ?? combined;
     record.completed = false;
   }
 
@@ -689,6 +724,24 @@ function formatRecordTimeout(ms: number): string {
   return `${Number.isInteger(seconds) ? seconds : Number(seconds.toFixed(3))}s`;
 }
 
+const TOOL_CLEANUP_GRACE_MS = 100;
+
+// Reuse a worker only after its cancelled case has finished unwinding. The
+// deadline bounds cleanup even if the tool ignores its signal indefinitely.
+async function waitForToolCleanup(
+  work: Promise<EvalRecord>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const grace = Promise.withResolvers<boolean>();
+  const timer = setTimeout(() => grace.resolve(false), TOOL_CLEANUP_GRACE_MS);
+  try {
+    const settled = work.then(() => true, () => true);
+    return await awaitAbortable(Promise.race([settled, grace.promise]), signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Run one record against its deadline. The deadline covers the whole record,
  * target execution, metrics, and checks, and returns control even when the
@@ -696,14 +749,17 @@ function formatRecordTimeout(ms: number): string {
  */
 async function runRecordWithinTimeout(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
   timeoutMs: number,
-): Promise<EvalRecord> {
+  blocked: boolean,
+): Promise<{ record: EvalRecord; timedOutWork?: Promise<EvalRecord> }> {
   if (timeoutMs === 0) {
-    return await runRecord(definition, options, example, repetition, runId, options.signal);
+    return {
+      record: await runRecord(definition, options, example, repetition, runId, options.signal),
+    };
   }
 
   const started = Date.now();
@@ -714,6 +770,30 @@ async function runRecordWithinTimeout(
   // Set once a tool target was invoked, so a timeout still reports the mapped
   // input the tool actually received.
   let executionInput: { value: unknown } | undefined;
+  const incomplete = (error: string, durationMs: number): EvalRecord => ({
+    id: `${example.id}:${repetition}`,
+    evalId: definition.id,
+    exampleId: example.id,
+    repetition,
+    input: example.input,
+    ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
+    output: undefined,
+    ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
+    ...(executionInput ? { executionInput: executionInput.value } : {}),
+    metadata: example.metadata ?? {},
+    trace: normalizeTrace(),
+    usage: {},
+    durationMs,
+    completed: false,
+    error,
+    metrics: [],
+    checks: [],
+  });
+  if (blocked) {
+    return {
+      record: incomplete("Cannot start this case because timed-out work is still running.", 0),
+    };
+  }
   const now = performance.now.bind(performance);
   const expiresAt = now() + timeoutMs;
   const { promise: timedOut, resolve } = Promise.withResolvers<EvalRecord>();
@@ -728,38 +808,24 @@ async function runRecordWithinTimeout(
     controller.abort(error);
     const timeoutMessage = error.detail ?? error.message;
     if (targetRecord) {
+      const combined = [targetRecord.error, timeoutMessage].filter(Boolean).join("; ");
       resolve({
         // `durationMs` stays the target's own measure, as on a record that
         // finished grading. The whole-case wait is reported through progress.
         ...targetRecord,
         outcome: undefined,
         completed: false,
-        error: [targetRecord.error, timeoutMessage].filter(Boolean).join("; "),
+        // The trace retains the target error. Keep the deadline reason visible.
+        error: diagnosticOverrun(options, "Combined eval error", combined)
+          ? timeoutMessage
+          : combined,
         // Grading never finished, so no metric or check result is reported.
         metrics: [],
         checks: [],
       });
       return;
     }
-    resolve({
-      id: `${example.id}:${repetition}`,
-      evalId: definition.id,
-      exampleId: example.id,
-      repetition,
-      input: example.input,
-      ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
-      output: undefined,
-      ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
-      ...(executionInput ? { executionInput: executionInput.value } : {}),
-      metadata: example.metadata ?? {},
-      trace: normalizeTrace(),
-      usage: {},
-      durationMs: Date.now() - started,
-      completed: false,
-      error: timeoutMessage,
-      metrics: [],
-      checks: [],
-    });
+    resolve(incomplete(timeoutMessage, Date.now() - started));
   };
   const timer = setTimeout(expire, timeoutMs);
   const work = runRecord(
@@ -783,11 +849,9 @@ async function runRecordWithinTimeout(
       },
     },
   );
-  // A record abandoned at its deadline may still settle later; nothing waits
-  // for it, and the run moves on to the next record.
-  work.catch(() => {});
   try {
-    return await Promise.race([timedOut, work]);
+    const record = await Promise.race([timedOut, work]);
+    return controller.signal.aborted ? { record, timedOutWork: work } : { record };
   } finally {
     clearTimeout(timer);
   }
@@ -808,6 +872,22 @@ function notifyEvalProgress(options: RunEvalOptions, event: EvalProgressEvent): 
 export async function runEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
+): Promise<LocalEvalReport> {
+  return executeEval(definition, options);
+}
+
+/** Keep unfinished cases within the hosted tool run's concurrency limit. */
+export function runHostedEval(
+  definition: EvalDefinition,
+  options: RunEvalOptions,
+): Promise<LocalEvalReport> {
+  return executeEval(definition, options, true);
+}
+
+async function executeEval(
+  definition: EvalDefinition,
+  options: RunEvalOptions,
+  hosted = false,
 ): Promise<LocalEvalReport> {
   if (!isEvalDefinition(definition)) {
     throw createEvalValidationError("runEval requires a valid eval definition");
@@ -852,12 +932,16 @@ export async function runEval(
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
-  const recordOptions = concurrency === 1 ? options : { ...options, signal };
+  const recordOptions = {
+    adapters: options.adapters,
+    signal: concurrency === 1 ? options.signal : signal,
+    hostedTool: hosted && definition.targetKind === "tool",
+  };
   let nextIndex = 0;
   let failed = false;
   let failure: unknown;
 
-  const runJob = async (index: number): Promise<void> => {
+  const runJob = async (index: number, blocked = false): Promise<boolean> => {
     const { example, repetition } = jobs[index]!;
     const progress = {
       evalId: definition.id,
@@ -873,13 +957,14 @@ export async function runEval(
     // target execution alone. Progress reports the whole case, grading
     // included, because that is the wait a reader is watching.
     const startedAt = Date.now();
-    const record = await runRecordWithinTimeout(
+    const { record, timedOutWork } = await runRecordWithinTimeout(
       definition,
       recordOptions,
       example,
       repetition,
       runId,
       recordTimeoutMs,
+      blocked,
     );
     throwIfEvalAborted(signal);
     records[index] = record;
@@ -890,13 +975,20 @@ export async function runEval(
       completed: evalRecordPassed(record),
       durationMs: Date.now() - startedAt,
     });
+    if (
+      recordOptions.hostedTool && timedOutWork !== undefined && nextIndex < total
+    ) {
+      return await waitForToolCleanup(timedOutWork, signal);
+    }
+    return true;
   };
 
   const worker = async (): Promise<void> => {
     try {
       while (!failed && nextIndex < total) {
         throwIfEvalAborted(signal);
-        await runJob(nextIndex++);
+        const reusable = await runJob(nextIndex++);
+        if (!reusable) return;
       }
     } catch (error) {
       if (!failed) {
@@ -908,6 +1000,12 @@ export async function runEval(
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, total) }, worker));
   if (failed) throw failure;
+  // A slow cleanup retires only its worker. Report blocked cases once all
+  // workers have retired, without waiting again for each remaining example.
+  while (nextIndex < total) {
+    throwIfEvalAborted(signal);
+    await runJob(nextIndex++, true);
+  }
   throwIfEvalAborted(signal);
 
   const endedAt = options.now?.() ?? new Date();

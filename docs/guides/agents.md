@@ -205,8 +205,8 @@ The `tools` selector controls both authorization and initial schema exposure:
 - Use `tools: true` to authorize every tool in the current scope while initially
   exposing only bootstrap tools and `veryfront__tool_search`.
 
-A successful search makes matching authorized schemas visible on the next model
-step.
+Use `query` to load matching authorized tools for the next model step. Use
+`search` to preview matches without loading any new tools.
 
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
@@ -230,6 +230,13 @@ helps you find the right resource. Copy the listed prefix exactly as `query` to
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
+
+When a group lookup misses, `query` and `search` can return a `suggestedGroup`.
+For example, `veryfront__identity-access__usres__` can suggest
+`veryfront__identity-access__users__`. The hint requires a single typo with
+one possible correction among authorized groups. A miss loads nothing.
+Pass the suggested group as `query` to load its tools. Range endpoints and
+exact tool names stay literal.
 
 For platform resources with ten or more deferred tools, look for a range
 after the resource prefix, such as
@@ -318,6 +325,22 @@ Each list accepts up to 16 exact executable names. In Markdown, use
 `optional-eager-tools`. Both startup selections apply to root runs;
 hosted child runs do not inherit them.
 
+### Choose startup tools by chat level
+
+If you run a hosted chat service, set `hostToolPolicy.optionalEagerToolsByScope`
+in the service options. Use `account` for chats without a current project and
+`project` for chats with one. Each list accepts up to 16 exact tool names.
+For example, put the account roster in `account` and the file list in `project`.
+Keep tools you need in both chats in the agent's `optionalEagerTools`.
+
+The service checks both lists at startup. Use only `account` and `project`
+as keys. Hosted child runs do not inherit the parent chat's selection.
+
+The runtime selects the list for deferred chats with `tools: true`
+and no explicit tool list. It adds authorized tools after the shared startup
+tools and knowledge search, subject to the model's tool limit. A missing list
+adds no tools. The selection preserves the service and run permissions.
+
 ### Child transcripts in chat
 
 `veryfront__invoke_agent` forwards child text and tool activity through the parent
@@ -401,9 +424,9 @@ the next model step.
 
 Search ranks an exact tool name first, followed by normalized substrings in the
 tool name, description, and input parameter descriptions. A phrase query returns
-up to five matches. A group query returns up to ten. The `query` and `names`
-modes include a compact input signature when the runtime can summarize the
-tool's arguments. For example, `(user_id: string, project_reference?: string)`
+up to five matches. A group query returns up to ten. The `search`, `query`
+and `names` modes include a compact signature when the runtime can summarize
+the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.
 

@@ -1,4 +1,7 @@
-import type { RunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import type {
+  RunEventAppend,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import {
   createNativeRequest,
   createNativeRequestInit,
@@ -76,11 +79,13 @@ export async function createExecutorHttpApplicationRuntime(
 export async function createInstalledProjectApplicationRuntime(options: {
   installation: ExecutorHttpInstall | ExecutorProjectRunInstall;
   hostStop?: RunStopTransport;
+  hostAppend?: RunEventAppend;
   configuration: ExecutorHttpApplicationConfiguration;
   projectDir: string;
   signal: AbortSignal;
 }): Promise<ExecutorHttpRuntime> {
   const hostStop = options.hostStop;
+  const hostAppend = options.hostAppend;
   const installedRun = options.installation.mode === "project-runs"
     ? parseExecutorInstallation(getExecutorProjectRunInstallSchema(), options.installation)
     : undefined;
@@ -136,7 +141,13 @@ export async function createInstalledProjectApplicationRuntime(options: {
         projectDir,
         config: bootstrap.config,
         installedProject: binding,
-        ...(installedRun ? { installedProjectRun: installedRun, installedRunStop: hostStop } : {}),
+        ...(installedRun
+          ? {
+            installedProjectRun: installedRun,
+            installedRunStop: hostStop,
+            installedRunAppend: hostAppend,
+          }
+          : {}),
         defaultEnvironment: "production",
         allowHostProjectCodeExecution: true,
       })

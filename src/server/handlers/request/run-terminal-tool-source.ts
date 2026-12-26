@@ -23,7 +23,7 @@ import type {
 } from "#veryfront/tool";
 import {
   createPlatformRemoteMCPToolSourceFactoryWithTransport,
-  shareRemoteMCPProtocolState,
+  createSharedPlatformMCPConfig,
 } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
@@ -60,7 +60,7 @@ export function createRunPlatformToolSource(
   });
   // Only the ordinary source runs discovery; the credential-specialized
   // sources reuse the protocol and header annotations it records.
-  const shared = shareRemoteMCPProtocolState(config);
+  const shared = createSharedPlatformMCPConfig(config);
   const ordinary = createSource(shared);
   let mutationSource: RemoteToolSource | null = null;
   if (fileWriter) {

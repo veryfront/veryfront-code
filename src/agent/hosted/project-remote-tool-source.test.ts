@@ -852,6 +852,7 @@ Deno.test("createHostedProjectRemoteToolSources fails closed for mapped API tool
         tools: [
           simpleTool("create_invite"),
           simpleTool("create_project_invitation"),
+          simpleTool("upsert_project_member"),
           simpleTool("delete_member"),
           simpleTool("delete_project_member"),
           simpleTool("update_file"),

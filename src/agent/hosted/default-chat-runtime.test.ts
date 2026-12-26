@@ -3284,3 +3284,76 @@ for (const traced of [false, true]) {
     assertEquals(bodyReads, 2);
   });
 }
+
+it("sends the scoped API or host tool on the first hosted model call", async () => {
+  const calls: string[][] = [];
+  clearModelProviders();
+  registerModelProvider("test", () => ({
+    ...createMockModel(),
+    provider: "test",
+    modelId: "test/chat-scope",
+    doStream(options: unknown) {
+      if (
+        typeof options === "object" && options && "tools" in options && Array.isArray(options.tools)
+      ) {
+        calls.push(options.tools.map((tool) => tool.name));
+      }
+      return Promise.resolve({ stream: createTextStream() });
+    },
+  }));
+  try {
+    for (const projectId of [null, "project-1"]) {
+      const runtime = await createDefaultHostedChatRuntime({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        hostToolPolicy: {
+          allow: ["veryfront__user_account_members_list"],
+          optionalEagerToolsByScope: {
+            account: ["veryfront__user_account_members_list"],
+            project: ["veryfront__get_project"],
+          },
+        },
+        options: {
+          projectId,
+          authToken: "token",
+          instructions: "Answer from the current chat.",
+          model: "test/chat-scope",
+        },
+        config: {
+          apiUrl: "https://api.example.com",
+          apiMcpUrl: "https://api.example.com/mcp",
+          mcpServers: [{ kind: "veryfront-api" }],
+        },
+        buildLocalTools: () =>
+          markTrustedHostToolSet({
+            veryfront__user_account_members_list: localTool("List members"),
+          }),
+        createRemoteToolSource: (config) => ({
+          ...emptyRemoteSource(config),
+          listTools: async () => [
+            {
+              name: "get_project",
+              description: "Get project",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+        }),
+        preloadLatestConversationUserText: false,
+      });
+      await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+        const result = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        for await (const _chunk of result.toUIMessageStream()) {
+          // Consume the first turn.
+        }
+      });
+    }
+    assertEquals(calls, [
+      ["veryfront__tool_search", "veryfront__user_account_members_list"],
+      ["veryfront__get_project", "veryfront__tool_search"],
+    ]);
+  } finally {
+    clearModelProviders();
+  }
+});

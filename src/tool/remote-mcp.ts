@@ -57,7 +57,7 @@ export const MAX_REMOTE_MCP_TOOL_DEFINITIONS = 1_000;
 const MAX_REMOTE_MCP_TOOL_NAME_BYTES = 128;
 const MAX_REMOTE_MCP_TOOL_DESCRIPTION_BYTES = 1_024;
 const MAX_REMOTE_MCP_TOOL_TITLE_BYTES = 1_024;
-const MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES = 16_384;
+export const MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES = 16_384;
 const MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH = 64;
 const MAX_REMOTE_MCP_TOOL_SCHEMA_NODES = 4_096;
 const MAX_REMOTE_MCP_CURSOR_LENGTH = 4_096;
@@ -1578,6 +1578,19 @@ export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>
   return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
 }
 
+/** Ask the platform to bound each schema before one oversized input can hide every run tool. */
+export function createSharedPlatformMCPConfig(
+  config: RemoteMCPToolSourceConfig,
+): RemoteMCPToolSourceConfig {
+  return shareRemoteMCPProtocolState({
+    ...config,
+    listMeta: {
+      ...config.listMeta,
+      "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    },
+  });
+}
+
 /** Return an opaque identity shared by credential variants, without exposing protocol or header state. */
 export function getRemoteMCPSharedDiscoveryScope(
   config: RemoteMCPToolSourceConfig,
@@ -2220,4 +2233,9 @@ function isTrustedDeploymentMcpEndpoint(
   }
 
   return false;
+}
+
+/** @internal Return only the HTTP status, never the remote response body. */
+export function remoteMcpHttpStatus(error: unknown): number | undefined {
+  return error instanceof RemoteMCPHttpError ? error.status : undefined;
 }

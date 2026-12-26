@@ -588,7 +588,7 @@ export const EMBEDDED_NPM_PACKAGES: Readonly<Record<string, readonly string[]>> 
   "saxes": ["6.0.0"],
   "scheduler": ["0.23.2", "0.26.0", "0.27.0"],
   "semifies": ["1.0.0"],
-  "semver": ["7.8.5"],
+  "semver": ["7.8.6"],
   "setimmediate": ["1.0.5"],
   "sharp": ["0.35.5"],
   "source-map": ["0.6.1", "0.7.6"],
@@ -618,7 +618,7 @@ export const EMBEDDED_NPM_PACKAGES: Readonly<Record<string, readonly string[]>> 
   "tw-animate-css": ["1.4.0"],
   "type-fest": ["4.41.0"],
   "typescript": ["5.9.3"],
-  "undici": ["7.30.0"],
+  "undici": ["7.30.5"],
   "undici-types": ["8.9.0"],
   "unified": ["11.0.5"],
   "unist-util-find-after": ["5.0.0"],
@@ -655,7 +655,7 @@ export const EMBEDDED_NPM_PACKAGES: Readonly<Record<string, readonly string[]>> 
   "yaml-ast-parser": ["0.0.43"],
   "yargs": ["17.7.3"],
   "yargs-parser": ["21.1.1"],
-  "zod": ["4.3.6", "4.6.7"],
+  "zod": ["4.6.7"],
   "zwitch": ["2.0.4"],
 };
 
@@ -978,7 +978,7 @@ export const EMBEDDED_NPM_CONSTRAINTS: Readonly<Record<string, readonly string[]
   "vfile": ["6.0.3"],
   "ws": ["8.23.0"],
   "yaml": ["2.9.0"],
-  "zod": ["4.3.6", "4.6.7"],
+  "zod": ["4.6.7"],
 };
 
 /** The same, for the PROXY binary. */

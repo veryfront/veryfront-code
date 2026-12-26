@@ -1,7 +1,8 @@
 ---
 title: "veryfront/task"
 description: "Source-defined tasks for Veryfront projects."
-order: 42
+order: 40
+status: stable
 ---
 
 ## Import

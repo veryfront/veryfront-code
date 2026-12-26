@@ -130,10 +130,8 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
     RunError: withTerminalTiming({
       code: v.string().min(1).optional(),
       message: v.string().min(1),
-      // `formatAgUiEvent` emits the *validated* payload, so an INSUFFICIENT_CREDITS
-      // error's credit limit kind only reaches the wire if it is declared here.
-      // Declared as the closed set rather than passed through, so nothing else on
-      // a provider-controlled `limit` can cross.
+      // `formatAgUiEvent` emits the validated payload. Declare the credit limit
+      // kind here so only registered kinds reach the wire.
       limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
     }),
     RunFinished: withTerminalTiming({

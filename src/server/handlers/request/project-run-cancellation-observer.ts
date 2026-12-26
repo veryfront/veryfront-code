@@ -1,4 +1,4 @@
-import type { RunStopReply } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import type { RunEgressReply } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { privateJsonParse } from "#veryfront/security/private-json.ts";
 import {
   privateByteLength,
@@ -53,8 +53,8 @@ export function readRunStopObserverExpiry(token: string): number | undefined {
   }
 }
 
-/** Snapshot direct HTTP replies before sharing the stop protocol with executor streams. */
-export function snapshotRunStopReply(response: Response): RunStopReply {
+/** Snapshot direct HTTP replies before sharing the run protocol with executor streams. */
+export function snapshotRunEgressReply(response: Response): RunEgressReply {
   return {
     status: readResponseValue<number>(response, ResponseStatusGet),
     body: readResponseValue<ReadableStream<Uint8Array> | null>(response, ResponseBodyGet),
@@ -67,7 +67,7 @@ export function createCancellationStatusReader(
   token: string,
 ) {
   return async (signal: AbortSignal) =>
-    snapshotRunStopReply(
+    snapshotRunEgressReply(
       await transport(
         url,
         createNativeRequestInit(undefined, {
@@ -82,7 +82,7 @@ export function createCancellationStatusReader(
 
 /** Observe one retained attempt capability; never publish stop-settlement evidence. */
 export function observeProjectRunCancellation(input: {
-  readStatus(signal: AbortSignal): Promise<RunStopReply>;
+  readStatus(signal: AbortSignal): Promise<RunEgressReply>;
   expiresAt: number;
   onStopRequested: () => void;
   pollIntervalMs?: number;

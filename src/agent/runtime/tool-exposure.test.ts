@@ -2838,3 +2838,75 @@ it("keeps all deferred platform range members ahead of visible siblings", () => 
   assertEquals(searchToolExposure({ ...input, state }).remaining, 0);
   assertEquals([...state.loadedToolNames], [pending.name]);
 });
+
+it("suggests a unique authorized group on a miss without loading it", () => {
+  const authorized = [
+    {
+      ...definition("list_people", "List people"),
+      discovery: platform("identity-access", "Users"),
+    },
+    definition("outlook__get_calendar", "Calendar"),
+    definition("outlook__list_calendars", "Calendars"),
+    hiddenDefinition("outlokx__read", "Hidden"),
+  ];
+  for (
+    const [query, expected] of [
+      ["veryfront__identity-access__usres__", "veryfront__identity-access__users__"],
+      ["OUTLOK__", "outlook__"],
+      ["outloook__", "outlook__"],
+      ["outlook__#calender", "outlook__#calendar"],
+    ] as const
+  ) {
+    const state = createToolExposureState();
+    const input = { query, authorized };
+    for (
+      const result of [searchToolExposureMetadata(input), searchToolExposure({ ...input, state })]
+    ) {
+      assertEquals(result, {
+        matches: [],
+        resultCount: 0,
+        loadedCount: 0,
+        miss: true,
+        remaining: 0,
+        suggestedGroup: expected,
+      }, query);
+    }
+    assertEquals(state.loadedToolNames.size, 0);
+    assert(searchToolExposure({ query: expected, authorized, state }).loadedCount > 0);
+  }
+});
+
+it("keeps ambiguous, hidden, distant, range and exact action misses literal", () => {
+  const authorized = [
+    definition("mail__list_items", "List"),
+    definition("main__list_items", "List"),
+    hiddenDefinition("slack__list_items", "Hidden"),
+  ];
+  for (const query of ["maix__", "slak__", "outlook__", "mail__#item:a..b", "mail__list_item"]) {
+    const result = searchToolExposureMetadata({ query, authorized });
+    assertEquals(result.miss, true, query);
+    assertEquals(Object.hasOwn(result, "suggestedGroup"), false, query);
+  }
+  const limited = searchToolExposure({
+    query: "mail__",
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 0,
+  });
+  assertEquals(Object.hasOwn(limited, "suggestedGroup"), false);
+});
+
+it("does not suggest a resource shadowed by a visible definition of the same name", () => {
+  const available = [definition("list_people", "Visible reader")];
+  const authorized = [{
+    ...definition("list_people", "Deferred reader"),
+    discovery: platform("identity-access", "Users"),
+  }];
+  const result = searchToolExposureMetadata({
+    query: "veryfront__identity-access__usres__",
+    authorized,
+    available,
+  });
+  assertEquals(result.miss, true);
+  assertEquals(Object.hasOwn(result, "suggestedGroup"), false);
+});

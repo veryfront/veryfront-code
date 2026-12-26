@@ -170,6 +170,7 @@ import { compareStrings } from "#veryfront/utils/compare.ts";
 import { type ProviderReplayCheckpoint } from "#veryfront/agent/runtime/provider-replay.ts";
 import {
   getProviderReplayInvokeAgentToolCallsSchema,
+  projectRunToolFilter,
   type ProviderReplayInvokeAgentToolCall,
   type ProviderReplayInvokeAgentToolName,
   type ProviderReplayTurnFailure,
@@ -1914,6 +1915,15 @@ export async function createRuntimeAgentStreamResponse(
           "A trusted run-event append token is required to persist a private provider replay checkpoint",
       });
     }
+    const childRunAuthority = runtimeChildRunAuthorities.get(input);
+    const remoteFilter = childRunAuthority && childRunToolNames.size > 0 && allowedRemoteToolNames
+      ? projectRunToolFilter(
+        allowedRemoteToolNames,
+        sourceRemoteFilterBase,
+        createPrivateSet(childRunToolNames),
+        runtimeToolAllowlist,
+      )
+      : allowedRemoteToolNames;
     const runtimeAgent: RuntimeFilteredAgent = {
       ...agent,
       config: {
@@ -1927,9 +1937,7 @@ export async function createRuntimeAgentStreamResponse(
           ? { __vfToolExposureCheckpoint: managedRecovery.snapshot.toolExposureCheckpoint }
           : {}),
         ...(Array.isArray(agent.config.providerTools) ? { providerTools: providerToolNames } : {}),
-        ...(allowedRemoteToolNames !== undefined
-          ? { __vfAllowedRemoteTools: allowedRemoteToolNames }
-          : {}),
+        ...(remoteFilter !== undefined ? { __vfAllowedRemoteTools: remoteFilter } : {}),
         ...(forwardedIntegrationToolDefs !== undefined
           ? { __vfForwardedIntegrationToolDefs: forwardedIntegrationToolDefs }
           : {}),
@@ -1959,7 +1967,6 @@ export async function createRuntimeAgentStreamResponse(
     };
     sourceObservationFrames = prepareSourceObservationFrames(input, runtimeAgent.config);
     const inferenceAuthToken = getRuntimeInferenceCredential(input);
-    const childRunAuthority = runtimeChildRunAuthorities.get(input);
     // A host-bound run never executes a delegated agent inside itself: each delegate
     // call becomes a child run with its own model access, or is refused. The scope is
     // entered around stream(), where the framework runtime dispatches its tools; an

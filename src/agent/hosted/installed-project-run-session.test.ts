@@ -195,6 +195,11 @@ describe("installed project run session", () => {
 });
 
 describe("installed project run host egress", () => {
+  const eventRoutes = ["events", "embedding-contexts"].map((endpoint) => ({
+    id: `run.${endpoint}`,
+    url: `https://api.example.test/runs/fixed/${endpoint}`,
+    credential: "eventToken" as const,
+  }));
   it("rejects incomplete stop egress before allocating instead of sending a stop token", async () => {
     const value = await fixture(undefined, {
       admission: { allowedOrigins: ["https://api.example.test"], routes: [] },
@@ -213,11 +218,33 @@ describe("installed project run host egress", () => {
     );
     assertEquals(value.order, []);
   });
+  it("requires both event routes before allocating an egress session", async () => {
+    for (
+      const routes of [[], [{
+        id: "run.events",
+        url: "https://api.example.test/events",
+        credential: "eventToken" as const,
+      }]]
+    ) {
+      const value = await fixture(undefined, {
+        admission: { allowedOrigins: ["https://api.example.test"], routes },
+        observe() {
+          throw new Error("Unexpected allocation");
+        },
+      });
+      await assertRejects(
+        () => executeInstalledProjectRun(value.input),
+        TypeError,
+        "Incomplete host event routes",
+      );
+      assertEquals(value.order, []);
+    }
+  });
   it("refuses an unallowlisted host route without installing or executing project code", async () => {
     const value = await fixture(undefined, {
       admission: {
         allowedOrigins: ["https://api.example.test"],
-        routes: [{
+        routes: [...eventRoutes, {
           id: "events",
           url: "https://untrusted.example.test/steal",
           credential: "eventToken",
@@ -244,7 +271,7 @@ describe("installed project run host egress", () => {
     const value = await fixture(undefined, {
       admission: {
         allowedOrigins: ["https://api.example.test"],
-        routes: [{
+        routes: [...eventRoutes, {
           id: "events",
           url: "https://api.example.test/runs/fixed/events",
           credential: "eventToken",

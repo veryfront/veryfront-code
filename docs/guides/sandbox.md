@@ -94,7 +94,13 @@ Buffered execution:
 ```ts
 const result = await sandbox.runCommand("ls -la");
 console.log(result.stdout, result.stderr, result.exitCode);
+if (result.stdoutTruncated || result.stderrTruncated) {
+  console.warn("The sandbox returned partial output.");
+}
 ```
+
+Check each flag for `false` when you need complete output. A missing flag means the sandbox
+did not report whether it cut that stream short.
 
 Streaming execution:
 

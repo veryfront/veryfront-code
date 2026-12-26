@@ -1,3 +1,4 @@
+import { validateBuildApprovals } from "#cli/approval-validation";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "veryfront/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { isNotFoundError, type RuntimeAdapter } from "veryfront/platform";
@@ -292,6 +293,7 @@ export function buildCommand(options: BuildOptions): Promise<void> {
         const stats = await runWithBundlerShutdown(async () => {
           const adapter = await runtime.get();
           const config = await getConfig(options.projectDir, adapter);
+          await validateBuildApprovals(options.projectDir, config);
           // Resolved from the loaded config, so the displayed, reported and
           // written output directory are the same one.
           outputDir = resolveBuildOutputDir(options.projectDir, options.outputDir, config);

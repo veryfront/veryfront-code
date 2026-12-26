@@ -226,7 +226,7 @@ export interface StreamProviderError {
   publicMessage: string;
   retryable: boolean;
   terminal: boolean;
-  /** Which credit limit refused the request, for INSUFFICIENT_CREDITS. */
+  /** Which credit limit refused the request, when the gateway named one. */
   limit?: CreditLimit;
   diagnosticId?: string;
 }
@@ -315,7 +315,7 @@ export interface StreamLifecycleError {
   retryable: boolean;
   publicMessage: string;
   providerCode?: string;
-  /** Which credit limit refused the request, for an INSUFFICIENT_CREDITS provider code. */
+  /** Which credit limit refused the request, when the gateway named one. */
   providerLimit?: CreditLimit;
   diagnosticId?: string;
 }

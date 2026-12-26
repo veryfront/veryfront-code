@@ -10,6 +10,7 @@ import {
 import type { AgentRunToolCallAdmissionReceipt } from "#veryfront/runtime/tool-call-admission-receipt.ts";
 import type {
   DelegatedRequestWireRequest,
+  HostedPersonActionOptions,
   PersonActionWireRequest,
 } from "../hosted/project-person-action.ts";
 import {
@@ -48,9 +49,22 @@ const delegatedEndpoint = `https://api.example.test/runs/${canonicalRunId}/deleg
 
 type Call = { url: string; init: RequestInit };
 
+/** Reads of one approval's status route: `status(value, result)` answers `value`. */
+function approvalStatusOf(approvalId: string) {
+  return (value: string, result: unknown = null) => () =>
+    Response.json({
+      approval_id: approvalId,
+      status: value,
+      expires_at: "2026-12-21T10:10:00.000Z",
+      result,
+    });
+}
+
 function fixture(input: {
   respond?: (call: Call) => Response;
   readBrokerCredential?: (signal: AbortSignal) => Promise<string>;
+  /** What the session lends each call, as the managed executor broker passes it. */
+  options?: HostedPersonActionOptions;
 } = {}) {
   let nowMs = Date.parse("2026-12-21T10:00:00.000Z");
   const sleeps: number[] = [];
@@ -95,7 +109,8 @@ function fixture(input: {
       return runWithToolCallAdmissionReceipt(
         value,
         () => {},
-        () => act({ toolName: "create-project", toolCallId: "call-1", action }, signal),
+        () =>
+          act({ toolName: "create-project", toolCallId: "call-1", action }, signal, input.options),
         source,
       );
     },
@@ -109,7 +124,11 @@ function fixture(input: {
         value,
         () => {},
         () =>
-          act({ toolName: "list-orders", toolCallId: "call-1", delegatedRequest: request }, signal),
+          act(
+            { toolName: "list-orders", toolCallId: "call-1", delegatedRequest: request },
+            signal,
+            input.options,
+          ),
         source,
       );
     },
@@ -241,9 +260,10 @@ describe("managed broker person actions", () => {
         },
       });
     /** The action answers approval-required; each status read answers the next of `reads`. */
-    function waiting(reads: Array<() => Response>) {
+    function waiting(reads: Array<() => Response>, options?: HostedPersonActionOptions) {
       const remaining = [...reads];
       return fixture({
+        ...(options ? { options } : {}),
         respond: (call) => {
           if (call.url !== statusUrl) return approvalRequired();
           // The last answer repeats once the others are used.
@@ -252,13 +272,7 @@ describe("managed broker person actions", () => {
         },
       });
     }
-    const status = (value: string, result: unknown = null) => () =>
-      Response.json({
-        approval_id: approvalId,
-        status: value,
-        expires_at: "2026-12-21T10:10:00.000Z",
-        result,
-      });
+    const status = approvalStatusOf(approvalId);
 
     it("waits for the decision, then answers with what the approved request's route answered", async () => {
       const f = waiting([
@@ -282,6 +296,78 @@ describe("managed broker person actions", () => {
       assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
       // Backs off as the built-in agent's wait does.
       assertEquals(f.sleeps, [1_000, 2_000, 4_000]);
+    });
+
+    it("pauses the session's run budget for the wait only, until the decision settles", async () => {
+      for (
+        const [final, expected] of [
+          [status("executed", { http_status: 201, body: { id: "invitation-1" } }), true],
+          [status("expired"), false],
+        ] as const
+      ) {
+        const events: string[] = [];
+        let f: ReturnType<typeof waiting> | undefined = undefined;
+        f = waiting([status("pending"), final], {
+          holdApprovalWait(expiresAtMs, scope) {
+            events.push(
+              `hold ${new Date(expiresAtMs!).toISOString()}${
+                scope?.includesExecution ? " and its execution" : ""
+              } after ${f!.calls.length}`,
+            );
+            return () => events.push(`release after ${f!.calls.length}`);
+          },
+        });
+        const outcome = await f.admitted();
+        assertEquals(outcome.ok, expected);
+        // Held once the card opened, with the card's expiry and the action's execution;
+        // released after the last read.
+        assertEquals(events, [
+          "hold 2026-12-21T10:10:00.000Z and its execution after 1",
+          "release after 3",
+        ]);
+      }
+    });
+
+    it("stops waiting before the session stops, and says the card may still be approved", async () => {
+      const events: string[] = [];
+      const stopsAt = Date.parse("2026-12-21T10:03:00.000Z");
+      const f = waiting([status("pending")], {
+        holdApprovalWait() {
+          events.push("hold");
+          return () => events.push("release");
+        },
+        sessionStopsAt() {
+          // Read before the wait is held (the budget left to report) and once it is (the pause).
+          events.push("stops at");
+          return stopsAt;
+        },
+      });
+      const outcome = await f.admitted();
+      assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+      assertEquals(
+        !outcome.ok && outcome.reason?.startsWith(
+          "This run reached its time limit before the person decided, so it stopped waiting. " +
+            "The approval card may still be open",
+        ),
+        true,
+      );
+      assertEquals(events, ["stops at", "hold", "stops at", "release"]);
+      // A minute before the session stops, from when the card opened at 10:00.
+      assertEquals(f.sleeps.reduce((sum, ms) => sum + ms, 0), 2 * 60_000);
+    });
+
+    it("pauses nothing for a request that needs no approval", async () => {
+      const events: string[] = [];
+      const f = fixture({
+        options: {
+          holdApprovalWait() {
+            events.push("hold");
+            return () => events.push("release");
+          },
+        },
+      });
+      assertEquals((await f.admitted()).ok, true);
+      assertEquals(events, []);
     });
 
     it("answers the route's refusal when the approved request was refused as it ran", async () => {
@@ -387,6 +473,7 @@ describe("managed broker delegated requests", () => {
       url: "https://orders.example.com/v1/orders",
       headers: { accept: "application/json" },
       body: { sku: "A-1" },
+      await_approval: true,
       tool_call_admission: {
         occurrence_id: receipt.occurrenceId,
         admission_event_id: "41",
@@ -409,6 +496,8 @@ describe("managed broker delegated requests", () => {
     });
     const sent = JSON.parse(String(f.calls[0]!.init.body));
     assertEquals([Object.hasOwn(sent, "headers"), Object.hasOwn(sent, "body")], [false, false]);
+    // Harmless on a read scope: the API waits on an approval only for a sensitive one.
+    assertEquals(sent.await_approval, true);
   });
 
   it("refuses a call outside this run's admitted tool call before reaching the API", async () => {
@@ -485,16 +574,293 @@ describe("managed broker delegated requests", () => {
     });
   }
 
-  it("passes the audience's own refusal through, and never waits on an approval for it", async () => {
-    const body = {
-      slug: "approval-required",
-      approval_id: "50000000-5000-4000-8000-500000000001",
-      expires_at: "2026-12-21T10:10:00.000Z",
-    };
-    const f = fixture({ respond: () => Response.json({ status: 403, headers: {}, body }) });
-    assertEquals(await f.delegated(), { ok: true, status: 403, headers: {}, body });
-    assertEquals(f.calls.length, 1);
-    assertEquals(f.sleeps, []);
+  it("passes the audience's own 403 through, and waits on no approval for it", async () => {
+    const bodies: Array<Record<string, string>> = [
+      { error: "forbidden", detail: "This order belongs to someone else" },
+      // Shaped like the API's approval, but the audience's own answer: never a card.
+      {
+        slug: "approval-required",
+        approval_id: "50000000-5000-4000-8000-500000000001",
+        expires_at: "2026-12-21T10:10:00.000Z",
+      },
+    ];
+    for (const body of bodies) {
+      const f = fixture({ respond: () => Response.json({ status: 403, headers: {}, body }) });
+      assertEquals(await f.delegated(), { ok: true, status: 403, headers: {}, body });
+      assertEquals(f.calls.length, 1);
+      assertEquals(f.sleeps, []);
+    }
+  });
+
+  for (
+    const [status, reason, slug] of [
+      [403, "approval_denied", "authorization-denied"],
+      [403, "approval_expired", "authorization-denied"],
+      [403, "approval_consumed", "authorization-denied"],
+      [409, "approval_mismatch", "state-conflict"],
+      [409, "approval_pending", "state-conflict"],
+      [429, "approval_limit", "rate-limit-exceeded"],
+    ] as const
+  ) {
+    it(`reports the API's ${status} ${reason} as refused, by its reason`, async () => {
+      const detail = "The approval of this request refuses it.";
+      const f = fixture({
+        respond: () =>
+          Response.json({ status, slug, reason, detail }, {
+            status,
+            headers: { "content-type": "application/problem+json", "retry-after": "60" },
+          }),
+      });
+      assertEquals(await f.delegated(), {
+        ok: false,
+        code: "refused",
+        status,
+        reason: `Veryfront refused the delegated request (${status}): ${detail}`,
+      });
+      // Refused, so never tried again and never waited on.
+      assertEquals(f.calls.length, 1);
+      assertEquals(f.sleeps, []);
+    });
+  }
+
+  it("reports a 429 without an approval reason as a rate limit, whatever its wording", async () => {
+    for (
+      const problem of [
+        { slug: "rate-limit-exceeded", detail: "Too many delegated requests; retry later" },
+        {
+          slug: "rate-limit-exceeded",
+          detail: "This run already asked for 5 approvals and cannot ask for more",
+        },
+        // A reason that answers another status is not this refusal.
+        { slug: "rate-limit-exceeded", reason: "approval_denied", detail: "Retry later" },
+      ]
+    ) {
+      const f = fixture({
+        respond: () =>
+          Response.json({ status: 429, ...problem }, {
+            status: 429,
+            headers: { "content-type": "application/problem+json", "retry-after": "60" },
+          }),
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["unavailable", 429]);
+    }
+  });
+
+  describe("a sensitive request the person approves on a card", () => {
+    const approvalId = "50000000-5000-4000-8000-500000000002";
+    const statusUrl =
+      `https://api.example.test/runs/${canonicalRunId}/delegated-actions/approvals/${approvalId}`;
+    const approvalRequired = () =>
+      Response.json({
+        type: "https://veryfront.com/errors/approval-required",
+        status: 403,
+        slug: "approval-required",
+        detail:
+          "This request needs the person's approval. Nothing was sent; send it again once they approve it.",
+        approval_id: approvalId,
+        expires_at: "2026-12-21T10:10:00.000Z",
+      }, { status: 403, headers: { "content-type": "application/problem+json" } });
+    const status = approvalStatusOf(approvalId);
+    /**
+     * The first request answers approval-required, each status read the next of `reads`, and a
+     * request sent again `resent`.
+     */
+    function waiting(
+      reads: Array<() => Response>,
+      resent: () => Response = answered,
+      options?: HostedPersonActionOptions,
+    ) {
+      const remaining = [...reads];
+      let requests = 0;
+      return fixture({
+        ...(options ? { options } : {}),
+        respond: (call) => {
+          if (call.url === statusUrl) {
+            // The last answer repeats once the others are used.
+            const next = remaining.length > 1 ? remaining.shift() : remaining[0];
+            return next!();
+          }
+          requests += 1;
+          return requests === 1 ? approvalRequired() : resent();
+        },
+      });
+    }
+    const requestsOf = (f: ReturnType<typeof fixture>) =>
+      f.calls.filter((call) => call.url === delegatedEndpoint);
+
+    it("waits for the decision, then sends the identical request once", async () => {
+      const f = waiting([status("pending"), status("approved")]);
+      assertEquals(await f.delegated(), {
+        ok: true,
+        status: 201,
+        headers: { "content-type": "application/json", etag: '"v1"' },
+        body: { id: "order-1" },
+      });
+      assertEquals(f.calls.map((call) => call.url), [
+        delegatedEndpoint,
+        statusUrl,
+        statusUrl,
+        delegatedEndpoint,
+      ]);
+      const read = f.calls[1]!;
+      assertEquals(read.init.method, "GET");
+      assertEquals(read.init.redirect, "error");
+      const readHeaders = new Headers(read.init.headers);
+      assertEquals(readHeaders.get("authorization"), "Bearer run-event-token");
+      assertEquals(readHeaders.get("x-veryfront-managed-executor-broker-credential"), credential);
+      // The same tool call and receipt, audience, scope, method, URL, headers and body.
+      const [first, again] = requestsOf(f);
+      assertEquals(String(again!.init.body), String(first!.init.body));
+      assertEquals(JSON.parse(String(again!.init.body)).await_approval, true);
+      assertEquals(again!.init.method, "POST");
+      const headers = new Headers(again!.init.headers);
+      assertEquals(headers.get("authorization"), "Bearer run-event-token");
+      assertEquals(headers.get("x-veryfront-managed-executor-broker-credential"), credential);
+      // Backs off as the approval of an action does.
+      assertEquals(f.sleeps, [1_000, 2_000]);
+    });
+
+    it("pauses the session's run budget for the wait, not for sending it again", async () => {
+      for (const [final, sentAgain] of [[status("approved"), true], [status("expired"), false]]) {
+        const events: string[] = [];
+        let f: ReturnType<typeof waiting> | undefined = undefined;
+        f = waiting([status("pending"), final as () => Response], answered, {
+          holdApprovalWait(expiresAtMs, scope) {
+            events.push(
+              `hold ${new Date(expiresAtMs!).toISOString()}${
+                scope?.includesExecution ? " and its execution" : ""
+              } after ${f!.calls.length}`,
+            );
+            return () => events.push(`release after ${f!.calls.length}`);
+          },
+        });
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok, sentAgain);
+        // Released before the approved request is sent again.
+        assertEquals(events, [
+          "hold 2026-12-21T10:10:00.000Z after 1",
+          "release after 3",
+        ]);
+        assertEquals(requestsOf(f).length, sentAgain ? 2 : 1);
+      }
+    });
+
+    it("stops waiting before the session stops, sends nothing, and says an approval now lapses", async () => {
+      const f = waiting([status("pending")], answered, {
+        sessionStopsAt: () => Date.parse("2026-12-21T10:03:00.000Z"),
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(
+        !outcome.ok && outcome.reason?.startsWith(
+          "This run reached its time limit before the person decided, so it stopped waiting. " +
+            "Nothing was sent, and an approval given now will not send it.",
+        ),
+        true,
+      );
+      assertEquals(requestsOf(f).length, 1);
+      assertEquals(f.sleeps.reduce((sum, ms) => sum + ms, 0), 2 * 60_000);
+    });
+
+    it("answers the API's refusal of the request sent again, and sends it no third time", async () => {
+      const detail = "This approved request was already sent once. It is never sent again.";
+      const f = waiting(
+        [status("approved")],
+        () =>
+          Response.json({
+            status: 403,
+            slug: "authorization-denied",
+            reason: "approval_consumed",
+            detail,
+          }, {
+            status: 403,
+            headers: { "content-type": "application/problem+json" },
+          }),
+      );
+      assertEquals(await f.delegated(), {
+        ok: false,
+        code: "refused",
+        status: 403,
+        reason: `Veryfront refused the delegated request (403): ${detail}`,
+      });
+      assertEquals(requestsOf(f).length, 2);
+    });
+
+    it("never waits twice when the request sent again still waits on the approval", async () => {
+      const f = waiting([status("approved")], approvalRequired);
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+      assertEquals(requestsOf(f).length, 2);
+      assertEquals(f.calls.length, 3);
+    });
+
+    it("refuses, and sends nothing again, when the person denies or the card expires", async () => {
+      for (
+        const [value, start] of [
+          ["denied", "The person denied this request. Nothing was sent."],
+          ["expired", "The approval of this request lapsed before it was sent. Nothing was sent."],
+        ] as const
+      ) {
+        const f = waiting([status("pending"), status(value)]);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : [outcome.code, outcome.status], ["refused", 403]);
+        assertEquals(!outcome.ok && outcome.reason?.startsWith(start), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("never sends again a request another call already claimed and sent", async () => {
+      for (
+        const reads of [
+          [status("executing")],
+          [status("executed", { http_status: 201, response_bytes: 15, duration_ms: 12 })],
+          [status("failed", { http_status: 404, response_bytes: 0, duration_ms: 9 })],
+          [status("unknown", { reason: "send_failed" })],
+        ]
+      ) {
+        const f = waiting(reads);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+        assertEquals(
+          !outcome.ok && outcome.reason?.includes("Veryfront already sent it"),
+          true,
+        );
+        assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("answers unavailable, and sends nothing again, when the approval can no longer be read or never settles", async () => {
+      for (
+        const reads of [
+          [() => new Response(null, { status: 404 })],
+          [status("pending")],
+        ]
+      ) {
+        const f = waiting(reads);
+        const outcome = await f.delegated();
+        assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+        assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+        assertEquals(requestsOf(f).length, 1);
+      }
+    });
+
+    it("says it is not known whether an approved request was sent when the API cannot be reached", async () => {
+      let requests = 0;
+      const f = fixture({
+        respond: (call) => {
+          if (call.url === statusUrl) return status("approved")();
+          requests += 1;
+          if (requests === 1) return approvalRequired();
+          throw new TypeError("connection reset by https://api.example.test");
+        },
+      });
+      const outcome = await f.delegated();
+      assertEquals(outcome.ok ? undefined : outcome.code, "unavailable");
+      assertEquals(!outcome.ok && outcome.reason?.includes("Check whether it happened"), true);
+      assertEquals(JSON.stringify(outcome).includes("connection reset"), false);
+    });
   });
 
   it("answers unavailable on a malformed answer, and never with the credential", async () => {
