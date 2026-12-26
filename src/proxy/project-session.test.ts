@@ -414,6 +414,12 @@ describe("project browser exchange", () => {
         ?.status,
       400,
     );
+    path.searchParams.set("return", "//[");
+    assertEquals(
+      (await projectSessionResponse(navigation(path.pathname + path.search), preview, exchange))
+        ?.status,
+      400,
+    );
   });
   it("keeps optional exchange failures anonymous while a protected gate stays closed", async () => {
     const preview = { ...context, error: undefined };

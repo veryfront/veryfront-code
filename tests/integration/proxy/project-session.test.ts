@@ -379,6 +379,12 @@ describe("project session across proxy, API and CLI", () => {
                 await sessionDigest(sameChallenge),
               sameStart.headers.getSetCookie()[0]!.split(";")[0]! + "; " + scoped,
             );
+            assertEquals(
+              sameEnd.headers.getSetCookie().some((v) =>
+                v.startsWith("__Host-authToken=") && v.includes("Max-Age=300")
+              ),
+              true,
+            );
             const sameCookie = sameEnd.headers.getSetCookie().find((v) =>
               v.startsWith("__Host-authToken=")
             )!.split(";")[0]!;

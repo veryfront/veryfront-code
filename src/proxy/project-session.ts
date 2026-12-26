@@ -195,7 +195,7 @@ export async function projectSessionResponse(
       // Cookies can be disabled in an embedded preview. The optional
       // exchange must not prevent an already public page from loading.
       const path = url.searchParams.get("return");
-      if (!path?.startsWith("/")) return refuse(400);
+      if (!path?.startsWith("/") || !URL.canParse(path, origin)) return refuse(400);
       const destination = new URL(path, origin);
       if (
         destination.origin !== origin || destination.username || destination.password ||
@@ -284,15 +284,18 @@ export async function projectSessionResponse(
       // cannot extend access to the page or its assets.
       const pagePaired = state.pageDigests.includes(result.sessionDigest);
       const independent = !paired || (state.callbackMarker === current && !pagePaired);
-      const maxAge = independent ? Math.min(300, result.expires_in) : result.expires_in;
+
+      // A cookie shared by the page and the callback can be scoped to
+      // /_vf when both paths are under it. Require it throughout that
+      // subtree, but allow the short proof for assets outside it.
+      const page = state.destination.pathname;
+      const pairedSubtree = pagePaired && paired && (page === "/_vf" || page.startsWith("/_vf/"));
+      const maxAge = independent || pairedSubtree
+        ? Math.min(300, result.expires_in)
+        : result.expires_in;
       const markers = new Set([current]);
       if (state.callbackMarker === current) {
         markers.add(state.marker);
-        // A cookie shared by the page and the callback can be scoped to
-        // /_vf when both paths are under it. Require it throughout that
-        // subtree, but allow the short proof for assets outside it.
-        const page = state.destination.pathname;
-        const pairedSubtree = pagePaired && paired && (page === "/_vf" || page.startsWith("/_vf/"));
         if (pairedSubtree) markers.add(await pairedPathMarker("/_vf"));
         if (independent || pairedSubtree) {
           // Other paths can receive any subset, including just the root
