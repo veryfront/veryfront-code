@@ -10,7 +10,7 @@ globalThis.fetch = async () => {
   throw new Error("Network prohibited in native body probe");
 };
 const { createDetachedRunTracker, createHostedAgentServiceRouteSet } = await import(
-  "veryfront/agent"
+  "veryfront/internal/agent"
 );
 const canary = "synthetic-package-body-canary";
 const sourceCanary = "synthetic-package-source-canary";
