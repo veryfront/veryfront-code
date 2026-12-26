@@ -11,7 +11,8 @@ const version = "2026-09-29";
 const inquiry = { inquiryId: "inq_ABC123" };
 const template = { inquiryTemplateId: "itmpl_ABC123" };
 const batchJob = { batchJobId: "mprtpr_XYZ789" };
-const inputs: Record<string, Record<string, string>> = {
+const tag = { ...inquiry, meta: { "tag-name": "Review" } };
+const inputs: Record<string, Record<string, unknown>> = {
   persona__list_inquiries: {},
   persona__get_inquiry: inquiry,
   persona__list_user_audit_logs: {},
@@ -27,6 +28,9 @@ const inputs: Record<string, Record<string, string>> = {
   persona__list_workflow_runs: {},
   persona__get_workflow_run: { workflowRunId: "wfr_XYZ789" },
   persona__list_workflow_versions: { workflowId: "wfl_ABC123" },
+  persona__add_inquiry_tag: tag,
+  persona__remove_inquiry_tag: tag,
+  persona__set_inquiry_tags: { ...inquiry, meta: { "tag-name": ["Review", "Priority"] } },
   persona__approve_inquiry: inquiry,
   persona__decline_inquiry: inquiry,
 };
