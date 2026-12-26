@@ -1,4 +1,5 @@
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
+import finalizeConditions from "./fixtures/finalize-conditions.json" with { type: "json" };
 import {
   getHostedToolApprovalRunId,
   hasHostedToolRunAuthorization,
@@ -155,19 +156,7 @@ describe("private terminal credential routing", () => {
     const parameters = {
       type: "object" as const,
       properties: { ...hostFields, input, status: {}, output: {} },
-      if: { required: ["input"] },
-      then: {
-        properties: { ...hostFields, input: {} },
-        required: ["input"],
-        additionalProperties: false,
-      },
-      else: {
-        oneOf: [{
-          properties: { ...hostFields, status: { enum: ["completed"] }, output: {} },
-          required: ["status"],
-          additionalProperties: false,
-        }],
-      },
+      ...finalizeConditions,
     };
     const { fallback } = recorder();
     const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
