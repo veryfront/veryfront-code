@@ -566,6 +566,7 @@ describe("generate-api-reference", () => {
         `${outputDir}/veryfront/platform.md`,
       );
       assertStringIncludes(platformReference, "veryfront/platform/env");
+      assertMatch(platformReference, /^status: stable$/m);
       const packageConfig = JSON.parse(
         await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
       );

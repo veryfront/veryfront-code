@@ -804,6 +804,18 @@ const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
     "**Deprecated:** this import path repeats another one and will be removed.",
 };
 
+/** A page that only groups deep imports has the status they share, if any. */
+function pageStatus(
+  entry: ExportEntry,
+  deepImports: DeepImportRender[],
+): EntryStatus | undefined {
+  if (!entry.isSynthetic) return entryStatuses.get(entry.exportPath);
+  const statuses = new Set(
+    deepImports.map(({ deep }) => entryStatuses.get(deep.exportPath)),
+  );
+  return statuses.size === 1 ? [...statuses][0] : undefined;
+}
+
 function statusNote(exportPath: string): string | undefined {
   const status = entryStatuses.get(exportPath);
   return status && STATUS_NOTES[status];
@@ -2461,7 +2473,7 @@ function generateMD(
   }
   lines.push(`order: ${order}`);
   // The docs website reads this key to label the page.
-  const status = entryStatuses.get(entry.exportPath);
+  const status = pageStatus(entry, deepImports);
   if (status) lines.push(`status: ${status}`);
   lines.push("---");
   lines.push("");
@@ -2469,7 +2481,7 @@ function generateMD(
   // The page title and description come from frontmatter and are rendered by
   // the docs shell. Do not emit the description as body copy, or API reference
   // pages show duplicate subtitles.
-  const note = statusNote(entry.exportPath);
+  const note = status && STATUS_NOTES[status];
   if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(
