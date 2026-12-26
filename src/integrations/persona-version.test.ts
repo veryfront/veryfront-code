@@ -1,0 +1,57 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { describe, it } from "#veryfront/testing/bdd.ts";
+import { connectors } from "./_data.ts";
+import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
+import { toolDefinition } from "./local-tool-source.ts";
+
+// Match the API version of the examples in persona-inquiry-templates.test.ts.
+// https://docs.withpersona.com/2026-09-29/api-reference/inquiry-templates/retrieve-an-inquiry-template
+const version = "2026-09-29";
+const inquiry = { inquiryId: "inq_ABC123" };
+const template = { inquiryTemplateId: "itmpl_ABC123" };
+const inputs: Record<string, Record<string, string>> = {
+  persona__list_inquiries: {},
+  persona__get_inquiry: inquiry,
+  persona__list_inquiry_templates: {},
+  persona__get_inquiry_template: template,
+  persona__list_inquiry_template_versions: template,
+  persona__approve_inquiry: inquiry,
+  persona__decline_inquiry: inquiry,
+};
+
+describe("Persona API version", () => {
+  const persona = connectors.find((connector) => connector.name === "persona");
+  assert(persona);
+
+  it("covers every Persona tool", () => {
+    assertEquals(persona.tools.map((tool) => tool.id).sort(), Object.keys(inputs).sort());
+  });
+
+  for (const [id, args] of Object.entries(inputs)) {
+    it(`pins Persona-Version outside the inputs of ${id}`, async () => {
+      const tool = persona.tools.find((candidate) => candidate.id === id);
+      assert(tool?.endpoint);
+      for (const supplied of [args, { ...args, "Persona-Version": "2023-01-05" }]) {
+        let sentVersion: string | null = null;
+        await executeLocalIntegrationEndpoint({
+          connectorName: "persona",
+          toolId: id,
+          endpoint: tool.endpoint,
+          args: supplied,
+          authHeaders: {},
+          allowedOrigin: "https://api.withpersona.com",
+          transport: ({ init }) => {
+            sentVersion = new Headers(init.headers).get("Persona-Version");
+            return Promise.resolve(Response.json({ data: [] }));
+          },
+        });
+        assertEquals(sentVersion, version);
+      }
+      const { parameters } = toolDefinition({ ...tool, id }, tool.endpoint, []);
+      assert(!Object.hasOwn(parameters.properties ?? {}, "Persona-Version"));
+      // The hosted executor enforces parameter patterns on direct calls.
+      assertEquals(tool.endpoint.params?.["Persona-Version"]?.pattern, `^${version}$`);
+    });
+  }
+});

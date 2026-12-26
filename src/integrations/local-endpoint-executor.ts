@@ -398,7 +398,7 @@ function fieldValue(
   return { present: true, value };
 }
 
-/** A fixed body field always sends its catalog default; only an own `fixed: true` counts. */
+/** A fixed field always sends its catalog default; only an own `fixed: true` counts. */
 function fieldIsFixed(field: IntegrationEndpointParam | IntegrationEndpointBodyField): boolean {
   const descriptor = getOwnPropertyDescriptor(field, "fixed");
   return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
