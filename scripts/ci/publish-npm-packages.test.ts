@@ -294,7 +294,6 @@ describe("npm package publishing", () => {
           ),
         ),
       );
-      await Deno.writeTextFile(`${stateDir}/read-count`, "0");
       const markersFile = `${stateDir}/markers.json`;
       await Deno.writeTextFile(markersFile, JSON.stringify(markers));
       const output = await runBash(
@@ -303,11 +302,21 @@ describe("npm package publishing", () => {
           'source "$SCRIPT_PATH"',
           "sleep() { :; }",
           "package_dirs() { printf '%s\\n' $PACKAGE_DIRS; }",
+          // Each side waits for the other request to start. Bound a serial regression.
+          'if [[ "${PAIR_READS:-}" == true ]]; then',
+          '  mkfifo "$STATE_DIR/alpha" "$STATE_DIR/beta"',
+          '  exec 7<> "$STATE_DIR/alpha" 8<> "$STATE_DIR/beta"',
+          "fi",
           "curl() {",
           '  local key="${!#}"; key="${key##*/}"',
-          '  local counter="$STATE_DIR/count-$key" n total',
+          '  local counter="$STATE_DIR/count-$key" n',
           '  n=$(cat "$counter" 2>/dev/null || echo 0); echo $((n + 1)) > "$counter"',
-          '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
+          '  if [[ "${PAIR_READS:-}" == true ]]; then',
+          '    case "$key" in',
+          "      alpha) echo ready >&7; read -r -t 5 <&8 || return 7 ;;",
+          "      beta) echo ready >&8; read -r -t 5 <&7 || return 7 ;;",
+          "    esac",
+          "  fi",
           '  local doc; doc=$(jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1])\' "$READS_FILE")',
           '  if [ "$(jq -r \'.missing // false\' <<< "$doc")" = true ]; then printf \'{"error":"Not found"}\\n404\'; return 0; fi',
           '  if [ "$(jq -r \'.unreadable // false\' <<< "$doc")" = true ]; then printf \'{"error":"Bad gateway"}\\n502\'; return 0; fi',
@@ -357,7 +366,7 @@ describe("npm package publishing", () => {
       }
       return {
         output,
-        reads: Number(await Deno.readTextFile(`${stateDir}/read-count`)),
+        reads: Object.values(readsByPackage).reduce((sum, n) => sum + n, 0),
         readsByPackage,
         deferred: await Deno.readTextFile(stateDir + "/rc-publication.deferred")
           .catch(() => ""),
@@ -613,6 +622,105 @@ describe("npm package publishing", () => {
       "::warning::Run 400 recorded 0.1.1290-rc.27476 more than 48 hours ago and npm still does not show it for: @veryfront/ext-react-ssr. Treating that publication as abandoned.",
     );
     assertStringIncludes(stdout, "Every earlier RC publication has settled.");
+  });
+
+  it("checks abandoned intents concurrently with one fresh read per package per round", async () => {
+    const second = { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" };
+    const intents = [
+      { ...STUCK_INTENT, packages: ["alpha", "shared"] },
+      { ...second, packages: ["beta", "shared"] },
+    ];
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      NPM_RC_TAG_SETTLE_ROUNDS: "2",
+      PAIR_READS: "true",
+    };
+    const missing = { missing: true } as const;
+    const registry = {
+      alpha: [missing],
+      beta: [missing],
+      shared: [{ rc: STUCK_INTENT.version, versions: [STUCK_INTENT.version] }],
+    };
+    const { output, readsByPackage } = await runRcTagSettle(registry, env, intents);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 2, shared: 2 });
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(stdout, "Run 400 recorded " + STUCK_INTENT.version);
+    assertStringIncludes(stdout, "does not show it for: alpha.");
+    assertStringIncludes(stdout, "Run 401 recorded " + second.version);
+    assertStringIncludes(stdout, "does not show it for: beta shared.");
+
+    // Only the second candidate is visible. Its tag falls behind in round two.
+    const lagging = { rc: STUCK_INTENT.version, versions: [second.version] };
+    const failed = await runRcTagSettle(
+      {
+        ...registry,
+        shared: [missing, lagging],
+      },
+      env,
+      intents,
+    );
+    assertEquals(failed.output.code, 75);
+    assertStringIncludes(decoder.decode(failed.output.stderr), "Run 401 may still land");
+    assert(!decoder.decode(failed.output.stdout).includes("Every earlier RC publication"));
+    assertEquals(failed.deferred, "");
+
+    // A hard evaluation error in one intent takes precedence over another's hold.
+    const invalid = await runRcTagSettle(
+      {
+        ...registry,
+        alpha: [{ unreadable: true }],
+        beta: [missing, { rc: "invalid", versions: [second.version] }],
+      },
+      env,
+      intents,
+    );
+    assertEquals(invalid.output.code, 1, decoder.decode(invalid.output.stderr));
+    assertStringIncludes(decoder.decode(invalid.output.stderr), "Could not evaluate the rc tag");
+    assertStringIncludes(decoder.decode(invalid.output.stderr), "Run 401 may still land");
+  });
+
+  it("rechecks only pending abandoned intents before checking recent ones", async () => {
+    const missing = { missing: true } as const;
+    const second = { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" };
+    const recent = {
+      ...STUCK_INTENT,
+      id: 9,
+      run: "402",
+      at: "2026-12-15T21:59:00Z",
+      packages: ["recent"],
+    };
+    const { output, readsByPackage, deferred } = await runRcTagSettle(
+      {
+        alpha: [missing],
+        beta: [missing, { unreadable: true }, missing],
+        recent: [missing],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+        NPM_RC_TAG_SETTLE_ROUNDS: "4",
+      },
+      [recent, { ...STUCK_INTENT, packages: ["alpha"] }, { ...second, packages: ["beta"] }],
+    );
+    assertEquals(output.code, 75, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 4, recent: 4 });
+    assertEquals(deferred, "9\n");
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(stdout, "Run 401 recorded");
+    assert(stdout.indexOf("Run 401 recorded") < stdout.indexOf("Run 402 did not confirm"));
+    assertStringIncludes(decoder.decode(output.stderr), "Run 402 may still land");
+  });
+
+  it("reads prior tags concurrently in each of two fresh rounds", async () => {
+    const missing = { missing: true } as const;
+    const { output, readsByPackage } = await runRcTagSettle(
+      { alpha: [missing], beta: [missing] },
+      { SETTLE_SCOPE: "prior", NPM_RC_TAG_SETTLE_ROUNDS: "2", PAIR_READS: "true" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 2 });
   });
 
   it("keeps refusing a version npm may still release from scanning", async () => {
