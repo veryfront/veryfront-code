@@ -326,7 +326,10 @@ in the service options. Use `account` for chats without a current project and
 For example, put the account roster in `account` and the file list in `project`.
 Keep tools you need in both chats in the agent's `optionalEagerTools`.
 
-The runtime selects the list at startup for deferred chats with `tools: true`
+The service checks both lists at startup. Use only `account` and `project`
+as keys. Hosted child runs do not inherit the parent chat's selection.
+
+The runtime selects the list for deferred chats with `tools: true`
 and no explicit tool list. It adds authorized tools after the shared startup
 tools and knowledge search, subject to the model's tool limit. A missing list
 adds no tools. The selection preserves the service and run permissions.

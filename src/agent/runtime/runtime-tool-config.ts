@@ -232,7 +232,10 @@ export const MAX_CONFIGURED_BOOTSTRAP_TOOLS = 16;
 /** Snapshot an authored startup selection without widening its tool authorization. */
 export function snapshotConfiguredToolBootstrapNames(
   value: unknown,
-  field: "bootstrapTools" | "optionalBootstrapTools" = "bootstrapTools",
+  field:
+    | "bootstrapTools"
+    | "optionalBootstrapTools"
+    | `hostToolPolicy.optionalEagerToolsByScope.${"account" | "project"}` = "bootstrapTools",
 ): readonly string[] {
   if (value === undefined) return [];
   const names = ArrayIsArray(value) && value.length <= MAX_CONFIGURED_BOOTSTRAP_TOOLS

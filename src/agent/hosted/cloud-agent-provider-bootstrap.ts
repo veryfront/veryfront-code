@@ -30,6 +30,7 @@ import type { RunAgentServiceMainOptions } from "../service/bootstrap.ts";
 import { snapshotOwnDeploymentArtifactOption } from "../service/deployment-artifact.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
 import type { ProjectAgentRuntimeAgentSource } from "../project/agent-runtime.ts";
+import { snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
 import type { HostedHostToolPolicy } from "./chat-runtime-tool-assembly.ts";
 import type { HostedProjectDefinitionBootstrapPolicy } from "./project-definition-bootstrap.ts";
 import {
@@ -219,6 +220,11 @@ export function resolveHostedRuntimeSourceIdentity(
 export async function resolveNodeVeryfrontCloudAgentServiceOptions(
   options: BootstrapInput,
 ): Promise<ResolvedNodeVeryfrontCloudAgentServiceOptions> {
+  const policy = options.hostToolPolicy;
+  const optionalEagerToolsByScope = snapshotScopedStartupTools(policy);
+  const hostToolPolicy = policy && optionalEagerToolsByScope
+    ? { allow: policy.allow, optionalEagerToolsByScope }
+    : policy;
   const deploymentArtifact = snapshotOwnDeploymentArtifactOption(options);
   const environment = resolveEnvironment(options);
   // Hosted agent instructions render this origin; fail at startup on a bad value.
@@ -248,7 +254,7 @@ export async function resolveNodeVeryfrontCloudAgentServiceOptions(
     agentSource: options.agentSource,
     mcpServers: options.mcpServers,
     forwardedConfigNamespace: options.forwardedConfigNamespace,
-    hostToolPolicy: options.hostToolPolicy,
+    hostToolPolicy,
     projectDefinitionBootstrap: options.projectDefinitionBootstrap,
     hostedModelCallCapture: options.hostedModelCallCapture,
     createRemoteToolSource: options.createRemoteToolSource,

@@ -73,6 +73,7 @@ import {
   normalizeHostedRuntimeAllowedToolNames,
   resolveHostedRuntimeAllowedToolNames,
 } from "./runtime-essential-tools.ts";
+import { snapshotScopedStartupTools } from "./scoped-startup-tools.ts";
 import type { HostedSubmittedFormInputResult } from "./chat-runtime-contract.ts";
 import {
   isIntegrationToolAllowedBySourcePolicy,
@@ -174,7 +175,7 @@ function recordFromEntries<T>(entries: readonly (readonly [string, T])[]): Recor
   return result;
 }
 
-function ownDataValue(value: object, key: PropertyKey): unknown {
+function ownDataValue(value: HostToolSet[string], key: PropertyKey): unknown {
   try {
     const descriptor = apply(objectGetOwnPropertyDescriptor, Object, [value, key]);
     return descriptor && objectHasOwn(descriptor, "value") ? descriptor.value : undefined;
@@ -562,14 +563,8 @@ function scopedStartupTools(
   policy: HostedHostToolPolicy | undefined,
   taskContext: Omit<HostedChatRuntimeToolAssemblyContext, "authToken">,
 ): readonly string[] {
-  if (!policy) return [];
-  const scopes = ownDataValue(policy, "optionalEagerToolsByScope");
-  if (typeof scopes !== "object" || scopes === null) return [];
-  const scope = activeProjectId(taskContext) === null ? "account" : "project";
-  return snapshotConfiguredToolBootstrapNames(
-    ownDataValue(scopes, scope),
-    "optionalBootstrapTools",
-  );
+  const scopes = snapshotScopedStartupTools(policy);
+  return (activeProjectId(taskContext) === null ? scopes?.account : scopes?.project) ?? [];
 }
 
 function activeBranchId(
