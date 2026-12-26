@@ -6552,7 +6552,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     async function runToolEval(
       target: string,
       mapped = false,
-      oversized = false,
+      oversized: false | "output" | "error" = false,
       requiresKey = false,
       firstCall?: (signal: AbortSignal) => Promise<string>,
     ) {
@@ -6579,6 +6579,9 @@ describe("server/handlers/request/project-run-execute.handler", () => {
             if (firstCall && text === "one") {
               assertExists(context?.abortSignal);
               return firstCall(context.abortSignal);
+            }
+            if (oversized === "error" && text === "one") {
+              throw new Error("\n".repeat(524_288));
             }
             return Promise.resolve(
               oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
@@ -6750,13 +6753,26 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     it("fails oversized tool results before grading and report upload", async () => {
-      const { payload, reports } = await runToolEval("shout", false, true);
+      const { payload, reports } = await runToolEval("shout", false, "output");
       assertEquals(payload.result.failed, 2);
       const record = reports[0]?.records[0];
       assertExists(record);
       assertStringIncludes(record.error ?? "", "over the limit");
       assertEquals(record.output, undefined);
       assertEquals(record.trace.toolCalls[0]?.status, "error");
+    });
+
+    it("bounds thrown tool errors in the uploaded report and trace", async () => {
+      const { payload, reports } = await runToolEval("shout", false, "error");
+      assertEquals(payload.result.failed, 2);
+      const record = reports[0]?.records[0];
+      assertExists(record);
+      assertEquals(record.error?.includes("1048578 bytes, over the limit"), true);
+      assertExists(record.trace.toolCalls[0]?.id);
+      assertEquals(typeof record.trace.toolCalls[0]?.metadata?.durationMs, "number");
+      assertEquals(record.trace.toolCalls[0]?.error, record.error);
+      assertEquals(record.outcome, undefined);
+      assertEquals(reports[0]?.records[1]?.output, "TWO");
     });
 
     it("fails before grading a tool absent from project discovery", async () => {

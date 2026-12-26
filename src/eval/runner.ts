@@ -10,6 +10,7 @@ import {
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import { EVAL_RECORD_TIMEOUT } from "#veryfront/errors";
+import { checkRunOutputLimit } from "#veryfront/task/run-output-limit.ts";
 import { awaitAbortable, throwIfAborted as throwIfEvalAborted } from "#veryfront/utils/abort.ts";
 import { normalizeTimerDurationMs } from "#veryfront/utils/timer.ts";
 import {
@@ -346,14 +347,14 @@ function createMissingExporterResult(exporterId: string): EvalReportExportResult
 
 function metricEvaluationFailure(
   metric: EvalDefinition["metrics"][number],
-  error: unknown,
+  explanation: string,
 ): EvalMetricResult {
   return {
     name: metric.name,
     family: metric.family,
     severity: metric.severity,
     pass: false,
-    explanation: `Metric evaluation failed: ${stringifyEvalError(error)}`,
+    explanation,
   };
 }
 
@@ -521,9 +522,23 @@ function throwIfModelAccessDenied(
   if (denial) throw createEvalModelAccessDeniedError(definition.id, denial, error, refusedCall);
 }
 
+type RecordOptions = RunEvalOptions & { hostedTool: boolean };
+
+function diagnosticOverrun(
+  options: RecordOptions,
+  label: string,
+  message: string | undefined,
+): string | undefined {
+  if (!options.hostedTool || typeof message !== "string") return;
+  const limit = checkRunOutputLimit(message);
+  if (!limit) return;
+  const { size_bytes, limit_bytes } = limit.detail;
+  return `${label} is ${size_bytes} bytes, over the limit of ${limit_bytes} bytes`;
+}
+
 async function runRecord(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
@@ -568,6 +583,20 @@ async function runRecord(
       ...(definition.targetKind === "tool" ? { output: undefined } : { text: "" }),
       completed: false,
       error: stringifyEvalError(error),
+    };
+  }
+
+  // A thrown tool error can have no output. Bound its diagnostic before it
+  // reaches grading and the trace. An overrun is never an expected tool error.
+  const toolError = diagnosticOverrun(options, "Tool error message", result.error);
+  if (toolError) {
+    const { toolCallId, durationMs } = result as EvalToolAdapterResult;
+    result = {
+      toolCallId,
+      durationMs,
+      output: undefined,
+      completed: false,
+      error: toolError,
     };
   }
 
@@ -623,18 +652,24 @@ async function runRecord(
   for (const metric of definition.metrics) {
     stopIfTimedOut();
     try {
-      metricResults.push(
-        normalizeMetricResult(
-          metric,
-          await metric.evaluate(record, signal ? { signal } : undefined),
-        ),
+      const grade = normalizeMetricResult(
+        metric,
+        await metric.evaluate(record, signal ? { signal } : undefined),
       );
+      const overrun = diagnosticOverrun(options, "Metric explanation", grade.explanation);
+      if (overrun) {
+        metricResults.push(metricEvaluationFailure(metric, overrun));
+        evaluationErrors.push(overrun);
+      } else {
+        metricResults.push(grade);
+      }
     } catch (error) {
       // A refused judge names its metric, so the run's error says which call to fix.
       throwIfModelAccessDenied(definition, error, `metric "${metric.name}"`);
-      const failure = metricEvaluationFailure(metric, error);
-      metricResults.push(failure);
-      evaluationErrors.push(failure.explanation ?? `${metric.name} evaluation failed`);
+      const message = `Metric evaluation failed: ${stringifyEvalError(error)}`;
+      const explanation = diagnosticOverrun(options, "Metric error message", message) ?? message;
+      metricResults.push(metricEvaluationFailure(metric, explanation));
+      evaluationErrors.push(explanation);
     }
   }
   record.metrics = metricResults;
@@ -656,18 +691,18 @@ async function runRecord(
       // A check that throws on the output of a target that already failed is a
       // consequence of that failure, not a defect in the check. Say so, so the
       // report does not send the author to debug eval logic that is fine.
-      evaluationErrors.push(
-        record.error
-          ? `Eval check could not evaluate the failed target output: ${stringifyEvalError(error)}`
-          : `Eval check failed: ${stringifyEvalError(error)}`,
-      );
+      const message = record.error
+        ? `Eval check could not evaluate the failed target output: ${stringifyEvalError(error)}`
+        : `Eval check failed: ${stringifyEvalError(error)}`;
+      evaluationErrors.push(diagnosticOverrun(options, "Check error message", message) ?? message);
     }
   }
   record.checks = checks;
 
   if (evaluationErrors.length > 0) {
     delete record.outcome;
-    record.error = [record.error, ...evaluationErrors].filter(Boolean).join("; ");
+    const combined = [record.error, ...evaluationErrors].filter(Boolean).join("; ");
+    record.error = diagnosticOverrun(options, "Combined eval error", combined) ?? combined;
     record.completed = false;
   }
 
@@ -714,7 +749,7 @@ async function waitForToolCleanup(
  */
 async function runRecordWithinTimeout(
   definition: EvalDefinition,
-  options: RunEvalOptions,
+  options: RecordOptions,
   example: Awaited<ReturnType<EvalDefinition["dataset"]["load"]>>[number],
   repetition: number,
   runId: string,
@@ -773,13 +808,17 @@ async function runRecordWithinTimeout(
     controller.abort(error);
     const timeoutMessage = error.detail ?? error.message;
     if (targetRecord) {
+      const combined = [targetRecord.error, timeoutMessage].filter(Boolean).join("; ");
       resolve({
         // `durationMs` stays the target's own measure, as on a record that
         // finished grading. The whole-case wait is reported through progress.
         ...targetRecord,
         outcome: undefined,
         completed: false,
-        error: [targetRecord.error, timeoutMessage].filter(Boolean).join("; "),
+        // The trace retains the target error. Keep the deadline reason visible.
+        error: diagnosticOverrun(options, "Combined eval error", combined)
+          ? timeoutMessage
+          : combined,
         // Grading never finished, so no metric or check result is reported.
         metrics: [],
         checks: [],
@@ -893,7 +932,11 @@ async function executeEval(
   const signal = options.signal
     ? AbortSignal.any([options.signal, controller.signal])
     : controller.signal;
-  const recordOptions = concurrency === 1 ? options : { ...options, signal };
+  const recordOptions = {
+    adapters: options.adapters,
+    signal: concurrency === 1 ? options.signal : signal,
+    hostedTool: hosted && definition.targetKind === "tool",
+  };
   let nextIndex = 0;
   let failed = false;
   let failure: unknown;
@@ -933,7 +976,7 @@ async function executeEval(
       durationMs: Date.now() - startedAt,
     });
     if (
-      hosted && definition.targetKind === "tool" && timedOutWork !== undefined && nextIndex < total
+      recordOptions.hostedTool && timedOutWork !== undefined && nextIndex < total
     ) {
       return await waitForToolCleanup(timedOutWork, signal);
     }
