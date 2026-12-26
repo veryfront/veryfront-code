@@ -701,6 +701,7 @@ async function runRecordWithinTimeout(
   repetition: number,
   runId: string,
   timeoutMs: number,
+  pending?: Set<Promise<EvalRecord>>,
 ): Promise<EvalRecord> {
   if (timeoutMs === 0) {
     return await runRecord(definition, options, example, repetition, runId, options.signal);
@@ -714,6 +715,28 @@ async function runRecordWithinTimeout(
   // Set once a tool target was invoked, so a timeout still reports the mapped
   // input the tool actually received.
   let executionInput: { value: unknown } | undefined;
+  const incomplete = (error: string, durationMs: number): EvalRecord => ({
+    id: `${example.id}:${repetition}`,
+    evalId: definition.id,
+    exampleId: example.id,
+    repetition,
+    input: example.input,
+    ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
+    output: undefined,
+    ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
+    ...(executionInput ? { executionInput: executionInput.value } : {}),
+    metadata: example.metadata ?? {},
+    trace: normalizeTrace(),
+    usage: {},
+    durationMs,
+    completed: false,
+    error,
+    metrics: [],
+    checks: [],
+  });
+  if (pending && pending.size >= (options.concurrency ?? 1)) {
+    return incomplete("Cannot start this case because timed-out work is still running.", 0);
+  }
   const now = performance.now.bind(performance);
   const expiresAt = now() + timeoutMs;
   const { promise: timedOut, resolve } = Promise.withResolvers<EvalRecord>();
@@ -741,25 +764,7 @@ async function runRecordWithinTimeout(
       });
       return;
     }
-    resolve({
-      id: `${example.id}:${repetition}`,
-      evalId: definition.id,
-      exampleId: example.id,
-      repetition,
-      input: example.input,
-      ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
-      output: undefined,
-      ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
-      ...(executionInput ? { executionInput: executionInput.value } : {}),
-      metadata: example.metadata ?? {},
-      trace: normalizeTrace(),
-      usage: {},
-      durationMs: Date.now() - started,
-      completed: false,
-      error: timeoutMessage,
-      metrics: [],
-      checks: [],
-    });
+    resolve(incomplete(timeoutMessage, Date.now() - started));
   };
   const timer = setTimeout(expire, timeoutMs);
   const work = runRecord(
@@ -783,9 +788,13 @@ async function runRecordWithinTimeout(
       },
     },
   );
-  // A record abandoned at its deadline may still settle later; nothing waits
-  // for it, and the run moves on to the next record.
-  work.catch(() => {});
+  // The timer settles the report entry. Only the work itself frees capacity.
+  // Promise.race also observes rejections after a timeout.
+  if (pending) {
+    pending.add(work);
+    const release = () => pending.delete(work);
+    void work.then(release, release);
+  }
   try {
     return await Promise.race([timedOut, work]);
   } finally {
@@ -808,6 +817,22 @@ function notifyEvalProgress(options: RunEvalOptions, event: EvalProgressEvent): 
 export async function runEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
+): Promise<LocalEvalReport> {
+  return executeEval(definition, options);
+}
+
+/** Keep unfinished cases within the hosted tool run's concurrency limit. */
+export function runHostedEval(
+  definition: EvalDefinition,
+  options: RunEvalOptions,
+): Promise<LocalEvalReport> {
+  return executeEval(definition, options, definition.targetKind === "tool" ? new Set() : undefined);
+}
+
+async function executeEval(
+  definition: EvalDefinition,
+  options: RunEvalOptions,
+  pending?: Set<Promise<EvalRecord>>,
 ): Promise<LocalEvalReport> {
   if (!isEvalDefinition(definition)) {
     throw createEvalValidationError("runEval requires a valid eval definition");
@@ -880,6 +905,7 @@ export async function runEval(
       repetition,
       runId,
       recordTimeoutMs,
+      pending,
     );
     throwIfEvalAborted(signal);
     records[index] = record;

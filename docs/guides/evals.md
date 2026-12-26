@@ -180,8 +180,10 @@ must fit the 1 MiB JSON run output limit. A larger output fails that case.
 
 Each hosted tool case has 25 seconds for input mapping, execution, and grading.
 If a case exceeds this limit, the runner marks it as failed and signals
-cancellation. A timeout during grading keeps the tool output. Tool code that
-ignores cancellation can continue running.
+cancellation. A timeout during grading keeps the tool output. Code that ignores
+cancellation can continue running. If the previous case is still running when
+the next case is due, the hosted runner marks the next case as failed without
+mapping its input, calling the tool, or grading it.
 
 When an `input` mapper is present, reports keep the original dataset example in
 `record.input` and write the actual tool input to `record.executionInput`.

@@ -207,7 +207,7 @@ import {
   serializeRunOutput,
 } from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById, resolveEvalById } from "#veryfront/eval/discovery.ts";
-import { runEval } from "#veryfront/eval/runner.ts";
+import { runHostedEval } from "#veryfront/eval/runner.ts";
 import { createToolAdapter, resolveToolTargetId } from "#veryfront/eval/tool-adapter.ts";
 import {
   type AgentServiceEvalAdapterConfig,
@@ -7099,7 +7099,7 @@ const defaultDeps: ProjectRunExecuteHandlerDeps = {
   findWorkflowById,
   findEvalById,
   createWorkflowClient: createRuntimeWorkflowClient,
-  runEval,
+  runEval: runHostedEval,
   createEvalAgentAdapter: createAgentServiceEvalAdapter,
   uploadEvalReport: uploadEvalReportToProjectFiles,
   ensureProjectDiscovery,
