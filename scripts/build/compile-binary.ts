@@ -75,8 +75,9 @@ export const DEFAULT_INCLUDES = [
   // Project imports are resolved at runtime. Embed every library entry,
   // even when nothing in the CLI imports it. The framework-src copies below
   // are data assets and cannot satisfy an import.
-  ...Object.values(denoConfig.exports)
-    .filter((path) => path.startsWith("./src/"))
+  // Aliases can share a target, and some targets live outside src/.
+  ...Array.from(new Set(Object.values(denoConfig.exports)))
+    .filter((path) => path !== denoConfig.exports["./cli"])
     .map((path) => path.slice(2)),
   "dist/framework-src",
 ];

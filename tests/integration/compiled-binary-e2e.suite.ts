@@ -4336,11 +4336,9 @@ it(
     await ensureBinaryCompiled();
     try {
       // Cover the entire framework library, including the SSR-safe index.client.
-      // The CLI runs a command on import and scaffold is a template utility.
+      // Exercise aliases separately. Only the CLI runs a command on import.
       const { default: { exports } } = await import("../../deno.json", { with: { type: "json" } });
-      const specifiers = Object.keys(exports).filter((key) =>
-        key !== "./cli" && key !== "./scaffold"
-      )
+      const specifiers = Object.keys(exports).filter((key) => key !== "./cli")
         .map((key) => key.replace(/^\./, "veryfront"));
       assert(specifiers.includes("veryfront/run-events"));
 
