@@ -166,7 +166,7 @@ Deno.test("withHostedChildRerunnableFileWriteFallbacks retries existing create_f
 
   const result = await tools.create_file?.execute?.({
     project_reference: "project-1",
-    branch_id: "branch-1",
+    branch: "branch-1",
     path: "/plans/report.md",
     content: "# Report",
   });
@@ -174,8 +174,8 @@ Deno.test("withHostedChildRerunnableFileWriteFallbacks retries existing create_f
   assertEquals(result, { success: true });
   assertEquals(updateInputs, [{
     project_reference: "project-1",
-    branch_id: "branch-1",
-    path: "/plans/report.md",
+    branch: "branch-1",
+    file_path: "/plans/report.md",
     content: "# Report",
   }]);
   assertEquals(infoLogs, [{ path: "/plans/report.md" }]);
@@ -275,4 +275,15 @@ Deno.test("withHostedChildRerunnableFileWriteFallbacks runs the fallback update 
 
   // The gate keys a gated update by its tool name, so it still asks for its own approval.
   assertEquals(callIds, ["call-1", "call-1"]);
+});
+
+Deno.test("getHostedChildWrittenArtifactPath reads the file_path of an update", () => {
+  assertEquals(
+    getHostedChildWrittenArtifactPath({
+      toolName: "veryfront__update_file",
+      toolInput: { file_path: "report.md" },
+      toolOutput: { structuredContent: { success: true } },
+    }),
+    "/report.md",
+  );
 });

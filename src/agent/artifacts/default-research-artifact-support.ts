@@ -10,6 +10,7 @@ import {
 } from "#veryfront/security/private-array.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { isErroredToolExecutionResult, type RemoteToolSource } from "#veryfront/tool";
+import { currentPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
 import { isHostedChildCreateFileAlreadyExistsResult } from "../hosted/child-artifact-support.ts";
 import {
@@ -248,6 +249,16 @@ function appendSystemReminder(
   return output;
 }
 
+/** The input that names the file: `file_path` on update_file, `path` on create_file and older calls. */
+function pathFieldOf(toolInput: Record<string, unknown>): "file_path" | "path" {
+  return typeof toolInput.file_path === "string" ? "file_path" : "path";
+}
+
+function readPath(toolInput: Record<string, unknown>): string | null {
+  const path = toolInput[pathFieldOf(toolInput)];
+  return typeof path === "string" ? privateText.replace(path, /^\/+/, "") : null;
+}
+
 /** Apply default research artifact path helper. */
 export function applyDefaultResearchArtifactPath(
   toolName: string,
@@ -263,9 +274,8 @@ export function applyDefaultResearchArtifactPath(
     return toolInput;
   }
 
-  const path = typeof toolInput.path === "string"
-    ? privateText.replace(toolInput.path, /^\/+/, "")
-    : null;
+  const pathField = pathFieldOf(toolInput);
+  const path = readPath(toolInput);
   if (!path) {
     return toolInput;
   }
@@ -286,7 +296,7 @@ export function applyDefaultResearchArtifactPath(
   if (path === `${canonicalTopicRootPath}.md`) {
     return {
       ...toolInput,
-      path: canonicalCurrentPath,
+      [pathField]: canonicalCurrentPath,
     };
   }
 
@@ -296,7 +306,7 @@ export function applyDefaultResearchArtifactPath(
 
   return {
     ...toolInput,
-    path: canonicalCurrentPath,
+    [pathField]: canonicalCurrentPath,
   };
 }
 
@@ -316,9 +326,7 @@ export function shouldRetryCreateResearchArtifactAsUpdate(input: {
     return false;
   }
 
-  const path = typeof input.toolInput.path === "string"
-    ? privateText.replace(input.toolInput.path, /^\/+/, "")
-    : null;
+  const path = readPath(input.toolInput);
   const content = typeof input.toolInput.content === "string" ? input.toolInput.content : null;
   if (!path || !content) {
     return false;
@@ -358,9 +366,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
   }
 
   const content = typeof input.toolInput.content === "string" ? input.toolInput.content : null;
-  const path = typeof input.toolInput.path === "string"
-    ? privateText.replace(input.toolInput.path, /^\/+/, "")
-    : null;
+  const path = readPath(input.toolInput);
   const resultPath = extractToolResultPath(input.toolResult);
   const defaultArtifacts = resolveResearchMirrorArtifacts(input, resultPath);
   if (!defaultArtifacts) {
@@ -376,7 +382,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
 
   const mirroredInput: Record<string, unknown> = {
     ...input.toolInput,
-    path: canonicalRunPath,
+    [pathFieldOf(input.toolInput)]: canonicalRunPath,
   };
 
   if (input.activeProjectId) {
@@ -392,7 +398,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     ) {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
-        mirroredInput,
+        currentPlatformToolInput("update_file", mirroredInput),
         input.executeContext,
       );
       return;

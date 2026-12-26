@@ -674,10 +674,10 @@ describe("agent/runtime/call-context", () => {
         projectContext: { projectId: "project-1" },
       });
 
-      assertStringIncludes(explicit?.content ?? "", 'branch_id: "branch-9"');
+      assertStringIncludes(explicit?.content ?? "", 'branch: "branch-9"');
       assertStringIncludes(
         fallback?.content ?? "",
-        "branch_id: main (no branch_id needed for file operations)",
+        "branch: main (no branch needed for file operations)",
       );
       assertStringIncludes(fallback?.content ?? "", 'project_reference: "project-1"');
     });
@@ -869,7 +869,7 @@ describe("agent/runtime/call-context", () => {
       assertEquals(dynamic.includes("stale-project"), false);
       assertEquals(dynamic.includes("stale-branch"), false);
       assertStringIncludes(dynamic, 'project_reference: "project-1"');
-      assertStringIncludes(dynamic, 'branch_id: "branch-9"');
+      assertStringIncludes(dynamic, 'branch: "branch-9"');
       // Everything the host adds on top of the duplicate survives.
       assertStringIncludes(dynamic, "<studio_tabs>\nActive tab: /projects\n</studio_tabs>");
     });

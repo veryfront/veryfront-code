@@ -803,7 +803,9 @@ for (const toolName of ["veryfront__get_file", "veryfront__readFile"]) {
           type: "tool-call",
           toolCallId: "call-veryfront-read",
           toolName,
-          input: { path: "src/app.ts" },
+          input: toolName === "veryfront__get_file"
+            ? { file_path: "src/app.ts" }
+            : { path: "src/app.ts" },
         }],
       },
       {

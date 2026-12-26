@@ -132,8 +132,8 @@ export type AgentCallCacheTtl = "5m" | "1h";
 /** Builds the shared project-context prompt block (project reference + branch). */
 export function buildProjectContextPromptBlock(input: AgentCallProjectContext): string {
   const branchLine = input.branchId
-    ? `branch_id: "${input.branchId}"`
-    : "branch_id: main (no branch_id needed for file operations)";
+    ? `branch: "${input.branchId}"`
+    : "branch: main (no branch needed for file operations)";
 
   return createRuntimePromptBlock({
     name: "project_context",

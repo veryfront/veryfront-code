@@ -301,7 +301,7 @@ Deno.test("prepareDefaultHostedChildForkRuntimeTools selects, decorates, and rep
   assertEquals(result, { structuredContent: { success: true } });
   assertEquals(fallbackCalls, [{
     project_reference: "project-1",
-    path: "AGENTS.md",
+    file_path: "AGENTS.md",
     content: "updated instructions",
   }]);
   assertEquals(logMessages, [
