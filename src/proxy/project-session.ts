@@ -11,7 +11,12 @@ import {
 import type { ProxyContext } from "./handler.ts";
 import { createProxyErrorResponse, isBrowserNavigation } from "./error-response.ts";
 import { buildProxyAuthRedirectUrl, verifyProjectSession } from "./proxy-access-control.ts";
-import { matchingSession, sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
+import {
+  legacySessionDigests,
+  matchingSession,
+  sessionChangeMarker,
+  sessionDigest,
+} from "./proxy-token-resolution.ts";
 import { normalizeProxyOriginFormPath } from "./request-path.ts";
 import { readProxyResponseJson } from "./response-body.ts";
 
@@ -100,9 +105,13 @@ function flowState(cookie: string, origin: string, name: string) {
   if (!value) return;
   try {
     const state: unknown = JSON.parse(value);
-    if (!Array.isArray(state) || state.length !== 6) return;
-    const [verifier, returnPath, projectId, marker, callbackMarker, hostMarker] = state;
+    if (!Array.isArray(state) || state.length !== 7) return;
+    const [verifier, returnPath, projectId, marker, callbackMarker, hostMarker, pageDigests] =
+      state;
     if (
+      !Array.isArray(pageDigests) || !pageDigests.every((value) =>
+        typeof value === "string" && valuePattern.test(value)
+      ) ||
       (callbackMarker !== null &&
         (typeof callbackMarker !== "string" || !valuePattern.test(callbackMarker))) ||
       typeof hostMarker !== "string" || !valuePattern.test(hostMarker) ||
@@ -115,7 +124,16 @@ function flowState(cookie: string, origin: string, name: string) {
       destination.origin !== origin || destination.pathname === callback || destination.username ||
       destination.password
     ) return;
-    return { verifier, destination, projectId, marker, callbackMarker, hostMarker, returnPath };
+    return {
+      verifier,
+      destination,
+      projectId,
+      marker,
+      callbackMarker,
+      hostMarker,
+      returnPath,
+      pageDigests,
+    };
   } catch {
     return;
   }
@@ -190,6 +208,7 @@ export async function projectSessionResponse(
           state.marker,
           await sessionChangeMarker(cookie),
           state.hostMarker,
+          state.pageDigests,
         ]),
       );
       if (pending.length > 3800) return refuse(414);
@@ -222,18 +241,16 @@ export async function projectSessionResponse(
       const current = await sessionChangeMarker(cookie);
       const paired = await matchingSession(cookie, result.sessionDigest);
       if (!paired && current !== state.callbackMarker) return refuse(409);
-      // When the page and callback demonstrably have different cookie
-      // scopes, an asset may see neither. Only an independently authenticated
-      // flow with no paired session to lose may add the empty-cookie case.
-      // Pairing at the callback alone cannot establish continuity at a
-      // page without a session cookie. That page gets only independent access.
+      // A pairing is continuous only if the page saw that same session or
+      // the API just established it. A cookie scoped only to the callback
+      // cannot extend access to the page or its assets.
       const independent = !paired ||
-        (state.callbackMarker === current && state.marker === await sessionChangeMarker(""));
+        (state.callbackMarker === current && !state.pageDigests.includes(result.sessionDigest));
       const maxAge = independent ? Math.min(300, result.expires_in) : result.expires_in;
       const markers = new Set([current]);
       if (state.callbackMarker === current && state.marker !== current) {
         markers.add(state.marker);
-        if (!paired) markers.add(await sessionChangeMarker(""));
+        if (independent) markers.add(await sessionChangeMarker(""));
       }
       return redirect(
         state.destination.href,
@@ -261,6 +278,7 @@ export async function projectSessionResponse(
       await sessionChangeMarker(cookie),
       null,
       await hostMarker(),
+      await legacySessionDigests(cookie),
     ]),
   );
   if (state.length > 3800) return refuse(414);

@@ -215,6 +215,25 @@ describe("project session across proxy, API and CLI", () => {
             v.startsWith("__Host-authToken=")
           )!.split(";")[0]!;
           assertEquals(await visit("/dashboard", shared + "; " + completed), undefined);
+          assertEquals(
+            (await handler.processRequest(resource("/assets/page.js", completed))).error,
+            undefined,
+          );
+          assertEquals(
+            await handler.getTokenForApi(resource("/_vf/api/project", completed)),
+            token,
+          );
+          assertEquals(
+            (await handler.processRequest(resource("/_vf/project-session", completed))).error
+              ?.status,
+            302,
+          );
+          assertEquals(
+            finish.headers.getSetCookie().some((v) =>
+              v.startsWith("__Host-authToken=") && v.includes("Max-Age=300")
+            ),
+            true,
+          );
           const plain = await visit("/plain", "");
           const opening = new URL(plain.headers.get("location")!);
           const withSession = await visit(
