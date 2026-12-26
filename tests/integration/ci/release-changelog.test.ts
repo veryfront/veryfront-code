@@ -1,7 +1,4 @@
-import {
-  assertEquals,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 
@@ -9,7 +6,7 @@ const intro = "# Changelog\n\n## Unreleased\n\n";
 const history = "## 1.0.0 - 2026-11-01\n\n### Added\n\n#### First version\n";
 
 async function release(root: string, ...args: string[]) {
-  const script = new URL("./release-changelog.ts", import.meta.url);
+  const script = new URL("../../../scripts/release-changelog.ts", import.meta.url);
   const result = await new Deno.Command("deno", {
     args: [
       "run",
