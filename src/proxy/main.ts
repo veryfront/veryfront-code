@@ -34,6 +34,12 @@ import {
  * - SHUTDOWN_CLEANUP_TIMEOUT_MS: Total time allowed for post-drain cleanup
  */
 
+import { projectHost } from "#veryfront/security/http/project-cookies.ts";
+import {
+  createProjectExchange,
+  filterProjectCookies,
+  projectSessionResponse,
+} from "./project-session.ts";
 import { createProxyHandler, type ProxyConfig } from "./handler.ts";
 import {
   LEGACY_MANAGED_AGENT_ROUTE_DENY_ENV,
@@ -212,6 +218,12 @@ const serverResolver = new ServerResolver(
   undefined,
   { requireAssignment: requireDedicatedRouting },
 );
+// Hosted deployments need the internal login before accepting navigations.
+// A local or self-hosted server can run without the platform exchange.
+const platformApi = /^https:\/\/api\.veryfront\.(org|com)(?:[/:]|$)/i.test(config.apiBaseUrl);
+const projectExchange = apiInternalUser || (isProduction() && platformApi)
+  ? createProjectExchange(apiInternalUrl, apiInternalUser, apiInternalPass, config.apiBaseUrl)
+  : undefined;
 const proxyHttpIsolation = await startProxyHttpIsolation({
   requireDedicatedRouting,
   localProjects: config.localProjects ?? {},
@@ -297,7 +309,7 @@ const routingInvalidationLogger = {
     proxyLogger.error(msg, extra ?? {}, error),
 };
 const proxyHandler = createProxyHandler({
-  config,
+  config: { ...config, projectSessions: projectExchange !== undefined },
   cache,
   logger: routingInvalidationLogger,
 });
@@ -543,6 +555,13 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
         () => proxyHandler.processRequest(req, { url, timing: proxyTiming }),
       );
       lifecycle.setProjectId(ctx.projectId);
+      const handoff = await projectSessionResponse(req, ctx, projectExchange);
+      if (handoff) {
+        lifecycle.end(handoff.status);
+        return withProxyTiming(handoff);
+      }
+      const upstreamResponse = (response: Response) =>
+        ctx.isLocalProject || !projectHost(ctx.host) ? response : filterProjectCookies(response);
 
       return runWithProxyRequestContext(
         {
@@ -599,7 +618,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
             if (route.kind === "response") {
               return withProxyTiming(
                 withSourceSnapshotDisclosure(
-                  removeStickyCookieFromPublicCacheableResponse(route.response),
+                  removeStickyCookieFromPublicCacheableResponse(upstreamResponse(route.response)),
                   ctx.discloseSourceSnapshot === true,
                 ),
               );
@@ -696,11 +715,13 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
               return withProxyTiming(
                 withSourceSnapshotDisclosure(
                   removeStickyCookieFromPublicCacheableResponse(
-                    new Response(response.body, {
-                      status: response.status,
-                      statusText: response.statusText,
-                      headers: response.headers,
-                    }),
+                    upstreamResponse(
+                      new Response(response.body, {
+                        status: response.status,
+                        statusText: response.statusText,
+                        headers: response.headers,
+                      }),
+                    ),
                   ),
                   ctx.discloseSourceSnapshot === true,
                 ),

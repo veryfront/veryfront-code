@@ -1426,6 +1426,19 @@ interface EnvironmentReadinessTarget {
   environmentAccessToken?: string;
 }
 
+// Sec- headers cannot be supplied by browser scripts. Confirm which session
+// the CLI supplied without adding a second copy of the credential.
+async function setProbeCredential(headers: Headers, target: EnvironmentReadinessTarget) {
+  const credential = target.environmentAccessToken ?? target.apiToken;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(credential));
+  headers.set("Cookie", "authToken=" + credential);
+  headers.set(
+    "Sec-Veryfront-Probe",
+    btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll("+", "-").replaceAll("/", "_")
+      .replaceAll("=", ""),
+  );
+}
+
 interface EnvironmentReadinessProbe {
   url: string;
   authenticate: boolean;
@@ -2042,8 +2055,8 @@ export async function waitForServedSource(
   const deadline = Date.now() + timeoutMs;
   const headers = new Headers({
     "Cache-Control": "no-cache",
-    Cookie: `authToken=${target.environmentAccessToken ?? target.apiToken}`,
   });
+  await setProbeCredential(headers, target);
 
   const reconciledSnapshots = new Set<string>();
   for (;;) {
@@ -2108,7 +2121,7 @@ export async function waitForEnvironmentReady(
   for (const probe of probes) {
     const headers = new Headers({ "Cache-Control": "no-cache" });
     if (probe.authenticate) {
-      headers.set("Cookie", `authToken=${target.environmentAccessToken ?? target.apiToken}`);
+      await setProbeCredential(headers, target);
     }
     let lastResponse = "no response";
     let lastConnectAttempt: ProbeConnectAttempt | undefined;

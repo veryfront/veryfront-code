@@ -15,9 +15,10 @@ inside the app. A protected preview URL can require both gates.
 
 ## Check a protected environment
 
-Open the environment URL in a browser signed in as a project member. A protected
-environment serves the request when it carries that member's session in the
-`authToken` cookie.
+Open the environment URL in a browser signed in as a project member. On a
+Veryfront environment host, the browser may visit the API and return to the
+same page to establish a session for that project and host. Allow cookies and
+redirects. If prompted, sign in again as a project member.
 
 To inspect an unauthenticated response, probe a route the project serves:
 
@@ -32,14 +33,20 @@ depends on the host serving the environment:
 - `*.veryfront.com` redirects to `https://veryfront.com/sign-in`.
 - `*.preview.veryfront.org` redirects to `https://veryfront.org/sign-in`.
 
-Sign in on the apex in `redirect_url`. The session cookie is scoped to that
-domain.
+Sign in on the site in `redirect_url`, then open the environment URL again.
 
 ## Authenticate a non-browser client
 
-A non-browser client can still authenticate by sending the `authToken` cookie
-with a project member's session token. Store that token as a secret and account
-for its expiration.
+A non-browser client can still authenticate with the `authToken` cookie.
+For CI, use an environment access token as shown below. That token works
+without an extra header.
+
+If your client sends a project member's session token to a Veryfront
+environment host, also set `Sec-Veryfront-Probe` to the unpadded base64url
+encoding of the SHA-256 digest of the UTF-8 token. Hash just the token value.
+The proxy accepts the default `cors` mode of Node fetch with this confirmation.
+The deployment CLI sends the confirmation automatically. Keep session tokens secret and account for
+their expiration.
 
 `VERYFRONT_API_KEY` does not open a protected environment on its own. It
 authenticates the CLI against the Cloud API, not requests to the deployed app.
