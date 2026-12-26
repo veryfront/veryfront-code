@@ -235,6 +235,18 @@ describe("comparePublicTypes", () => {
       ["A member-removed"],
     ],
     [
+      "an index signature that became readonly",
+      "export interface A { [k: string]: number }",
+      "export interface A { readonly [k: string]: number }",
+      ["A became-readonly"],
+    ],
+    [
+      "a symbol index that a string index replaced",
+      "export declare function f(): { [k: symbol]: number };",
+      "export declare function f(): { [k: string]: number };",
+      ["f member-removed"],
+    ],
+    [
       "a removed index signature",
       "export declare function f(): { x: 1; [k: string]: number };",
       "export declare function f(): { x: 1 };",

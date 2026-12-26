@@ -223,16 +223,31 @@ class ShapeWalk {
     for (const kind of [ts.SignatureKind.Call, ts.SignatureKind.Construct]) {
       this.#compareSignatures(pair, kind);
     }
+    this.#compareIndexes(pair);
+  }
+
+  #compareIndexes(pair: Pair): void {
+    const others = this.checker.getIndexInfosOfType(pair.after);
+    const path = `${pair.path}[key]`;
     for (const info of this.checker.getIndexInfosOfType(pair.before)) {
       // `Partial<T>` with an open `T` has a key that depends on `T`.
       if ((info.keyType.flags & INDEX_KEYS) === 0) continue;
-      const others = this.checker.getIndexInfosOfType(pair.after);
-      // A string index also covers number keys.
+      // A string index covers every key but a symbol.
+      const covering = (info.keyType.flags & ts.TypeFlags.ESSymbol) === 0
+        ? ts.TypeFlags.String
+        : ts.TypeFlags.ESSymbol;
       const other = others.find((item) => item.keyType === info.keyType) ??
-        others.find((item) => (item.keyType.flags & ts.TypeFlags.String) !== 0);
-      const path = `${pair.path}[key]`;
-      if (other) this.#next(pair, info.type, other.type, path);
-      else this.#report("member-removed", path, "is gone.");
+        others.find((item) => (item.keyType.flags & covering) !== 0);
+      if (!other) {
+        this.#report("member-removed", path, "is gone.");
+        continue;
+      }
+      if (
+        pair.position === "output" && other.isReadonly && !info.isReadonly
+      ) {
+        this.#report("became-readonly", path, "is now `readonly`.");
+      }
+      this.#next(pair, info.type, other.type, path);
     }
   }
 
