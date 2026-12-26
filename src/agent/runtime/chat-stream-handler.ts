@@ -177,7 +177,7 @@ export interface RuntimeStreamErrorEvent extends Record<string, unknown> {
   type: "error";
   error: string;
   code?: string;
-  /** Which credit limit refused the request, for INSUFFICIENT_CREDITS. */
+  /** Which credit limit refused the request, when the gateway named one. */
   limit?: CreditLimit;
 }
 
@@ -300,7 +300,7 @@ function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEv
  * relayed; anything else returns undefined so the relay keeps its neutral
  * boundary message.
  *
- * `limit` names which credit limit refused an INSUFFICIENT_CREDITS request, so
+ * `limit` names the credit limit that blocked the request, so
  * a client reading the durable stream can tell an account balance from an
  * agent-run or provider-spend cap. Only the kind crosses: it is a closed set of
  * three public values, while the rest of a gateway `limit` body (amounts,

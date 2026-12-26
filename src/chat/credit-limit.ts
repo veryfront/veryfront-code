@@ -14,7 +14,7 @@ export const CREDIT_LIMIT_KINDS = ["account_balance", "agent_run", "provider_spe
 /** A credit limit kind named by the gateway's insufficient-credits problem. */
 export type CreditLimitKind = typeof CREDIT_LIMIT_KINDS[number];
 
-/** The credit limit carried, additively, on an INSUFFICIENT_CREDITS error. */
+/** The limit on an INSUFFICIENT_CREDITS or AI_PROVIDER_SPEND_LIMIT_EXCEEDED error. */
 export interface CreditLimit {
   kind: CreditLimitKind;
 }

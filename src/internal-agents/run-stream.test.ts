@@ -1784,11 +1784,30 @@ describe("internal-agents/run-stream", () => {
    * durable stream has to match the message text to tell an account balance
    * from an agent-run or provider-spend cap.
    */
-  for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
-    it(`carries the ${kind} credit limit kind on the durable run error`, async () => {
+  const creditRefusals = [
+    ...["account_balance", "agent_run", "provider_spend"].map((kind) => ({
+      kind,
+      problem: { slug: "insufficient-credits", limit: { kind } },
+      code: "INSUFFICIENT_CREDITS",
+      message: "Insufficient AI credits",
+    })),
+    {
+      kind: "provider_spend",
+      problem: {
+        slug: "insufficient-credits",
+        error: "AI provider spend limit exceeded for the daily window.",
+        limit: { kind: "provider_spend" },
+      },
+      code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
+      message:
+        "The AI provider spend limit has been reached. Try again later or ask an administrator to raise the AI provider spend limit.",
+    },
+  ];
+  for (const { kind, problem, code, message } of creditRefusals) {
+    it(`carries the ${kind} limit for ${code} on the durable run error`, async () => {
       const creditError = await buildProviderError(
         "openai",
-        new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+        new Response(JSON.stringify(problem), {
           status: 402,
           headers: { "content-type": "application/json" },
         }),
@@ -1830,18 +1849,18 @@ describe("internal-agents/run-stream", () => {
           | Record<string, unknown>
           | undefined;
 
-        assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
-        assertEquals(runError?.message, "Insufficient AI credits");
+        assertEquals(runError?.code, code);
+        assertEquals(runError?.message, message);
         assertEquals(runError?.limit, { kind });
       } finally {
         unregister();
       }
     });
 
-    it(`carries the ${kind} credit limit kind parked at a replay boundary`, async () => {
+    it(`carries the ${kind} limit for ${code} parked at a replay boundary`, async () => {
       const creditError = await buildProviderError(
         "openai",
-        new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+        new Response(JSON.stringify(problem), {
           status: 402,
           headers: { "content-type": "application/json" },
         }),
@@ -1909,8 +1928,8 @@ describe("internal-agents/run-stream", () => {
           | Record<string, unknown>
           | undefined;
 
-        assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
-        assertEquals(runError?.message, "Insufficient AI credits");
+        assertEquals(runError?.code, code);
+        assertEquals(runError?.message, message);
         assertEquals(runError?.limit, { kind });
       } finally {
         unregister();

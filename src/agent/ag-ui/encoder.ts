@@ -1961,7 +1961,7 @@ function mapErrorEvent(
         payload: {
           ...(typeof event.code === "string" && event.code.length > 0 ? { code: event.code } : {}),
           message: typeof event.error === "string" ? event.error : "Agent run failed",
-          // An INSUFFICIENT_CREDITS error names which credit limit refused the
+          // A gateway credit error can name the limit that blocked the
           // request. Only the kind is copied, and only when it is one of the
           // three registered values, so nothing else on a provider-controlled
           // `limit` reaches the durable RunError.
