@@ -24,6 +24,7 @@ export {
   isDiskCacheConfigured,
   isDistributedBackend,
   isLocalDevDiskCacheEnabled,
+  isMemoryCacheConfigured,
   isPersistentLocalCacheEnabled,
   localDevCodeCacheBackend,
   MemoryCacheBackend,
