@@ -288,7 +288,13 @@ export async function projectSessionResponse(
       const markers = new Set([current]);
       if (state.callbackMarker === current) {
         markers.add(state.marker);
-        if (independent) {
+        // A cookie shared by the page and the callback can be scoped to
+        // /_vf when both paths are under it. Require it throughout that
+        // subtree, but allow the short proof for assets outside it.
+        const page = state.destination.pathname;
+        const pairedSubtree = pagePaired && paired && (page === "/_vf" || page.startsWith("/_vf/"));
+        if (pairedSubtree) markers.add(await pairedPathMarker("/_vf"));
+        if (independent || pairedSubtree) {
           // Other paths can receive any subset, including just the root
           // cookie. These fingerprints cannot grant preview user access.
           for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {

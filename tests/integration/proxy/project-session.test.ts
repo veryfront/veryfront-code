@@ -364,27 +364,37 @@ describe("project session across proxy, API and CLI", () => {
           );
           // A legacy cookie scoped to /_vf reaches both the page and the
           // callback, while the page's assets do not receive that cookie.
-          const sameScope = await visit("/_vf/page", shared);
-          const sameEntry = new URL(sameScope.headers.get("location")!);
-          const sameStart = await visit(
-            sameEntry.pathname + sameEntry.search,
-            sameScope.headers.getSetCookie()[0]!.split(";")[0]! + "; " + shared,
-          );
-          const sameChallenge = new URL(sameStart.headers.get("location")!).searchParams.get(
-            "code_challenge",
-          )!;
-          const sameEnd = await visit(
-            "/_vf/project-session?code=" + "h".repeat(43) + "&state=" +
-              await sessionDigest(sameChallenge),
-            sameStart.headers.getSetCookie()[0]!.split(";")[0]! + "; " + shared,
-          );
-          const sameCookie = sameEnd.headers.getSetCookie().find((v) =>
-            v.startsWith("__Host-authToken=")
-          )!.split(";")[0]!;
-          assertEquals(
-            (await handler.processRequest(resource("/assets/page.js", sameCookie))).error,
-            undefined,
-          );
+          for (const scoped of [shared, "authToken=matching"]) {
+            const sameScope = await visit("/_vf/page", scoped);
+            const sameEntry = new URL(sameScope.headers.get("location")!);
+            const sameStart = await visit(
+              sameEntry.pathname + sameEntry.search,
+              sameScope.headers.getSetCookie()[0]!.split(";")[0]! + "; " + scoped,
+            );
+            const sameChallenge = new URL(sameStart.headers.get("location")!).searchParams.get(
+              "code_challenge",
+            )!;
+            const sameEnd = await visit(
+              "/_vf/project-session?code=" + "h".repeat(43) + "&state=" +
+                await sessionDigest(sameChallenge),
+              sameStart.headers.getSetCookie()[0]!.split(";")[0]! + "; " + scoped,
+            );
+            const sameCookie = sameEnd.headers.getSetCookie().find((v) =>
+              v.startsWith("__Host-authToken=")
+            )!.split(";")[0]!;
+            assertEquals(
+              (await handler.processRequest(resource("/assets/page.js", sameCookie))).error,
+              undefined,
+            );
+            if (scoped === "authToken=matching") {
+              for (const path of ["/_vf/page", "/_vf/project-session", "/_vf/other"]) {
+                assertEquals(
+                  (await handler.processRequest(resource(path, sameCookie))).error?.status,
+                  302,
+                );
+              }
+            }
+          }
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);
