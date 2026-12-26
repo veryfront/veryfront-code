@@ -1,3 +1,4 @@
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { cliLogger as logger, VERSION } from "#cli/utils";
 import { join } from "veryfront/platform/path";
 import { createFileSystem, type FileSystem } from "veryfront/platform";
@@ -66,7 +67,7 @@ export function buildPackageJson(
     }
   }
 
-  const firstPartyPackageVersion = VERSION;
+  const { starter: firstPartyPackageVersion } = firstPartyVersions(VERSION);
   const firstPartyExtensionPackages = options.firstPartyExtensions ?? [];
   const requiredExtensionDeps = Object.fromEntries(
     [...new Set(firstPartyExtensionPackages)].map((packageName) => [

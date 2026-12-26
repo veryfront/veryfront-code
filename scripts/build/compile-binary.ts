@@ -60,6 +60,7 @@ export const DEFAULT_INCLUDES = [
   "extensions/ext-image-sharp/src/index.ts",
   "extensions/ext-observability-opentelemetry/src/index.ts",
   "extensions/ext-observability-sentry/src/index.ts",
+  "extensions/ext-observability-sentry/src/node.ts",
   "extensions/ext-parser-babel/src/index.ts",
   "extensions/ext-parser-babel/src/parser-only.ts",
   "extensions/ext-react-ssr/src/index.ts",

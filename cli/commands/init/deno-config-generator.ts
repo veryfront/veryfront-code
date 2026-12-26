@@ -1,8 +1,9 @@
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { VERSION } from "#cli/utils";
 import { join } from "veryfront/platform/path";
 import { createFileSystem, type FileSystem } from "veryfront/platform";
 
-const VERYFRONT_DENO_SPEC = `npm:veryfront@${VERSION}`;
+const VERYFRONT_DENO_SPEC = `npm:veryfront@${firstPartyVersions(VERSION).starter}`;
 
 const DENO_CONFIG = {
   nodeModulesDir: "auto",
@@ -28,9 +29,8 @@ export interface CreateDenoConfigOptions {
 }
 
 /**
- * Write a thin `deno.json` to the scaffolded project directory. Relies on
- * exact-version `npm:` specs so task execution stays hosted by Deno without
- * drifting to a newer CLI than the scaffolded dependencies.
+ * Write a thin `deno.json` to the scaffolded project directory. Use the same
+ * npm range as the generated package.json for each Deno task.
  *
  * Refuses an existing file by default. Project creation may opt into replacing
  * it after its conflict policy and path-safety preflight have both succeeded.

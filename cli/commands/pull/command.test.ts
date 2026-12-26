@@ -14,6 +14,7 @@ import {
 import { VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { cliLogger, VERSION } from "#cli/utils";
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   buildFileContentUrl,
@@ -124,7 +125,7 @@ function expectedBootstrapPackage(name: string): Record<string, unknown> {
     dependencies: {
       react: "^19.2.4",
       "react-dom": "^19.2.4",
-      veryfront: VERSION,
+      veryfront: firstPartyVersions(VERSION).starter,
     },
     devDependencies: {
       "@types/react": "^19.2.0",
@@ -166,7 +167,7 @@ const EXPECTED_BOOTSTRAP_PACKAGE = {
   dependencies: {
     react: "^19.2.4",
     "react-dom": "^19.2.4",
-    veryfront: VERSION,
+    veryfront: firstPartyVersions(VERSION).starter,
   },
   devDependencies: {
     "@types/react": "^19.2.0",

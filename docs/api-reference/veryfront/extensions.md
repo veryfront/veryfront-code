@@ -687,18 +687,19 @@ Resolve first-party extension implementations without making the root npm packag
 ```ts
 import {
   firstPartyExtensionSourceSpecifiers,
+  firstPartyVersions,
   importFirstPartyExtensionModule,
-  isMissingFirstPartyExtensionModule,
 } from "veryfront/extensions/first-party-import";
 ```
 
 #### Functions
 
-| Name                                  | Description                                                                                                                                          | Source                                                                                               |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `firstPartyExtensionSourceSpecifiers` |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
-| `importFirstPartyExtensionModule`     |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
-| `isMissingFirstPartyExtensionModule`  | Classify a dynamic-import failure as "the extension module itself is not installed" as opposed to a real load failure inside an installed extension. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
+| Name                                  | Description                                                                                                                                          | Source                                                                                                 |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `firstPartyExtensionSourceSpecifiers` |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts)   |
+| `firstPartyVersions`                  | From 1.0, beta extension contracts allow patch skew within a minor. Keep 0.x and prereleases exact. A starter never requests an older patch.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-versions.ts) |
+| `importFirstPartyExtensionModule`     |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts)   |
+| `isMissingFirstPartyExtensionModule`  | Classify a dynamic-import failure as "the extension module itself is not installed" as opposed to a real load failure inside an installed extension. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts)   |
 
 #### Types
 

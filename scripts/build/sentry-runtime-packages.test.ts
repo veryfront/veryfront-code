@@ -49,7 +49,7 @@ describe("Sentry runtime package generation", () => {
           "@sentry/node": "10.68.0",
         },
         expectedPeerDependencies: {
-          veryfront: "^0.1.985",
+          veryfront: "0.1.985",
         },
         expectedVeryfrontExtension: true,
       });
