@@ -54339,6 +54339,68 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__create_graph_query",
+      "name": "Create Graph Query",
+      "description": "Start an asynchronous graph query",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/graph-queries",
+        "body": {
+          "data": {
+            "type": "object",
+            "description":
+              "Graph query attributes with the template ID and its named parameters. Pass the returned data.id to Get Graph Query.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["attributes"],
+              "additionalProperties": false,
+              "properties": {
+                "attributes": {
+                  "type": "object",
+                  "required": ["graph-query-template-id", "parameter-map"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "graph-query-template-id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "ID of the saved Persona graph query template",
+                    },
+                    "parameter-map": {
+                      "type": "object",
+                      "description":
+                        "Map each template parameter name, such as account-id, to its value",
+                    },
+                  },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_graph_query",
+      "name": "Get Graph Query",
+      "description": "Get graph query status and nodes",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/graph-queries/{graphQueryId}",
+        "params": {
+          "graphQueryId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Graph query ID from Create Graph Query (grphq_...). Check data.attributes.status and read data.attributes.nodes when completed.",
+            "required": true,
+            "pattern": "^grphq_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
