@@ -1032,13 +1032,18 @@ async function refuseIntegrationToolCall(
   const { httpStatus } = provenance;
   // The integration API can refuse before calling the provider and still answer HTTP 200
   // with an MCP error. Only its registered auth conditions identify that refusal.
-  const apiTokenStatus = provenance.conditionSlug === undefined
-    ? httpStatus
-    : provenance.conditionSlug === "authorization-denied" && provenance.conditionStatus === 403
-    ? 403
-    : provenance.conditionSlug === "authentication-required" && provenance.conditionStatus === 401
-    ? 401
-    : undefined;
+  let apiTokenStatus: number | undefined;
+  if (provenance.conditionSlug === undefined) {
+    apiTokenStatus = httpStatus;
+  } else if (
+    provenance.conditionSlug === "authorization-denied" && provenance.conditionStatus === 403
+  ) {
+    apiTokenStatus = 403;
+  } else if (
+    provenance.conditionSlug === "authentication-required" && provenance.conditionStatus === 401
+  ) {
+    apiTokenStatus = 401;
+  }
   if (
     authentication === undefined && (apiTokenStatus === 401 || apiTokenStatus === 403)
   ) {
