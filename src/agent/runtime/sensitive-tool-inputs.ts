@@ -42,8 +42,8 @@ const now = Date.now;
 const UNREADABLE_INPUT = "{";
 /** While arguments are held back, the stream shows at most this often that they still arrive. */
 const PROGRESS_INTERVAL_MS = 1_000;
-/** Shorter values are common in ordinary text, so removing them from an error would garble it. */
-const MIN_SCRUBBED_LENGTH = 4;
+/** Errors nest their causes a few levels deep, and a sensitive object its values. */
+const MAX_SCRUB_DEPTH = 8;
 /** Provider history nests raw content a few levels deep; anything deeper is not a tool call. */
 const MAX_METADATA_DEPTH = 32;
 /** The names provider history gives a tool call's arguments. */
@@ -84,6 +84,113 @@ interface HeldInput {
   shownAt: number;
 }
 
+/** The calls whose arguments are streaming. */
+interface StreamingInputs {
+  /** Calls of tools with sensitive arguments. */
+  held: Map<string, HeldInput>;
+  /** The text of the other calls: the call itself may still name a tool that has some. */
+  passed: Map<string, string[]>;
+}
+
+/** The exact arguments of one call. */
+interface ExactInput {
+  names: readonly string[];
+  input: JsonRecord;
+  /** The arguments as everyone else sees them, to tell calls apart that share an id. */
+  shown: string;
+  /** From a whole model result, where each entry is a call of its own. */
+  whole: boolean;
+}
+
+/** Adds a text, longest first: a value inside another one then never leaves the rest of it in place. */
+function addShownValue(into: string[], value: string): void {
+  let index = into.length;
+  while (index > 0 && into[index - 1]!.length < value.length) {
+    into[index] = into[index - 1]!;
+    index--;
+  }
+  into[index] = value;
+}
+
+/** Every text that would show a sensitive value: each string and number in it, plain and escaped. */
+function collectShownValues(value: unknown, into: string[], depth = 0): void {
+  if (typeof value === "string" || typeof value === "number") {
+    const plain = `${value}`;
+    if (plain === "") return;
+    addShownValue(into, plain);
+    const quoted = privateJsonStringify(plain)!;
+    const escaped = privateTextSlice(quoted, 1, quoted.length - 1);
+    if (escaped !== plain) addShownValue(into, escaped);
+    return;
+  }
+  if (value === null || typeof value !== "object" || depth > MAX_SCRUB_DEPTH) return;
+  const keys = objectKeys(value);
+  for (let index = 0; index < keys.length; index++) {
+    collectShownValues((value as JsonRecord)[keys[index]!], into, depth + 1);
+  }
+}
+
+function isWordCharacter(character: string | undefined): boolean {
+  return character !== undefined && character !== "" && /[\p{L}\p{N}]/u.test(character);
+}
+
+/** Splits text at a value. A single character only counts where it stands alone. */
+function splitAtValue(message: string, value: string): string[] {
+  const pieces = privateTextSplit(message, value);
+  if (value.length > 1 || pieces.length === 1) return pieces;
+  const kept: string[] = [pieces[0]!];
+  for (let index = 1; index < pieces.length; index++) {
+    const before = kept[kept.length - 1]!;
+    const after = pieces[index]!;
+    if (isWordCharacter(before[before.length - 1]) || isWordCharacter(after[0])) {
+      kept[kept.length - 1] = before + value + after;
+    } else kept[kept.length] = after;
+  }
+  return kept;
+}
+
+/** Replaces every shown value in a message, longest first, never inside a mask it already wrote. */
+function scrubText(message: string, values: readonly string[]): string {
+  let pieces = [message];
+  for (let index = 0; index < values.length; index++) {
+    const next: string[] = [];
+    for (let piece = 0; piece < pieces.length; piece++) {
+      const split = splitAtValue(pieces[piece]!, values[index]!);
+      for (let part = 0; part < split.length; part++) next[next.length] = split[part]!;
+    }
+    pieces = next;
+  }
+  return joinPrivateArray(pieces, MASKED_ARGUMENT);
+}
+
+/**
+ * Scrubs an error's own texts, its causes and the errors it collects. In place, so it keeps its
+ * identity: the runtime recognizes some failures by it. Other objects on it belong to someone else.
+ */
+function scrubThrown(error: unknown, values: readonly string[], depth = 0): unknown {
+  if (typeof error === "string") return scrubText(error, values);
+  if (error === null || typeof error !== "object" || depth > MAX_SCRUB_DEPTH) return error;
+  const keys = objectGetOwnPropertyNames(error);
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]!;
+    const descriptor = objectGetOwnPropertyDescriptor(error, key);
+    if (!descriptor || !objectHasOwn(descriptor, "value")) continue;
+    const nested = key === "cause" || key === "errors" || isArray(error);
+    if (typeof descriptor.value !== "string" && !nested) continue;
+    const scrubbed = scrubThrown(descriptor.value, values, depth + 1);
+    if (scrubbed === descriptor.value) continue;
+    try {
+      objectDefineProperty(error, key, { ...descriptor, value: scrubbed });
+    } catch {
+      const message = objectGetOwnPropertyDescriptor(error, "message")?.value;
+      return new NativeError(
+        typeof message === "string" ? scrubText(message, values) : "The tool failed",
+      );
+    }
+  }
+  return error;
+}
+
 export interface SensitiveToolInputs {
   /** The model's stream with every sensitive value masked. */
   maskStream(source: RuntimeStreamSource): RuntimeStreamSource;
@@ -96,7 +203,7 @@ export interface SensitiveToolInputs {
    * mask: the model repeated the placeholder it saw, or the call was restored without its values.
    */
   exactInput(toolCallId: string, toolName: string, input: JsonRecord): JsonRecord;
-  /** The call's error without its sensitive values: a validator or a service may quote them. */
+  /** What the call threw, without its sensitive values: a validator or a service may quote them. */
   scrubError(toolCallId: string, error: unknown): unknown;
 }
 
@@ -104,25 +211,72 @@ export interface SensitiveToolInputs {
 export function createSensitiveToolInputs(
   sensitiveArgumentsOf: (toolName: string) => readonly string[],
 ): SensitiveToolInputs {
-  const exact = createPrivateMap<string, { names: readonly string[]; input: JsonRecord }>();
+  const exact = createPrivateMap<string, ExactInput[]>();
+
+  /** Keeps a call's exact arguments and returns the masked ones. */
+  const remember = (
+    toolCallId: string,
+    names: readonly string[],
+    input: JsonRecord,
+    whole = false,
+  ): JsonRecord => {
+    const masked = maskSensitiveArguments(input, names);
+    const entries = exact.get(toolCallId) ?? [];
+    entries[entries.length] = { names, input, shown: privateJsonStringify(masked)!, whole };
+    exact.set(toolCallId, entries);
+    return masked;
+  };
+
+  /**
+   * The exact arguments behind a masked call. A stream may give one call's arguments twice, and the
+   * last ones count. Calls of a whole result that share an id are told apart by their other
+   * arguments; when those are the same too, nothing says which value belongs to which call.
+   */
+  const recall = (
+    toolCallId: string,
+    names: readonly string[],
+    input: JsonRecord,
+  ): JsonRecord | undefined => {
+    const entries = exact.get(toolCallId);
+    if (!entries) return undefined;
+    if (entries.length === 1) return entries[0]!.input;
+    const shown = privateJsonStringify(maskSensitiveArguments(input, names));
+    let found: ExactInput | undefined;
+    for (let index = entries.length - 1; index >= 0; index--) {
+      const entry = entries[index]!;
+      if (entry.shown !== shown) continue;
+      if (!found) found = entry;
+      else if (
+        entry.whole && privateJsonStringify(entry.input) !== privateJsonStringify(found.input)
+      ) return undefined;
+    }
+    if (found) return found.input;
+    const last = entries[entries.length - 1]!;
+    return last.whole ? undefined : last.input;
+  };
 
   const maskCall = (toolCallId: string, toolName: string, input: JsonRecord): JsonRecord => {
     const names = sensitiveArgumentsOf(toolName);
-    if (names.length === 0) return input;
-    exact.set(toolCallId, { names, input });
-    return maskSensitiveArguments(input, names);
+    return names.length === 0 ? input : remember(toolCallId, names, input);
   };
 
   /** Masks complete arguments, given as an object or as JSON text. */
-  const maskInput = (toolCallId: string | undefined, toolName: string, input: unknown): unknown => {
+  const maskInput = (
+    toolCallId: string | undefined,
+    toolName: string,
+    input: unknown,
+    whole = false,
+  ): unknown => {
     const names = sensitiveArgumentsOf(toolName);
     if (names.length === 0 || input === undefined || input === null) return input;
     if (typeof input === "string" && isPlaceholder(input)) return input;
     const record = typeof input === "string" ? parseInput(input) : input;
     if (!isRecord(record)) return UNREADABLE_INPUT;
+    // An empty object is a placeholder as well: the arguments that streamed before it count.
+    if (objectKeys(record).length === 0) return input;
     const masked = toolCallId === undefined
       ? maskSensitiveArguments(record, names)
-      : maskCall(toolCallId, toolName, record);
+      : remember(toolCallId, names, record, whole);
     return typeof input === "string" ? privateJsonStringify(masked) : masked;
   };
 
@@ -158,21 +312,90 @@ export function createSensitiveToolInputs(
     return changed ? copy : record;
   };
 
+  /** The rest of a held call's text once its arguments are known: the masked ones, or nothing. */
+  const releaseHeld = (callId: string, held: HeldInput, given?: JsonRecord): unknown[] => {
+    const input = given ?? parseInput(held.buffer);
+    if (!held.opened || input === undefined) return [];
+    const masked = given
+      ? maskSensitiveArguments(given, held.names)
+      : remember(callId, held.names, input);
+    // The client already has the opening brace.
+    const delta = privateTextSlice(privateJsonStringify(masked)!, 1);
+    return [{ type: "tool-input-delta", id: callId, delta }];
+  };
+
+  /** Releases the calls whose stream ended with no end of their own; cut off ones stay unread. */
+  const releaseAll = ({ held }: StreamingInputs): unknown[] => {
+    const parts: unknown[] = [];
+    for (const [callId, input] of held) {
+      const released = releaseHeld(callId, input);
+      for (let index = 0; index < released.length; index++) parts[parts.length] = released[index];
+    }
+    held.clear();
+    return parts;
+  };
+
+  /** Masks a complete call, and whatever text of it streamed before. */
+  const maskStreamedCall = (part: JsonRecord, streaming: StreamingInputs): unknown[] => {
+    const toolName = text(part.toolName) ?? "";
+    const callId = text(part.toolCallId) ?? text(part.id);
+    const names = sensitiveArgumentsOf(toolName);
+    if (names.length === 0 || callId === undefined) return [part];
+    const input = maskInput(callId, toolName, part.input);
+    const complete = typeof input === "string" ? parseInput(input) : input;
+    const given = isRecord(complete) && objectKeys(complete).length > 0 ? complete : undefined;
+    const call = objectHasOwn(part, "input") ? { ...part, input } : part;
+    const held = streaming.held.get(callId);
+    if (held) {
+      streaming.held.delete(callId);
+      const parts = releaseHeld(callId, held, given);
+      parts[parts.length] = call;
+      return parts;
+    }
+    const passed = streaming.passed.get(callId);
+    if (!passed) return [call];
+    // The text streamed under the name of a tool that hides nothing. Starting the call again under
+    // its own name makes the runtime drop that text before anyone sees it.
+    streaming.passed.delete(callId);
+    let buffer = "";
+    for (let index = 0; index < passed.length; index++) {
+      buffer = mergeToolInputDelta(buffer, passed[index]!);
+    }
+    const streamed = given ? undefined : parseInput(buffer);
+    const masked = given ?? (streamed && remember(callId, names, streamed));
+    const start = {
+      type: "tool-input-start",
+      id: callId,
+      toolName,
+      ...(part.providerExecuted === undefined ? {} : { providerExecuted: part.providerExecuted }),
+      ...(part.dynamic === undefined ? {} : { dynamic: part.dynamic }),
+    };
+    const delta = masked ? privateJsonStringify(masked)! : UNREADABLE_INPUT;
+    return [start, { type: "tool-input-delta", id: callId, delta }, call];
+  };
+
   /** Masks one stream part. Returns the parts to emit in its place. */
-  const maskPart = (part: unknown, held: Map<string, HeldInput>): unknown[] => {
+  const maskPart = (part: unknown, streaming: StreamingInputs): unknown[] => {
     if (!isRecord(part)) return [part];
+    const { held, passed } = streaming;
     const callId = text(part.toolCallId) ?? text(part.id);
     switch (part.type) {
       case "tool-input-start": {
+        if (callId === undefined) return [part];
         const names = sensitiveArgumentsOf(text(part.toolName) ?? "");
-        if (callId !== undefined && names.length > 0) {
-          held.set(callId, { names, buffer: "", opened: false, shownAt: 0 });
-        }
+        held.delete(callId);
+        passed.delete(callId);
+        if (names.length > 0) held.set(callId, { names, buffer: "", opened: false, shownAt: 0 });
+        else passed.set(callId, []);
         return [part];
       }
       case "tool-input-delta": {
         const input = callId === undefined ? undefined : held.get(callId);
-        if (!input) return [part];
+        if (!input) {
+          const texts = callId === undefined ? undefined : passed.get(callId);
+          if (texts) texts[texts.length] = text(part.delta) ?? "";
+          return [part];
+        }
         input.buffer = mergeToolInputDelta(input.buffer, text(part.delta) ?? "");
         if (isPlaceholder(input.buffer)) return [];
         // An open brace and then spaces: the client sees that arguments arrive, and the text it
@@ -185,40 +408,34 @@ export function createSensitiveToolInputs(
         return [{ ...part, delta }];
       }
       case "tool-input-end": {
-        const input = callId === undefined ? undefined : held.get(callId);
+        if (callId === undefined) return [part];
+        passed.delete(callId);
+        const input = held.get(callId);
         if (!input) return [part];
-        held.delete(callId!);
-        if (!input.opened) {
-          return input.buffer === ""
-            ? [part]
-            : [{ type: "tool-input-delta", id: part.id, delta: input.buffer }, part];
-        }
-        const parsed = parseInput(input.buffer);
-        if (parsed === undefined) return [part];
-        const masked = privateJsonStringify(maskSensitiveArguments(parsed, input.names))!;
-        // The exact arguments are kept in case no `tool-call` part repeats them.
-        exact.set(callId!, { names: input.names, input: parsed });
-        return [
-          { type: "tool-input-delta", id: part.id, delta: privateTextSlice(masked, 1) },
-          part,
-        ];
+        held.delete(callId);
+        const parts = input.opened || input.buffer === ""
+          ? releaseHeld(callId, input)
+          : [{ type: "tool-input-delta", id: callId, delta: input.buffer }];
+        parts[parts.length] = part;
+        return parts;
       }
       case "tool-input-available":
       case "tool-call":
+        return maskStreamedCall(part, streaming);
       case "tool-result":
       case "tool-error": {
-        const toolName = text(part.toolName) ?? "";
-        if (!objectHasOwn(part, "input") || sensitiveArgumentsOf(toolName).length === 0) {
-          return [part];
-        }
         // A result repeats its call's arguments; only the call itself is run with them.
-        const runs = part.type === "tool-call" || part.type === "tool-input-available";
-        return [{ ...part, input: maskInput(runs ? callId : undefined, toolName, part.input) }];
+        if (!objectHasOwn(part, "input")) return [part];
+        const input = maskInput(undefined, text(part.toolName) ?? "", part.input);
+        return input === part.input ? [part] : [{ ...part, input }];
       }
-      case "finish":
-        return part.providerMetadata === undefined
-          ? [part]
-          : [{ ...part, providerMetadata: maskMetadata(part.providerMetadata) }];
+      case "finish": {
+        const parts = releaseAll(streaming);
+        parts[parts.length] = part.providerMetadata === undefined
+          ? part
+          : { ...part, providerMetadata: maskMetadata(part.providerMetadata) };
+        return parts;
+      }
       default:
         return [part];
     }
@@ -232,11 +449,16 @@ export function createSensitiveToolInputs(
         return {
           ...result,
           fullStream: (async function* () {
-            const held = createPrivateMap<string, HeldInput>();
+            const streaming: StreamingInputs = {
+              held: createPrivateMap<string, HeldInput>(),
+              passed: createPrivateMap<string, string[]>(),
+            };
             for await (const part of getPrivateAsyncIterator(result.fullStream)) {
-              const parts = maskPart(part, held);
+              const parts = maskPart(part, streaming);
               for (let index = 0; index < parts.length; index++) yield parts[index];
             }
+            const rest = releaseAll(streaming);
+            for (let index = 0; index < rest.length; index++) yield rest[index];
           })(),
         };
       },
@@ -246,7 +468,7 @@ export function createSensitiveToolInputs(
       ...(result.toolCalls === undefined ? {} : {
         toolCalls: mapPrivateArray(result.toolCalls, (call) => ({
           ...call,
-          input: maskInput(call.toolCallId, call.toolName, call.input),
+          input: maskInput(call.toolCallId, call.toolName, call.input, true),
         })),
       }),
       ...(result.providerMetadata === undefined ? {} : {
@@ -256,7 +478,7 @@ export function createSensitiveToolInputs(
     exactInput(toolCallId, toolName, input) {
       const names = sensitiveArgumentsOf(toolName);
       if (names.length === 0) return input;
-      const known = exact.get(toolCallId)?.input;
+      const known = recall(toolCallId, names, input);
       return replaceSensitiveArguments(input, names, (name) => {
         const value = known !== undefined && objectHasOwn(known, name) ? known[name] : undefined;
         if (value === undefined || value === MASKED_ARGUMENT) {
@@ -269,36 +491,16 @@ export function createSensitiveToolInputs(
       });
     },
     scrubError(toolCallId, error) {
-      const call = exact.get(toolCallId);
-      if (!call) return error;
-      const scrub = (message: string): string => {
-        let scrubbed = message;
-        for (let index = 0; index < call.names.length; index++) {
-          const name = call.names[index]!;
-          const value = objectHasOwn(call.input, name) ? call.input[name] : undefined;
-          if (value === undefined || value === null) continue;
-          const shown = typeof value === "string" ? value : privateJsonStringify(value) ?? "";
-          if (shown.length < MIN_SCRUBBED_LENGTH) continue;
-          scrubbed = joinPrivateArray(privateTextSplit(scrubbed, shown), MASKED_ARGUMENT);
-        }
-        return scrubbed;
-      };
-      if (typeof error === "string") return scrub(error);
-      if (!(error instanceof NativeError)) return error;
-      // In place, so the error keeps its identity: the runtime recognizes some failures by it.
-      const keys = objectGetOwnPropertyNames(error);
-      for (let index = 0; index < keys.length; index++) {
-        const descriptor = objectGetOwnPropertyDescriptor(error, keys[index]!);
-        if (!descriptor || typeof descriptor.value !== "string") continue;
-        const scrubbed = scrub(descriptor.value);
-        if (scrubbed === descriptor.value) continue;
-        try {
-          objectDefineProperty(error, keys[index]!, { ...descriptor, value: scrubbed });
-        } catch {
-          return new NativeError(scrub(error.message));
+      const entries = exact.get(toolCallId);
+      if (!entries) return error;
+      const values: string[] = [];
+      for (let index = 0; index < entries.length; index++) {
+        const { names, input } = entries[index]!;
+        for (let name = 0; name < names.length; name++) {
+          if (objectHasOwn(input, names[name]!)) collectShownValues(input[names[name]!], values);
         }
       }
-      return error;
+      return values.length === 0 ? error : scrubThrown(error, values);
     },
   };
 }

@@ -989,7 +989,8 @@ export default tool({
 - Later model calls see the placeholder too. When the model needs a value again it has to ask for it, and a call made with the placeholder does not run.
 - A name the input schema does not declare fails when the tool is defined. So does an `approval.summary` that names a sensitive argument, because the summary is the request's title.
 - The option works without `approval` as well. A call that was interrupted without an approval cannot continue later, because nothing kept its values.
-- Only the arguments are hidden. Text the user or the model writes, what the tool returns or logs, and what it sends to other services stay as they are, so do not return a sensitive value. The runtime removes the values from errors the tool throws.
+- Only the arguments are hidden. Text the user or the model writes, what the tool returns or logs, and what it sends to other services stay as they are, so do not return a sensitive value. The runtime removes the exact values from errors the tool throws, but not a changed form of them, such as an IBAN with spaces added.
+- It covers the calls an agent makes. A workflow step that runs the tool keeps its input as it is.
 - A host with its own `requestToolApproval` gets the names in `request.sensitiveArguments` and must hide the values itself.
 
 ### Approval rules for a whole agent

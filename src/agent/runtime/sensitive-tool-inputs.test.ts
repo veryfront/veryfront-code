@@ -7,6 +7,7 @@ import { MASKED_ARGUMENT } from "#veryfront/tool/sensitive-arguments.ts";
 import { createEphemeralAgentWithRuntimeOptions } from "../factory.ts";
 import type { AgentConfig } from "../types.ts";
 import { scriptedModel, type ScriptedTurnScript } from "./model-runtime.test-helpers.ts";
+import { createSensitiveToolInputs } from "./sensitive-tool-inputs.ts";
 import type { RuntimeStreamPart } from "./runtime-tool-types.ts";
 import type { RuntimeAgentRunInvocation } from "./agent-invocation-contract.ts";
 
@@ -250,6 +251,133 @@ describe("sensitive tool inputs", () => {
     const prompt = JSON.stringify(model.calls[0]?.prompt);
     assertEquals(prompt.includes(IBAN), false);
     assertEquals(prompt.split('"tool-call"').length - 1, 1);
+  });
+
+  it("runs calls that share an id on their own values", async () => {
+    const other = { amount: 20, iban: "FR7630006000011234567890189" };
+    const calls = (second: Record<string, unknown>) =>
+      scriptedModel([
+        {
+          toolCalls: [
+            { id: CALL_ID, name: "pay", input: ARGS },
+            { id: CALL_ID, name: "pay", input: second },
+          ],
+        },
+        { text: "paid" },
+      ], { only: "generate" });
+    const apart = payer(calls(other));
+    await apart.assistant.generate({ input: "pay" });
+    assertEquals(apart.executions, [ARGS, other]);
+
+    // Only the hidden value differs, so nothing says which call it belongs to: neither runs.
+    const alike = payer(calls({ ...ARGS, iban: other.iban }));
+    await alike.assistant.generate({ input: "pay" });
+    assertEquals(alike.executions, []);
+  });
+
+  it("runs a call on the arguments that streamed when its last part is empty or missing", async () => {
+    const start: RuntimeStreamPart = { type: "tool-input-start", id: CALL_ID, toolName: "pay" };
+    const delta: RuntimeStreamPart = {
+      type: "tool-input-delta",
+      id: CALL_ID,
+      delta: JSON.stringify(ARGS),
+    };
+    const end: RuntimeStreamPart = { type: "tool-input-end", id: CALL_ID };
+    const call = (input: unknown): RuntimeStreamPart => ({
+      type: "tool-call",
+      toolCallId: CALL_ID,
+      toolName: "pay",
+      input,
+    });
+    for (
+      const parts of [
+        [start, delta, end, call({})],
+        [start, delta, end, call("{}")],
+        [start, delta, call({})],
+        [start, delta, call(ARGS)],
+        [start, delta],
+      ]
+    ) {
+      const model = scriptedModel([
+        { parts: [...parts, finish("tool-calls")] },
+        { text: "paid" },
+      ], { only: "stream" });
+      const { assistant, executions } = payer(model);
+      const body = await (await assistant.stream({ input: "pay" })).toDataStreamResponse().text();
+      assertEquals(executions, [ARGS]);
+      assertEquals(body.includes(IBAN), false);
+      assertEquals(JSON.parse(clientInputText(body)), MASKED_ARGS);
+    }
+  });
+
+  it("hides arguments that streamed under the name of another tool", async () => {
+    for (const [index, input] of [ARGS, {}].entries()) {
+      const [pay, quote] = [`pay_${index}`, `quote_${index}`] as const;
+      const executions: unknown[] = [];
+      const model = scriptedModel([
+        {
+          parts: [
+            { type: "tool-input-start", id: CALL_ID, toolName: quote },
+            { type: "tool-input-delta", id: CALL_ID, delta: JSON.stringify(ARGS) },
+            { type: "tool-call", toolCallId: CALL_ID, toolName: pay, input },
+            finish("tool-calls"),
+          ],
+        },
+        { text: "paid" },
+      ], { only: "stream" });
+      const make = (id: string, sensitiveArguments: string[]) =>
+        tool({
+          id,
+          description: id,
+          sensitiveArguments,
+          inputSchema: defineSchema((v) => v.object({ amount: v.number(), iban: v.string() }))(),
+          execute: (args) => {
+            executions.push({ id, args });
+            return {};
+          },
+        });
+      const assistant = createEphemeralAgentWithRuntimeOptions({
+        id: "renamed-call",
+        system: "Pay.",
+        tools: { [pay]: make(pay, ["iban"]), [quote]: make(quote, []) },
+        resolveModelTransport: () => Promise.resolve({ model }),
+      }, {});
+      const body = await (await assistant.stream({ input: "go" })).toDataStreamResponse().text();
+      assertEquals(executions, [{ id: pay, args: ARGS }]);
+      assertEquals(body.includes(IBAN), false);
+      assertEquals(JSON.stringify(model.calls).includes(IBAN), false);
+    }
+  });
+
+  it("removes short, escaped and nested values from errors and their causes", () => {
+    const store = createSensitiveToolInputs(() => ["secret"]);
+    const scrub = (secret: unknown, error: unknown) => {
+      store.maskCall("c", "t", { secret });
+      return store.scrubError("c", error);
+    };
+    assertEquals((scrub("739", new Error("bad cvv 739")) as Error).message.includes("739"), false);
+    const pem = "line1\nline2";
+    assertEquals(
+      scrub(pem, `bad ${JSON.stringify({ secret: pem })}`),
+      `bad {"secret":"${MASKED_ARGUMENT}"}`,
+    );
+    assertEquals(
+      scrub({ card: { number: "4111111111111111" }, pin: 9042 }, "4111111111111111 with 9042"),
+      `${MASKED_ARGUMENT} with ${MASKED_ARGUMENT}`,
+    );
+    const failure = new AggregateError([new Error(`one ${IBAN}`)], "all failed", {
+      cause: new Error(`cause ${IBAN}`),
+    });
+    assertEquals(scrub(IBAN, failure), failure);
+    assertEquals((failure.cause as Error).message, `cause ${MASKED_ARGUMENT}`);
+    assertEquals(failure.errors[0].message, `one ${MASKED_ARGUMENT}`);
+    // A single character goes only where it stands alone.
+    const single = createSensitiveToolInputs(() => ["secret"]);
+    single.maskCall("c", "t", { secret: "a" });
+    assertEquals(
+      single.scrubError("c", "a bad grade: a"),
+      `${MASKED_ARGUMENT} bad grade: ${MASKED_ARGUMENT}`,
+    );
   });
 
   it("leaves tools without the option exactly as they were", async () => {
