@@ -184,9 +184,8 @@ function preparedOwner(
   let released = false;
   const onExit = () => {
     exited = true;
-    // The pool shares in-flight retirement and retries failed cleanup. Only
-    // after release can this identity belong to a replacement.
-    return released ? Promise.resolve() : pool.retire(identity);
+    // After release this identity can belong to a replacement.
+    return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
   };
   const startupFailure = (cause: unknown) => {
     // Retire immediately. Awaiting here would deadlock with the request drain.
