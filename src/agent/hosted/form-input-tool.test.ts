@@ -1,7 +1,7 @@
 import { createEphemeralAgent } from "../factory.ts";
 import { toolRegistry } from "#veryfront/tool";
 import type { ChatUiMessagePart } from "../../chat/types.ts";
-import { schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
+import { compileJsonSchemaValidator, schemaToJsonSchema } from "#veryfront/schemas/json-schema.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { getFormInputToolInputSchema } from "../input/request-protocol.ts";
 import {
@@ -887,6 +887,43 @@ it("reuses a canonical named persisted form result without parking a fresh repla
 
   assertEquals((result as { reused: boolean }).reused, true);
   assertEquals((result as { values: unknown }).values, { password: "canonical-replayed" });
+});
+
+it("keeps all durable controls within the hosted startup schema budget", async () => {
+  const form = createHostedFormInputTool(createContext(), API_URL, { controlPlaneReplay: true });
+  const schema = schemaToJsonSchema(form.inputSchema);
+  const validate = compileJsonSchemaValidator(schema);
+  const base = { name: "answer", label: "Answer" };
+  for (
+    const type of [
+      "text",
+      "email",
+      "url",
+      "password",
+      "number",
+      "textarea",
+      "radio",
+      "select",
+      "checkbox",
+      "confirm",
+    ]
+  ) {
+    const choice = type === "radio" || type === "select";
+    const field = { ...base, type };
+    if (choice) {
+      const missingOptions = { title: "Ask", fields: [field] };
+      assert(!(await validate(missingOptions)).success, type);
+      assert(!form.inputSchema.safeParse(missingOptions).success, type);
+    }
+    const input = {
+      title: "Ask",
+      fields: [choice ? { ...field, options: [{ label: "Yes", value: "yes" }] } : field],
+    };
+    assert((await validate(input)).success, type);
+    assertEquals(form.inputSchema.parse(input).fields[0]?.type, type);
+  }
+  const length = JSON.stringify(schema).length;
+  assert(length <= 2600, `Hosted form schema uses ${length} characters`);
 });
 
 it("advertises only durable field controls to the hosted model", () => {
