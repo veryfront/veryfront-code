@@ -1,4 +1,5 @@
 import { logger as baseLogger } from "#veryfront/utils";
+import { registerProjectBranchReader } from "./project-branch-route.ts";
 import { readCredentialClaim } from "../credential-claim.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import {
@@ -46,7 +47,6 @@ const DEFAULT_INITIAL_RETRY_DELAY_MS = 1_000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 10_000;
 const DEFAULT_SEARCH_LIMIT = 100;
 const requestTokens = new WeakMap<object, string>();
-const projectBranchReaders = new WeakMap<object, () => boolean>();
 const sourceContextClients = new WeakSet<object>();
 const WeakSetPrototypeHas = WeakSet.prototype.has;
 const WeakSetPrototypeAdd = WeakSet.prototype.add;
@@ -66,14 +66,6 @@ export function setPrivateVeryfrontApiClientRequestToken(
 /** @internal Bind a framework-owned filesystem client to source authority. */
 export function enablePrivateVeryfrontApiClientSourceContext(client: VeryfrontApiClient): void {
   IntrinsicReflectApply(WeakSetPrototypeAdd, sourceContextClients, [client]);
-}
-
-/** @internal The project branch route omits checksums, so it cannot reuse source contents. */
-export function usesProjectBranchRoute(client: Pick<VeryfrontApiClient, "listAllFiles">): boolean {
-  const select = IntrinsicReflectApply(WeakMapPrototypeGet, projectBranchReaders, [client]) as
-    | (() => boolean)
-    | undefined;
-  return select?.() ?? false;
 }
 
 /**
@@ -189,18 +181,20 @@ export class VeryfrontApiClient {
       throw API_CLIENT_ERROR.create({ detail: "No API token available", status: 401 });
     };
 
-    const useBranchRoute = () =>
-      publicConfig.proxyMode === true && !!publicConfig.projectId &&
-      IntrinsicReflectApply(WeakSetPrototypeHas, sourceContextClients, [this]) &&
-      readCredentialClaim(tokenProvider(), "projectId") === publicConfig.projectId;
-    IntrinsicReflectApply(WeakMapPrototypeSet, projectBranchReaders, [this, useBranchRoute]);
     this.operations = new VeryfrontAPIOperations(
       this.config.apiBaseUrl,
       tokenProvider,
       retryConfig,
-      undefined,
-      useBranchRoute,
     );
+    if (publicConfig.proxyMode === true && publicConfig.projectId) {
+      registerProjectBranchReader(
+        this,
+        this.operations,
+        () =>
+          IntrinsicReflectApply(WeakSetPrototypeHas, sourceContextClients, [this]) &&
+          readCredentialClaim(tokenProvider(), "projectId") === publicConfig.projectId,
+      );
+    }
   }
 
   // =============================================================================

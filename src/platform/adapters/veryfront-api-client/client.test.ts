@@ -88,6 +88,16 @@ describe("VeryfrontApiClient", () => {
       () => client.listAllFiles({}, { type: "branch", name: ".." }),
       VeryfrontError,
     );
+    // A hosted client can switch credentials between reads.
+    client.setRequestToken("member");
+    await client.listAllFiles({ withoutContent: true });
+    assertEquals(urls.at(-1)?.pathname, "/projects/preview/files");
+    assertEquals(urls.at(-1)?.searchParams.get("limit"), "1000");
+    client.clearRequestToken();
+    await client.listAllFiles({ withoutContent: true });
+    assertEquals(urls.at(-1)?.pathname, base);
+    assertEquals(urls.at(-1)?.searchParams.get("limit"), "100");
+
     urls.length = 0;
     await fixture("member", true).listAllFiles();
     await fixture(config.apiToken, false).listAllFiles();

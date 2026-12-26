@@ -6,6 +6,7 @@ import {
   currentRequestContext,
   currentRuntimeRequestContext,
 } from "#veryfront/platform/request-context-access.ts";
+import { usesProjectBranchRoute } from "./project-branch-route.ts";
 import { resolveRequestSignal } from "./ambient-abort.ts";
 import { computeHashBytes, logger as baseLogger } from "#veryfront/utils";
 import type {
@@ -520,7 +521,6 @@ export class VeryfrontAPIOperations {
     tokenOrProvider: string | TokenProvider,
     retryConfig: TransportRetryConfig,
     private projectId?: string,
-    private readonly useBranchRoute: () => boolean = () => false,
   ) {
     this.#tokenProvider = typeof tokenOrProvider === "string"
       ? () => tokenOrProvider
@@ -681,7 +681,7 @@ export class VeryfrontAPIOperations {
       options ? buildListParams(options) : new URLSearchParams(),
     );
     let base = "/projects/" + encodeURIComponent(projectRef);
-    if (this.useBranchRoute()) {
+    if (usesProjectBranchRoute(this)) {
       if (branchRef === "." || branchRef === "..") {
         throw API_CLIENT_ERROR.create({ detail: "Invalid branch name", status: 400 });
       }
@@ -726,7 +726,7 @@ export class VeryfrontAPIOperations {
         this.listBranchFiles(projectRef, branchRef, { ...options, cursor, limit })
       );
     let allFiles: ProjectFile[];
-    if (options.withoutContent && !this.useBranchRoute()) {
+    if (options.withoutContent && !usesProjectBranchRoute(this)) {
       try {
         allFiles = await listPages(METADATA_PAGE_LIMIT);
       } catch (error) {

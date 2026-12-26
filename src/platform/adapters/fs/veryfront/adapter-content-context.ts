@@ -1,9 +1,7 @@
 import { API_CLIENT_ERROR, INVALID_ARGUMENT, VeryfrontError } from "#veryfront/errors";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
-import {
-  usesProjectBranchRoute,
-  type VeryfrontApiClient,
-} from "../../veryfront-api-client/client.ts";
+import { usesProjectBranchRoute } from "../../veryfront-api-client/project-branch-route.ts";
+import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import {
   admitVerifiedSourceContents,
   assembleSourceListing,
