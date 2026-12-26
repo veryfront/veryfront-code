@@ -40,6 +40,7 @@ import type {
 } from "#veryfront/platform/adapters/base.ts";
 import type { DependencyMetadataHistory } from "#veryfront/platform/adapters/dependency-metadata-history.ts";
 import { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
+import { usesProjectBranchRoute } from "../../veryfront-api-client/project-branch-route.ts";
 import { enablePrivateVeryfrontApiClientSourceContext } from "../../veryfront-api-client/client.ts";
 import type { Project } from "../../veryfront-api-client/index.ts";
 import { FileCache } from "../cache/file-cache.ts";
@@ -2388,7 +2389,10 @@ export class VeryfrontFSAdapter implements FSAdapter {
     const cacheKey = scopeFileListCacheKeyToRequestAuthority(sourceCacheKey);
     const expectedContext = this.contentContext;
     const effectiveContext = this.getEffectiveContentContext();
-    const sourceContentKey = effectiveContext && this.#getSourceContentKey(effectiveContext);
+    // A project branch refresh has no checksums to contribute to visitor reuse.
+    const sourceContentKey = effectiveContext &&
+      !(effectiveContext.sourceType === "branch" && usesProjectBranchRoute(this.client)) &&
+      this.#getSourceContentKey(effectiveContext);
     return this.#runSourceSnapshotMutation(async () => {
       if (
         !expectedContext ||

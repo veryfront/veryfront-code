@@ -1,5 +1,6 @@
 import { API_CLIENT_ERROR, INVALID_ARGUMENT, VeryfrontError } from "#veryfront/errors";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
+import { usesProjectBranchRoute } from "../../veryfront-api-client/project-branch-route.ts";
 import type { VeryfrontApiClient } from "../../veryfront-api-client/index.ts";
 import {
   admitVerifiedSourceContents,
@@ -161,7 +162,9 @@ export async function fetchSourceListingForContext(
   sourceKey: string,
   signal?: AbortSignal,
 ): Promise<{ files: Array<{ path: string; content?: string }>; contentReused: boolean }> {
-  if (context.sourceType !== "branch") {
+  // A project listing has no checksums. Read it once without disturbing
+  // the verified contents available to visitors of the same branch.
+  if (context.sourceType !== "branch" || usesProjectBranchRoute(client)) {
     return { files: await fetchFileListForContext(client, context, signal), contentReused: false };
   }
 

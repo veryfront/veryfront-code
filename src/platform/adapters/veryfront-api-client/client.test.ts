@@ -2,7 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { VeryfrontApiClient } from "./client.ts";
+import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
+import { enablePrivateVeryfrontApiClientSourceContext, VeryfrontApiClient } from "./client.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import type { VeryfrontAPIConfig } from "./types.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -23,6 +24,90 @@ type ResolvedRetryConfig = {
 };
 
 describe("VeryfrontApiClient", () => {
+  it("discovers and reads preview API routes with the hosted project credential", async () => {
+    const file = {
+      path: "app/api/check/route.ts",
+      type: "function",
+      size: 9,
+      content: "export {}",
+      updated_at: "2026-10-02T00:00:00.000Z",
+    };
+    const projectId = "project-id";
+    const config = {
+      apiBaseUrl: "https://api.example.com",
+      apiToken: createTestServiceToken({ projectId }),
+      projectId,
+      projectSlug: "preview",
+      proxyMode: true,
+    };
+    const branch = { type: "branch", name: "feature/x" } as const;
+    const entityId = "7d4091af-8f66-45f2-b41b-499be20b04cf";
+    const base = "/projects/preview/branches/feature%2Fx/files";
+    const urls: URL[] = [];
+    function fixture(apiToken: string, hosted: boolean) {
+      const client = createClient({ ...config, apiToken });
+      if (hosted) enablePrivateVeryfrontApiClientSourceContext(client);
+      client.setContext(branch);
+      const operations = (client as unknown as { operations: object }).operations;
+      Object.defineProperty(operations, "request", {
+        value: (endpoint: string, options: { jsonStringFieldWithinLimit?: unknown }) => {
+          const url = new URL(endpoint, config.apiBaseUrl);
+          urls.push(url);
+          const included = url.searchParams.get("include_server_functions") === "true";
+          const byPath = url.pathname === base + "/" + encodeURIComponent(file.path);
+          if (included && (byPath || url.pathname === base + "/" + entityId)) {
+            return Promise.resolve(
+              options.jsonStringFieldWithinLimit ? new TextEncoder().encode(file.content) : file,
+            );
+          }
+          const data = url.pathname === base && included ? [file] : [];
+          return Promise.resolve({
+            data,
+            page_info: { self: null, first: null, next: null, prev: null },
+          });
+        },
+      });
+      return client;
+    }
+
+    const client = fixture(config.apiToken, true);
+    const files = await client.listAllFiles();
+    assertEquals(files.map((item) => item.path), [file.path]);
+    assertEquals(await client.getFileContent(file.path), file.content);
+    const bytes = await client.getFileContentBytesWithinLimit(file.path, 9);
+    assertEquals(new TextDecoder().decode(bytes), file.content);
+    assertEquals(await client.getFileById(entityId), { path: file.path, content: file.content });
+
+    await client.listAllFiles({ withoutContent: true });
+    const metadata = urls.at(-1)!;
+    assertEquals(metadata.pathname, base);
+    assertEquals(metadata.searchParams.get("limit"), "100");
+    assertEquals(metadata.searchParams.get("fields"), "(id,version_id,path,size,type,updated_at)");
+
+    await assertRejects(
+      () => client.listAllFiles({}, { type: "branch", name: ".." }),
+      VeryfrontError,
+    );
+    // A hosted client can switch credentials between reads.
+    client.setRequestToken("member");
+    await client.listAllFiles({ withoutContent: true });
+    assertEquals(urls.at(-1)?.pathname, "/projects/preview/files");
+    assertEquals(urls.at(-1)?.searchParams.get("limit"), "1000");
+    client.clearRequestToken();
+    await client.listAllFiles({ withoutContent: true });
+    assertEquals(urls.at(-1)?.pathname, base);
+    assertEquals(urls.at(-1)?.searchParams.get("limit"), "100");
+
+    urls.length = 0;
+    await fixture("member", true).listAllFiles();
+    await fixture(config.apiToken, false).listAllFiles();
+    assertEquals(urls.length, 2);
+    for (const url of urls) {
+      assertEquals(url.pathname, "/projects/preview/files");
+      assertEquals(url.searchParams.get("ref"), "branch:feature/x");
+    }
+  });
+
   it("does not expose the stored login token through contextual client accessors", async () => {
     setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
     try {
