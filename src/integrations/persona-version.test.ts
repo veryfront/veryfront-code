@@ -37,6 +37,15 @@ const inputs: Record<string, Record<string, unknown>> = {
   persona__set_inquiry_tags: { ...inquiry, meta: { "tag-name": ["Review", "Priority"] } },
   persona__approve_inquiry: inquiry,
   persona__decline_inquiry: inquiry,
+  persona__create_graph_query: {
+    data: {
+      attributes: {
+        "graph-query-template-id": "grphqt_ABC123",
+        "parameter-map": { "account-id": "act_ABC123" },
+      },
+    },
+  },
+  persona__get_graph_query: { graphQueryId: "grphq_ABC123" },
 };
 
 describe("Persona API version", () => {
