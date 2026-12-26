@@ -9,6 +9,21 @@ const inquiryId = "inq_ABC123";
 const persona = connectors.find((connector) => connector.name === "persona");
 
 describe("Persona inquiry tags", () => {
+  it("keeps inquiry tag permissions when the hosted catalog updates the approval note", () => {
+    const notes = persona?.setupGuide?.notes ?? [];
+    // The hosted Persona connector replaces this note to include account tag writes.
+    const approval = notes.find((note) =>
+      note.startsWith("Approve Inquiry and Decline Inquiry are marked as writes")
+    );
+    assert(approval);
+    assert(!approval.includes("the other tools are read-only"));
+    assert(
+      notes.some((note) =>
+        note !== approval && note.includes("inquiry tags") && note.includes("inquiry.write")
+      ),
+    );
+  });
+
   for (
     const { id, action, tagName, tags } of [
       { id: "persona__add_inquiry_tag", action: "add-tag", tagName: "Review", tags: ["Review"] },
