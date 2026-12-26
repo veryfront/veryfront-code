@@ -10,7 +10,7 @@ import {
 } from "#veryfront/security/private-array.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { isErroredToolExecutionResult, type RemoteToolSource } from "#veryfront/tool";
-import { currentPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
+import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
 import { isHostedChildCreateFileAlreadyExistsResult } from "../hosted/child-artifact-support.ts";
 import {
@@ -398,7 +398,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     ) {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
-        currentPlatformToolInput("update_file", mirroredInput),
+        listedPlatformToolInput("update_file", mirroredInput),
         input.executeContext,
       );
       return;

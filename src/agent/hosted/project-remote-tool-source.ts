@@ -447,7 +447,7 @@ function createRunCachedHostedProjectRemoteToolSource(
     ...(input.getActiveBranchId ? { getActiveBranchId: input.getActiveBranchId } : {}),
     ...cacheOptions,
   }, trace);
-  const catalogSource = cachedCatalog.source;
+  const catalogSource = inheritTrustedPlatformSource(input.source, cachedCatalog.source);
   const catalogOptions: ProjectScopedRemoteToolCatalogOptions = {
     source: catalogSource,
     defaultProjectId: input.defaultProjectId,

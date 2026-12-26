@@ -10,6 +10,7 @@ import {
   toolRegistry,
 } from "#veryfront/tool";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import { createHostedProjectRemoteToolSource } from "../hosted/project-remote-tool-source.ts";
 import { createMcpToolPolicyGate } from "../mcp-tool-policy.ts";
 import {
   createLivePlatformMcpSource,
@@ -521,6 +522,70 @@ describe("renamed platform tools in agent tool selection", () => {
       `Tool "${PREVIOUS}" is not advertised by remote source "custom"`,
     );
     assertEquals(calls, [CURRENT]);
+  });
+});
+
+describe("renamed platform tool inputs in a project-bound call", () => {
+  const listed = (name: string, required: string[], optional: string[] = []): ToolDefinition => ({
+    name,
+    description: name,
+    parameters: {
+      type: "object",
+      properties: Object.fromEntries(
+        [...required, ...optional].map((key) => [key, { type: "string" }]),
+      ),
+      required,
+    },
+  });
+  const platform = (tools: ToolDefinition[], calls: unknown[]) =>
+    createLivePlatformMcpSource({
+      id: "platform",
+      listTools: () => Promise.resolve(tools),
+      executeTool: (name, args) => {
+        calls.push([name, args]);
+        if (name === "create_file") throw new Error("file already exists");
+        return Promise.resolve({ ok: true });
+      },
+    });
+
+  it("renames a previous name before the check for required inputs", async () => {
+    const calls: unknown[] = [];
+    const bound = bindRemoteToolSourceToProject(
+      platform([listed("get_file", ["project_reference", "file_path"], ["branch"])], calls),
+      "project-1",
+    );
+    await bound.executeTool("veryfront__get_file", { path: "a.ts", branch_id: "b" });
+    assertEquals(calls, [["get_file", {
+      project_reference: "project-1",
+      file_path: "a.ts",
+      branch: "b",
+    }]]);
+  });
+
+  it("never replaces the bound project with a previous project selector", async () => {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const bound = bindRemoteToolSourceToProject(
+      platform([listed("list_runs", ["project_reference"])], calls),
+      "project-1",
+    );
+    await bound.executeTool("veryfront__list_runs", { project_id: "other" });
+    assertEquals(calls[0]?.[1].project_reference, "project-1");
+  });
+
+  it("retries an existing file under the names update_file lists, current or previous", async () => {
+    for (const path of ["file_path", "path"]) {
+      const calls: unknown[] = [];
+      const source = createHostedProjectRemoteToolSource({
+        source: platform([
+          listed("create_file", ["project_reference", "path"]),
+          listed("update_file", ["project_reference", path]),
+        ], calls),
+        defaultProjectId: "project-1",
+        shouldRetryWithTool: () => true,
+      });
+      await source.executeTool("veryfront__create_file", { path: "a.md" });
+      assertEquals(calls[1], ["update_file", { project_reference: "project-1", [path]: "a.md" }]);
+    }
   });
 });
 

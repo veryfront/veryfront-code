@@ -96,24 +96,25 @@ function listsOnlyPrevious(parameters: unknown, rename: InputRename): boolean {
 }
 
 /**
- * Send a platform call's previous input names under their current names, so
- * project code written against the previous names keeps working. A call that
+ * Send a platform call's inputs under the names the platform lists. Previous names
+ * become current ones, so project code written against them keeps working. Current
+ * names become previous ones on an older platform that lists only those. A call that
  * sends both names is left as it is: the platform decides whether they agree.
  */
-export function currentPlatformToolInput(
+export function listedPlatformToolInput(
   toolName: string,
   input: Record<string, unknown>,
   parameters?: unknown,
 ): Record<string, unknown> {
   let result = input;
   for (let rename = renamesOf(toolName); rename; rename = rename.next) {
-    if (
-      !hasOwn(result, rename.previous) || hasOwn(result, rename.current) ||
-      listsOnlyPrevious(parameters, rename)
-    ) continue;
-    const { [rename.previous]: value, ...rest } = result;
+    const older = listsOnlyPrevious(parameters, rename);
+    const sent = older ? rename.current : rename.previous;
+    const listed = older ? rename.previous : rename.current;
+    if (!hasOwn(result, sent) || hasOwn(result, listed)) continue;
+    const { [sent]: value, ...rest } = result;
     // The previous names read null as omitted.
-    result = value === undefined || value === null ? rest : { ...rest, [rename.current]: value };
+    result = value === undefined || value === null ? rest : { ...rest, [listed]: value };
   }
   return result;
 }

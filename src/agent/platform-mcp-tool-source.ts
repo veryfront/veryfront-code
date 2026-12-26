@@ -22,7 +22,7 @@ import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
 } from "#veryfront/tool/platform-tool-renames.ts";
-import { currentPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
+import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import type { AgentMcpToolPolicy } from "./types.ts";
 
 /** Adapt an authenticated, access-filtered platform catalog. */
@@ -83,7 +83,7 @@ export function createPlatformMcpCatalogSource(
           aliases.get(name) ?? name,
           bindCurrentRun(
             name,
-            currentPlatformToolInput(name, args, parameters.get(name)),
+            listedPlatformToolInput(name, args, parameters.get(name)),
             currentRunId,
           ),
           context,
@@ -241,7 +241,7 @@ export function createLivePlatformMcpSource(
         wireName,
         bindCurrentRun(
           name,
-          currentPlatformToolInput(listedName, args, parameters.get(listedName)),
+          listedPlatformToolInput(listedName, args, parameters.get(listedName)),
           trustedCurrentRunId(currentRun ?? context),
         ),
         context,
