@@ -2273,7 +2273,11 @@ describe("broker-local trusted runtime", () => {
         runId: "run-1",
         apiUrl: "https://approval.example.test",
         authToken: "synthetic-private-approval-token",
-        fetch: (() => {
+        fetch: ((url) => {
+          // The account's rules are read before the call; that asks nobody.
+          if (String(url).endsWith("/approval-requirements")) {
+            return Promise.resolve(Response.json({ data: [] }));
+          }
           requests++;
           return Promise.reject(new Error("no checker is asked"));
         }) as typeof fetch,
