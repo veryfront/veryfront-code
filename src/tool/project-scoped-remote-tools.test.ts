@@ -22,6 +22,7 @@ import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./t
 
 function toolDefinition(input: {
   name: string;
+  properties?: Record<string, { type: string }>;
   required?: string[];
   title?: string;
   annotations?: ToolAnnotations;
@@ -33,7 +34,7 @@ function toolDefinition(input: {
     description: input.name,
     parameters: {
       type: "object",
-      properties: {},
+      properties: input.properties ?? {},
       ...(input.required ? { required: input.required } : {}),
     },
     ...(input.title !== undefined ? { title: input.title } : {}),
@@ -61,11 +62,18 @@ describe("private remote source listing", () => {
   });
 });
 
+// MCP discovery leaves project_reference optional for project-scoped connections.
+const getProject = toolDefinition({
+  name: "get_project",
+  properties: { project_reference: { type: "string" } },
+});
+
 it("filterProjectScopedRemoteToolDefinitions hides project-bound tools when no active project exists", () => {
   const tools = [
     toolDefinition({ name: "list_projects" }),
     toolDefinition({ name: "list_files", required: ["project_reference"] }),
-    toolDefinition({ name: "get_project", required: ["project_id"] }),
+    getProject,
+    toolDefinition({ name: "legacy_tool", required: ["project_id"] }),
   ];
 
   assertEquals(
@@ -78,11 +86,23 @@ it("filterProjectScopedRemoteToolDefinitions preserves project-bound tools when 
   const tools = [
     toolDefinition({ name: "list_projects" }),
     toolDefinition({ name: "list_files", required: ["project_reference"] }),
+    getProject,
   ];
 
   assertEquals(
     filterProjectScopedRemoteToolDefinitions(tools, "project-1").map((tool) => tool.name),
-    ["list_projects", "list_files"],
+    ["list_projects", "list_files", "get_project"],
+  );
+});
+
+it("hydrateProjectScopedRemoteToolInput fills the active project for get_project", () => {
+  assertEquals(
+    hydrateProjectScopedRemoteToolInput({
+      toolDefinition: getProject,
+      activeProjectId: "project-1",
+      toolInput: {},
+    }),
+    { project_reference: "project-1" },
   );
 });
 
@@ -120,8 +140,12 @@ it("filterProjectScopedRemoteToolDefinitions hides optional project_reference to
 
 it("filterProjectScopedRemoteToolDefinitions allows configured navigation tools without an active project", () => {
   const tools = [
-    toolDefinition({ name: "open_project", required: ["project_id"] }),
-    toolDefinition({ name: "delete_project", required: ["project_id"] }),
+    toolDefinition({ name: "open_project", required: ["project_reference"] }),
+    toolDefinition({
+      name: "delete_project",
+      properties: { project_reference: { type: "string" }, confirm: { type: "boolean" } },
+      required: ["confirm"],
+    }),
   ];
 
   assertEquals(
