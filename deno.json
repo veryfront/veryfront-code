@@ -450,6 +450,7 @@
     "#cli/environment-config": "./src/config/environment-config.ts",
     "#cli/host-api-base": "./src/config/host-api-base.ts",
     "#cli/connected-local-runtime": "./src/agent/ag-ui/connected-local-runtime.ts",
+    "#cli/approval-validation": "./src/discovery/approval-validation.ts",
     "#cli/dev-approval-gate": "./src/tool/approval-dev-gate.ts",
     "#cli/host-runtime": "./src/platform/compat/process/host-runtime.ts",
     "#cli/platform-runtime": "./src/platform/compat/runtime.ts",

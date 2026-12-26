@@ -7,6 +7,22 @@ import { buildCommand } from "./command.ts";
 import { withTestContext } from "../../../tests/_helpers/context.ts";
 
 describe("cli build", () => {
+  it("rejects missing approvers before building pages", async () => {
+    await withTestContext("build-invalid-approval", async ({ projectDir }) => {
+      await Deno.mkdir(`${projectDir}/tools`, { recursive: true });
+      await writeTextFile(
+        `${projectDir}/tools/payment.ts`,
+        `import { tool } from "veryfront/tool";
+        export default tool({ id: "transfer", approval: {}, execute: () => ({}) });`,
+      );
+      await assertRejects(
+        () => buildCommand({ projectDir, dryRun: true }),
+        VeryfrontError,
+        'Tool "transfer" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
+      );
+    });
+  });
+
   it("exits with error on invalid config when main", async () => {
     await withTestContext("build-invalid-config", async (context) => {
       await writeTextFile(
