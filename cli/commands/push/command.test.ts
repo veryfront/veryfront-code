@@ -430,7 +430,7 @@ describe("push JSON output", () => {
     it(`rejects missing approvers in ${file} before uploading files`, async () => {
       const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
       const saved = keys.map((key) => Deno.env.get(key));
-      const projectDir = await Deno.makeTempDir();
+      const projectDir = await makeTempDir();
       const writes: string[] = [];
       try {
         Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");

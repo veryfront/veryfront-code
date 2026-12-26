@@ -1,12 +1,13 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { validateBuildApprovals } from "#veryfront/discovery/approval-validation.ts";
 
 describe("build approval discovery", () => {
   it("follows configured build discovery roots and disabled discovery", async () => {
-    const projectDir = await Deno.makeTempDir();
+    const projectDir = await makeTempDir();
     try {
       await Deno.mkdir(`${projectDir}/custom`);
       await Deno.writeTextFile(
