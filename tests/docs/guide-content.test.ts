@@ -922,7 +922,7 @@ describe("guide content contracts", () => {
 
     assertStringIncludes(prose, "protected by default");
     assertStringIncludes(prose, "https://veryfront.com/sign-in");
-    assertStringIncludes(prose, "Public Environment");
+    assertStringIncludes(prose, "Anyone with the link");
     assertStringIncludes(prose, "not a member of the project gets a `403`");
     assertStringIncludes(doc, "-w '%{http_code} %{redirect_url}\\n'");
     assertEquals(

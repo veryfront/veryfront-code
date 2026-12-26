@@ -59,8 +59,9 @@ request is redirected to sign-in, and `VERYFRONT_API_KEY` does not open a
 protected environment on its own. Deploy exchanges it for a short-lived
 environment access token, probes the environment with that, and reports
 `urlVerification: "served"` in `--json` output once the app answers. To make the
-environment public, open **Environments** in Veryfront Studio, select the
-environment, enable **Public Environment**, and confirm **Make Public**.
+environment public, open **Runtime** > **Environments** in Veryfront Studio and
+select **Open** on the environment. Under **Who can use it**, select
+**Anyone with the link**, then select **Make public**.
 
 See [Cloud environment access](../guides/cloud-environment-access.md) for
 authenticated requests and status codes. See

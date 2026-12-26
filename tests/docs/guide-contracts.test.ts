@@ -413,7 +413,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "security.auth.oidc",
       "VERYFRONT_API_KEY",
       "veryfront env token",
-      "Public Environment",
+      "Anyone with the link",
       "<environment-url>/<route>",
     ],
   },
@@ -1058,7 +1058,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "npx veryfront@latest deploy",
       "prints the environment URL",
       "open --site",
-      "Public Environment",
+      "Anyone with the link",
     ],
   },
   "guides/move-studio-changes-to-git.md": {
