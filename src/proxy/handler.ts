@@ -1,4 +1,3 @@
-import { projectHost } from "#veryfront/security/http/project-cookies.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { TokenManager, type TokenScope } from "./token-manager.ts";
 import { readServiceTokenProjectId } from "./service-token-project.ts";
@@ -12,7 +11,7 @@ import {
 import type { TokenCache } from "./cache/types.ts";
 import { computeContentSourceId } from "#veryfront/cache/keys.ts";
 import { getEnv } from "#veryfront/platform/compat/process.ts";
-import { checkProtectedProxyAccess, type VerifiedProjectSession } from "./proxy-access-control.ts";
+import { checkProtectedProxyAccess } from "./proxy-access-control.ts";
 import { createLocalProjectResolver } from "./local-project-resolver.ts";
 import {
   isMissingProxyProjectError,
@@ -54,7 +53,6 @@ import {
 } from "./legacy-managed-agent-route-denial.ts";
 
 export const INTERNAL_PROXY_HEADERS = [
-  "sec-veryfront-probe",
   "x-token",
   "x-veryfront-project-token",
   "x-project-slug",
@@ -160,7 +158,6 @@ function isProxyLookupAuthError(error: unknown): error is ProxyLookupAuthError {
 }
 
 export interface ProxyConfig {
-  projectSessions?: boolean;
   apiBaseUrl: string;
   apiClientId: string;
   apiClientSecret: string;
@@ -199,8 +196,6 @@ export interface ProxyContext {
    * that header stripped.
    */
   discloseSourceSnapshot?: boolean;
-  hasProjectSession?: boolean;
-  projectProbe?: boolean;
   error?: {
     status: number;
     message: string;
@@ -850,7 +845,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     req: Request,
     url: URL,
     token: string,
-    userToken: string | VerifiedProjectSession | undefined,
+    userToken: string | undefined,
     lookupKey: string,
     envMatcher: (env: ProjectLookupEnvironment) => boolean,
     timing: ProxyServerTiming | undefined,
@@ -906,7 +901,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     req: Request,
     url: URL,
     token: string,
-    userToken: string | VerifiedProjectSession | undefined,
+    userToken: string | undefined,
     lookupKey: string,
     envMatcher: (env: ProjectLookupEnvironment) => boolean,
     timing: ProxyServerTiming | undefined,
@@ -1149,9 +1144,6 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       isCustomDomain,
     });
 
-    let projectSession: VerifiedProjectSession | undefined;
-    let discardedSession = false;
-    let projectProbe = false;
     let userToken: string | undefined;
     let token: string | undefined;
     let tokenSource: "signed-internal" | "user" | "service" | "static" | undefined;
@@ -1184,7 +1176,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           req,
           url,
           metadataToken!,
-          projectSession ?? userToken,
+          userToken,
           lookupKey,
           envMatcher,
           timing,
@@ -1311,23 +1303,21 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     if (isLocalProject) {
       logger?.debug("Local project, skipping token fetch", { localPath });
     } else {
-      ({ token, tokenSource, userToken, projectSession, tokenFetchError } =
-        await resolveProxyRequestToken(
-          {
-            req,
-            url,
-            scope,
-            host,
-            projectSlug,
-            config,
-            tokenManager,
-            logger,
-            allowSignedInternalControlPlaneToken: true,
-            signedInternalControlPlaneRequest: signedInternalControlPlaneCandidate,
-            tokenFetchErrorMessage: "Token fetch failed",
-          },
-        ));
-      projectProbe = !!config.projectSessions && !!userToken && !projectSession;
+      ({ token, tokenSource, userToken, tokenFetchError } = await resolveProxyRequestToken(
+        {
+          req,
+          url,
+          scope,
+          host,
+          projectSlug,
+          config,
+          tokenManager,
+          logger,
+          allowSignedInternalControlPlaneToken: true,
+          signedInternalControlPlaneRequest: signedInternalControlPlaneCandidate,
+          tokenFetchErrorMessage: "Token fetch failed",
+        },
+      ));
       metadataToken = token;
 
       if (tokenSource === "user" && config.apiClientId && config.apiClientSecret) {
@@ -1543,22 +1533,6 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         }
       }
 
-      if (projectSession && projectSession.projectId !== projectId) {
-        // A public project may now own this hostname. Its metadata was
-        // resolved independently. Never carry the previous visitor into it.
-        discardedSession = true;
-        projectSession = undefined;
-        if (tokenSource === "user") {
-          if (!metadataToken || metadataToken === token) {
-            return createProxyErrorContext({ ...base, projectId }, {
-              status: 503,
-              message: "Project credential unavailable",
-            });
-          }
-          token = metadataToken;
-          tokenSource = "service";
-        }
-      }
       // User, signed control-plane and static tokens are not issued per
       // project by the token cache, so only the service token is checked.
       if (projectId && token && tokenSource === "service") {
@@ -1703,9 +1677,6 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     return {
       token,
       ...(visitorProjectToken && { projectToken: visitorProjectToken }),
-      ...(projectProbe && { projectProbe: true }),
-      ...((projectSession || discardedSession) && !signedInternalControlPlaneRequest &&
-        { hasProjectSession: !!projectSession }),
       projectSlug,
       projectId,
       releaseId,
@@ -1745,7 +1716,6 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       const { status, message } = access.error;
       return { denied: { status: status === 302 ? 401 : status, message } };
     }
-    if (access.hasProjectSession !== undefined) return { token: access.token };
     const url = options.url ?? new URL(req.url);
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
@@ -1864,7 +1834,7 @@ export function createProxyContextHeaders(
   if (!ctx.isLocalProject) {
     const cookieHeader = headers.get("cookie");
     if (cookieHeader !== null) {
-      const remainingCookies = stripUserTokenCookie(cookieHeader, !!projectHost(ctx.host));
+      const remainingCookies = stripUserTokenCookie(cookieHeader);
       if (remainingCookies === undefined) headers.delete("cookie");
       else headers.set("cookie", remainingCookies);
     }
