@@ -23,6 +23,12 @@ The `veryfront/agent` export `buildHostedChildConversationBody` is removed.
 Use `bootstrapHostedChildRun` with the parent run's admission capability.
 The run creates its own child conversation.
 
+### Changed: an agent run summary can have no requesting user
+
+`requested_by_user_id` in an agent run summary can now be `null` in the types of
+`veryfront/api/client` and `veryfront/api/execution`. Runs started by a schedule
+or by another agent have no requesting user. Handle `null` when you read it.
+
 ### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
 
 Both flags selected how a push treated a `package.json` the API had rewritten
