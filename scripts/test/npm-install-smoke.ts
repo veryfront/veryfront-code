@@ -49,6 +49,7 @@ import {
   MINIMUM_BUN_VERSION,
   MINIMUM_DENO_VERSION,
   MINIMUM_NODE_VERSION,
+  MINIMUM_REACT_VERSION,
 } from "../build/runtime-support.ts";
 import {
   installedCredentialProbeProfile,
@@ -1817,6 +1818,8 @@ async function checkMinimumStarter(
     "--ignore-scripts",
     "--save-exact",
     ...specs.map((spec) => `${workDir}/${spec}`),
+    `react@${MINIMUM_REACT_VERSION}`,
+    `react-dom@${MINIMUM_REACT_VERSION}`,
   ], { cwd, timeoutMs: 180_000 });
   await exec(
     "typecheck",
@@ -1825,51 +1828,72 @@ async function checkMinimumStarter(
     "node_modules/typescript/bin/tsc",
     "--noEmit",
   );
+  if (runtime === "deno") {
+    await Deno.copyFile(
+      `${ROOT_DIR}/tests/node/minimum-runtimes/deno-cli.mjs`,
+      `${cwd}/deno-cli.mjs`,
+    );
+  }
+  const starterCli = runtime === "deno" ? [...runner, "deno-cli.mjs"] : cli;
   for (const mode of ["dev", "serve"]) {
     if (mode === "serve") {
       console.log(`== ${label}: build`);
-      await exec("build", cwd, ...cli, "build");
+      await exec("build", cwd, ...starterCli, "build");
     }
     const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
     const port = String(listener.addr.port);
     listener.close();
     const server = startServer(cwd, executable, [
-      ...cli,
+      ...starterCli,
       mode,
       "--port",
       port,
       ...(mode === "dev" ? ["--no-hmr"] : []),
     ], env);
     try {
-      const url = `http://127.0.0.1:${port}/`;
-      const deadline = Date.now() + 60_000;
-      let page;
-      while (!server.exited() && Date.now() < deadline) {
-        try {
-          page = await fetchWithTimeout(url, 30_000, {
-            headers: { accept: "text/html" },
-          });
-          break;
-        } catch (error) {
-          if (!(error instanceof TypeError)) throw error;
-          await delay(250);
-        }
-      }
-      if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
-        fail(
-          `${label} ${mode}: expected the starter home page (HTTP ${
-            page?.status ?? "unavailable"
-          })`,
-          server.log(),
-        );
-      }
-      console.log(
-        `== ${label}: ${mode} GET / returned 200 and the starter heading`,
+      await checkMinimumStarterPage(
+        server,
+        `http://127.0.0.1:${port}/`,
+        `${label} ${mode}`,
       );
     } finally {
       await stopDevServer(server);
     }
   }
+}
+
+export async function checkMinimumStarterPage(
+  server: Pick<DevServer, "exited" | "log">,
+  url: string,
+  label: string,
+  request = fetchWithTimeout,
+): Promise<void> {
+  const deadline = Date.now() + 60_000;
+  let page;
+  while (!server.exited() && Date.now() < deadline) {
+    try {
+      page = await request(url, 30_000, {
+        headers: { accept: "text/html" },
+      });
+      break;
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        fail(`${label}: starter request failed (${error})`, server.log());
+      }
+      await budgetedDelay(250, label);
+    }
+  }
+  if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
+    fail(
+      `${label}: expected the starter home page (HTTP ${
+        page?.status ?? "unavailable"
+      })`,
+      server.log(),
+    );
+  }
+  console.log(
+    `== ${label} GET / returned 200 and the starter heading`,
+  );
 }
 
 function startDevServer(workDir: string, port: string): DevServer {

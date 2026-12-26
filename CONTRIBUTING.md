@@ -154,7 +154,7 @@ Keep its name `veryfront` and version `1.0` for compatibility with existing inst
 ### Prerequisites
 
 - **Deno 2.6+** (required)
-- **Node.js 22+** or **Bun 1.0+** (alternative runtimes for npm distribution)
+- For the npm distribution, see the [runtime requirements](docs/getting-started/installation.md#requirements).
 
 ### Installation
 

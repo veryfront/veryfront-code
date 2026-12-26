@@ -30,7 +30,8 @@ export const MINIMUM_DENO_VERSION = "2.3.1";
 export const MINIMUM_BUN_VERSION = "1.3.3";
 
 /** Both React peers must resolve to the same version in this range. */
-export const REACT_PEER_RANGE = "^19.2.4";
+export const MINIMUM_REACT_VERSION = "19.2.4";
+export const REACT_PEER_RANGE = `^${MINIMUM_REACT_VERSION}`;
 
 export const SUPPORTED_OPERATING_SYSTEMS =
   "macOS 12 or later, Linux x86_64 or arm64 (glibc), or Windows 10 or later";
