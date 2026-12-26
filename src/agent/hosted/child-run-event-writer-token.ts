@@ -1,5 +1,5 @@
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
-import { isCatalogPaymentTool } from "#veryfront/integrations/catalog-tool-definition.ts";
+import { catalogApprovalPolicy } from "#veryfront/integrations/catalog-tool-definition.ts";
 import { MAX_INTEGRATION_CALL_REQUEST_BYTES } from "#veryfront/integrations/limits.ts";
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
@@ -317,8 +317,8 @@ function currentHostedAdmission() {
   return { source, currentReceipt, receipt, state, projectId, admissionMetadata };
 }
 
-/** A gated REST call uses the same private writer and receipt as MCP, only at the owning payment route. */
-export async function dispatchHostedPayment(toolName: string, request: {
+/** A gated REST call uses the same private writer and receipt as MCP, only at the approved tool route. */
+export async function dispatchApprovedIntegrationCall(toolName: string, request: {
   requestUrl: string;
   token: string;
   serializedBody: string;
@@ -327,8 +327,8 @@ export async function dispatchHostedPayment(toolName: string, request: {
   onRequestDispatched: () => void;
 }): Promise<Response> {
   const admission = currentHostedAdmission();
-  if (!admission || !isCatalogPaymentTool(toolName)) {
-    throw PERMISSION_DENIED.create({ detail: "A payment requires its hosted admission" });
+  if (!admission || !catalogApprovalPolicy(toolName)) {
+    throw PERMISSION_DENIED.create({ detail: "This call requires its hosted admission" });
   }
   const { state, projectId, receipt, admissionMetadata } = admission;
   const endpoint = state.resolveApiUrl(`/integration-tools/${toolName}/run`);
@@ -341,7 +341,7 @@ export async function dispatchHostedPayment(toolName: string, request: {
     (call.run_id !== undefined && call.run_id !== state.runId) ||
     !approved || approved !== await toolCallRequestSha256(toolName, call.arguments)
   ) {
-    throw PERMISSION_DENIED.create({ detail: "The payment does not match the hosted approval" });
+    throw PERMISSION_DENIED.create({ detail: "The call does not match the hosted approval" });
   }
   const body = privateJsonStringify({
     arguments: call.arguments,
@@ -352,7 +352,7 @@ export async function dispatchHostedPayment(toolName: string, request: {
   });
   const encoded = apply(textEncoderEncode, utf8Encoder, [body]) as Uint8Array;
   if (apply(typedArrayByteLengthGetter, encoded, []) > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
-    throw new RangeError("Payment exceeds the integration request limit");
+    throw new RangeError("The call exceeds the integration request limit");
   }
   const headers = copyNativeHeaders(undefined);
   apply(headersSet, headers, ["Content-Type", "application/json"]);
@@ -390,7 +390,7 @@ export async function dispatchHostedPayment(toolName: string, request: {
   if (status >= 300 && status < 400) {
     const stream = apply(responseBody, response, []) as ReadableStream | null;
     if (stream) await cancelPrivateStream(stream).catch(() => undefined);
-    throw PERMISSION_DENIED.create({ detail: "A payment cannot follow a redirect" });
+    throw PERMISSION_DENIED.create({ detail: "An approved call cannot follow a redirect" });
   }
   return response;
 }

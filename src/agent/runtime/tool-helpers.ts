@@ -1,7 +1,7 @@
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
+  catalogApprovalPolicy,
   getCatalogToolDefinition,
-  isCatalogPaymentTool,
 } from "#veryfront/integrations/catalog-tool-definition.ts";
 import {
   applyRecoveryToolExecutionPolicy,
@@ -134,10 +134,11 @@ function definitionNamed(definitions: readonly ToolDefinition[], name: string) {
   return undefined;
 }
 
-function paymentApprovalRequired(
+function catalogApprovalRequired(
   name: string,
   schema: ToolDefinition["parameters"] | undefined,
 ): boolean {
+  if (catalogApprovalPolicy(name) === "always") return true;
   if (!schema) {
     throw PERMISSION_DENIED.create({
       detail: `Cannot read the payment approval policy for "${name}". The call did not run.`,
@@ -147,9 +148,9 @@ function paymentApprovalRequired(
     schema["x-veryfront-payment-approval"] === true;
 }
 
-function requireDirectPayment(name: string): never {
+function requireDirectCall(name: string): never {
   throw PERMISSION_DENIED.create({
-    detail: `Call "${name}" directly so a person can approve this payment.`,
+    detail: `Call "${name}" directly so a person can approve this call.`,
   });
 }
 
@@ -256,13 +257,13 @@ async function executeLocalWrapper(
           sourcePolicy,
           {
             assertAuthority: () => assertInvocationAuthority(name),
-            // This invocation's admission belongs to the wrapper. It cannot authorize a separate payment.
+            // This invocation's admission belongs to the wrapper. It cannot authorize a separate write.
             approve: async (source) => {
-              if (isCatalogPaymentTool(listedName)) {
+              if (catalogApprovalPolicy(listedName)) {
                 const catalog = await source.listTools(context);
                 const definition = definitionNamed(catalog, listedName);
-                if (paymentApprovalRequired(listedName, definition?.parameters)) {
-                  requireDirectPayment(listedName);
+                if (catalogApprovalRequired(listedName, definition?.parameters)) {
+                  requireDirectCall(listedName);
                 }
               }
               return undefined;
@@ -311,7 +312,7 @@ async function executeLocalWrapper(
 }
 
 type RuleApproval = { refusal: unknown } | {
-  paymentRequired: boolean;
+  catalogApproval: boolean;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
 };
@@ -1140,18 +1141,18 @@ async function executeConfiguredToolImplementation(
     const policy = rulePolicyFor(tool.mcp?.annotations, trusted);
     const remoteName = trusted && getRemoteToolProvenance(tool);
     if (
-      !remoteName || !isCatalogPaymentTool(remoteName) ||
-      !paymentApprovalRequired(remoteName, tool.inputSchemaJson)
+      !remoteName || !catalogApprovalPolicy(remoteName) ||
+      !catalogApprovalRequired(remoteName, tool.inputSchemaJson)
     ) return policy;
-    if (remoteName !== toolName) requireDirectPayment(remoteName);
+    if (remoteName !== toolName) requireDirectCall(remoteName);
     return combineToolApprovalPolicies(policy ?? {}, {});
   };
   const askRemoteRules = async (
     source: RemoteToolSource | undefined,
   ): Promise<RuleApproval | undefined> => {
-    const payment = isCatalogPaymentTool(toolName) &&
+    const checkCatalog = catalogApprovalPolicy(toolName) !== undefined &&
       (source === undefined || hasTrustedPlatformSource(source));
-    if (rules === undefined && !payment && !parseRegisteredMcpServerToolName(toolName)) {
+    if (rules === undefined && !checkCatalog && !parseRegisteredMcpServerToolName(toolName)) {
       return undefined;
     }
     let definition: ToolDefinition | undefined;
@@ -1176,9 +1177,9 @@ async function executeConfiguredToolImplementation(
           ? definitionNamed(definitions, otherToolName)
           : undefined);
     };
-    // A project registration or a payment policy can require approval independently of agent rules.
+    // A project registration or a catalog policy can require approval independently of agent rules.
     if (
-      payment || agentToolApprovalReadsDestructive(rules) ||
+      checkCatalog || agentToolApprovalReadsDestructive(rules) ||
       parseRegisteredMcpServerToolName(toolName)
     ) {
       await findDefinition();
@@ -1188,9 +1189,9 @@ async function executeConfiguredToolImplementation(
       source !== undefined && hasTrustedPlatformSource(source),
     );
     const registration = definition?.registeredMcpServer;
-    const paymentRequired = payment &&
-      paymentApprovalRequired(toolName, definition?.parameters);
-    const effectiveRulePolicy = registration?.approvalRequired || paymentRequired
+    const catalogApproval = checkCatalog &&
+      catalogApprovalRequired(toolName, definition?.parameters);
+    const effectiveRulePolicy = registration?.approvalRequired || catalogApproval
       ? combineToolApprovalPolicies(rulePolicy ?? {}, {})
       : rulePolicy;
     if (effectiveRulePolicy === undefined) return undefined;
@@ -1218,7 +1219,7 @@ async function executeConfiguredToolImplementation(
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
-    return { input: args, policy, paymentRequired };
+    return { input: args, policy, catalogApproval };
   };
 
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {
@@ -1298,7 +1299,7 @@ async function executeConfiguredToolImplementation(
           integrationInput,
           context,
           undefined,
-          approval?.paymentRequired,
+          approval?.catalogApproval,
         ),
     );
   }
