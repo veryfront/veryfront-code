@@ -1948,7 +1948,9 @@ export async function checkMinimumStarterPage(
     }
   }
   if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
-    failPage(`expected the starter home page (HTTP ${page?.status ?? "unavailable"})`);
+    failPage(
+      `expected the starter home page (HTTP ${page?.status ?? "unavailable"})`,
+    );
   }
   console.log(
     `== ${label} GET / returned 200 and the starter heading`,
@@ -2031,7 +2033,11 @@ function killDevServer(server: DevServer, signal: Deno.Signal): void {
 async function stopDevServer(server: DevServer | undefined): Promise<void> {
   if (!server) return;
   killDevServer(server, "SIGTERM");
-  for (let attempt = 0; attempt < 50 && server.exitCode() === undefined; attempt++) {
+  for (
+    let attempt = 0;
+    attempt < 50 && server.exitCode() === undefined;
+    attempt++
+  ) {
     await delay(100);
   }
   if (server.exitCode() === undefined) killDevServer(server, "SIGKILL");
