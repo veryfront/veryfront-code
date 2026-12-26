@@ -873,6 +873,64 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("interrupts pending headers on executor exit and cancels a late body", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const rendering = Promise.withResolvers<void>();
+    const headers = Promise.withResolvers<Response>();
+    const stopped = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    const dispatch = {
+      ...input.dispatch,
+      drainTimeoutMs: 10_000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        render() {
+          rendering.resolve();
+          return headers.promise;
+        },
+        stop() {
+          events.push("stop");
+          return stopped.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+      await rendering.promise;
+      const retirement = reportExit();
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "stop"]);
+      assertEquals(await outcome, "Prepared executor exited before response headers");
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      stopped.resolve();
+      await retirement;
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      let cancelled = false;
+      headers.resolve(
+        new Response(
+          new ReadableStream({
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+      );
+      await time.runMicrotasks();
+      assertEquals(cancelled, true);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      headers.resolve(new Response(null));
+      stopped.resolve();
+      await input.pool.close();
+    }
+  });
+
   it("replaces a ready executor on exit and ignores its late exit reports", async () => {
     const { input, events } = await preparedFixture();
     let reportExit!: () => Promise<void>;
