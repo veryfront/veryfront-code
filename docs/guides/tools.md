@@ -886,20 +886,27 @@ While `veryfront dev` runs, you test gated tools in your local chat: the waiting
 
 ### Name who approves
 
-Every `approval` names its approvers. There is no default approver: only the people the tool names decide the call, and the account's Owners and Admins approve only when the list names them, for example with `role("owner")` or `role("admin")`. A tool whose `approval` names no approvers fails when it is defined, so the build, `veryfront dev` and the sync report it:
+Every `approval` names its approvers. There is no default approver. Owners and Admins can approve only if you name them, for example with `role("owner")` or `role("admin")`.
+
+`veryfront build` checks tool and agent definitions in your discovery directories. `veryfront push` and the startup sync in connected `veryfront dev` check the source you upload, including definitions outside those directories.
+
+Name `approvers` in each literal `approval` policy and each agent's `toolApproval` rule. This includes `tool-approval` rules in Markdown frontmatter. If you omit the list, the command stops before it writes build output or uploads files. The runtime checks computed policies when it defines the tool or agent.
+
+If you set `approval: {}` in `tools/pay-invoice.ts`, the CLI reports the file and the missing approvers.
 
 ```text
-Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
+tools/pay-invoice.ts: Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
 ```
 
 ```ts
 import { defineSchema } from "veryfront/schemas";
-import { role, tool, user } from "veryfront/tool";
+import { role, tool } from "veryfront/tool";
 
 export default tool({
+  id: "pay_invoice",
   description: "Pay an invoice",
   approval: {
-    approvers: [user("<user-uuid>"), role("admin")],
+    approvers: [role("admin")],
     summary: "Pay invoice {invoiceId}",
     stepUpSeconds: 300,
   },

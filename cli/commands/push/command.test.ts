@@ -414,6 +414,56 @@ describe("push JSON output", () => {
     }
   });
 
+  for (
+    const [file, content] of [
+      [
+        "payments.ts",
+        `import { agent } from "veryfront/agent";
+        export default agent({ id: "payments", toolApproval: [{ tools: ["transfer"] }] });`,
+      ],
+      [
+        "payments.md",
+        "---\nname: Payments\ndescription: d\ntool-approval:\n  - tools: [transfer]\n---\nPay things.",
+      ],
+    ] as const
+  ) {
+    it(`rejects missing approvers in ${file} before uploading files`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      const projectDir = await makeTempDir();
+      const writes: string[] = [];
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "payments");
+        _resetEnvironmentConfig();
+        await Deno.mkdir(`${projectDir}/agents`);
+        await Deno.writeTextFile(`${projectDir}/agents/${file}`, content);
+        await withMockFetch((input, init) => {
+          const request = new Request(input, init);
+          if (request.method !== "GET") writes.push(request.method);
+          return Promise.resolve(Response.json(
+            new URL(request.url).pathname.endsWith("/files")
+              ? { data: [], page_info: {} }
+              : { id: "proj_payments", slug: "payments" },
+          ));
+        }, async () => {
+          await assertRejects(
+            () => pushCommand({ projectDir, quiet: true }),
+            VeryfrontError,
+            'Agent "payments" toolApproval[0] names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
+          );
+        });
+        assertEquals(writes, []);
+        assertEquals(await readPushReceipt(projectDir), null);
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  }
+
   it("keeps an up-to-date dry run on the dry-run schema", async () => {
     const originalFetch = globalThis.fetch;
     const originalLog = console.log;
