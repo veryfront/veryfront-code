@@ -27305,6 +27305,12 @@ export const connectors: IntegrationConfig[] = [
             "description": "Format: full, metadata, minimal",
             "default": "full",
           },
+          "metadataHeaders": {
+            "type": "string[]",
+            "in": "query",
+            "description":
+              "Headers to include when format is metadata, e.g. From, To, Subject, Date",
+          },
         },
       },
     }, {
