@@ -49,7 +49,7 @@ import {
   createExternalAgentWorkerClient,
 } from "veryfront/agent";
 import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/platform/env";
 
 const assistant = agent({
   id: "runtime-assistant",

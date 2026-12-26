@@ -64,10 +64,7 @@ unmatched entry only when the entry is built from path and glob characters. An
 entry holding prose is named by its position and length instead, because that
 text can carry customer data or a private prompt.
 
-Native hosted agent streams are the exception: their scoped search runs in
-Veryfront Cloud and returns results rather than a manifest, so the search
-endpoint validates the selector there. Do not rely on this error to detect a
-stale selector in that environment.
+Hosted search validates selectors when the agent searches. A successful local selector check does not establish access to hosted documents.
 With deferred tool loading, `veryfront__search_knowledge` is visible from the
 first step, so the agent can search knowledge without a tool search first.
 
@@ -88,16 +85,7 @@ default limit of 8 and a maximum of 12. It does not expose a model-controlled
 project or exact-document target. Use the public lookup helper below for exact document
 reads.
 
-Native hosted agent streams use scoped search requests bound to the verified run
-and its persisted knowledge scope. Each decoded response is limited to 256 KiB;
-authentication, schema, size, and cancellation errors fail the lookup without
-downloading a manifest. Custom selectors also require the authorized exact-document
-API to preserve document lookup. Shared-source streams require separate execution
-and source credentials and the run-scoped knowledge API. Missing companions fail
-closed. Shared sources whose selectors cannot be read from their structured agent
-definition, or whose managed source registration has changed, are unsupported by
-that API. Other hosted ingress paths and public helpers retain their existing
-manifest lookup behavior and do not yet have the same bounded hosted transfer.
+Hosted search applies the knowledge selection of the running agent. Missing or inaccessible source documents fail the lookup.
 
 The initial prompt does not include document bodies or the full file catalog.
 Search returns compact pages that match paths, frontmatter, and document text;

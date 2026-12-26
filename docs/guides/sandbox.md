@@ -245,16 +245,7 @@ new workspace explicitly when you intend to replace it.
 
 ## Migrate from the previous sandbox SDK
 
-Deploy the canonical `/sandboxes` API before upgrading SDK consumers. This
-SDK requires that API contract, including the validated camelCase workspace
-metadata and command responses described in this guide. The API and SDK do
-not negotiate versions. A missing route or an incompatible response fails
-with a request or response-validation error.
-
-Before publishing the SDK, verify `sandbox.checkReadiness()`, `Sandbox.capabilities()` and
-`sandbox.runCommand("pwd")` against the deployed API in the target environment. Verify
-that `close()` preserves a persistent workspace by reconnecting with `Sandbox.get(id)`.
-Keep the release blocked until these checks pass.
+Use an API that supports `/sandboxes` and the response types described in this guide. A missing route or incompatible response fails with a request or response-validation error.
 
 Update callers to these names. This release removes the old names without aliases.
 

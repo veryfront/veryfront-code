@@ -45627,18 +45627,6 @@ export interface operations {
             data: {
               id: string;
               project_id?: string | null;
-              /** @default null */
-              responding_agent_id: string | null;
-              /** @enum {string} */
-              type:
-                | "chat"
-                | "default_chat"
-                | "plan"
-                | "research"
-                | "agent_task"
-                | "support"
-                | "channel"
-                | "project_agent";
               title?: string | null;
               summary?: string | null;
               /** @enum {string} */
@@ -45942,18 +45930,6 @@ export interface operations {
           "application/json": {
             id: string;
             project_id?: string | null;
-            /** @default null */
-            responding_agent_id: string | null;
-            /** @enum {string} */
-            type:
-              | "chat"
-              | "default_chat"
-              | "plan"
-              | "research"
-              | "agent_task"
-              | "support"
-              | "channel"
-              | "project_agent";
             title?: string | null;
             summary?: string | null;
             /** @enum {string} */
@@ -46105,18 +46081,6 @@ export interface operations {
           "application/json": {
             id: string;
             project_id?: string | null;
-            /** @default null */
-            responding_agent_id: string | null;
-            /** @enum {string} */
-            type:
-              | "chat"
-              | "default_chat"
-              | "plan"
-              | "research"
-              | "agent_task"
-              | "support"
-              | "channel"
-              | "project_agent";
             title?: string | null;
             summary?: string | null;
             /** @enum {string} */
@@ -46337,18 +46301,6 @@ export interface operations {
           "application/json": {
             id: string;
             project_id?: string | null;
-            /** @default null */
-            responding_agent_id: string | null;
-            /** @enum {string} */
-            type:
-              | "chat"
-              | "default_chat"
-              | "plan"
-              | "research"
-              | "agent_task"
-              | "support"
-              | "channel"
-              | "project_agent";
             title?: string | null;
             summary?: string | null;
             /** @enum {string} */

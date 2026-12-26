@@ -15,10 +15,9 @@ inside the app. A protected preview URL can require both gates.
 
 ## Check a protected environment
 
-Open the environment URL in a browser signed in as a project member. On a
-Veryfront environment host, the browser may visit the API and return to the
-same page to establish a session for that project and host. Allow cookies and
-redirects. If prompted, sign in again as a project member.
+Open the environment URL in a browser signed in as a project member. A protected
+environment serves the request when it carries that member's session in the
+`authToken` cookie.
 
 To inspect an unauthenticated response, probe a route the project serves:
 
@@ -27,26 +26,13 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' \
   <environment-url>/<route>
 ```
 
-An unauthenticated request receives a `302` sign-in redirect. The sign-in apex
-depends on the host serving the environment:
-
-- `*.veryfront.com` redirects to `https://veryfront.com/sign-in`.
-- `*.preview.veryfront.org` redirects to `https://veryfront.org/sign-in`.
-
-Sign in on the site in `redirect_url`, then open the environment URL again.
+An unauthenticated request receives a `302` sign-in redirect. The sign-in address depends on the host serving the environment. For example, a production environment uses `https://veryfront.com/sign-in`. Follow the actual `redirect_url` rather than substituting another host. Sign in there, then open the environment URL again. The session cookie is scoped to that domain.
 
 ## Authenticate a non-browser client
 
-A non-browser client can still authenticate with the `authToken` cookie.
-For CI, use an environment access token as shown below. That token works
-without an extra header.
-
-If your client sends a project member's session token to a Veryfront
-environment host, also set `Sec-Veryfront-Probe` to the unpadded base64url
-encoding of the SHA-256 digest of the UTF-8 token. Hash just the token value.
-The proxy accepts the default `cors` mode of Node fetch with this confirmation.
-The deployment CLI sends the confirmation automatically. Keep session tokens secret and account for
-their expiration.
+A non-browser client can still authenticate by sending the `authToken` cookie
+with a project member's session token. Store that token as a secret and account
+for its expiration.
 
 `VERYFRONT_API_KEY` does not open a protected environment on its own. It
 authenticates the CLI against the Cloud API, not requests to the deployed app.
@@ -81,10 +67,10 @@ the token from `.data.access_token` and its API-provided lifetime from
 
 In Veryfront Studio:
 
-1. Open **Environments**.
-2. Select the environment.
-3. Enable **Public Environment**.
-4. Confirm **Make Public**.
+1. In your project, open **Runtime** > **Environments**.
+2. Select **Open** on the environment.
+3. Under **Who can use it**, select **Anyone with the link**.
+4. Select **Make public**.
 
 Keep protection enabled for internal or unreleased environments.
 

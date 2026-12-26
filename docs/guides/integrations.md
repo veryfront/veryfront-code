@@ -48,9 +48,25 @@ tool, keep its kind in `connector.json` with its endpoint and other metadata.
 
 Gmail requests `gmail.modify` for reading, drafts, sending, labels, and reversible
 Trash. Permanent message and thread deletion is not exposed. Existing broader
-grants remain active until the user revokes access and reconnects. Update the
-Google Cloud consent configuration to match the runtime scopes before recording
-verification evidence.
+grants remain active until the user revokes access and reconnects. Configure the
+Google Cloud consent screen for the scopes your integration requests.
+
+List and get Gmail filters with `gmail.modify`. Creating and deleting filters
+require the additional `gmail.settings.basic` scope. Add it to the Google Cloud
+consent screen. In a scaffolded app, set `GMAIL_FILTER_WRITES_ENABLED=true`
+and restart the app. The option defaults to `false`. Hosted projects request
+the scope when their tool policy allows either filter write. Reconnect Gmail
+to grant the additional scope before using either tool.
+
+To archive incoming newsletters, call
+`gmail__create_filter` with these arguments.
+
+```json
+{
+  "criteria": { "from": "news@example.com" },
+  "action": { "removeLabelIds": ["INBOX"] }
+}
+```
 
 ## Calendar result pages
 
@@ -707,14 +723,13 @@ For credential types, scopes, and recovery that apply to every provider, see
 
 ## Available integrations
 
-The built-in connector catalog contains 205 connectors. Whether you can use one
-depends on three availability states. Each state narrows the one before it.
+Browse the built-in connector catalog to find supported integrations. Whether you can use one
+depends on its package release and runtime configuration.
 
 | State                   | Meaning                                                                                 | Decided by                                        |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
 | Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
-| Operationally qualified | A representative read has executed against the real provider on a recorded release.     | The [qualification record](#qualification-record) |
 
 ### Package-declared
 
@@ -765,25 +780,6 @@ authenticated API tool discovery. Skipped discovery does not advertise tools.
 Studio links use the known Studio origin for the API or `STUDIO_URL` exported
 before the process starts. Project `.env` values and later environment changes
 do not change those links.
-
-### Qualification record
-
-Unit tests exercise the header, Basic, and client-credential wiring against
-fixtures. Fixture coverage shows the request is built correctly; it does not
-qualify a provider. A connector counts as operationally qualified only when a
-representative read has run against the real provider on a recorded release.
-
-| Representative   | Auth family                                | Evidence kind                                                 |
-| ---------------- | ------------------------------------------ | ------------------------------------------------------------- |
-| `gmail`          | OAuth authorization code (managed)         | Real provider read on a hosted release (`gmail__list_emails`) |
-| `activecampaign` | API key                                    | Fixture and published metadata only                           |
-| `twilio`         | Basic                                      | Fixture and published metadata only                           |
-| `personio`       | OAuth client credentials                   | Fixture and published metadata only                           |
-| `salesforce`     | OAuth client credentials (service account) | Fixture and published metadata only                           |
-| `outlook`        | Entra client credentials (app-only)        | Fixture only                                                  |
-
-Every other connector is package-declared and, where enabled, environment-enabled,
-but not operationally qualified.
 
 ## Text exports
 

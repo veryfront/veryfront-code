@@ -2,6 +2,7 @@
 title: "veryfront/mdx"
 description: "Composable component overrides for compiled `.mdx` page rendering."
 order: 22
+status: stable
 ---
 
 ## Import

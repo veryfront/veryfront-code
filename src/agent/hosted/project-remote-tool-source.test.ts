@@ -14,6 +14,7 @@ import type {
   ToolExecutionContext,
 } from "#veryfront/tool";
 import {
+  createHostedMcpToolPolicySource,
   createHostedProjectRemoteToolSource,
   createHostedProjectRemoteToolSources,
   type HostedStudioProjectReferenceResolver,
@@ -2082,4 +2083,74 @@ describe("host-resolved Studio project references", () => {
       failure,
     );
   });
+});
+
+it("projects validated API names through live filters without copying the schemas", async () => {
+  const phases: string[] = [];
+  const allowed = new Set([
+    "veryfront__get_file",
+    "veryfront__create_server",
+    "veryfront__delete_file",
+  ]);
+  const [api] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    allowedToolNames: allowed,
+    getProjectId: () => "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({
+        tools: [
+          projectFileTool("get_file"),
+          simpleTool("create_server"),
+          simpleTool("delete_file"),
+          simpleTool("update_file"),
+        ],
+        execute: () => {
+          throw new Error("Profile unavailable");
+        },
+      }),
+    traceRemoteTools: (name, operation) => {
+      phases.push(name);
+      return operation();
+    },
+  });
+  const source = createHostedMcpToolPolicySource(api!, { deny: ["veryfront__delete_file"] });
+  const names = () => listProjectScopedRemoteToolNames([source], { projectId: "project-1" });
+  assertEquals(await names(), ["veryfront__get_file"]);
+  allowed.delete("veryfront__get_file");
+  allowed.add("veryfront__update_file");
+  assertEquals(await names(), ["veryfront__update_file"]);
+  assertEquals(phases.filter((name) => name === "chat.copyRemoteCatalog"), []);
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 1);
+  allowed.add("veryfront__get_file");
+  const full = await source.listTools({ projectId: "project-1" });
+  assertEquals(full.map(({ name }) => name), await names());
+  assertEquals(full[0]!.parameters.required, ["project_reference", "path"]);
+  assertEquals(await listProjectScopedRemoteToolNames([source], { projectId: null }), [
+    "veryfront__create_server",
+    "veryfront__update_file",
+  ]);
+  assertEquals(phases.filter((name) => name === "chat.copyRemoteCatalog").length, 2);
+
+  api!.listTools = async () => [simpleTool("veryfront__delete_file")];
+  assertEquals(await names(), []);
+});
+
+it("validates all hosted API schemas before reporting project names", async () => {
+  const invalid = simpleTool("veryfront__get_project");
+  invalid.parameters = { circular: invalid };
+  const sources = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({ tools: [simpleTool("veryfront__get_file"), invalid] }),
+  });
+  await assertRejects(
+    () => listProjectScopedRemoteToolNames(sources, { projectId: "project-1" }),
+    TypeError,
+    "veryfront__get_project",
+  );
 });

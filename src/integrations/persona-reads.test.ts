@@ -136,6 +136,74 @@ describe("Persona inquiry templates", () => {
   });
 });
 
+describe("Persona inquiry sessions", () => {
+  // Trimmed list and detail examples from Persona's API reference.
+  // https://docs.withpersona.com/api-reference/inquiry-sessions/list-all-inquiry-sessions
+  // https://docs.withpersona.com/api-reference/inquiry-sessions/retrieve-an-inquiry-session
+  const session = {
+    type: "inquiry-session",
+    id: "iqse_ABC123",
+    attributes: {
+      status: "expired",
+      "device-type": "desktop",
+      "device-name": null,
+      "browser-name": "Chrome",
+      "is-proxy": false,
+    },
+    relationships: {
+      inquiry: { data: { type: "inquiry", id: "inq_ABC123" } },
+      device: { data: { type: "device", id: "dev_ABC123" } },
+    },
+  };
+  const list = "persona__list_inquiry_sessions";
+  const get = "persona__get_inquiry_session";
+
+  it("lists sessions with and without an inquiry filter", async () => {
+    const payload = { data: [session], links: { prev: null, next: null } };
+    await read(list, {}, "inquiry-sessions", payload);
+    await read(
+      list,
+      { inquiryId: "inq_ABC123" },
+      "inquiry-sessions?filter%5Binquiry-id%5D=inq_ABC123",
+      payload,
+    );
+  });
+
+  it("keeps the inquiry filter when paging through sessions in either direction", async () => {
+    const filter = { inquiryId: "inq_ABC123", pageSize: 1 };
+    const path = "inquiry-sessions?filter%5Binquiry-id%5D=inq_ABC123&page%5Bsize%5D=1";
+    const next = `${path}&page%5Bafter%5D=iqse_ABC123`;
+    const prev = `${path}&page%5Bbefore%5D=iqse_XYZ789`;
+    const first = { data: [session], links: { prev: null, next: `/api/v1/${next}` } };
+    await read(list, filter, path, first);
+    await read(list, { ...filter, pageAfter: session.id }, next, {
+      data: [{ ...session, id: "iqse_XYZ789" }],
+      links: { prev: `/api/v1/${prev}`, next: null },
+    });
+    await read(list, { ...filter, pageBefore: "iqse_XYZ789" }, prev, first);
+  });
+
+  it("retrieves a session with device data and inquiry relationships", async () => {
+    await read(get, { inquirySessionId: session.id }, "inquiry-sessions/iqse_ABC123", {
+      data: session,
+    });
+  });
+
+  it("requires a session ID and rejects swapped inquiry and session IDs", async () => {
+    await assertRejects(() => read(get, {}, "", {}), Error, '"inquirySessionId" is required');
+    await assertRejects(
+      () => read(get, { inquirySessionId: "inq_ABC123" }, "", {}),
+      Error,
+      '"inquirySessionId" does not match',
+    );
+    await assertRejects(
+      () => read(list, { inquiryId: session.id }, "", {}),
+      Error,
+      '"inquiryId" does not match',
+    );
+  });
+});
+
 // Trimmed Persona examples with synthetic IDs and additional pagination links.
 // https://docs.withpersona.com/api-reference/workflows/list-all-workflow-runs
 // https://docs.withpersona.com/api-reference/workflows/retrieve-a-workflow-run
@@ -219,5 +287,83 @@ describe("Persona workflows", () => {
         `"${param}" does not match`,
       );
     }
+  });
+});
+
+describe("Persona lists", () => {
+  // Persona's response examples with synthetic IDs and names.
+  // https://docs.withpersona.com/api-reference/lists/list-all-lists
+  // https://docs.withpersona.com/api-reference/lists/retrieve-a-list
+  const list = {
+    type: "list/phone-number",
+    id: "lst_ABC123",
+    attributes: {
+      name: "Blocked numbers",
+      status: "active",
+      "archived-at": null,
+      "created-at": "2023-08-30T21:31:06.000Z",
+      "updated-at": "2023-08-30T21:31:06.000Z",
+    },
+    relationships: { "list-items": { data: [] } },
+  };
+
+  it("lists without filters and preserves the links for paging", async () => {
+    const next = "/api/v1/lists?page%5Bafter%5D=lst_XYZ789";
+    await read("persona__list_lists", {}, "lists", {
+      data: [list],
+      links: { prev: null, next },
+    });
+    await read(
+      "persona__list_lists",
+      { pageSize: 1, pageAfter: "lst_XYZ789" },
+      "lists?page%5Bsize%5D=1&page%5Bafter%5D=lst_XYZ789",
+      { data: [], links: { prev: "/api/v1/lists?page%5Bbefore%5D=lst_XYZ789", next: null } },
+    );
+  });
+
+  it("filters by status when paging backwards", async () => {
+    await read(
+      "persona__list_lists",
+      { status: "active", pageBefore: "lst_XYZ789" },
+      "lists?filter%5Bstatus%5D=active&page%5Bbefore%5D=lst_XYZ789",
+      { data: [list], links: { prev: null, next: null } },
+    );
+  });
+
+  it("finds archived lists and retrieves their details by ID", async () => {
+    const archived = {
+      ...list,
+      attributes: {
+        ...list.attributes,
+        status: "archived",
+        "archived-at": "2023-09-01T00:00:00.000Z",
+        "updated-at": "2023-09-01T00:00:00.000Z",
+      },
+    };
+    await read(
+      "persona__list_lists",
+      { status: "archived" },
+      "lists?filter%5Bstatus%5D=archived",
+      { data: [archived], links: { prev: null, next: null } },
+    );
+    await read("persona__get_list", { listId: archived.id }, "lists/lst_ABC123", {
+      data: archived,
+    });
+  });
+
+  it("rejects missing or malformed list IDs and unknown statuses before sending a request", async () => {
+    await assertRejects(() => read("persona__get_list", {}, "", {}), Error, '"listId" is required');
+    for (const listId of ["inq_ABC123", "lst_ABC123/items", "lst_ABC123?include=list-items"]) {
+      await assertRejects(
+        () => read("persona__get_list", { listId }, "", {}),
+        Error,
+        '"listId" does not match',
+      );
+    }
+    await assertRejects(
+      () => read("persona__list_lists", { status: "deleted" }, "", {}),
+      Error,
+      '"status" does not match',
+    );
   });
 });

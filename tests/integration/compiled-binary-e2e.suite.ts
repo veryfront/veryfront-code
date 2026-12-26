@@ -4328,3 +4328,74 @@ export function getServerData() {${TEMPLATE_DATA_REALM}
     await assertTemplatesServed("isolation on, data function", TEMPLATE_ISOLATION_ENV, "worker");
   });
 });
+
+it(
+  "Compiled binary library imports in an API route, agent and tool",
+  COMPILED_BINARY_E2E_OPTIONS,
+  async () => {
+    await ensureBinaryCompiled();
+    try {
+      // Cover the entire framework library, including the SSR-safe index.client.
+      // Exercise aliases separately. Only the CLI runs a command on import.
+      const { default: { exports } } = await import("../../deno.json", { with: { type: "json" } });
+      const specifiers = Object.keys(exports).filter((key) => key !== "./cli")
+        .map((key) => key.replace(/^\./, "veryfront"));
+      assert(specifiers.includes("veryfront/run-events"));
+
+      // Compare with source, including empty namespaces for type-only entries.
+      const expected: Record<string, string[]> = {};
+      for (const name of specifiers) {
+        expected[name] = Object.keys(await import(name)).sort();
+      }
+      const probe = [
+        ...specifiers.map((name, i) => `import * as m${i} from "${name}";`),
+        "const loaded = {",
+        ...specifiers.map((name, i) => `  "${name}": Object.keys(m${i}).sort(),`),
+        "};",
+      ].join("\n");
+      const dir = await createTestProject("library-imports", "export default () => null;", {
+        "agents/probe.ts": `${probe}
+export default { id: "probe", config: { id: "probe", system: "Probe" }, generate: () => loaded };`,
+        "tools/probe.ts": `${probe}
+export default { id: "probe", description: "Probe", execute: () => loaded };`,
+        "pages/api/lazy.ts": `export async function GET() {
+  try {
+    await import("veryfront/nope");
+  } catch {
+    return Response.json(Object.keys(await import("veryfront/api/ai-gateway")).sort());
+  }
+  throw new Error("Unexpectedly loaded an unknown export");
+}`,
+        "pages/api/probe.ts": `${probe}
+import { getAgent } from "veryfront/agent";
+import { toolRegistry } from "veryfront/tool";
+export function GET() {
+  return Response.json({
+    route: loaded,
+    agent: getAgent("probe")?.generate(),
+    tool: toolRegistry.get("probe")?.execute(),
+  });
+}`,
+      });
+      await withServer(dir, async (server) => {
+        const base = `http://127.0.0.1:${server.port}/api`;
+        const response = await fetch(`${base}/probe`);
+        const body = await response.text();
+        assertEquals(response.status, 200, body + server.logs.join("").slice(-4000));
+        const result = JSON.parse(body);
+        const lazy = await fetch(`${base}/lazy`);
+        const lazyBody = await lazy.text();
+        assertEquals(lazy.status, 200, lazyBody + server.logs.join("").slice(-1100));
+        assertEquals(JSON.parse(lazyBody), expected["veryfront/api/ai-gateway"]);
+        for (const context of ["route", "agent", "tool"]) {
+          assert(result[context], `Missing ${context}`);
+          for (const name of specifiers) {
+            assertEquals(result[context][name], expected[name], `${context} importing ${name}`);
+          }
+        }
+      }, "production", { DENO_TESTING: "0" });
+    } finally {
+      await cleanupBinaryTestCache();
+    }
+  },
+);

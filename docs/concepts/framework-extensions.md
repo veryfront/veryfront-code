@@ -39,9 +39,9 @@ For implementation steps, see [Extensions](../guides/extensions.md) and
 
 Eval report export and runtime observability are separate extension surfaces.
 Use `veryfront/extensions/eval` when a project needs to send completed
-`EvalReport` payloads to an eval platform such as Braintrust, Langfuse, or
-LangSmith. Use `@veryfront/ext-eval-report-http` for a generic HTTP transport
-when a project wants one gateway endpoint instead of vendor SDKs. Use
+`EvalReport` payloads to an eval platform. Veryfront provides two exporters.
+Use `@veryfront/ext-eval-report-http` to send reports to your own HTTP endpoint,
+which can pass them on to a platform such as Braintrust, Langfuse, or LangSmith. Use
 `@veryfront/ext-eval-report-mlflow` when reports should be logged as MLflow
 Tracking runs. Select the exporter id from the eval CLI with `--export mlflow`
 or set `VERYFRONT_EVAL_EXPORTERS=mlflow` in CI; `MLFLOW_TRACKING_URI` activates

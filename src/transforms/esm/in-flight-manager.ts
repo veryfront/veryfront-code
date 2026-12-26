@@ -473,6 +473,7 @@ export function refreshDistributedCacheAsync(
   normalizedUrl: string,
   identityMetadata: HttpCacheIdentityMetadata,
   getLastDistributedRefresh: () => HttpCacheLike<string, number>,
+  hints: string[] = [],
 ): void {
   (async () => {
     const hashStr = String(hash);
@@ -488,6 +489,7 @@ export function refreshDistributedCacheAsync(
           normalizedUrl,
           HTTP_MODULE_DISTRIBUTED_TTL_SEC,
           identityMetadata,
+          hints,
         );
         getLastDistributedRefresh().set(hashStr, now);
         logger.debug("Refreshed distributed cache TTL", { hash });

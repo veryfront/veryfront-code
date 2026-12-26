@@ -2083,13 +2083,17 @@ function executeFrameworkToolSearch(input: {
         result,
         "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name.",
       )
-      : "These are metadata matches, not input contracts. Call an available tool directly, or use schema with one exact deferred name to read its input schema and load it for the next step.";
+      : "Signatures summarize inputs. Call available tools directly. To load a deferred tool for the next step, pass its exact name as query.";
     if (result.remaining !== undefined && result.remaining > 0) {
       nextStep +=
         " More group members remain. Use inventory: 'all' and its nextCursor to browse the remaining authorized names, or query this group to load successive batches.";
     }
     return {
-      result: { ...result, nextStep },
+      result: {
+        ...result,
+        matches: withToolSignatures(result.matches, available, deferred),
+        nextStep,
+      },
       checkpoint: checkpoint(),
     };
   }

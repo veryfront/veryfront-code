@@ -135,11 +135,7 @@ their output is the eval report.
 Validation happens once, in the project runtime. The backend stores the
 result and does not validate values a second time.
 
-Task schema validation ships as a warning phase. A project runtime that
-includes it applies the task rows below. An earlier runtime treats task
-`inputSchema` and `outputSchema` as metadata only: it passes input and output
-through unchanged and records no violation. Workflow and agent schemas are
-enforced as shown in every release.
+The task rows below describe runtimes with task schema validation. Older runtimes may treat task schemas as metadata only. Workflow and agent schemas are enforced as shown.
 
 | Case                                                                                  | Result                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -159,8 +155,7 @@ validator has no JSON Schema compiler, the raw schema is still sent to the
 provider, but the output is not validated locally. The run stores a JSON
 snapshot of the parsed result, as described in [Agents](#agents).
 
-The task rows marked "Warns" are the warning phase for task schemas. A later
-release fails those mismatches too. A recorded mismatch has this shape. A run
+The task rows marked "Warns" record a mismatch without failing the run. A recorded mismatch has this shape. A run
 keeps the first mismatch detected, with at most 20 errors:
 
 ```json title="schema-violation.json"

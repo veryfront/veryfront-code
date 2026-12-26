@@ -205,8 +205,8 @@ The `tools` selector controls both authorization and initial schema exposure:
 - Use `tools: true` to authorize every tool in the current scope while initially
   exposing only bootstrap tools and `veryfront__tool_search`.
 
-A successful search makes matching authorized schemas visible on the next model
-step.
+Use `query` to load matching authorized tools for the next model step. Use
+`search` to preview matches without loading any new tools.
 
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
@@ -375,29 +375,10 @@ Persisted messages, result events, and callbacks retain the original data. Small
 results remain inline. Skill instructions, schema lookup results, and retrieved
 sections remain visible rather than being wrapped in another reference.
 
-For `invoke_agent` and `veryfront__invoke_agent`, provider replay includes identical
-child response text once while preserving summary metadata and the original
-durable result envelope.
-Both chat replay and text-generation requests use this normalization, including
-JSON-encoded persisted child results. A completed child with accepted structured
-`output` sends that value and lifecycle metadata to the provider, including JSON
-scalars and `null`. Its original
-prose stays in durable history, so intermediate trace descriptions cannot
-conflict with the accepted result. Completed child results keep root response
-hint instructions and metadata while omitting their suggested prose when accepted
-output or child response text is present. Successful local child summaries use
-the same hint cleanup. Both aliases require framework-owned result provenance;
-project-owned or unmarked historical results retain their original fields. Runtime-written ownership metadata restores unique child results on replay.
-Child projection runs before result-reference previews and sections are built;
-the original result remains in durable history.
-Failed children retain diagnostic prose.
-Distinct textual summaries and outputs retain their existing behavior.
+Delegated child results use the accepted child output in model context. Original messages and events remain available in run history.
+
 Result references limit inline payloads, not child generation or the total
 conversation size; reading every section can still grow model context.
-JSON-encoded child envelopes matching the projection rules above are decoded
-before replay; other encoded results retain their string representation. Raw
-output already contained in annotated response text is omitted from the provider
-projection.
 When storage is full, later oversized results become bounded preview-only
 payloads with `complete: false`, no reference, and
 `retrievalUnavailable.reason: "capacity_exceeded"`. Existing references remain
@@ -424,9 +405,9 @@ the next model step.
 
 Search ranks an exact tool name first, followed by normalized substrings in the
 tool name, description, and input parameter descriptions. A phrase query returns
-up to five matches. A group query returns up to ten. The `query` and `names`
-modes include a compact input signature when the runtime can summarize the
-tool's arguments. For example, `(user_id: string, project_reference?: string)`
+up to five matches. A group query returns up to ten. The `search`, `query`
+and `names` modes include a compact signature when the runtime can summarize
+the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.
 
@@ -435,12 +416,7 @@ before execution. It also filters restored loaded-tool state against the
 currently authorized catalog.
 
 You can use deferred loading with a direct provider and its API key without
-Veryfront Cloud. Hosted durable runs additionally require the Veryfront API
-durable run-event contract. The hosted runtime stores loaded-tool state in a
-private checkpoint and waits for that checkpoint before continuing. Private
-checkpoint data does not appear in public messages or replay. Configured,
-supported provider-native tools use the same private exposure checkpoint.
-Provider replay is not part of this feature.
+Veryfront Cloud. In hosted runs, loaded tools remain subject to project access and integration policy.
 
 See [Tools](./tools.md#how-agents-use-tools) for the search and execution flow.
 
@@ -1134,26 +1110,6 @@ Its lifecycle is:
   not diagnosed by the chain.
 - Re-entrant `next()` calls made by Promise species or other framework-internal
   result-observation hooks are rejected; they are not middleware-body calls.
-
-Middleware can replace or edit messages, but changing a platform control result
-removes its trusted ownership. Internal clones preserve that ownership only when
-the tool call ID, tool name, `providerExecuted` and data-only result still match the original result.
-Caller-supplied result shapes never grant platform control authority.
-
-Child handoffs retain copied tool telemetry when the complete result fits the JSON
-resource limits. If telemetry exceeds those limits, the handoff replaces telemetry
-values with explicit truncation markers. If the trace entries still exceed the
-limits, `toolTelemetryOmitted` reports the number of omitted calls and results
-when that metadata fits. Otherwise, the handoff retains the admitted response
-without copied telemetry; raw child events retain the full trace.
-The accepted child response and raw child events remain unchanged. An oversized
-accepted response does not gain trusted ownership by dropping telemetry.
-
-For hosted replay, set `serverResolvedTrustedHostedHistoryMessageIds` only after
-matching the replayed platform result contents against immutable canonical run or
-input-response evidence, or an original host-authored content digest retained
-before edits. Mutable row IDs, roles, senders, tool names and editable parts alone
-do not prove origin. Edited replacements lose the grant. Ensure trusted replay works with the deployed API, runtime and Studio versions.
 
 ## Verify it worked
 

@@ -3139,7 +3139,10 @@ it("ApiCacheBackend getBatch rejects an oversized batch only when asked to", asy
       new Map([["a", null], ["b", null]]),
       "by default a failed batch reads as misses",
     );
-    await assertRejects(() => cache.getBatch(["a", "b"], { rejectOnBatchFailure: true }));
+    const error = await assertRejects(() =>
+      cache.getBatch(["a", "b"], { rejectOnBatchFailure: true })
+    );
+    assertEquals((error as { context?: unknown }).context, { responseTooLarge: true });
   } finally {
     if (originalAdapter === undefined) delete globals.__vf_multi_project_adapter;
     else globals.__vf_multi_project_adapter = originalAdapter;
