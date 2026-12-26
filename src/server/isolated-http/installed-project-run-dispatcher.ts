@@ -153,6 +153,13 @@ export function createInstalledProjectRunDispatcher(options: {
                   credential: "eventToken",
                 },
                 {
+                  id: "run.embedding-contexts",
+                  url: `${apiUrl}/runs/${
+                    encodeURIComponent(selection.canonicalRunId)
+                  }/embedding-contexts`,
+                  credential: "eventToken",
+                },
+                {
                   id: "run.cancellation-status",
                   method: "GET",
                   url: `${apiUrl}/runs/${encodeURIComponent(selection.runId)}/cancellation-status`,

@@ -54,6 +54,28 @@ describe("installed project-run dispatcher", () => {
       ],
     );
   });
+  it("binds both observation appends to the canonical run and its event writer", async () => {
+    const observationDigest = "ab".repeat(32);
+    const f = await fixture("ok", { result: "done" }, true, {
+      observationDigest,
+      stopToken: false,
+    });
+    await f.call();
+    assertEquals(
+      f.outbound.map((request) => [
+        request.url,
+        request.method,
+        request.headers.get("authorization"),
+        request.headers.get("Idempotency-Key"),
+      ]),
+      ["events", "embedding-contexts"].map((endpoint) => [
+        `https://api.example.test/runs/50000000-5000-4000-8000-500000000005/${endpoint}`,
+        "POST",
+        "Bearer private-writer",
+        `project-runtime-observation:${observationDigest}`,
+      ]),
+    );
+  });
   it("reads cancellation status with a bodyless GET bound to the public run", async () => {
     const f = await fixture("ok", { result: "done" }, true, { probeStatus: true });
     await f.call();

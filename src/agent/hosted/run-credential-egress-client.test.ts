@@ -70,6 +70,32 @@ describe("executor run credential egress client", () => {
       ["vf.egress", { routeId: "run.pause-ack" }],
     ]);
   });
+  it("ignores inherited observation metadata on stop requests", async () => {
+    const calls: unknown[] = [];
+    const stop = createExecutorRunStopTransport({
+      async *stream(_name, input): AsyncGenerator<JsonValue> {
+        calls.push(input);
+        yield { type: "head", status: 204, contentType: null };
+      },
+    }, null);
+    const signal = new AbortController().signal;
+    for (const key of ["observationDigest", "body"]) {
+      const original = Object.getOwnPropertyDescriptor(Object.prototype, key);
+      try {
+        Object.defineProperty(Object.prototype, key, {
+          configurable: true,
+          value: "a".repeat(64),
+        });
+        await stop.readStatus(signal);
+      } finally {
+        if (original) Object.defineProperty(Object.prototype, key, original);
+        else Reflect.deleteProperty(Object.prototype, key);
+      }
+    }
+    assertEquals(calls, [{ routeId: "run.cancellation-status" }, {
+      routeId: "run.cancellation-status",
+    }]);
+  });
   it("round trips through the channel with credentials held only by the host", async () => {
     const binding = {
       allocationId: "allocation-test",
@@ -93,7 +119,7 @@ describe("executor run credential egress client", () => {
       signal: owner.signal,
       allowedOrigins: ["https://api.example.test"],
       routes: [{
-        id: "events",
+        id: "run.events",
         url: "https://api.example.test/runs/fixed/events",
         credential: "eventToken",
       }],
@@ -127,7 +153,7 @@ describe("executor run credential egress client", () => {
             return caller.stream(name, input, options);
           },
         },
-        "events",
+        "run.events",
         { body: '{"event":"done"}' },
       );
       assertEquals(response.status, 201);
@@ -136,7 +162,22 @@ describe("executor run credential egress client", () => {
       assertEquals(await response.text(), "hello 世界");
       assertEquals(requests[0]!.headers.get("authorization"), "Bearer test-event");
       assertEquals(await requests[0]!.text(), '{"event":"done"}');
-      assertEquals(wire, [{ routeId: "events", body: '{"event":"done"}' }]);
+      assertEquals(wire, [{ routeId: "run.events", body: '{"event":"done"}' }]);
+      assertEquals(requests[0]!.headers.has("Idempotency-Key"), false);
+
+      const observationDigest = "ab".repeat(32);
+      const body = '{"events":[{"type":"STEP_STARTED","stepId":"first"}]}';
+      const options = { body, observationDigest };
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const reply = await requestRunCredentialEgress(caller, "run.events", options);
+        assertEquals(await reply.text(), "hello 世界");
+        const sent = requests[attempt]!;
+        assertEquals(
+          sent.headers.get("Idempotency-Key"),
+          `project-runtime-observation:${observationDigest}`,
+        );
+        assertEquals(await sent.text(), body);
+      }
     } finally {
       owner.abort();
       vault.close();

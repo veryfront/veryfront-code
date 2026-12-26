@@ -19,8 +19,13 @@ export async function fixture(
   mode: "ok" | "missing-source" | "denied" | "stopped" = "ok",
   outputResult: JsonValue = { result: "done" },
   probeEgress = false,
-  config: { apiUrl?: string; stopToken?: false | string; probeStatus?: boolean; runId?: string } =
-    {},
+  config: {
+    apiUrl?: string;
+    stopToken?: false | string;
+    probeStatus?: boolean;
+    runId?: string;
+    observationDigest?: string;
+  } = {},
 ) {
   const reference = {
     version: 1 as const,
@@ -123,18 +128,24 @@ export async function fixture(
                   deadline: Date.now() + 10000,
                   signal: owner.signal,
                 };
-                const routes = ["run.events", "run.cancellation-ack", "run.pause-ack"];
+                const routes = config.observationDigest
+                  ? ["run.events", "run.embedding-contexts"]
+                  : ["run.events", "run.cancellation-ack", "run.pause-ack"];
                 if (config.probeStatus) routes.push("run.cancellation-status");
                 for (const routeId of routes) {
-                  const input: JsonValue = routeId === "run.cancellation-status"
-                    ? { routeId }
-                    : { routeId, body: "{}" };
+                  const observation = routeId === "run.events" ||
+                    routeId === "run.embedding-contexts";
+                  const input: JsonValue = { routeId };
+                  if (routeId !== "run.cancellation-status") input.body = "{}";
+                  if (observation && config.observationDigest) {
+                    input.observationDigest = config.observationDigest;
+                  }
                   const invoke = async () => {
                     for await (
                       const _part of operation.handle(input, call)
                     ) { /* drain */ }
                   };
-                  if (config.stopToken === false && routeId !== "run.events") {
+                  if (config.stopToken === false && !observation) {
                     const count = outbound.length;
                     await assertRejects(invoke);
                     assertEquals(outbound.length, count);

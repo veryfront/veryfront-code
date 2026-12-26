@@ -19,6 +19,7 @@ const NativeAbortController = AbortController;
 const NativeHeaders = Headers;
 const NativeResponse = Response;
 const apply = Reflect.apply;
+const hasOwn = Object.hasOwn;
 const setHeader = Headers.prototype.set;
 const signalGetter = Object.getOwnPropertyDescriptor(AbortController.prototype, "signal")!.get!;
 const abortController = AbortController.prototype.abort;
@@ -68,6 +69,12 @@ const dataSchema = defineSchema((v) =>
 );
 const unavailable = () => new Error("Run credential egress unavailable");
 
+type RunEgressOptions = ExecutorCallOptions & {
+  body?: string;
+  /** SHA-256 suffix of the runtime observation retry key. */
+  observationDigest?: string;
+};
+
 /**
  * Internal executor transport for a host-admitted route. No URL, headers or credential
  * enters this interface. The broker must explicitly register vf.egress; there is no
@@ -76,7 +83,7 @@ const unavailable = () => new Error("Run credential egress unavailable");
 export async function requestRunCredentialEgress(
   channel: Pick<ExecutorChannel, "stream">,
   routeId: string,
-  options: ExecutorCallOptions & { body?: string } = {},
+  options: RunEgressOptions = {},
 ): Promise<Response> {
   const { status, headers, body } = await readEgressReply(channel, routeId, options);
   try {
@@ -92,7 +99,7 @@ export async function requestRunCredentialEgress(
 async function readEgressReply(
   channel: Pick<ExecutorChannel, "stream">,
   routeId: string,
-  options: ExecutorCallOptions & { body?: string },
+  options: RunEgressOptions,
 ) {
   const cancellation = new NativeAbortController();
   const local: AbortSignal = apply(signalGetter, cancellation, []);
@@ -111,9 +118,14 @@ async function readEgressReply(
   };
   try {
     throwIfAbortSignalAborted(signal);
+    const bodyText = hasOwn(options, "body") ? options.body : undefined;
+    const observationDigest = hasOwn(options, "observationDigest")
+      ? options.observationDigest
+      : undefined;
     iterator = channel.stream("vf.egress", {
       routeId,
-      ...(options.body === undefined ? {} : { body: options.body }),
+      ...(bodyText === undefined ? {} : { body: bodyText }),
+      ...(observationDigest === undefined ? {} : { observationDigest }),
     }, { signal, timeoutMs: options.timeoutMs });
     const first = await iterator.next();
     throwIfAbortSignalAborted(signal);
