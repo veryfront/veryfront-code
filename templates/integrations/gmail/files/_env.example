@@ -14,6 +14,7 @@
 #   - Choose "External" user type (or "Internal" for Workspace)
 #   - Fill in app name, support email
 #   - Add scope: gmail.modify (read, drafts, send, labels, and Trash)
+#   - To create or delete filters, also request gmail.settings.basic on connect
 #   - Add your email as a test user (required for development)
 #
 # STEP 4: Create OAuth Credentials

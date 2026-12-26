@@ -140,6 +140,26 @@ export interface ModifyLabelsOptions {
   removeLabelIds?: string[];
 }
 
+export interface GmailFilterInput {
+  criteria: {
+    from?: string;
+    to?: string;
+    subject?: string;
+    query?: string;
+    negatedQuery?: string;
+    hasAttachment?: boolean;
+    excludeChats?: boolean;
+    size?: number;
+    sizeComparison?: "larger" | "smaller";
+  };
+  action: ModifyLabelsOptions;
+}
+
+export interface GmailFilter extends GmailFilterInput {
+  id: string;
+  action: ModifyLabelsOptions & { forward?: string };
+}
+
 export interface ListOptions {
   maxResults?: number;
   pageToken?: string;
@@ -171,6 +191,10 @@ export interface GmailClient {
   getUnreadEmails(maxResults?: number): Promise<GmailMessage[]>;
   markAsRead(messageId: string): Promise<void>;
   archiveEmail(messageId: string): Promise<void>;
+  listFilters(): Promise<{ filter?: GmailFilter[] }>;
+  getFilter(filterId: string): Promise<GmailFilter>;
+  createFilter(filter: GmailFilterInput): Promise<GmailFilter>;
+  deleteFilter(filterId: string): Promise<void>;
   listLabels(): Promise<GmailLabelList>;
   getLabel(labelId: string): Promise<GmailLabel>;
   createLabel(label: Partial<GmailLabel> & { name: string }): Promise<GmailLabel>;
@@ -319,6 +343,27 @@ export function createGmailClient(userId: string): GmailClient {
 
     async archiveEmail(messageId: string): Promise<void> {
       await this.modifyMessageLabels(messageId, { removeLabelIds: ["INBOX"] });
+    },
+
+    listFilters() {
+      return apiRequest<{ filter?: GmailFilter[] }>("/users/me/settings/filters");
+    },
+
+    getFilter(filterId) {
+      return apiRequest<GmailFilter>(`/users/me/settings/filters/${encodeURIComponent(filterId)}`);
+    },
+
+    createFilter(filter) {
+      return apiRequest<GmailFilter>("/users/me/settings/filters", {
+        method: "POST",
+        body: JSON.stringify(filter),
+      });
+    },
+
+    deleteFilter(filterId) {
+      return apiRequest<void>(`/users/me/settings/filters/${encodeURIComponent(filterId)}`, {
+        method: "DELETE",
+      });
     },
 
     listLabels(): Promise<GmailLabelList> {
