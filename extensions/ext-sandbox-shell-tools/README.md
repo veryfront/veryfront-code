@@ -8,6 +8,10 @@ Provides the `SandboxShellToolsProvider` contract using AI SDK tools and Zod sch
 Core Veryfront code depends on the sandbox shell tools contract only. This
 extension creates command, read-file, and write-file tools for the supplied sandbox.
 Command output retains the 30,000-character limit for each output stream.
+When the tool shortens a stream, it sets `stdoutTruncated` or `stderrTruncated`
+to `true`. The marker counts only the characters removed by the tool. For an
+unchanged stream, the tool preserves the sandbox flag if supplied. A missing
+flag means completeness is unknown.
 
 ## Supply-chain boundary
 

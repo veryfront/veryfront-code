@@ -97,15 +97,56 @@ describe("sandbox shell execution parity", () => {
       stdout: string;
       stderr: string;
       exitCode: number;
+      stdoutTruncated?: boolean;
     };
     assertEquals(received, 'cd "/workspace" && echo hello');
     assertEquals(
       result.stdout,
       "x".repeat(30_000) + "\n\n[stdout truncated: 1 characters removed]",
     );
+    assertEquals(result.stdoutTruncated, true);
+    assertEquals("stderrTruncated" in result, false);
     assertEquals(result.stderr, "warning");
     assertEquals(result.exitCode, 7);
     assertEquals(bash.description?.includes("custom tools"), true);
+  });
+
+  it("marks only locally cut streams and preserves sandbox flags at the limit", async () => {
+    const limit = "x".repeat(30_000);
+    const { tools } = await createBashSandboxShellToolsProvider({
+      sandbox: {
+        runCommand: async () => ({
+          stdout: limit,
+          stderr: limit + "extra",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          exitCode: 0,
+        }),
+      },
+      destination: "/workspace",
+      promptOptions: { toolPrompt: "tools" },
+    });
+
+    const bash = normalizeBashToolSet(tools).bash!;
+    assertEquals(await bash.execute!({ command: "example" }), {
+      stdout: limit,
+      stderr: limit + "\n\n[stderr truncated: 5 characters removed]",
+      stdoutTruncated: false,
+      stderrTruncated: true,
+      exitCode: 0,
+    });
+  });
+
+  it("keeps an upstream truncation flag on short output", async () => {
+    const output = { stdout: "prefix", stdoutTruncated: true, stderr: "", exitCode: 0 };
+    const { tools } = await createBashSandboxShellToolsProvider({
+      sandbox: { runCommand: async () => ({ ...output }) },
+      destination: "/workspace",
+      promptOptions: { toolPrompt: "tools" },
+    });
+
+    const bash = normalizeBashToolSet(tools).bash!;
+    assertEquals(await bash.execute!({ command: "example" }), output);
   });
 
   it("resolves file paths from the destination and keeps read/write schemas", async () => {
