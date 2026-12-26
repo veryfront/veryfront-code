@@ -103,6 +103,50 @@ describe("private terminal credential routing", () => {
     }
   });
 
+  it("advertises only current-run arguments on hosted terminal tools", async () => {
+    const value = request();
+    registerHostedTerminalCredential(value, "test-authority");
+    const names = [
+      "finalize_run",
+      "veryfront__finalize_run",
+      "finalize",
+      "veryfront__finalize",
+      "succeed_run",
+      "veryfront__succeed_run",
+      "fail_run",
+      "veryfront__fail_run",
+    ];
+    const parameters = {
+      type: "object" as const,
+      properties: {
+        run_id: { type: "string" as const },
+        idempotency_key: { type: "string" as const },
+        status: { type: "string" as const },
+        output: { type: "object" as const, properties: { run_id: { type: "string" as const } } },
+        error: { type: "object" as const },
+      },
+      required: ["run_id", "status"],
+    };
+    const catalog = [...names, "get_run"].map((name) => ({ name, description: name, parameters }));
+    const { fallback } = recorder();
+    const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
+      ...fallback(config),
+      listTools: async () => catalog,
+    }));
+    const config = { endpoint: "https://api.example/mcp" };
+    const hosted = await factory(config, { kind: "veryfront-api" }).listTools();
+    for (const tool of hosted.slice(0, names.length)) {
+      assertEquals(Object.keys(tool.parameters.properties!), ["status", "output", "error"]);
+      assertEquals(tool.parameters.required, ["status"]);
+      assertEquals(tool.parameters.additionalProperties, false);
+      assertEquals(tool.parameters.properties!.output, parameters.properties.output);
+    }
+    assertStrictEquals(hosted.at(-1), catalog.at(-1));
+    assertEquals(await factory(config).listTools(), catalog);
+    assertEquals(parameters.required, ["run_id", "status"]);
+    assertEquals(parameters.properties.run_id.type, "string");
+  });
+
   for (const asyncHeaders of [false, true]) {
     it(`pins finalize to its bound project while preserving ordinary routing; asyncHeaders=${asyncHeaders}`, async () => {
       const value = request();
