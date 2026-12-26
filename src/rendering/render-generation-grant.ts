@@ -182,24 +182,10 @@ function preparedOwner(
   let stopped = false;
   let exited = false;
   let released = false;
-  let stopping = false;
-  let exitRetirement: Promise<void> | undefined;
   const onExit = () => {
     exited = true;
-    // The pool shares in-flight retirement and retries failed cleanup. Only
-    // after release can this identity belong to a replacement.
-    if (released) return Promise.resolve();
-    if (exitRetirement) return exitRetirement;
-    const retirement = pool.retire(identity);
-    if (!stopping) return retirement;
-    // An exit arriving during stop joins that attempt. If it fails, consume
-    // this exit once more after the pool clears its failed retirement.
-    exitRetirement = retirement.catch(() => {
-      if (!released) return pool.retire(identity);
-    }).finally(() => {
-      exitRetirement = undefined;
-    });
-    return exitRetirement;
+    // After release this identity can belong to a replacement.
+    return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
   };
   const startupFailure = (cause: unknown) => {
     // Retire immediately. Awaiting here would deadlock with the request drain.
@@ -264,12 +250,7 @@ function preparedOwner(
         launch.abort(new Error("Render generation shutdown interrupted launch"));
         // Stop must be able to interrupt a launch still waiting for readiness.
         const executor = await published?.catch(() => undefined);
-        stopping = true;
-        try {
-          await executor?.stop();
-        } finally {
-          stopping = false;
-        }
+        await executor?.stop();
       },
     },
     async releaseArtifacts() {

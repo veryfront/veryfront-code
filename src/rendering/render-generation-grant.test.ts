@@ -503,6 +503,46 @@ describe("renderer generation grant consumption", () => {
     });
   }
 
+  it("retries when exit follows stop rejection before pool retirement settles", async () => {
+    const { input, events } = await preparedFixture(1);
+    const identity = await resolveRenderGenerationIdentity(input.binding);
+    const stopping = Promise.withResolvers<void>();
+    const firstStop = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    let stops = 0;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        stop() {
+          events.push("stop");
+          stopping.resolve();
+          return ++stops === 1 ? firstStop.promise : Promise.resolve();
+        },
+      }),
+    };
+    try {
+      const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      await response.text();
+      const retirement = assertRejects(() => input.pool.retire(identity), Error, "unconfirmed");
+      await stopping.promise;
+      // The owner is already awaiting firstStop. Report exit from the next
+      // rejection handler while the failure is still propagating to the pool.
+      const exit = firstStop.promise.catch(reportExit);
+      firstStop.reject(new Error("unconfirmed stop"));
+      await Promise.all([retirement, exit]);
+      assertEquals(events, ["prepare", "start", "render", "stop", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      firstStop.resolve();
+      await input.pool.close();
+    }
+  });
+
   it("preserves the launch failure when retirement also fails", async () => {
     const { input, events } = await preparedFixture(1);
     const launchError = new Error("failed launch");

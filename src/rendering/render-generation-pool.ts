@@ -21,6 +21,7 @@ interface Entry {
   readonly ready: Promise<RenderGeneration>;
   retiring: boolean;
   closing?: Promise<void>;
+  exitRetirement?: Promise<void>;
 }
 
 function requireIdentity(identity: WorkerGenerationIdentity): Readonly<WorkerGenerationIdentity> {
@@ -101,10 +102,22 @@ export class RenderGenerationPool {
   }
 
   /** Stop new admission to one owner immediately and retain it until cleanup succeeds. */
-  retire(identity: WorkerGenerationIdentity): Promise<void> {
+  retire(identity: WorkerGenerationIdentity, reason?: "executor-exit"): Promise<void> {
     const snapshot = requireIdentity(identity);
     const entry = this.#scopes.get(snapshot.scopeId)?.get(snapshot.generationId);
-    return entry ? this.#closeEntry(entry) : Promise.resolve();
+    if (!entry) return Promise.resolve();
+    if (reason !== "executor-exit") return this.#closeEntry(entry);
+
+    // An exit that joins an existing retirement gets one fresh attempt if
+    // that retirement fails. Duplicate reports share the whole operation.
+    if (entry.exitRetirement !== undefined) return entry.exitRetirement;
+    const retirement = entry.closing === undefined
+      ? this.#closeEntry(entry)
+      : entry.closing.catch(() => this.#closeEntry(entry));
+    entry.exitRetirement = retirement.finally(() => {
+      entry.exitRetirement = undefined;
+    });
+    return entry.exitRetirement;
   }
 
   /** Terminal admission shutdown. Repeated calls retry failed owner cleanup. */
