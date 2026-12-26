@@ -201,7 +201,7 @@ export async function projectSessionResponse(
         destination.origin !== origin || destination.username || destination.password ||
         destination.pathname === callback
       ) return refuse(400);
-      destination.search += (destination.search ? "&" : "?") + "__vf_preview_anonymous=1";
+      destination.searchParams.set("__vf_preview_anonymous", "1");
       return redirect(destination.href);
     }
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
@@ -286,7 +286,7 @@ export async function projectSessionResponse(
       const independent = !paired || (state.callbackMarker === current && !pagePaired);
       const maxAge = independent ? Math.min(300, result.expires_in) : result.expires_in;
       const markers = new Set([current]);
-      if (state.callbackMarker === current && state.marker !== current) {
+      if (state.callbackMarker === current) {
         markers.add(state.marker);
         if (independent) {
           // Other paths can receive any subset, including just the root

@@ -390,7 +390,11 @@ describe("project browser exchange", () => {
   it("keeps a public page available when the browser refuses the first flow cookie", async () => {
     const preview = { ...context, error: undefined };
     const exchange = () => Promise.reject();
-    const first = await projectSessionResponse(navigation("/read?a=1"), preview, exchange);
+    const first = await projectSessionResponse(
+      navigation("/read?a=1&__vf_preview_anonymous=0"),
+      preview,
+      exchange,
+    );
     const path = new URL(first!.headers.get("location")!);
     const withoutCookie = navigation(path.pathname + path.search);
     const fallback = await projectSessionResponse(withoutCookie, preview, exchange);
@@ -398,6 +402,7 @@ describe("project browser exchange", () => {
     const next = new URL(fallback!.headers.get("location")!);
     assertEquals(next.origin + next.pathname, origin + "/read");
     assertEquals(next.searchParams.get("a"), "1");
+    assertEquals(next.searchParams.getAll("__vf_preview_anonymous"), ["1"]);
     assertEquals(
       await projectSessionResponse(navigation(next.pathname + next.search), preview, exchange),
       undefined,
