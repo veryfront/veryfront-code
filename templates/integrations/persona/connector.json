@@ -88,6 +88,12 @@
             "in": "query",
             "queryName": "filter[created-at-end]",
             "description": "Include inquiries created at or before this ISO 8601 timestamp"
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "queryName": "fields[inquiry]",
+            "description": "Comma-separated inquiry attributes to return, such as status,created-at"
           }
         }
       }
@@ -114,6 +120,12 @@
             "in": "path",
             "description": "Persona inquiry ID",
             "required": true
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "queryName": "fields[inquiry]",
+            "description": "Comma-separated inquiry attributes to return, such as status,created-at"
           }
         }
       }

@@ -54463,6 +54463,13 @@ export const connectors: IntegrationConfig[] = [
             "description": "Include inquiries created at or before this ISO 8601 timestamp",
             "queryName": "filter[created-at-end]",
           },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated inquiry attributes to return, such as status,created-at",
+            "queryName": "fields[inquiry]",
+          },
         },
       },
     }, {
@@ -54487,6 +54494,13 @@ export const connectors: IntegrationConfig[] = [
             "in": "path",
             "description": "Persona inquiry ID",
             "required": true,
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Comma-separated inquiry attributes to return, such as status,created-at",
+            "queryName": "fields[inquiry]",
           },
         },
       },

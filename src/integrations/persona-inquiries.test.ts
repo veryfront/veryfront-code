@@ -5,11 +5,12 @@ import { connectors } from "./_data.ts";
 import { executeLocalIntegrationEndpoint } from "./local-endpoint-executor.ts";
 
 // https://docs.withpersona.com/api-reference/inquiries/list-all-inquiries
-const toolId = "persona__list_inquiries";
+const listId = "persona__list_inquiries";
+const getId = "persona__get_inquiry";
 const base = "https://api.withpersona.com/api/v1/inquiries";
 const last = { data: [{ id: "inq_second" }], links: { prev: null, next: null } };
 
-async function list(args: Record<string, unknown>, page: unknown = last) {
+async function request(toolId: string, args: Record<string, unknown>, page: unknown) {
   const tool = connectors.find((connector) => connector.name === "persona")
     ?.tools.find((candidate) => candidate.id === toolId);
   assert(tool?.endpoint);
@@ -32,7 +33,21 @@ async function list(args: Record<string, unknown>, page: unknown = last) {
   return { url: requests[0]!, result };
 }
 
-describe(toolId, () => {
+function list(args: Record<string, unknown>, page: unknown = last) {
+  return request(listId, args, page);
+}
+
+describe(getId, () => {
+  it("only sends fields[inquiry] when fields are requested", async () => {
+    const args = { inquiryId: "inq_example" };
+    const response = { data: { id: args.inquiryId } };
+    assertEquals((await request(getId, args, response)).url, base + "/inq_example");
+    const { url } = await request(getId, { ...args, fields: "status,created-at" }, response);
+    assertEquals(url, base + "/inq_example?fields%5Binquiry%5D=status%2Ccreated-at");
+  });
+});
+
+describe(listId, () => {
   it("preserves the default and the original limit and status request", async () => {
     assertEquals((await list({})).url, base + "?page%5Blimit%5D=25");
     const page = await list({ "page[limit]": 10, "filter[status]": "pending" });
@@ -61,6 +76,7 @@ describe(toolId, () => {
   for (
     const [input, key, value] of [
       ["pageBefore", "page[before]", "inq_second"],
+      ["fields", "fields[inquiry]", "status,created-at"],
       ["referenceId", "filter[reference-id]", "ref & +/="],
       ["accountId", "filter[account-id]", "act_example"],
       ["createdAtStart", "filter[created-at-start]", "2026-01-01T10:00:00+02:00"],
