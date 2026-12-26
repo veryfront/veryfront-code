@@ -5,6 +5,7 @@ import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.t
 import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
 import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
 import {
@@ -4950,6 +4951,116 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.result.state, "ready");
     assertEquals(requests.some((request) => request.includes("asset-manifest/assets")), true);
     assertEquals(requests.some((request) => request.startsWith("PUT ")), true);
+  });
+
+  it("completes every built-in build on a shared runtime that refuses project code", async () => {
+    const marker = "__buildRanProjectCode";
+    const globals = globalThis as Record<string, unknown>;
+    const sources = {
+      "pages/index.tsx": `globalThis.${marker} = "page";
+export default function Page() { return <main className="px-4">Hi</main>; }`,
+      "tools/lookup.ts": `import { tool } from "veryfront/tool";
+import { defineSchema } from "veryfront/schemas";
+globalThis.${marker} = "tool";
+export default tool({
+  id: "lookup",
+  description: "Look up a record",
+  inputSchema: defineSchema((v) => v.object({ id: v.string() }))(),
+  execute: ({ id }) => ({ id }),
+});`,
+      "tasks/nightly.ts": `globalThis.${marker} = "task"; export default { run: () => 1 };`,
+    };
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const styleRecorder = createStyleArtifactFetchRecorder();
+    const configs = {
+      "task:release-asset-build": { release_id: "release-1", release_version: 1 },
+      "task:style-artifact-build": { environment_name: "Preview" },
+      "task:dependency-artifact-build": {
+        artifact_id: "11111111-1111-4111-8111-111111111111",
+        attempt_count: 1,
+        identity: {
+          origin_key: "npm:public",
+          package_name: "fixture-package",
+          exact_version: "1.2.3",
+          subpath: "",
+          target: "es2022",
+          profile: "standard-v1",
+        },
+        policy: { decision: "allow" },
+      },
+    };
+
+    for (const [target, config] of Object.entries(configs)) {
+      const runId = `run_refusing_runtime_${target.slice("task:".length)}`;
+      const signed = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        { runId, kind: "task", target, projectId: "proj-1", config },
+        { "x-token": "test-token" },
+      );
+      const ctx = target === "task:style-artifact-build"
+        ? createStyleArtifactCtx(signed.publicKeyPem, {
+          files: Object.entries(sources).map(([path, content]) => ({ path, content })),
+          stylesheet: "@tailwind utilities;",
+        }).ctx
+        : createCtx(signed.publicKeyPem);
+      ctx.config ??= {};
+      // Same shape as a hosted runtime started without the project-code grant.
+      Object.assign(ctx.adapter.fs, {
+        isMultiProjectMode: () => true,
+        isContextualMode: () => false,
+        isFixedProjectMode: () => false,
+        runWithContext: (_slug: string, _token: string, run: () => Promise<unknown>) => run(),
+      });
+      ctx.proxyToken = "test-token";
+      assertEquals(requiresIsolatedProjectRuntime(ctx), true);
+
+      const result = await withMockFetch(
+        (async (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (target === "task:style-artifact-build") return styleRecorder.fetch(input, init);
+          if (url.startsWith("https://esm.sh/")) {
+            return new Response("export const ready = true;", {
+              status: 200,
+              headers: { "Content-Type": "text/javascript" },
+            });
+          }
+          if (url.endsWith("/asset-manifest/builds")) {
+            return json({ id: "build-1", manifest_version: 1, state: "building" });
+          }
+          if (url.includes("/releases/release-1/files?")) {
+            return json({
+              data: Object.entries(sources).map(([path, content], index) => ({
+                id: `file-${index}`,
+                version_id: `version-${index}`,
+                path,
+                content,
+                type: "page",
+                size: content.length,
+                updated_at: "2026-09-30T00:00:00.000Z",
+              })),
+              page_info: { self: null, first: null, next: null, prev: null },
+              release_id: "release-1",
+              release_version: "1",
+            });
+          }
+          if (url.includes("/assets")) return json({ stored: true, existed: false });
+          if (url.endsWith("/asset-manifest")) return json({ state: "ready", manifest_version: 1 });
+          if (url.endsWith("/result")) return json({ accepted: true, state: "ready" });
+          return new Response("Not found", { status: 404 });
+        }) as typeof fetch,
+        async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+      );
+
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, true, `${target}: ${payload.error}`);
+      assertEquals(globals[marker], undefined, `${target} ran project code`);
+    }
+    assertEquals(styleRecorder.upserts.at(-1)?.status, "ready");
   });
 
   it("aborts an in-flight release asset upload and never publishes the manifest", async () => {
