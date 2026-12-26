@@ -107,34 +107,43 @@ function invalidJsonSnapshot(
   return { success: false, path: segments };
 }
 
-// Measure the decoded limit and the quoted JSON size in one pass. Parsed
-// inputs charge decoded bytes plus quotes, since the source was bounded.
+function asciiEscapeOverhead(code: number): number {
+  if (code === 0x22 || code === 0x5c) return 1;
+  if (code >= 0x20) return 0;
+  // Backspace, tab, newline, form feed and carriage return use two
+  // bytes. Other control characters use a six-byte Unicode escape.
+  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 1 : 5;
+}
+
+// The limit applies to decoded UTF-8 bytes. The returned size includes both
+// quotes, plus escape overhead unless the source was already bounded.
 function snapshotStringBytes(value: string, limit: number, decoded: boolean): number | undefined {
   if (value.length > limit) return undefined;
   let bytes = value.length;
   let escapes = 0;
-  for (let index = 0; index < value.length; index++) {
+  let index = 0;
+  while (index < value.length) {
     const code = stringCharCodeAt(value, index);
+    index++;
     if (code < 0x80) {
-      if (code === 0x22 || code === 0x5c) escapes++;
-      else if (code < 0x20) {
-        // Backspace, tab, newline, form feed and carriage return use two
-        // bytes. Other control characters use a six-byte Unicode escape.
-        escapes += code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 1 : 5;
-      }
-    } else if (code < 0x800) bytes++;
-    else if (code >= 0xd800 && code <= 0xdfff) {
-      const next = stringCharCodeAt(value, index + 1);
-      if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 2; // Four UTF-8 bytes for two code units.
-        index++;
-      } else {
-        bytes += 2; // Three bytes for the replacement character when decoded.
-        escapes += 3; // JSON escapes the unpaired surrogate in six bytes.
-      }
-    } else bytes += 2;
+      escapes += asciiEscapeOverhead(code);
+      continue;
+    }
+    if (code < 0x800) {
+      bytes++;
+      continue;
+    }
+    bytes += 2;
+    if (code < 0xd800 || code > 0xdfff) continue;
+    const next = stringCharCodeAt(value, index);
+    if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      index++; // Four UTF-8 bytes for two code units.
+    } else {
+      escapes += 3; // Six JSON bytes instead of three for the replacement character.
+    }
   }
-  return bytes <= limit ? bytes + 2 + (decoded ? 0 : escapes) : undefined;
+  if (bytes > limit) return undefined;
+  return bytes + 2 + (decoded ? 0 : escapes);
 }
 
 /**
