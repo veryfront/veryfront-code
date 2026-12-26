@@ -416,8 +416,13 @@ function approvalReader(
   waitSignal: AbortSignal,
 ): DelegatedApprovalStatusRead {
   const statusUrl = `${scope.endpoint}/approvals/${encode(approvalId)}`;
-  return async () => {
-    const signal = AbortSignal.any([waitSignal, AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS)]);
+  return async (readSignal) => {
+    // The wait's own signal ends a read too: the run's reporting deadline among others.
+    const signal = AbortSignal.any([
+      waitSignal,
+      ...(readSignal ? [readSignal] : []),
+      AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS),
+    ]);
     const credential = await brokerCredential(scope.read, signal);
     const response = await scope.transport(statusUrl, {
       method: "GET",

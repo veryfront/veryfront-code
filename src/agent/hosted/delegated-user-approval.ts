@@ -257,15 +257,20 @@ export async function waitForDelegatedApproval(
   const endsByMs = options?.endsByMs !== undefined && Number.isFinite(options.endsByMs)
     ? options.endsByMs
     : Infinity;
-  // A run about to stop still reads the card once, in case the person already decided.
+  const runEnding = () => ({
+    status: "timed_out" as const,
+    approved: approvedAtMs !== undefined,
+    runEnding: true as const,
+  });
+  // A run about to stop starts no read it could not finish before it stops.
+  if (endsByMs <= clock.now()) return runEnding();
   let delayMs = Math.min(APPROVAL_POLL_FIRST_MS, Math.max(1, endsByMs - clock.now()));
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
-    const step = classifyApprovalRead(
-      await readApprovalOnce(read, abortSignal),
-      options?.stopWhenApproved === true,
-    );
+    const answer = await readApprovalBefore(read, abortSignal, endsByMs, clock);
+    if (answer === RUN_ENDING) return runEnding();
+    const step = classifyApprovalRead(answer, options?.stopWhenApproved === true);
     switch (step.kind) {
       case "settled":
         return step.outcome;
@@ -308,6 +313,40 @@ function approvalWaitEndsAtMs(approvedAtMs: number | undefined, decisionEndsAtMs
   return approvedAtMs === undefined
     ? decisionEndsAtMs + APPROVAL_EXPIRY_GRACE_MS
     : approvedAtMs + APPROVAL_EXECUTION_WAIT_MS;
+}
+
+const RUN_ENDING: unique symbol = Symbol("run ending");
+
+/**
+ * One status read that ends by `endsByMs`, the run's own reporting deadline: a read still
+ * pending then is cancelled, and one is not started past it.
+ */
+async function readApprovalBefore(
+  read: DelegatedApprovalStatusRead,
+  abortSignal: AbortSignal | undefined,
+  endsByMs: number,
+  clock: DelegatedApprovalClock,
+): Promise<{ status: number; body: unknown } | undefined | typeof RUN_ENDING> {
+  if (!Number.isFinite(endsByMs)) return await readApprovalOnce(read, abortSignal);
+  const leftMs = endsByMs - clock.now();
+  if (leftMs <= 0) return RUN_ENDING;
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(new DOMException("The run is about to stop", "TimeoutError")),
+    leftMs,
+  );
+  try {
+    const answer = await readApprovalOnce(
+      read,
+      abortSignal ? AbortSignal.any([abortSignal, deadline.signal]) : deadline.signal,
+    );
+    return deadline.signal.aborted && !abortSignal?.aborted ? RUN_ENDING : answer;
+  } catch (error) {
+    if (deadline.signal.aborted && !abortSignal?.aborted) return RUN_ENDING;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** One status read; a read that failed is tried again, unless the wait was cancelled. */

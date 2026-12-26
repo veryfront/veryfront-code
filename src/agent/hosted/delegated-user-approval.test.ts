@@ -263,24 +263,61 @@ describe("agent/hosted/delegated-user-approval long-running tools", () => {
 describe("agent/hosted/delegated-user-approval wait before the run stops", () => {
   const pending = () => Promise.resolve({ status: 200, body: { status: "pending" } });
 
-  it("ends by the given instant, says the run is ending, and still reads the card once", async () => {
-    for (const [endsInMs, waitedMs] of [[90_000, 90_000], [-5_000, 1]] as const) {
-      const clock = fakeClock();
-      let reads = 0;
-      const outcome = await waitForDelegatedApproval(
-        () => {
-          reads += 1;
-          return pending();
-        },
-        START_MS + 10 * 60_000,
-        undefined,
-        clock,
-        { endsByMs: START_MS + endsInMs },
-      );
-      assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
-      assertEquals(clock.now() - START_MS, waitedMs);
-      assert(reads >= 1);
-    }
+  it("ends by the given instant and says the run is ending", async () => {
+    const clock = fakeClock();
+    let reads = 0;
+    const outcome = await waitForDelegatedApproval(
+      () => {
+        reads += 1;
+        return pending();
+      },
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS + 90_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals(clock.now() - START_MS, 90_000);
+    assert(reads >= 1);
+  });
+
+  it("starts no read once the run's reporting deadline has passed", async () => {
+    const clock = fakeClock();
+    let reads = 0;
+    const outcome = await waitForDelegatedApproval(
+      () => {
+        reads += 1;
+        return pending();
+      },
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS - 5_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals([reads, clock.now()], [0, START_MS]);
+  });
+
+  it("cancels a slow read at the run's reporting deadline", async () => {
+    const clock = fakeClock();
+    let cancelled = false;
+    const outcome = await waitForDelegatedApproval(
+      // A read that answers only when it is cancelled.
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            cancelled = true;
+            reject(new Error("cancelled"));
+          }, { once: true });
+        }),
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      // The first poll waits a second; the read then has 20 ms before the deadline.
+      { endsByMs: START_MS + 1_020 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals(cancelled, true);
   });
 
   it("is a plain time-out when the card's own end comes first", async () => {
