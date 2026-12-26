@@ -1,5 +1,5 @@
-import { createFileSystem } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import { isNotFoundError } from "veryfront/fs";
 import { cliLogger } from "#cli/utils";
 import type { ResolvedConfig } from "#cli/shared/config";

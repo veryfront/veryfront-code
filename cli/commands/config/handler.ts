@@ -1,5 +1,5 @@
 import type { ParsedArgs } from "#cli/shared/types";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 import {
   ENVIRONMENT_PROJECT_REFERENCE_NAMES,
@@ -19,8 +19,8 @@ const ENV_OVERRIDES: Record<string, string> = {
 export async function detectConfigSource(
   projectDir: string,
 ): Promise<string | null> {
-  const { createFileSystem } = await import("veryfront/platform");
-  const { join } = await import("veryfront/platform/path");
+  const { createFileSystem } = await import("veryfront/internal/platform");
+  const { join } = await import("veryfront/internal/platform/path");
   const fs = createFileSystem();
 
   for (
@@ -116,7 +116,7 @@ export async function getConfigCommandData(projectDir: string): Promise<ConfigCo
 }
 
 export async function handleConfigCommand(_args: ParsedArgs): Promise<void> {
-  const { cwd } = await import("veryfront/platform");
+  const { cwd } = await import("veryfront/internal/platform");
 
   const configData = await getConfigCommandData(cwd());
 

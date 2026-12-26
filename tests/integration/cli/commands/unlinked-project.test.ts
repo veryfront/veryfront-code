@@ -10,7 +10,7 @@ import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { VeryfrontError } from "veryfront/errors";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import type { ParsedArgs } from "../../../../cli/shared/types.ts";
 import { filesCommand } from "../../../../cli/commands/files/command.ts";
 import { knowledgeCommand } from "../../../../cli/commands/knowledge/command.ts";

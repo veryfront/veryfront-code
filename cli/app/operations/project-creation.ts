@@ -5,8 +5,8 @@
  * including remote project registration and local scaffolding.
  */
 
-import { createFileSystem, cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import type { AppState } from "../state.ts";
 import { addLog, setProjects, setRemoteProjects } from "../state.ts";
 import { fetchRemoteProjects } from "../../sync/index.ts";

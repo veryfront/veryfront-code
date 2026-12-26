@@ -1,7 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as publicEnv from "veryfront/platform/env";
-import * as publicPlatform from "veryfront/platform";
+import * as publicPlatform from "veryfront/internal/platform";
 
 describe("public environment exports", () => {
   it("keeps host and trusted-snapshot readers outside veryfront/platform/env", () => {

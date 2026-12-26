@@ -4,9 +4,9 @@ type SafeParseResult<T> = { success: true; data: T } | {
   success: false;
   error: Error & { issues: unknown[] };
 };
-import { createFileSystem } from "veryfront/platform";
-import { dirname, normalize } from "veryfront/platform/path";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { createFileSystem } from "veryfront/internal/platform";
+import { dirname, normalize } from "veryfront/internal/platform/path";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { cliLogger } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";

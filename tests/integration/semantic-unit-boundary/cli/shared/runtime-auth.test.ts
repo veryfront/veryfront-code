@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, env, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { deleteHostSecret, getHostEnv } from "#cli/process-env";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { getTokenLocation, readToken, saveToken } from "#cli/auth/token-store";
 import {

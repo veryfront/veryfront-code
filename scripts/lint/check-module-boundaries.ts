@@ -48,6 +48,7 @@ const BROAD_BARRELS = new Set([
   "#veryfront/observability",
   "#veryfront/utils",
   "veryfront/errors",
+  "veryfront/internal/utils",
   "veryfront/observability",
   "veryfront/utils",
 ]);

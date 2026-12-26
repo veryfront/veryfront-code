@@ -4,7 +4,7 @@ import type { HostedExecutorAllocation } from "#veryfront/agent/hosted/executor-
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
 import { createExecutorHttpOperation } from "#veryfront/server/isolated-http/executor-http.ts";
 import type { ExecutorHttpInstall } from "#veryfront/agent/hosted/executor-runtime-install-schema.ts";
-import type { HostedHttpInput } from "veryfront/server/http-broker";
+import type { HostedHttpInput } from "veryfront/internal/server/http-broker";
 
 export function createHostedHttpFixture(
   handle: (request: Request) => Promise<Response> | Response,

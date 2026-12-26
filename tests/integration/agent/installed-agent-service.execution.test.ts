@@ -7,8 +7,8 @@ import { runCanonicalWriterProgram } from "#veryfront/agent/service/canonical-wr
 const program = `
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { createInstalledCanonicalAgentService } from "veryfront/server/http-broker";
-import { initializeExecutorRuntimeContracts } from "veryfront/agent/executor-runtime";
+import { createInstalledCanonicalAgentService } from "veryfront/internal/server/http-broker";
+import { initializeExecutorRuntimeContracts } from "veryfront/internal/agent/executor-runtime";
 import { createHostedServiceAuth } from "./src/agent/service/auth.ts";
 import { readIngressCredential, sealIngressCredentials } from "./src/security/http/ingress-credentials.ts";
 import { invocation, signedRequest, projectId, userId } from "./src/agent/service/broker-ingress.test-helpers.ts";

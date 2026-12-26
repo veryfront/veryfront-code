@@ -121,8 +121,8 @@ export async function outputJson(envelope: JsonEnvelope): Promise<void> {
   console.log(json);
 
   if (_outputPath) {
-    const { dirname } = await import("veryfront/platform/path");
-    const { createFileSystem } = await import("veryfront/platform");
+    const { dirname } = await import("veryfront/internal/platform/path");
+    const { createFileSystem } = await import("veryfront/internal/platform");
     const fs = createFileSystem();
     await fs.mkdir(dirname(_outputPath), { recursive: true });
     await fs.writeTextFile(_outputPath, json);

@@ -9,7 +9,14 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { basename, dirname, isAbsolute, join, normalize, resolve } from "veryfront/platform/path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  normalize,
+  resolve,
+} from "veryfront/internal/platform/path";
 import { VeryfrontError } from "veryfront/errors";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import { parseCliArgs } from "../../shared/args.ts";

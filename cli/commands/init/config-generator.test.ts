@@ -6,10 +6,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
-import { firstPartyVersions } from "veryfront/extensions/first-party-import";
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { getTemplateConfig } from "../../../templates/index.ts";
 import { buildPackageJson, createPackageJson, createTypeScriptConfig } from "./config-generator.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 
 const starterRange = firstPartyVersions(VERSION).starter;
 

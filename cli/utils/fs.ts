@@ -2,7 +2,7 @@
  * Shared file-system utilities for CLI commands and MCP tools.
  */
 
-import { createFileSystem, type FileSystem } from "veryfront/platform";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
 
 let cachedFs: FileSystem | null = null;
 

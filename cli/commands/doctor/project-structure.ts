@@ -1,5 +1,5 @@
 import { exists } from "#std/fs.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { getConfig } from "veryfront/config";
 import type { DiagnosticResult } from "./types.ts";
 import { loadConfigOrNull } from "./project-config.ts";

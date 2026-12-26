@@ -6,14 +6,14 @@
  *
  * @example Inspect the current runtime
  * ```ts
- * import { getOsType, getRuntimeVersion } from "veryfront/platform";
+ * import { getOsType, getRuntimeVersion } from "veryfront/internal/platform";
  *
  * console.log(`${getOsType()} ${getRuntimeVersion()}`);
  * ```
  *
  * @example Pin project dependencies
  * ```ts
- * import { VeryfrontApiClient } from "veryfront/platform";
+ * import { VeryfrontApiClient } from "veryfront/internal/platform";
  *
  * const client = new VeryfrontApiClient({
  *   apiBaseUrl: "https://api.veryfront.com",
@@ -34,7 +34,7 @@
  *
  * @example Read the files an environment serves
  * ```ts
- * import { VeryfrontApiClient } from "veryfront/platform";
+ * import { VeryfrontApiClient } from "veryfront/internal/platform";
  *
  * const client = new VeryfrontApiClient({
  *   apiBaseUrl: "https://api.veryfront.com",

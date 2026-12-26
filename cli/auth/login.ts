@@ -31,8 +31,8 @@ import {
   isVeryfrontApiTokenFromKey,
   veryfrontApiCredentialEnvName,
 } from "veryfront/utils/env-loader";
-import { basename, isAbsolute, relative } from "veryfront/platform/path";
-import { cwd, getEnv } from "veryfront/platform";
+import { basename, isAbsolute, relative } from "veryfront/internal/platform/path";
+import { cwd, getEnv } from "veryfront/internal/platform";
 
 const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;

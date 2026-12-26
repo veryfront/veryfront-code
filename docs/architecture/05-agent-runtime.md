@@ -267,7 +267,7 @@ adds a mixed lifecycle/runtime object channel and backend idempotency.
 
 Control-plane checkpoint consumers import `AgentPauseCheckpoint`,
 `getAgentPauseCheckpointSchema` and `parseAgentPauseCheckpoint` from
-`veryfront/agent/pause-checkpoint`. Configure the schema validator before parsing,
+`veryfront/internal/agent/pause-checkpoint`. Configure the schema validator before parsing,
 as with the other Veryfront schemas. This entrypoint exposes the native
 continuation parser and type; private host pause capabilities stay in the runtime.
 
@@ -318,7 +318,7 @@ stops the service at startup. When the variable is unset, the token renders as
 ### Recovery snapshot consumer contract
 
 Use `parseManagedRecoverySnapshotV1` from
-`veryfront/runtime/managed-recovery-snapshot` after configuring the schema
+`veryfront/internal/runtime/managed-recovery-snapshot` after configuring the schema
 validator. Its input is untrusted snapshot data; its output is a validated
 version-one native recovery snapshot. Invalid version, source or run bindings,
 acknowledgement cursors, replay state, tool receipts, or inconsistent continuation

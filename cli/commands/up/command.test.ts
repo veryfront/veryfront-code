@@ -12,7 +12,7 @@ import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { parseUpArgs, UpArgsSchema, upCommand } from "./index.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import { normalizeProjectSlug } from "#cli/shared/slug";

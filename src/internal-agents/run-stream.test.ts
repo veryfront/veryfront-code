@@ -43,7 +43,10 @@ import type {
 } from "#veryfront/sandbox";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
-import { ProviderOutputTruncatedError, ProviderRequestError } from "veryfront/provider/shared";
+import {
+  ProviderOutputTruncatedError,
+  ProviderRequestError,
+} from "veryfront/internal/provider/shared";
 import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
   createToolsFromHostDefinitions,

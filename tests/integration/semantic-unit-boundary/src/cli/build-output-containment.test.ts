@@ -6,7 +6,7 @@ import { assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, mkdir, remove, symlink } from "#veryfront/platform/compat/fs.ts";
 import { runtime } from "#cli/runtime-adapter";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { assertConfiguredBuildOutputPhysicallyContained } from "../../../../../cli/commands/build/command.ts";
 
 describe("configured build output physical containment", () => {

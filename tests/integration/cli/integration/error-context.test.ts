@@ -7,7 +7,7 @@ import {
   isIntegrationErrorContext,
   readIntegrationErrorContext,
   readIntegrationThrowableContext,
-} from "veryfront/integrations/diagnostics";
+} from "veryfront/internal/integrations/diagnostics";
 import { IntegrationApiError } from "veryfront/integrations";
 import { classifyCliError, safeJsonErrorContext } from "../../../../cli/router.ts";
 import { createErrorEnvelope, outputJson } from "../../../../cli/shared/json-output.ts";

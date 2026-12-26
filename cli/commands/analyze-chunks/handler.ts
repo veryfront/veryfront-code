@@ -3,7 +3,7 @@
  */
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { analyzeChunksCommand } from "./command.ts";
 import { showHeader } from "#cli/utils";
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";

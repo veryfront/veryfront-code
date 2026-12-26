@@ -9,12 +9,12 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { dirname, isAbsolute, join, relative, resolve } from "veryfront/platform/path";
+import { dirname, isAbsolute, join, relative, resolve } from "veryfront/internal/platform/path";
 import { isNotFoundError, lstat } from "veryfront/fs";
 import { cliLogger } from "#cli/utils";
 import { env } from "#cli/process-env";
 import { runCommand } from "#cli/process-command";
-import { createFileSystem, cwd } from "veryfront/platform";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import {
   createApiClient,
   isUntrustedApiUrlCredentialError,
@@ -37,7 +37,7 @@ import {
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
 } from "veryfront/errors";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { collectReferencedOkfCompanions } from "../../sync/okf-companions.ts";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";

@@ -520,7 +520,7 @@ exit(1);
     assertEquals(
       collectSemanticMarkers(
         `
-import { chdir, cwd, deleteEnv, env, exit, getArgs, getEnv, runCommand, setEnv } from "veryfront/platform";
+import { chdir, cwd, deleteEnv, env, exit, getArgs, getEnv, runCommand, setEnv } from "veryfront/internal/platform";
 cwd();
 chdir("fixtures");
 env();

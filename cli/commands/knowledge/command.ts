@@ -1,13 +1,20 @@
-import { runWithVeryfrontCloudContextAsync } from "veryfront/provider/veryfront-cloud/cli-context";
+import { runWithVeryfrontCloudContextAsync } from "veryfront/internal/provider/veryfront-cloud/cli-context";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 type SafeParseResult<T> = { success: true; data: T } | {
   success: false;
   error: Error & { issues: unknown[] };
 };
-import { createFileSystem, getEnv } from "veryfront/platform";
-import { basename, dirname, extname, join, normalize, resolve } from "veryfront/platform/path";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { createFileSystem, getEnv } from "veryfront/internal/platform";
+import {
+  basename,
+  dirname,
+  extname,
+  join,
+  normalize,
+  resolve,
+} from "veryfront/internal/platform/path";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { getErrorMessage } from "veryfront/errors";
 import { exitProcessAfterOutput } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
@@ -33,9 +40,14 @@ import {
   type RemoteFileWriteExpectation,
 } from "../files/command.ts";
 import * as commandHelpers from "./command-helpers.ts";
-import { computeHash, createRunUserLogger, type Logger, serverLogger } from "veryfront/utils";
+import {
+  computeHash,
+  createRunUserLogger,
+  type Logger,
+  serverLogger,
+} from "veryfront/internal/utils";
 import { isMissingKnowledgeOutput } from "./output-publication.ts";
-import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
+import type { DocumentExtractionProgressEvent } from "veryfront/internal/extensions/compat";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
 import { reportKnowledgeIngestRunResult } from "./run-report.ts";
 import { inspectOkfDocument } from "veryfront/knowledge";

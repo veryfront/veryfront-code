@@ -190,7 +190,7 @@ memory or error payloads.
 
 ## Public API
 
-Import the supported surface from `veryfront/release-assets`.
+Import the supported surface from `veryfront/internal/release-assets`.
 
 | Area        | Main exports                                                                               |
 | ----------- | ------------------------------------------------------------------------------------------ |
@@ -200,7 +200,7 @@ Import the supported surface from `veryfront/release-assets`.
 | Constants   | schema version, limits, paths, flags, content types, size and version-query constants      |
 
 The hosted build executor and CSS compiler are internal composition surfaces,
-not exports of `veryfront/release-assets`. Runtime code imports their exact
+not exports of `veryfront/internal/release-assets`. Runtime code imports their exact
 internal modules and supplies required extension capabilities explicitly. This
 keeps the public release-assets dependency graph free of third-party packages.
 

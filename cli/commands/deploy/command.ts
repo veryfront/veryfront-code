@@ -9,7 +9,7 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
   confirmPrompt,

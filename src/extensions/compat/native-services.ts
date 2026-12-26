@@ -24,7 +24,7 @@ export interface SqliteStatement {
  *
  * Mirrors `SqliteDatabase` in `src/platform/compat/kv/types.ts`. Kept
  * separate here so extensions can import from the public
- * `veryfront/extensions/compat` entrypoint without taking a dependency
+ * `veryfront/internal/extensions/compat` entrypoint without taking a dependency
  * on internal platform paths.
  */
 export interface SqliteDatabase {

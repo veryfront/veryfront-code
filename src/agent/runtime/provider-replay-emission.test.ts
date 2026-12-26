@@ -23,7 +23,7 @@ import {
   type ProviderReplayCheckpoint,
 } from "./provider-replay.ts";
 import type { ProviderReplayTurnFailure, RuntimeToolFilterConfig } from "./runtime-tool-config.ts";
-import { ProviderOutputTruncatedError } from "veryfront/provider/shared";
+import { ProviderOutputTruncatedError } from "veryfront/internal/provider/shared";
 import { withLocalChildExecution } from "../composition/local-child-execution.ts";
 import { RuntimeEmptyResponseError } from "./empty-response-recovery.ts";
 

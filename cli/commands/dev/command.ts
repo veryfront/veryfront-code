@@ -4,11 +4,11 @@
 
 import { compileAllMDX, watchMDX } from "veryfront/build";
 import { CONFIG_NOT_FOUND, PORT_IN_USE } from "veryfront/errors";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { runtime } from "#cli/runtime-adapter";
 import { privateTextTrim } from "#cli/private-text";
 import { captureHostApiEnvironment, setEnv } from "#cli/process-env";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import { getConfig } from "veryfront/config";
 import { getEnvironmentConfig } from "veryfront/config";
 import { createLocalIntegrationConnect } from "./integration-connect.ts";
@@ -23,7 +23,7 @@ import { applyQualifiedRuntimeAuth, resolveLinkedProjectSlug } from "#cli/shared
 import { createKeyboardHandler, type KeyboardHandler } from "../../ui/keyboard.ts";
 import { openBrowser } from "../../auth/browser.ts";
 import { createMCPServer, type MCPDevServer } from "../../mcp/server.ts";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import {
   type AuthIdentity,
   ensureAuthenticated,

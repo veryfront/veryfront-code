@@ -11,7 +11,7 @@
  *   4. installing @veryfront/ext-auth-jwt makes the extension load
  *   5. a broken transitive dependency surfaces the real error, not a
  *      misleading "extension not installed" skip
- *   6. `veryfront/scaffold` resolves by its published subpath and materializes
+ *   6. `veryfront/internal/scaffold` resolves by its published subpath and materializes
  *      a project, so a hosted "create project" flow never has to walk into the
  *      package's build output to reach the starter templates
  *  6b. `veryfront init --integrations linear` writes the Linear client, tools
@@ -954,7 +954,7 @@ import('./node_modules/veryfront/esm/src/extensions/first-party-import.js').then
 // repository's in-tree tests cannot see because they all import by relative
 // path. Without the entry it fails with ERR_PACKAGE_PATH_NOT_EXPORTED.
 const SCAFFOLD_SCRIPT = `
-const { materializeScaffold, listScaffoldTemplates } = await import('veryfront/scaffold');
+const { materializeScaffold, listScaffoldTemplates } = await import('veryfront/internal/scaffold');
 const { mkdir, writeFile } = await import('node:fs/promises');
 const { dirname, resolve, sep } = await import('node:path');
 const names = listScaffoldTemplates();
@@ -1096,7 +1096,7 @@ async function checkExtensionVersions(workDir: string): Promise<void> {
     `
 import { mkdir, writeFile } from "node:fs/promises";
 import { equal, rejects } from "node:assert/strict";
-import { importFirstPartyExtensionModule } from "veryfront/extensions/first-party-import";
+import { importFirstPartyExtensionModule } from "veryfront/internal/extensions/first-party-import";
 import { createRequire } from "node:module";
 const { version } = createRequire(import.meta.url)("veryfront/package.json");
 async function fixture(name, installed, source) {
@@ -1224,7 +1224,7 @@ async function checkScaffoldExport(workDir: string): Promise<void> {
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (scaffold.code !== 0) {
     fail(
-      `veryfront/scaffold did not resolve from an installed package\n${scaffold.combined}`,
+      `veryfront/internal/scaffold did not resolve from an installed package\n${scaffold.combined}`,
     );
   }
 }

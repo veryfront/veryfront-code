@@ -10,8 +10,8 @@
 
 import { load } from "#std/dotenv.ts";
 import { cliLogger } from "../../cli/utils/index.ts";
-import { createFileSystem, cwd } from "veryfront/platform";
-import { fromFileUrl, join } from "veryfront/platform/path";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
+import { fromFileUrl, join } from "veryfront/internal/platform/path";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import type { ApiClient } from "../../cli/shared/config.ts";
 

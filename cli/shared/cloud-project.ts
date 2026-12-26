@@ -10,7 +10,7 @@ import { inferProjectSlugFromDirectory, persistProjectLink } from "./project-res
 import { saveSharedProjectAssociation } from "./project-link.ts";
 import { reserveProjectSlug } from "./reserve-slug.ts";
 import { isNotFoundError, lstat, readTextFile, writeTextFile } from "veryfront/fs";
-import { join, resolve } from "veryfront/platform/path";
+import { join, resolve } from "veryfront/internal/platform/path";
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
 import { getEnvSource, parseProjectEnv as parse } from "veryfront/utils/env-loader";
 import { refreshEnvironmentConfig } from "#cli/environment-config";

@@ -15,7 +15,7 @@ import {
   RELEASE_ASSET_CONTENT_TYPES,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   type ReleaseAssetManifestResponse,
-} from "veryfront/release-assets";
+} from "veryfront/internal/release-assets";
 import { computeSourceDigest, writePushReceipt } from "../shared/deployment-provenance.ts";
 import type {
   BranchSourceSnapshot,

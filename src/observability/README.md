@@ -5,10 +5,10 @@ request profiling, and development-diagnostics contracts.
 
 ## Public entry points
 
-| Specifier                            | Contract                                                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `veryfront/observability`            | Stable tracing, metrics, instrumentation, profiling, diagnostics, and application-error contracts |
-| `veryfront/observability/otlp-setup` | Lower-level shim-based tracing helpers used by framework integrations                             |
+| Specifier                                     | Contract                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `veryfront/observability`                     | Stable tracing, metrics, instrumentation, profiling, diagnostics, and application-error contracts |
+| `veryfront/internal/observability/otlp-setup` | Lower-level shim-based tracing helpers used by framework integrations                             |
 
 ```ts
 import { recordHttpRequest, withSpan } from "veryfront/observability";
@@ -86,7 +86,7 @@ infer completion from a callback returning successfully.
 
 ## OTLP helper entry point
 
-`veryfront/observability/otlp-setup` uses the shim provider directly. Its
+`veryfront/internal/observability/otlp-setup` uses the shim provider directly. Its
 `withSpan` callback receives a non-null span, which is a no-op span when no real
 provider is installed.
 

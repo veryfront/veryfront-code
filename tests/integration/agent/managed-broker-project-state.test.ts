@@ -6,7 +6,7 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createManagedBrokerProjectState } from "veryfront/agent/managed-broker";
+import { createManagedBrokerProjectState } from "veryfront/internal/agent/managed-broker";
 
 const definition = {
   id: "coder",

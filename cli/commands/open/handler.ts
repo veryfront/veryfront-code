@@ -95,7 +95,7 @@ export async function reportProjectNotFound(): Promise<void> {
 export async function handleOpenCommand(args: ParsedArgs): Promise<void> {
   const opts = parseArgsOrThrow(parseOpenArgs, "open", args);
 
-  const { cwd } = await import("veryfront/platform");
+  const { cwd } = await import("veryfront/internal/platform");
   const projectSlug = await resolveOpenProjectSlug(cwd(), opts.projectSlug);
 
   if (!projectSlug) {

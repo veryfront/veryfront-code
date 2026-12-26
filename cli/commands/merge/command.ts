@@ -10,7 +10,7 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { cliLogger } from "#cli/utils";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import {
   type ApiClient,
   createApiClient,

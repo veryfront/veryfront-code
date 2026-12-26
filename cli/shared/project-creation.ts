@@ -8,8 +8,8 @@ import {
 } from "veryfront/errors";
 import { isNotFoundError } from "veryfront/fs";
 import { cliLogger as logger } from "#cli/utils";
-import { createFileSystem, type FileSystem } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import { LOCKFILE_CLIENTS, NPM_FAMILY_CLIENTS } from "veryfront/utils/package-client";
 import { buildDenoConfig, createDenoConfig } from "../commands/init/deno-config-generator.ts";
 import {

@@ -39,7 +39,7 @@ import {
 } from "#veryfront/config/environment-config.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { withTempDir } from "#veryfront/testing/deno-compat";
 import {
   __resetEnvLoaderForTests,

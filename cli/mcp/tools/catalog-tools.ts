@@ -4,9 +4,9 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { join } from "veryfront/platform/path";
-import { cwd } from "veryfront/platform";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { join } from "veryfront/internal/platform/path";
+import { cwd } from "veryfront/internal/platform";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { connectors } from "../../../src/integrations/_data.ts";
 import { filterVisibleIntegrations } from "../../../src/integrations/feature-flags.ts";
 import { INTEGRATION_CATEGORIES } from "../../commands/init/catalog.ts";
