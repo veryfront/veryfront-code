@@ -1714,6 +1714,7 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
           balance: 0,
           required: 0.25,
           slug: "insufficient-credits",
+          limit: { kind: "account_balance" },
         },
       ],
       [
@@ -1732,7 +1733,24 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
           balance: 0,
           required: 0.01,
           slug: "insufficient-credits",
+          limit: { kind: "provider_spend" },
         },
+      ],
+      [
+        402,
+        {
+          error: {
+            message: "Budget exceeded",
+            code: "ai-budget-exceeded",
+            veryfront: { limit_credits: 25 },
+          },
+        },
+        { error: "Budget exceeded", slug: "ai-budget-exceeded", limit: 25 },
+      ],
+      [
+        429,
+        { error: { message: "Limit reached", code: "insufficient-credits" } },
+        { error: "Limit reached", slug: "insufficient-credits" },
       ],
       [
         400,
@@ -1838,6 +1856,7 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
           balance: 0,
           required: 0.25,
           slug: "insufficient-credits",
+          limit: { kind: "account_balance" },
         },
       ],
       [
@@ -2027,6 +2046,7 @@ describe("provider/veryfront-cloud vendor-neutral routes", () => {
           balance: 0,
           required: 0.25,
           slug: "insufficient-credits",
+          limit: { kind: "account_balance" },
         }),
       ],
     ];
