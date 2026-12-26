@@ -54339,6 +54339,105 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__add_inquiry_tag",
+      "name": "Add Inquiry Tag",
+      "description": "Add an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/add-tag",
+        "params": {
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to add",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__remove_inquiry_tag",
+      "name": "Remove Inquiry Tag",
+      "description": "Remove an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/remove-tag",
+        "params": {
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to remove",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__set_inquiry_tags",
+      "name": "Set Inquiry Tags",
+      "description": "Replace all inquiry tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/set-tags",
+        "params": {
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description":
+              "Set tag-name to the full list of tags to keep. Persona removes any tags you omit.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
@@ -54412,7 +54511,7 @@ export const connectors: IntegrationConfig[] = [
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
-        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
+        "To add, remove, or replace inquiry tags, approve an inquiry, or decline an inquiry, use a key with Inquiry write permission (inquiry.write) and enable writes for the connection.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",
     },
