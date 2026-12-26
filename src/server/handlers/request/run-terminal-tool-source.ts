@@ -11,6 +11,7 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
 import {
   bindTerminalRunResponseIdentity,
+  currentRunToolDefinitions,
   hasCurrentTerminalRunCredentialAuthority,
   isTerminalRunToolName,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
@@ -133,7 +134,7 @@ export function createRunPlatformToolSource(
           : [ordinary, terminalSource],
         context,
       ),
-    listTools: (context) => ordinary.listTools(context),
+    listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
     executeTool: (name, args, context) =>
       isTerminalRunToolName(name) && context?.runId === terminal.runId &&
         hasCurrentTerminalRunCredentialAuthority(context)

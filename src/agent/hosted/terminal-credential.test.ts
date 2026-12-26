@@ -1,4 +1,5 @@
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
+import finalizeConditions from "./fixtures/finalize-conditions.json" with { type: "json" };
 import {
   getHostedToolApprovalRunId,
   hasHostedToolRunAuthorization,
@@ -101,6 +102,85 @@ describe("private terminal credential routing", () => {
         fallback,
       );
     }
+  });
+
+  it("advertises only current-run arguments on hosted terminal tools", async () => {
+    const value = request();
+    registerHostedTerminalCredential(value, "test-authority");
+    const names = [
+      "finalize_run",
+      "veryfront__finalize_run",
+      "finalize",
+      "veryfront__finalize",
+      "succeed_run",
+      "veryfront__succeed_run",
+      "fail_run",
+      "veryfront__fail_run",
+    ];
+    const parameters = {
+      type: "object" as const,
+      properties: {
+        run_id: { type: "string" as const },
+        idempotency_key: { type: "string" as const },
+        status: { type: "string" as const },
+        output: { type: "object" as const, properties: { run_id: { type: "string" as const } } },
+        error: { type: "object" as const },
+      },
+      required: ["run_id", "status"],
+    };
+    const catalog = [...names, "get_run"].map((name) => ({ name, description: name, parameters }));
+    const { fallback } = recorder();
+    const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
+      ...fallback(config),
+      listTools: async () => catalog,
+    }));
+    const config = { endpoint: "https://api.example/mcp" };
+    const hosted = await factory(config, { kind: "veryfront-api" }).listTools();
+    for (const tool of hosted.slice(0, names.length)) {
+      assertEquals(Object.keys(tool.parameters.properties!), ["status", "output", "error"]);
+      assertEquals(tool.parameters.required, ["status"]);
+      assertEquals(tool.parameters.additionalProperties, false);
+      assertEquals(tool.parameters.properties!.output, parameters.properties.output);
+    }
+    assertStrictEquals(hosted.at(-1), catalog.at(-1));
+    assertEquals(await factory(config).listTools(), catalog);
+    assertEquals(parameters.required, ["run_id", "status"]);
+    assertEquals(parameters.properties.run_id.type, "string");
+  });
+
+  it("removes host fields from both branches of the platform finalize schema", async () => {
+    const value = request();
+    registerHostedTerminalCredential(value, "test-authority");
+    const hostFields = { run_id: {}, idempotency_key: {} };
+    const input = { anyOf: [{ properties: { output: { properties: hostFields } } }] };
+    const parameters = {
+      type: "object" as const,
+      properties: { ...hostFields, input, status: {}, output: {} },
+      ...finalizeConditions,
+    };
+    const { fallback } = recorder();
+    const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
+      ...fallback(config),
+      listTools: async () => [{ name: "veryfront__finalize_run", description: "", parameters }],
+    }));
+    const [tool] = await factory({ endpoint: "https://api.example/mcp" }, {
+      kind: "veryfront-api",
+    }).listTools();
+    assertEquals(tool!.parameters.properties, { input, status: {}, output: {} });
+    assertEquals(tool!.parameters.if, { required: ["input"] });
+    assertEquals(tool!.parameters.then, {
+      properties: { input: {} },
+      required: ["input"],
+      additionalProperties: false,
+    });
+    assertEquals(tool!.parameters.else, {
+      oneOf: [{
+        properties: { status: { enum: ["completed"] }, output: {} },
+        required: ["status"],
+        additionalProperties: false,
+      }],
+    });
+    assertEquals(parameters.then.properties, { ...hostFields, input: {} });
   });
 
   for (const asyncHeaders of [false, true]) {

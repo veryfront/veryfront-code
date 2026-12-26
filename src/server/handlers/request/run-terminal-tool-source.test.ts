@@ -33,6 +33,46 @@ function recorder() {
 }
 
 describe("control-plane run platform tool source", () => {
+  it("keeps the input envelope but hides host-bound fields only for a terminal run", async () => {
+    const input = {
+      type: "object" as const,
+      properties: { status: { type: "string" as const } },
+      required: ["status"],
+    };
+    const parameters = {
+      type: "object" as const,
+      properties: {
+        run_id: { type: "string" as const },
+        idempotency_key: { type: "string" as const },
+        input,
+      },
+      required: ["run_id", "input", "idempotency_key"],
+    };
+    const catalog = ["finalize_run", "get_run"].map((name) => ({
+      name,
+      description: name,
+      parameters,
+    }));
+    const config = { endpoint: "https://api.example/mcp", headers: {} };
+    const { create } = recorder();
+    const source = (options: RemoteMCPToolSourceConfig) => ({
+      ...create(options),
+      listTools: async () => catalog,
+    });
+    const bound = createRunPlatformToolSource(config, { token: "test", runId: "run-1" }, source);
+    const [finalize, ordinary] = await bound.listTools();
+    assertEquals(finalize!.parameters, {
+      type: "object",
+      properties: { input },
+      required: ["input"],
+      additionalProperties: false,
+    });
+    assertStrictEquals(ordinary, catalog[1]);
+    const unbound = createRunPlatformToolSource(config, null, source);
+    assertStrictEquals((await unbound.listTools())[0], catalog[0]);
+    assertEquals(parameters.required, ["run_id", "input", "idempotency_key"]);
+  });
+
   it("disposes every constituent source and shares discovery state between them", async () => {
     const configs: RemoteMCPToolSourceConfig[] = [];
     const disposed: Array<string | undefined> = [];

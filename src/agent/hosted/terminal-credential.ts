@@ -62,6 +62,7 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   bindTerminalRunResponseIdentity,
+  currentRunToolDefinitions,
   hasCurrentTerminalRunCredentialAuthority,
   isTerminalRunToolName,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
@@ -324,7 +325,7 @@ export function hostedTerminalToolSourceFactory(
     return {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, mutation, terminal], context),
-      listTools: (context) => ordinary.listTools(context),
+      listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
       executeTool: async (name, args, context) => {
         if (isTerminalRunToolName(name)) return terminal.executeTool(name, args, context);
         if (
