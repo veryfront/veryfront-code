@@ -22,6 +22,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
  * @module rendering/orchestrator/pipeline
  */
 
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
@@ -1822,8 +1823,10 @@ export class RenderPipeline {
       throwIfAborted(options?.abortSignal);
       renderPipelineLog.error("Frontmatter/headings extraction failed", {
         slug,
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
+        ...(contentSourceDiagnostic(error) ?? {
+          error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        }),
       });
       return { frontmatter: {}, headings: [] };
     }
@@ -1897,9 +1900,10 @@ export class RenderPipeline {
       const errorMessage = error instanceof Error ? error.message : String(error);
       // Surface CSS generation failures instead of silently swallowing them.
       // This allows clients to show a warning or fall back gracefully.
+      const renderError = error instanceof Error ? unwrapDataResponseMetadataError(error) : error;
       resolvePageDataLog.error("CSS generation failed", {
         slug,
-        error: errorMessage,
+        ...(contentSourceDiagnostic(renderError) ?? { error: errorMessage }),
         projectId: options?.projectId,
       });
       return {

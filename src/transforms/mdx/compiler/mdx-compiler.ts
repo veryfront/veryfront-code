@@ -7,7 +7,12 @@ import type {
   ContentProcessor,
 } from "#veryfront/extensions/content/index.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
-import { MARKDOWN_COMPILE_ERROR, MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
+import {
+  MARKDOWN_COMPILE_ERROR,
+  MDX_COMPILE_ERROR,
+  RENDER_ERROR,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { isFrontmatterSyntaxError } from "./frontmatter-extractor.ts";
 
@@ -16,7 +21,8 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 
-function readOwnDataProperty(value: object, key: PropertyKey): unknown {
+function readOwnDataProperty(value: unknown, key: PropertyKey): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
   try {
     const descriptor = ReflectGetOwnPropertyDescriptor(value, key);
     if (
@@ -58,13 +64,20 @@ function getMdxSourceDiagnostic(error: unknown) {
   return { fields: { rule }, wrap: false };
 }
 
-/** Recognize both direct parser failures and the compiler's caller-facing errors. */
+/** Render failures retain the original in context.error or cause. */
 export function contentSourceDiagnostic(error: unknown) {
-  const wrapped = snapshotVeryfrontError(error);
-  if (wrapped?.slug === MDX_COMPILE_ERROR.slug || wrapped?.slug === MARKDOWN_COMPILE_ERROR.slug) {
-    return getMdxSourceDiagnostic(wrapped.cause)?.fields ?? { rule: wrapped.slug };
+  // Bound the walk even for cyclic or hostile error chains.
+  for (let depth = 0; depth < 8 && error != null; depth++) {
+    const wrapped = snapshotVeryfrontError(error);
+    if (!wrapped) return getMdxSourceDiagnostic(error)?.fields;
+    if (wrapped.slug === MDX_COMPILE_ERROR.slug || wrapped.slug === MARKDOWN_COMPILE_ERROR.slug) {
+      return getMdxSourceDiagnostic(wrapped.cause)?.fields ?? { rule: wrapped.slug };
+    }
+    error = wrapped.slug === RENDER_ERROR.slug
+      ? readOwnDataProperty(wrapped.context, "error") ?? wrapped.cause
+      : wrapped.cause;
   }
-  return getMdxSourceDiagnostic(error)?.fields;
+  return undefined;
 }
 
 export function compileMDXRuntime(
