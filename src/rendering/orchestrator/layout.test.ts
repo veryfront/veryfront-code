@@ -1,5 +1,18 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import { MDX_COMPILE_ERROR } from "#veryfront/errors";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  refreshLoggerConfig,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
@@ -364,6 +377,58 @@ describe("rendering/orchestrator/layout", () => {
       assertEquals(otherContentSource, undefined);
     } finally {
       mutableRenderer.loadModuleESM = originalLoadModuleESM;
+      clearImportMapCache();
+    }
+  });
+
+  it("keeps nested MDX source out of preload, summary and application logs", async () => {
+    const original = mdxRenderer.loadModuleESM;
+    const failure = MDX_COMPILE_ERROR.create({ detail: "Invalid <SourceMarker>" });
+    const projectDir = "/layout-error";
+    const orchestrator = new LayoutOrchestrator({
+      projectDir,
+      projectId: "layout-error",
+      projectSlug: "layout-error",
+      contentSourceId: "layout-error",
+      adapter: createMockAdapter(),
+      config: validateVeryfrontConfig({ react: { version: React.version } }),
+      mode: "production",
+      environment: "production",
+      layoutCollector: {} as LayoutCollector,
+      layoutCompiler: {} as LayoutCompiler,
+      layoutCache: createLayoutComponentCache(),
+      componentRegistry: {},
+    });
+    const layouts: LayoutItem[] = [{
+      kind: "mdx",
+      path: `${projectDir}/PathMarker.mdx`,
+      bundle: { compiledCode: LAYOUT_SOURCE },
+    }];
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    setLogLevel(LogLevel.DEBUG);
+    try {
+      mdxRenderer.loadModuleESM = () => Promise.reject(failure);
+      const summary = await orchestrator.preloadLayoutModules(layouts);
+      assertStringIncludes(summary.mdxFailures[0]!.error, "SourceMarker");
+      const thrown = await assertRejects(() =>
+        orchestrator.applyLayoutsAndWrappers(
+          React.createElement("div"),
+          { entity: { path: "/layout-error/page.mdx", slug: "" } } as EntityInfo,
+          undefined,
+          layouts,
+        )
+      );
+      assertStrictEquals(thrown, failure);
+      assertEquals(JSON.stringify(entries).includes("Marker"), false);
+      assertEquals(
+        entries.filter((entry) => entry.context?.rule === "mdx-compile-error").length,
+        2,
+      );
+    } finally {
+      mdxRenderer.loadModuleESM = original;
+      unsubscribe();
+      refreshLoggerConfig();
       clearImportMapCache();
     }
   });
