@@ -1412,7 +1412,7 @@ describe("chat/provider-errors", () => {
         ...problem,
         limit: { kind: "provider_spend", privateDetail: "discard" },
       });
-      const expected = { ...legacy, limit: { kind: "provider_spend" } };
+      const expected = { ...legacy, limit: { kind: "provider_spend" } } as const;
       assertEquals(parseProviderError(error), expected);
       assertEquals(parseProviderError(createRuntimeProviderStreamFailure(error)), expected);
       assertEquals(
