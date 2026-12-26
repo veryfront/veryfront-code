@@ -190,6 +190,35 @@ describe("project browser exchange", () => {
       true,
     );
   });
+  it("can renew when only the callback path still sees an unchanged denied proof", async () => {
+    const exchange = () =>
+      Promise.resolve({ token: "renewed", expires_in: 300, sessionDigest: "d".repeat(43) });
+    const first = (await projectSessionResponse(navigation("/page", mixed), context, exchange))!;
+    const path = new URL(first.headers.get("location")!);
+    const denied = { ...context, error: { status: 403, message: "Denied" } };
+    const start = await projectSessionResponse(
+      navigation(
+        path.pathname + path.search,
+        local + "; " + first.headers.getSetCookie()[0]!.split(";")[0]!,
+      ),
+      denied,
+      exchange,
+    );
+    assertEquals(start?.status, 302);
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const result = await projectSessionResponse(
+      navigation(
+        "/_vf/project-session?code=" + "k".repeat(43) + "&state=" + await sessionDigest(challenge),
+        local + "; " + start!.headers.getSetCookie()[0]!.split(";")[0]!,
+      ),
+      denied,
+      exchange,
+    );
+    assertEquals(
+      result?.headers.getSetCookie().some((v) => v.startsWith("__Host-authToken=renewed~")),
+      true,
+    );
+  });
   it("leaves a newer project cookie alone on a denied overlapping callback", async () => {
     const exchange = () => Promise.reject();
     const start = await begin(navigation("/second", ""), context, exchange);

@@ -174,6 +174,19 @@ describe("project session across proxy, API and CLI", () => {
               .error?.status,
             302,
           );
+          const signedIn = await visit(
+            "/_vf/project-session?code=" + "t".repeat(43) + "&state=" +
+              await sessionDigest(challenge),
+            start.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=matching",
+          );
+          const paired = signedIn.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          assertEquals(
+            await handler.getTokenForApi(request(paired + "; authToken=matching")),
+            "matching",
+          );
+          assertEquals((await handler.processRequest(request(paired))).error?.status, 302);
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);

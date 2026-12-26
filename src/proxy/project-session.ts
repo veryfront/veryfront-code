@@ -156,7 +156,9 @@ export async function projectSessionResponse(
     ) {
       return redirect(state.destination.href, clear);
     }
-    if (ctx.error && !protectedRedirect) return refuse(ctx.error.status);
+    if (ctx.error && !protectedRedirect && ctx.error.status !== 403) {
+      return refuse(ctx.error.status);
+    }
     if (url.searchParams.has("begin")) {
       if (codes.length || state.callbackMarker !== null) return refuse(400);
       // Sample the same path before and after the API visit. An application's
@@ -181,7 +183,7 @@ export async function projectSessionResponse(
     }
     if (!state.callbackMarker) return refuse(400);
     if (!codes.length) {
-      if (protectedRedirect) {
+      if (protectedRedirect || ctx.error?.status === 403) {
         return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
       }
       // Anonymous public previews must not bounce indefinitely on a stale legacy cookie.
@@ -201,17 +203,14 @@ export async function projectSessionResponse(
         code_verifier: state.verifier,
       }, req.signal);
       if (!result) return refuse(401);
-      // A newer login or sign-out wins. A path-scoped extra cookie is harmless
-      // when the API-signed session is still present on the callback.
-      if (
-        state.callbackMarker !== await sessionChangeMarker(cookie) &&
-        !await matchingSession(cookie, result.sessionDigest)
-      ) return refuse(409);
-      // Subrequests outside the page's cookie path see the callback's
-      // cookie set. Neither marker can authorize a different legacy token.
-      const markers = state.marker === state.callbackMarker
-        ? state.marker
-        : state.marker + "~" + state.callbackMarker;
+      // A freshly paired login supersedes both pre-login markers. Losing
+      // that cookie on sign-out must invalidate the proof immediately.
+      const current = await sessionChangeMarker(cookie);
+      const paired = await matchingSession(cookie, result.sessionDigest);
+      if (!paired && current !== state.callbackMarker) return refuse(409);
+      // Without a pair, the page and its subrequests can see different paths.
+      // Neither marker can authorize a different legacy token.
+      const markers = paired || state.marker === current ? current : state.marker + "~" + current;
       return redirect(
         state.destination.href,
         clear,
