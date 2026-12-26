@@ -22,7 +22,7 @@ import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./t
 
 function toolDefinition(input: {
   name: string;
-  properties?: Record<string, { type: string }>;
+  properties?: ToolDefinition["parameters"]["properties"];
   required?: string[];
   title?: string;
   annotations?: ToolAnnotations;
