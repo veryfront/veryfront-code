@@ -294,9 +294,13 @@ export class RenderArtifacts {
         });
       }
       this.#directory = directory;
+      const resolveWhileOpen = (path: string) => {
+        this.#assertOpen();
+        return this.#fs.realPath(path);
+      };
       const [physicalDirectory, physicalCache] = await Promise.all([
-        this.#fs.realPath(directory),
-        resolveThroughExistingAncestor(this.#cacheRoot, this.#fs.realPath),
+        resolveWhileOpen(directory),
+        resolveThroughExistingAncestor(this.#cacheRoot, resolveWhileOpen),
       ]);
       if (!physicalCache || isWithinDirectory(physicalCache, physicalDirectory)) {
         throw CACHE_ERROR.create({
@@ -314,6 +318,7 @@ export class RenderArtifacts {
         const parent = dirname(target);
         if (!directories.has(parent)) {
           await this.#fs.mkdir(parent, { recursive: true });
+          this.#assertOpen();
           directories.add(parent);
         }
         await this.#write(target, encoder.encode(source));

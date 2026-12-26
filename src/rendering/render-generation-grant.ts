@@ -141,9 +141,11 @@ interface PreparedExecutor extends RenderGenerationExecutor {
 interface PreparedDispatch {
   maxConcurrentRenders: number;
   drainTimeoutMs: number;
+  /** Shared artifact preparation budget, independent of executor launch. */
+  publicationTimeoutMs: number;
   /** Shared executor launch budget, independent of individual grants. */
   launchTimeoutMs: number;
-  /** Construct a fresh, unpublished owner synchronously, without starting I/O. */
+  /** Create a fresh owner without I/O. Its release must quiesce pending writes. */
   createArtifacts(): Pick<RenderArtifacts, "prepare" | "release">;
   /** Return a lazy executor. Its stop must cover pending launch and confirm exit. */
   createExecutor(
@@ -167,14 +169,18 @@ function preparedOwner(
   identity: Readonly<WorkerGenerationIdentity>,
   artifactId: string,
 ): RenderGeneration {
-  const { launchTimeoutMs } = dispatch;
-  if (
-    !Number.isInteger(launchTimeoutMs) || launchTimeoutMs < 1 ||
-    launchTimeoutMs > MAX_TIMER_DELAY_MS
+  const { publicationTimeoutMs, launchTimeoutMs } = dispatch;
+  for (
+    const [label, ms] of [
+      ["Render artifact publication", publicationTimeoutMs],
+      ["Prepared executor launch", launchTimeoutMs],
+    ] as const
   ) {
-    throw new RangeError("Prepared executor launch timeout is outside the supported range");
+    if (!Number.isInteger(ms) || ms < 1 || ms > MAX_TIMER_DELAY_MS) {
+      throw new RangeError(`${label} timeout is outside the supported range`);
+    }
   }
-  const launch = new AbortController();
+  const startup = new AbortController();
   const artifacts = dispatch.createArtifacts();
   const createExecutor = dispatch.createExecutor.bind(dispatch);
   let published: Promise<PreparedExecutor> | undefined;
@@ -198,33 +204,53 @@ function preparedOwner(
     void retirement.catch(() => logger.error("Failed to retire prepared render generation"));
     return new StartupFailure(cause, retirement);
   };
+  const beginPhase = (phase: "publication" | "launch") => {
+    const publishing = phase === "publication";
+    const label = publishing ? "Render artifact publication" : "Prepared executor launch";
+    const timeoutMs = publishing ? publicationTimeoutMs : launchTimeoutMs;
+    const deadline = performance.now() + timeoutMs;
+    const timeout = () => {
+      logger.error(
+        `${label} timed out`,
+        publishing ? { publicationTimeoutMs } : { launchTimeoutMs },
+      );
+      startup.abort(new TimeoutError(label, timeoutMs));
+    };
+    const timer = setTimeout(timeout, timeoutMs);
+    return {
+      timer,
+      check() {
+        // Synchronous work can delay the timer past the deadline.
+        if (!startup.signal.aborted && performance.now() >= deadline) timeout();
+        startup.signal.throwIfAborted();
+      },
+    };
+  };
   const publish = async () => {
+    const phase = beginPhase("publication");
     try {
-      const publication = await artifacts.prepare();
-      if (stopped) throw new Error("Render generation stopped during publication");
+      const publication = await waitForSharedPromise(artifacts.prepare(), startup.signal);
+      phase.check();
       if (publication.id !== artifactId) throw new Error("Render artifact identity mismatch");
       return createExecutor(publication, identity);
     } catch (error) {
+      if (stopped) throw error;
       throw startupFailure(error);
+    } finally {
+      clearTimeout(phase.timer);
     }
   };
   const start = async (executor: PreparedExecutor) => {
-    const deadline = performance.now() + launchTimeoutMs;
-    const timeout = () => {
-      logger.error("Prepared executor launch timed out", { launchTimeoutMs });
-      return new TimeoutError("Prepared executor launch", launchTimeoutMs);
-    };
-    const timer = setTimeout(() => launch.abort(timeout()), launchTimeoutMs);
+    const phase = beginPhase("launch");
     try {
-      await waitForSharedPromise(executor.start(onExit), launch.signal);
-      // Synchronous work can delay the timer past readiness.
-      if (performance.now() >= deadline) throw timeout();
+      await waitForSharedPromise(executor.start(onExit), startup.signal);
+      phase.check();
     } catch (error) {
       // A late launch failure must not retire a replacement with the same identity.
       if (stopped) throw error;
       throw startupFailure(error);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(phase.timer);
     }
   };
   return new RenderGeneration({
@@ -247,7 +273,7 @@ function preparedOwner(
       },
       async stop() {
         stopped = true;
-        launch.abort(new Error("Render generation shutdown interrupted launch"));
+        startup.abort(new Error("Render generation shutdown interrupted launch"));
         // Stop must be able to interrupt a launch still waiting for readiness.
         const executor = await published?.catch(() => undefined);
         await executor?.stop();
