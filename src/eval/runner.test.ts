@@ -5,6 +5,7 @@ import {
   assertRejects,
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
+import { runHostedEval } from "./runner.ts";
 import { VeryfrontError } from "#veryfront/errors";
 import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
 import {
@@ -1276,6 +1277,152 @@ describe("eval/runner", () => {
       true,
       `progress duration ${progressMs}ms covers the wait`,
     );
+  });
+
+  for (const stage of ["mapper", "grading"]) {
+    it(`counts stalled ${stage} work only against its own hosted tool run`, async () => {
+      const stalled = Promise.withResolvers<void>();
+      const mapped: string[] = [];
+      const definition = evalTool({
+        id: "eval:stalled",
+        target: "tool:echo",
+        dataset: datasets.inline([{ id: "q1", input: "one", expectedOutcome: "error" }]),
+        repetitions: 2,
+        input(example) {
+          mapped.push(example.id);
+          return stage === "mapper" ? stalled.promise : example.input;
+        },
+        check() {
+          if (stage === "grading") return stalled.promise;
+        },
+      });
+      const adapters = { tool: () => ({ output: "ONE" }) };
+      try {
+        const report = await runHostedEval(definition, { adapters, recordTimeoutMs: 30 });
+        assertEquals(report.summary.failed, 2);
+        assertEquals(mapped, ["q1"]);
+        assertEquals(report.records[0]?.output, stage === "grading" ? "ONE" : undefined);
+        assertEquals(report.records[1]?.repetition, 2);
+        assertEquals(report.records[1]?.expectedOutcome, "error");
+        assertEquals(report.records[1]?.durationMs, 0);
+        assertEquals(report.records[1]?.trace.toolCalls, []);
+        const other = evalTool({
+          id: "eval:other",
+          target: "tool:echo",
+          dataset: datasets.inline([{ id: "q2", input: "one" }]),
+        });
+        const independent = await runHostedEval(other, { adapters, recordTimeoutMs: 30 });
+        assertEquals(independent.summary.passed, 1);
+      } finally {
+        stalled.resolve();
+      }
+    });
+  }
+
+  it("frees hosted tool capacity after a mapper honors cancellation", async () => {
+    const definition = evalTool({
+      id: "eval:cooperative",
+      target: "tool:echo",
+      dataset: datasets.inline([{ id: "q1", input: "one" }, { id: "q2", input: "two" }]),
+      input(example, context) {
+        if (example.id === "q2") return example.input;
+        return new Promise((_, reject) => {
+          context?.signal?.addEventListener("abort", () => reject(context.signal?.reason), {
+            once: true,
+          });
+        });
+      },
+    });
+    const report = await runHostedEval(definition, {
+      recordTimeoutMs: 30,
+      adapters: { tool: ({ input }) => ({ output: input }) },
+    });
+    assertEquals(report.summary.failed, 1);
+    assertEquals(report.records[1]?.output, "two");
+  });
+
+  it("keeps a second hosted worker available when the first tool stays pending", async () => {
+    const stalled = Promise.withResolvers<{ output: string }>();
+    const calls: string[] = [];
+    const definition = evalTool({
+      id: "eval:concurrent-tools",
+      target: "tool:echo",
+      dataset: datasets.inline(["a", "b", "c", "d"].map((id) => ({ id, input: id }))),
+    });
+    try {
+      const report = await runHostedEval(definition, {
+        concurrency: 2,
+        recordTimeoutMs: 30,
+        adapters: {
+          tool: ({ example, signal }) => {
+            calls.push(example.id);
+            if (example.id === "a") return stalled.promise;
+            if (example.id === "b") {
+              return new Promise<never>((_, reject) => {
+                signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+              });
+            }
+            return { output: example.id };
+          },
+        },
+      });
+      assertEquals(calls, ["a", "b", "c", "d"]);
+      assertEquals(report.summary.failed, 2);
+      assertEquals(report.records.map((record) => record.output), [undefined, undefined, "c", "d"]);
+    } finally {
+      stalled.resolve({ output: "late" });
+    }
+  });
+
+  it("stops waiting for tool cleanup when the hosted run is cancelled", async () => {
+    const controller = new AbortController();
+    const stalled = Promise.withResolvers<{ output: string }>();
+    const definition = evalTool({
+      id: "eval:cancel-cleanup",
+      target: "tool:echo",
+      dataset: datasets.inline([{ id: "q1", input: "one" }, { id: "q2", input: "two" }]),
+    });
+    const started: string[] = [];
+    try {
+      await assertRejects(
+        () =>
+          runHostedEval(definition, {
+            signal: controller.signal,
+            recordTimeoutMs: 30,
+            adapters: { tool: () => stalled.promise },
+            onProgress(event) {
+              if (event.type === "record-started") started.push(event.exampleId);
+              if (event.type === "record-finished") {
+                queueMicrotask(() => controller.abort(new Error("cancel cleanup")));
+              }
+            },
+          }),
+        Error,
+        "cancel cleanup",
+      );
+      assertEquals(started, ["q1"]);
+    } finally {
+      stalled.resolve({ output: "late" });
+    }
+  });
+
+  it("keeps advancing local tool evals after a record times out", async () => {
+    const stalled = Promise.withResolvers<{ output: string }>();
+    const definition = evalTool({
+      id: "eval:local",
+      target: "tool:echo",
+      dataset: datasets.inline([{ id: "q1", input: "one" }, { id: "q2", input: "two" }]),
+    });
+    try {
+      const report = await runEval(definition, {
+        recordTimeoutMs: 30,
+        adapters: { tool: ({ input }) => input === "one" ? stalled.promise : { output: input } },
+      });
+      assertEquals(report.summary.failed, 1);
+      assertEquals(report.records[1]?.output, "two");
+    } finally {
+      stalled.resolve({ output: "late" });
+    }
   });
 
   it("keeps the mapped tool input when the tool times out", async () => {

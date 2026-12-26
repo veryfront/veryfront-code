@@ -71,7 +71,7 @@ import {
 } from "#veryfront/platform/compat/process/env.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { createAgentServiceEvalAdapter } from "#veryfront/eval/agent-service.ts";
-import { runEval as runEvalDefinition } from "#veryfront/eval/runner.ts";
+import { runEval as runEvalDefinition, runHostedEval } from "#veryfront/eval/runner.ts";
 import {
   datasets,
   evalAgent,
@@ -6554,6 +6554,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       mapped = false,
       oversized = false,
       requiresKey = false,
+      firstCall?: (signal: AbortSignal) => Promise<string>,
     ) {
       const discovery = createEmptyDiscoveryResult();
       const calls: unknown[] = [];
@@ -6575,6 +6576,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               hasToken: "authToken" in (context ?? {}),
               hasSignal: context?.abortSignal instanceof AbortSignal,
             });
+            if (firstCall && text === "one") {
+              assertExists(context?.abortSignal);
+              return firstCall(context.abortSignal);
+            }
             return Promise.resolve(
               oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
             );
@@ -6608,7 +6613,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         },
         runEval: (definition, options) => {
           recordTimeoutMs = options.recordTimeoutMs;
-          return runEvalDefinition(definition, options);
+          return runHostedEval(definition, {
+            ...options,
+            ...(firstCall ? { recordTimeoutMs: 50 } : {}),
+          });
         },
         uploadEvalReport: async ({ report, reportPath }) => {
           reports.push(report);
@@ -6635,6 +6643,64 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     it("bounds each hosted tool example independently of the task deadline", async () => {
       const { recordTimeoutMs } = await runToolEval("shout");
       assertEquals(recordTimeoutMs, 25_000);
+    });
+
+    it("runs every later case after the cancelled tool finishes async cleanup", async () => {
+      let cleanedUp = false;
+      const { payload, calls, reports } = await runToolEval(
+        "shout",
+        true,
+        false,
+        false,
+        async (signal) => {
+          try {
+            return await new Promise<string>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          } finally {
+            await Promise.resolve();
+            cleanedUp = true;
+          }
+        },
+      );
+      assertEquals(cleanedUp, true);
+      assertEquals(calls.length, 3);
+      assertEquals(payload.result.passed, 1);
+      assertEquals(payload.result.failed, 2);
+      const records = reports[0]!.records;
+      assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+      assertEquals(records.map((record) => record.output), [undefined, "TWO", "THREE"]);
+      assertEquals(records.slice(1).map((record) => record.trace.toolCalls.length), [1, 1]);
+    });
+
+    it("reports later cases as failed while a timed-out tool still runs", async () => {
+      const first = Promise.withResolvers<string>();
+      try {
+        const { payload, calls, reports } = await runToolEval(
+          "shout",
+          true,
+          false,
+          false,
+          () => first.promise,
+        );
+        assertEquals(calls.length, 1);
+        assertEquals(payload.success, false);
+        assertEquals(payload.result.failed, 3);
+        const records = reports[0]!.records;
+        assertEquals(records.map((record) => record.exampleId), ["one", "two", "three"]);
+        assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+        assertEquals(records[0]!.executionInput, { text: "one" });
+        for (const record of records.slice(1)) {
+          assertEquals(record.completed, false);
+          assertStringIncludes(record.error ?? "", "still running");
+          assertEquals(record.executionInput, undefined);
+          assertEquals(record.trace.toolCalls, []);
+          assertEquals(record.metrics, []);
+          assertEquals(record.checks, []);
+        }
+      } finally {
+        first.resolve("ONE");
+      }
     });
 
     for (const target of ["tool:shout", "shout"]) {
