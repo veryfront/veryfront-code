@@ -257,7 +257,7 @@
         "body": {
           "meta": {
             "type": "object",
-            "description": "Set tag-name to the full list of tags to keep. Persona removes any tags you omit.",
+            "description": "Set tag-name to the full list of tags to keep. Persona removes omitted tags. An empty list requests removal of all tags.",
             "required": true,
             "inputSchema": {
               "type": "object",

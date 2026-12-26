@@ -54424,7 +54424,7 @@ export const connectors: IntegrationConfig[] = [
           "meta": {
             "type": "object",
             "description":
-              "Set tag-name to the full list of tags to keep. Persona removes any tags you omit.",
+              "Set tag-name to the full list of tags to keep. Persona removes omitted tags. An empty list requests removal of all tags.",
             "inputSchema": {
               "type": "object",
               "required": ["tag-name"],

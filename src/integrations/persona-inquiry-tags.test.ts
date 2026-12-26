@@ -25,7 +25,11 @@ describe("Persona inquiry tags", () => {
     const args = { inquiryId, meta };
     const payload = { data: { id: inquiryId, type: "inquiry", attributes: { tags } } };
 
-    const execute = async (input: Record<string, unknown>, response: Response) => {
+    const execute = async (
+      input: Record<string, unknown>,
+      response: Response,
+      expectedMeta = meta,
+    ) => {
       const tool = persona?.tools.find((candidate) => candidate.id === id);
       assert(tool?.endpoint, `Missing Persona endpoint for ${id}`);
       assertEquals(tool.kind, "write");
@@ -48,7 +52,7 @@ describe("Persona inquiry tags", () => {
             `https://api.withpersona.com/api/v1/inquiries/${inquiryId}/${action}`,
           );
           assertEquals(new Headers(init.headers).get("content-type"), "application/json");
-          assertEquals(init.body, JSON.stringify({ meta }));
+          assertEquals(init.body, JSON.stringify({ meta: expectedMeta }));
           return Promise.resolve(response);
         },
       });
@@ -57,6 +61,17 @@ describe("Persona inquiry tags", () => {
     it(`${id} writes tag names and returns the updated inquiry`, async () => {
       assertEquals(await execute(args, Response.json(payload)), payload);
     });
+
+    if (action === "set-tags") {
+      it("sends an empty tag list to request removal of all inquiry tags", async () => {
+        const empty = { "tag-name": [] };
+        const cleared = { data: { id: inquiryId, type: "inquiry", attributes: { tags: [] } } };
+        assertEquals(
+          await execute({ inquiryId, meta: empty }, Response.json(cleared), empty),
+          cleared,
+        );
+      });
+    }
 
     it(`${id} rejects invalid inquiry IDs and malformed tag names`, async () => {
       await assertRejects(
@@ -77,6 +92,7 @@ describe("Persona inquiry tags", () => {
     it(`${id} surfaces a provider rejection without exposing the response body`, async () => {
       const response = Response.json({ errors: [{ detail: "private detail" }] }, { status: 422 });
       const error = await assertRejects(() => execute(args, response), Error, "HTTP status 422");
+      assert(error instanceof Error);
       assert(!error.message.includes("private detail"));
     });
   }
