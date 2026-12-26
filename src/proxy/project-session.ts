@@ -291,7 +291,10 @@ export async function projectSessionResponse(
       await legacySessionDigests(cookie),
     ]),
   );
-  if (state.length > 3800) return refuse(414);
+  // Reserve the encoded callback digest (43 base64url bytes plus two
+  // percent-encoded quotes) in place of null before leaving the page.
+  const pendingLength = state.length - "null".length + 43 + 2 * "%22".length;
+  if (pendingLength > 3800) return preview ? undefined : refuse(414);
   const target = new URL(callback, origin);
   const id = await sessionDigest(await sessionDigest(verifier));
   target.searchParams.set("begin", "1");

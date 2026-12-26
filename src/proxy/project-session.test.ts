@@ -329,6 +329,18 @@ describe("project browser exchange", () => {
       assertEquals(failure?.status, status);
     }
   });
+  it("keeps oversized public preview URLs available but never skips a protected gate", async () => {
+    const exchange = () => Promise.reject();
+    const publicPage = { ...context, error: undefined };
+    const request = navigation("/page?q=" + "%2F".repeat(900));
+    assertEquals(await projectSessionResponse(request, publicPage, exchange), undefined);
+    assertEquals((await projectSessionResponse(request, context, exchange))?.status, 414);
+    const small = (await projectSessionResponse(navigation("/page?q="), publicPage, exchange))!;
+    const size = small.headers.getSetCookie()[0]!.split(";")[0]!.split("=")[1]!.length;
+    const atLimit = navigation("/page?q=" + "a".repeat(3800 - size));
+    assertEquals(await projectSessionResponse(atLimit, publicPage, exchange), undefined);
+    assertEquals((await projectSessionResponse(atLimit, context, exchange))?.status, 414);
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);
