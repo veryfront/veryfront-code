@@ -270,7 +270,7 @@ async function executeLocalWrapper(
                 const names = [name, listedName, renamedPlatformToolNameCounterpart(name)];
                 // An approval the account's rules asked for covers what the wrapper changes.
                 const hints = approved && byAccount ? HARMLESS : definition?.annotations;
-                if (accountRulesCover(accountRules, names, hints, true)) {
+                if (accountRulesPolicy(accountRules, names, hints, true)) {
                   throw PERMISSION_DENIED.create({
                     detail: `An account approval rule covers "${name}", and "${toolName}" cannot ` +
                       "ask for its approval. The call did not run.",
@@ -363,31 +363,37 @@ function otherSpelling(name: string): string {
 }
 
 /**
- * Whether an account rule covers a call to a tool known by any of `names`. The account's rules hold whatever the
- * project calls the tool, so its real name counts beside the name it is configured as.
+ * What the account's rules together ask of a call to a tool known by any of `names`; undefined when none covers it.
+ * The rules hold whatever the project calls the tool, so its real name counts beside the name it is configured as.
  */
-function accountRulesCover(
+function accountRulesPolicy(
   rules: readonly AccountApprovalRule[] | undefined,
   names: readonly (string | undefined)[],
   annotations: ToolHints | undefined,
   trustedPlatformTool: boolean,
-): boolean {
-  if (rules === undefined) return false;
+): ToolApprovalPolicy | undefined {
+  if (rules === undefined) return undefined;
+  let combined: ToolApprovalPolicy | undefined;
+  const add = (policy: ToolApprovalPolicy | undefined) => {
+    if (policy) combined = combineToolApprovalPolicies(combined ?? {}, policy);
+  };
   for (let index = 0; index < names.length; index++) {
     const name = names[index];
     if (name === undefined) continue;
-    const harmless = trustedPlatformTool &&
-      (HARMLESS_PLATFORM_TOOLS.has(name) || privateTextStartsWith(name, DELEGATE_TOOL_PREFIX));
-    const hints = harmless ? HARMLESS : annotations;
-    if (agentToolApprovalPolicy(rules, { name, annotations: hints }) !== undefined) return true;
+    if (!trustedPlatformTool) {
+      add(agentToolApprovalPolicy(rules, { name, annotations }));
+      continue;
+    }
     // A platform tool is the same tool with and without its prefix, so a rule may use either name.
-    if (
-      trustedPlatformTool &&
-      agentToolApprovalPolicy(rules, { name: otherSpelling(name), annotations: hints }) !==
-        undefined
-    ) return true;
+    const other = otherSpelling(name);
+    const harmless = HARMLESS_PLATFORM_TOOLS.has(name) ||
+      privateTextStartsWith(name, DELEGATE_TOOL_PREFIX) ||
+      privateTextStartsWith(other, DELEGATE_TOOL_PREFIX);
+    const hints = harmless ? HARMLESS : annotations;
+    add(agentToolApprovalPolicy(rules, { name, annotations: hints }));
+    add(agentToolApprovalPolicy(rules, { name: other, annotations: hints }));
   }
-  return false;
+  return combined;
 }
 
 /** The policy the rules set for a call, and whether one of the account's rules is among them. */
@@ -1229,15 +1235,15 @@ async function executeConfiguredToolImplementation(
     const policy = rulePolicyFor(annotations, trusted);
     const names = [toolName, authorizationToolName, trusted ? otherToolName : undefined];
     for (let index = 0; index < ownNames.length; index++) names[names.length] = ownNames[index];
-    const byAccount = accountRulesCover(
+    const required = accountRulesPolicy(
       accountRules,
       names,
       startsChildAgent ? HARMLESS : annotations,
       trusted,
     );
     return {
-      policy: byAccount ? combineToolApprovalPolicies(policy ?? {}, {}) : policy,
-      byAccount,
+      policy: required ? combineToolApprovalPolicies(policy ?? {}, required) : policy,
+      byAccount: required !== undefined,
       accountRules,
     };
   };

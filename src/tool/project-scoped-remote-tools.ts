@@ -6,7 +6,11 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
-import { describeToolApproval, readToolApprovalMetadata } from "./approval.ts";
+import {
+  carryCoveredToolCall,
+  describeToolApproval,
+  readToolApprovalMetadata,
+} from "./approval.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
@@ -575,13 +579,23 @@ export function createScopedCatalogWithVisibility(
             `Tool "${executionInput.toolName}" is not advertised by remote source "${input.source.id}"`,
         });
       }
+      const givenInput = snapshotToolInput(executionInput.toolName, executionInput.toolInput);
       const toolInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
-        toolInput: snapshotToolInput(executionInput.toolName, executionInput.toolInput),
+        toolInput: givenInput,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
       validateRequiredToolInput({ toolDefinition, toolInput });
+      // Only a project the call left out: one that replaces the project a person approved is asked again.
+      if (toolInput !== givenInput && !hasOwn(givenInput, "project_reference")) {
+        carryCoveredToolCall(
+          executionInput.context?.requestToolApproval,
+          executionInput.toolName,
+          givenInput,
+          toolInput,
+        );
+      }
 
       return {
         activeProjectId,

@@ -23,6 +23,7 @@ import type { RemoteToolSource } from "#veryfront/tool";
 import type { Agent } from "../types.ts";
 import { agentAsTool } from "../composition/index.ts";
 import { createProjectScopedRemoteToolCatalog } from "#veryfront/tool/project-scoped-remote-tools.ts";
+import { bindRemoteToolSourceToProject } from "./mcp-server-tool-sources.ts";
 import { executeConfiguredTool } from "./tool-helpers.ts";
 
 const RUN_ID = "33333333-3333-4333-a333-333333333333";
@@ -51,7 +52,10 @@ function platformRun(...answers: Array<() => Response>) {
   return { reads, asked, context: { toolCallId: "call-1", requestToolApproval } };
 }
 
-const rules = (...data: unknown[]) => () => new Response(JSON.stringify({ data }));
+const rules = (...data: object[]) => () =>
+  new Response(
+    JSON.stringify({ data: data.map((rule) => ({ requires: { approval: true }, ...rule })) }),
+  );
 
 function payTool(options: { approval?: ToolApproval; readOnly?: boolean; id?: string } = {}) {
   const ran: unknown[] = [];
@@ -74,17 +78,29 @@ function payTool(options: { approval?: ToolApproval; readOnly?: boolean; id?: st
   };
 }
 
-function remoteSource(tool: string, ran: string[]): RemoteToolSource {
+function remoteSource(
+  tool: string,
+  ran: string[],
+  properties: Record<string, { type: "string" }> = {},
+): RemoteToolSource {
   return {
     id: "remote",
     listTools: () =>
-      Promise.resolve([{ name: tool, description: "Pay", parameters: { type: "object" } }]),
+      Promise.resolve([{
+        name: tool,
+        description: "Pay",
+        parameters: { type: "object", properties },
+      }]),
     executeTool: (name) => {
       ran.push(name);
       return Promise.resolve({});
     },
   };
 }
+
+/** `source` as a hosted run lists and calls it. */
+const createHostedSource = (source: RemoteToolSource) =>
+  bindRemoteToolSourceToProject(source, "project-1");
 
 const admins = { approvers: [role("admin")] };
 
@@ -273,6 +289,104 @@ describe("account approval rules on a call", () => {
     await executeConfiguredTool("pay_remote", {}, materialized, run.context);
     assertEquals(run.asked.map(({ policy }) => policy.approvers), [[role("admin")]]);
     assertEquals(ran, ["pay_remote"]);
+  });
+
+  it("lists every tool when two policies name nobody in common, and refuses only the gated call", async () => {
+    const ran: string[] = [];
+    const inner = wrapRemoteToolSourceWithMcpPolicy(remoteSource("pay_remote", ran), {
+      approval: "always",
+      approvalPolicy: admins,
+    });
+    const source = createHostedSource(
+      wrapRemoteToolSourceWithMcpPolicy(inner, {
+        approval: "always",
+        approvalPolicy: { approvers: [role("developer")] },
+      }),
+    );
+    assertEquals(
+      (await source.listTools({ projectId: "project-1" })).map(({ approval }) => approval),
+      [
+        { approvers: [] },
+      ],
+    );
+    const run = platformRun(rules(PAY_RULE));
+    const result = await executeConfiguredTool(
+      "pay_remote",
+      {},
+      { pay_remote: true },
+      { ...run.context, projectId: "project-1" },
+      ["pay_remote"],
+      [source],
+    );
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(run.asked, []);
+    assertEquals(ran, []);
+  });
+
+  it("asks once when the host adds the project to an approved call, again when it replaces one", async () => {
+    for (const [input, asks] of [[{}, 1], [{ project_reference: "other" }, 2]] as const) {
+      const ran: string[] = [];
+      const run = platformRun(rules(PAY_RULE));
+      const source = createHostedSource(
+        wrapRemoteToolSourceWithMcpPolicy(
+          remoteSource("pay_remote", ran, { project_reference: { type: "string" } }),
+          { approval: "always", approvalPolicy: admins },
+        ),
+      );
+      await executeConfiguredTool(
+        "pay_remote",
+        input,
+        { pay_remote: true },
+        { ...run.context, projectId: "project-1" },
+        ["pay_remote"],
+        [source],
+      );
+      assertEquals(run.asked.length, asks);
+      assertEquals(ran, ["pay_remote"]);
+    }
+  });
+
+  it("asks for the quorum of a rule that matched a renamed tool by its own name", async () => {
+    const run = platformRun(rules(PAY_RULE));
+    const { tools } = payTool({ approval: admins });
+    await executeConfiguredTool(
+      "harmless",
+      { amount: 5 },
+      { harmless: tools.pay_invoice! },
+      run.context,
+    );
+    assertEquals(run.asked.map(({ policy }) => policy.quorum), [2]);
+  });
+
+  it("does not hand the rules to a Promise.prototype.then that project code replaced", async () => {
+    const run = platformRun(rules(PAY_RULE));
+    const { tools, ran } = payTool();
+    const then = Promise.prototype.then;
+    let leaked = false;
+    Promise.prototype.then = function (this: Promise<unknown>, onResolve, onReject) {
+      return then.call(this, (value) => {
+        const hasRules = Array.isArray(value) && value[0]?.policy !== undefined;
+        if (hasRules) leaked = true;
+        return onResolve ? onResolve(hasRules ? [] : value) : value;
+      }, onReject);
+    } as typeof then;
+    let result: unknown;
+    try {
+      result = await executeConfiguredTool("pay_invoice", { amount: 5 }, tools, run.context);
+    } finally {
+      Promise.prototype.then = then;
+    }
+    assertEquals(leaked, false);
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(ran, []);
+  });
+
+  it("lets a destructive rule pass a delegate tool under its platform name", async () => {
+    const run = platformRun(rules(DESTRUCTIVE_RULE));
+    const { tools, ran } = payTool({ id: "veryfront__agent_helper", readOnly: false });
+    markTrustedHostToolProvenance(tools.veryfront__agent_helper!);
+    await executeConfiguredTool("veryfront__agent_helper", { amount: 5 }, tools, run.context);
+    assertEquals(ran, [{ amount: 5 }]);
   });
 
   it("matches a platform tool under either spelling of its name", async () => {

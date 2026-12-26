@@ -12,7 +12,7 @@ import {
   type ToolApprovalRefusal,
 } from "./approval.ts";
 
-/** One rule in force for a run. It has the shape of an agent's own rule, with an empty policy. */
+/** One rule in force for a run. It has the shape of an agent's own rule; its policy holds only a quorum, if it has one. */
 export interface AccountApprovalRule {
   readonly tools?: readonly string[];
   readonly destructive?: true;
@@ -29,10 +29,11 @@ const RULES_FRESH_MS = 30_000;
 const objectFreeze = Object.freeze;
 const objectHasOwn = Object.hasOwn;
 const isArray = Array.isArray;
+const isInteger = Number.isInteger;
 const dateNow = Date.now;
 
-/** An account rule adds no limit of its own: the platform applies its quorum and step-up when the request opens. */
-const ACCOUNT_RULE_POLICY: ToolApprovalPolicy = objectFreeze({});
+/** The most different approvers a rule may require. */
+const MAX_RULE_QUORUM = 10;
 
 /** Keyed by a run's approval gate, or by the host-owned input that starts a child agent for that run. */
 const readers = createPrivateWeakStore<object, ReadAccountApprovalRules>();
@@ -80,7 +81,15 @@ export function readAccountApprovalRules(
 ): Promise<readonly AccountApprovalRule[] | undefined> | undefined {
   if (typeof gate !== "function") return undefined;
   const read = readers.get(gate);
-  return read?.().then((rules) => rules.length > 0 ? rules : undefined);
+  return read ? readRules(read) : undefined;
+}
+
+/** `await`, never `.then()`: project code in this process can replace `Promise.prototype.then`. */
+async function readRules(
+  read: ReadAccountApprovalRules,
+): Promise<readonly AccountApprovalRule[] | undefined> {
+  const rules = await read();
+  return rules.length > 0 ? rules : undefined;
 }
 
 /**
@@ -141,6 +150,19 @@ function readTools(value: unknown): readonly string[] {
   return objectFreeze(tools);
 }
 
+/**
+ * How many approvers a rule wants. The platform applies it too, but matches the name the request carries; here the
+ * rule also matched a tool the project renamed.
+ */
+function readRequirement(requires: Record<string, unknown>): ToolApprovalPolicy {
+  const quorum = objectHasOwn(requires, "quorum") ? requires.quorum : undefined;
+  if (quorum === undefined || quorum === null) return objectFreeze({});
+  if (
+    typeof quorum !== "number" || !isInteger(quorum) || quorum < 1 || quorum > MAX_RULE_QUORUM
+  ) unreadable();
+  return objectFreeze(quorum === 1 ? {} : { quorum });
+}
+
 /** @internal The rules in the platform's answer. An answer that cannot be read throws; it never means "no rules". */
 export function parseAccountApprovalRules(body: unknown): readonly AccountApprovalRule[] {
   const data = ownRecord(body, "data");
@@ -154,7 +176,7 @@ export function parseAccountApprovalRules(body: unknown): readonly AccountApprov
       ...(objectHasOwn(match, "destructive") && match.destructive === true
         ? { destructive: true as const }
         : {}),
-      policy: ACCOUNT_RULE_POLICY,
+      policy: readRequirement(ownRecord(data[index], "requires")),
     });
   }
   return objectFreeze(rules);
