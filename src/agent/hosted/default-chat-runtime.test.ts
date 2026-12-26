@@ -3001,6 +3001,8 @@ for (
         sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
         options,
         config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+        // The account has no approval rules.
+        approvalFetch: () => Promise.resolve(Response.json({ data: [] })),
         buildLocalTools: () => ({
           inspect: {
             description: "Inspect authored tool context",

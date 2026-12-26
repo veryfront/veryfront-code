@@ -79,6 +79,9 @@ for (
             approvalFetch: async (url, init) => {
               const headers = new Headers(init?.headers);
               assertEquals(headers.get("authorization"), `Bearer ${token}`);
+              if (String(url).endsWith("/approval-requirements")) {
+                return Response.json({ data: [] });
+              }
               assertEquals(init?.method, "POST");
               const body = JSON.parse(String(init?.body));
               assertEquals(contexts.length, requests.length);

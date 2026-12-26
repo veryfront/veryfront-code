@@ -59,6 +59,8 @@ const grant: ExecutorRuntimePreparationGrant = {
 
 async function fixture(options: {
   ownedTool?: boolean;
+  /** The account approval rules in force for the run. */
+  accountRules?: unknown[];
   approval?: "approve" | "deny" | "expired";
   repeatApprovalCall?: boolean;
   query?: string;
@@ -232,7 +234,7 @@ async function fixture(options: {
       await options.closeProject?.();
     },
   };
-  if (options.approval) {
+  if (options.approval || options.accountRules) {
     registerHostedToolApprovalCapability(preparationInput, {
       apiUrl: "https://api.example.test",
       authToken: "synthetic-host-only-approval",
@@ -243,6 +245,9 @@ async function fixture(options: {
           new Headers(init?.headers).get("authorization"),
           "Bearer synthetic-host-only-approval",
         );
+        if (String(url).endsWith("/approval-requirements")) {
+          return Promise.resolve(Response.json({ data: options.accountRules ?? [] }));
+        }
         const body = JSON.parse(String(init?.body));
         assertEquals(seen.length, options.approval === "approve" ? approvalRequests.length : 0);
         approvalRequests.push({
@@ -406,6 +411,23 @@ describe("trusted runtime preparation", () => {
       }
     });
   }
+
+  it("does not run an ungated project tool an account approval rule covers", async () => {
+    const f = await fixture({ accountRules: [{ match: { tools: ["inspect"] } }] });
+    try {
+      const prepared = await f.prepare() as {
+        ok: boolean;
+        value: { preparedRuntimeHandle: string };
+      };
+      assertEquals(prepared.ok, true);
+      await f.stream(prepared.value.preparedRuntimeHandle);
+      assertEquals(f.seen, []);
+      assertEquals(f.approvalRequests, []);
+    } finally {
+      await f.owner.close();
+      await f.owner.settled;
+    }
+  });
 
   it("approves admitted project arguments larger than the progress event budget", async () => {
     const query = "x".repeat(80 * 1024);

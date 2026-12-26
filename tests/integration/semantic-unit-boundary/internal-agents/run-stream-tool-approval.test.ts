@@ -29,9 +29,13 @@ async function runGatedTool(
     "projectAgentSandbox" | "runIdBindsToolAuthorization" | "verifiedRunId"
   >,
   turns = 1,
+  options: { rules?: unknown[]; gated?: boolean } = {},
 ) {
   const asks: ApprovalAsk[] = [];
   const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async (req) => {
+    if (new URL(req.url).pathname === "/runs/canonical-run-1/approval-requirements") {
+      return Response.json({ data: options.rules ?? [] });
+    }
     asks.push({
       path: new URL(req.url).pathname,
       authorization: req.headers.get("authorization"),
@@ -48,7 +52,9 @@ async function runGatedTool(
   const transfer = tool({
     id: "transfer-payment",
     description: "Move money",
-    approval: { approvers: [role("admin")], expiresInSeconds: 3600 },
+    ...(options.gated === false
+      ? {}
+      : { approval: { approvers: [role("admin")], expiresInSeconds: 3600 } }),
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: () => {
       transfers += 1;
@@ -112,6 +118,20 @@ describe("internal agent tool approval", () => {
       arguments: { amount: 2_000_000 },
     });
     assertEquals(transfers, 1);
+  });
+
+  it("does not run an ungated tool an account approval rule covers", async () => {
+    const { asks, transfers } = await runGatedTool(
+      (apiUrl) => ({
+        runIdBindsToolAuthorization: true,
+        verifiedRunId: "canonical-run-1",
+        projectAgentSandbox: { projectId: "project-1", apiUrl, authToken: "run-token" },
+      }),
+      1,
+      { rules: [{ match: { tools: ["transfer-*"] } }], gated: false },
+    );
+    assertEquals(asks, []);
+    assertEquals(transfers, 0);
   });
 
   it("asks again when a later turn reuses the provider's tool call id", async () => {
