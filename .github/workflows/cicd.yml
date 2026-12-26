@@ -517,6 +517,9 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=npm,tar \
             scripts/ci/npm-compatibility-artifact.ts pack npm dist/npm-compatibility "${GITHUB_SHA}"
+      - name: Refuse unapproved breaks to stable public exports
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        run: deno task public-api:check
       - name: Install runtime resolver fixture
         run: |
           npm ci --ignore-scripts --prefix tests/node/resolver-dependencies

@@ -25,11 +25,16 @@ The run creates its own child conversation.
 
 Affected exports
 
+- `./conversations#Conversation member-removed`
 - `./conversations#Conversation type-changed`
 - `./conversations#Conversation value-changed`
+- `./conversations#ConversationDetails member-removed`
 - `./conversations#ConversationDetails type-changed`
+- `./conversations#ConversationPage member-removed`
 - `./conversations#ConversationPage type-changed`
 - `./conversations#ConversationType export-removed`
+- `./conversations#CreateConversationInput member-removed`
+- `./conversations#ListConversationsParams member-removed`
 
 ### Changed: An agent run summary can have no requesting user
 

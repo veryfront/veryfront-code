@@ -1,0 +1,9 @@
+{
+  "name": "veryfront-public-api-types",
+  "private": true,
+  "description": "Types that the public API comparison resolves",
+  "dependencies": {
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.14"
+  }
+}

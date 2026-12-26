@@ -489,6 +489,41 @@ We follow [Semantic Versioning](https://semver.org/):
 - **Minor** (0.x.0): New features, backward-compatible changes
 - **Major** (x.0.0): Breaking changes
 
+### Change the public API
+
+Every entry point in `deno.json` has a status in `scripts/api/public-api.json`:
+
+| Status     | Promise                                                                    |
+| ---------- | -------------------------------------------------------------------------- |
+| `stable`   | Follows semantic versioning.                                               |
+| `beta`     | Documented and usable, but can change in a minor release.                  |
+| `internal` | For Veryfront's own packages and hosts. It can change in any release.      |
+| `remove`   | Repeats another entry point and is planned for removal.                    |
+
+CI compares the built package with the last npm release. It refuses the type
+breaks it can detect in a stable export, and a change to a released line in
+`tests/integration/public-api/`. A passing check is not proof: the limits are
+listed in `scripts/api/public-type-shape.ts`. Adding exports, optional properties and tests
+needs no approval.
+
+Keep the old export working where you can: add the new one, mark the old one
+`@deprecated` with its replacement, and remove it in the next major version. If a
+break is needed, record why and what a project has to change:
+
+```bash
+deno task build:npm
+deno task public-api:check --approve --reason "<why>" --migration "<what to change>"
+```
+
+This approves every reported break. For unrelated breaks, add
+`--only <entry>#<export>` and approve each one with its own reason.
+
+Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and
+[write an upgrade note](#write-an-upgrade-note) that lists each break key. A maintainer reviews the approval with the pull
+request. An approval counts until the next release contains it. Add
+`--compatible` only when no project has to change anything. After 1.0, any other
+approved break also needs a new major version.
+
 ### CI/CD Pipeline
 
 | Trigger       | Workflow   | Action                                                                 |

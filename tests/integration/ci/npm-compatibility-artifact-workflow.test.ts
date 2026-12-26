@@ -127,6 +127,11 @@ describe("canonical npm artifact workflow", () => {
       ),
       "The producer must create the package-version and SHA-256 manifest",
     );
+    const publicApi = steps.find((step) => step.run === "deno task public-api:check");
+    assert(publicApi, "The producer must refuse unapproved breaks to stable exports");
+    assertStringIncludes(String(publicApi.if), "github.event_name == 'pull_request'");
+    assertStringIncludes(String(publicApi.if), "github.event_name == 'merge_group'");
+    assertEquals(publicApi["continue-on-error"], undefined);
     const upload = steps.find((step) =>
       String(step.uses).startsWith("actions/upload-artifact@") &&
       asRecord(step.with, "artifact upload inputs").name ===
