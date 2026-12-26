@@ -201,6 +201,49 @@ describe("project session across proxy, API and CLI", () => {
             "matching",
           );
           assertEquals((await handler.processRequest(request(paired))).error?.status, 302);
+          // An account switch can leave the previous session on a narrower path.
+          const overlapping = paired + "; authToken=matching; authToken=next";
+          for (const age of [0, 301]) {
+            claims.independentUntil -= age;
+            const page = await handler.processRequest(resource("/dashboard", overlapping));
+            const apiToken = await handler.getTokenForApi(
+              resource("/_vf/api/project", overlapping),
+            );
+            assertEquals([page.error?.status, apiToken], [302, undefined]);
+            claims.independentUntil += age;
+          }
+          const extras = "; authToken=matching; authToken=other";
+          const ambiguous = await visit(
+            "/_vf/project-session?code=" + "z".repeat(43) + "&state=" +
+              await sessionDigest(challenge),
+            start.headers.getSetCookie()[0]!.split(";")[0]! + extras,
+          );
+          assertEquals(
+            ambiguous.headers.getSetCookie().some((v) => v.startsWith("__Host-authToken=")),
+            false,
+          );
+          const fresh = await visit("/dashboard", shared + "; authToken=matching");
+          const freshTarget = new URL(fresh.headers.get("location")!);
+          const stable = await visit(
+            freshTarget.pathname + freshTarget.search,
+            fresh.headers.getSetCookie()[0]!.split(";")[0]! + extras,
+          );
+          const stableChallenge = new URL(stable.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const observed = await visit(
+            "/_vf/project-session?code=" + "b".repeat(43) + "&state=" +
+              await sessionDigest(stableChallenge),
+            stable.headers.getSetCookie()[0]!.split(";")[0]! + extras,
+          );
+          const observedProof = observed.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          for (const extra of ["", "; " + shared, "; authToken=other"]) {
+            const cookies = observedProof + "; authToken=matching" + extra;
+            assertEquals(await handler.getTokenForApi(request(cookies)), "matching");
+          }
+          assertEquals(await handler.getTokenForApi(request(observedProof)), undefined);
           const preflight = await visit("/dashboard", shared);
           const kickoff = new URL(preflight.headers.get("location")!);
           const onCallback = await visit(
@@ -399,6 +442,20 @@ describe("project session across proxy, API and CLI", () => {
               undefined,
             );
             if (scoped === "authToken=matching") {
+              // Both paths could have seen a root cookie that was removed by
+              // sign-out. The asset exception must not admit a fresh page.
+              const navigations: HeadersInit[] = [
+                { cookie: sameCookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+                { cookie: sameCookie, accept: "text/html" },
+              ];
+              for (const headers of navigations) {
+                const page = new Request("https://" + host + "/dashboard", { headers });
+                assertEquals((await handler.processRequest(page)).error?.status, 302);
+              }
+              assertEquals(
+                await handler.getTokenForApi(resource("/dashboard", sameCookie)),
+                undefined,
+              );
               for (const path of ["/_vf/page", "/_vf/project-session", "/_vf/other"]) {
                 assertEquals(
                   (await handler.processRequest(resource(path, sameCookie))).error?.status,

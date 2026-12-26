@@ -21,6 +21,8 @@ import {
 import { normalizeProxyOriginFormPath } from "./request-path.ts";
 import { readProxyResponseJson } from "./response-body.ts";
 
+// A late optional callback must never overwrite another tab's session proof.
+const anonymousRetry = SESSION_FLOW + "-anonymous";
 const callback = "/_vf/project-session";
 const attributes = "Path=/; Secure; HttpOnly; SameSite=None";
 const valuePattern = /^[A-Za-z0-9_-]{43}$/;
@@ -169,17 +171,18 @@ function anonymous({ state, clear }: ActiveFlow) {
   return redirect(
     state.destination.href,
     clear,
-    HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes + "; Max-Age=60",
+    anonymousRetry + "=" + state.marker + "; " + attributes + "; Max-Age=60",
   );
 }
 
+function publicPreview(ctx: ProxyContext) {
+  // The protected preview gate sets discloseSourceSnapshot on success.
+  // A session valid only on the callback says nothing about protection.
+  return !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot;
+}
+
 function onFailure(flow: ActiveFlow, status: number) {
-  const { ctx } = flow;
-  if (
-    !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot &&
-    !ctx.hasProjectSession
-  ) return anonymous(flow);
-  return refuseFlow(flow, status);
+  return publicPreview(flow.ctx) ? anonymous(flow) : refuseFlow(flow, status);
 }
 
 function previewWithoutCookies({ url, origin }: SessionRequest) {
@@ -231,16 +234,16 @@ async function sessionMarkers(
   const { state, cookie } = flow;
   const { paired, pagePaired, pairedSubtree, independent } = pairing;
   const markers = new Set([current]);
-  if (state.callbackMarker !== current) return markers;
+  const unchanged = state.callbackMarker === current;
+  // A page and its assets can receive different subsets of the observed
+  // cookies. Only "+" markers also allow a short proof without its pair.
+  const prefix = unchanged && (independent || pairedSubtree) ? "+" : "=";
+  for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {
+    markers.add(prefix + digest);
+  }
+  if (!unchanged) return markers;
   markers.add(state.marker);
   if (pairedSubtree) markers.add(await pairedPathMarker("/_vf"));
-  if (independent || pairedSubtree) {
-    // Other paths can receive any subset, including just the root
-    // cookie. These fingerprints cannot grant preview user access.
-    for (const digest of [...state.pageDigests, ...await legacySessionDigests(cookie)]) {
-      markers.add("+" + digest);
-    }
-  }
   if (pagePaired && !paired) markers.add(await pairedPathMarker(state.destination.pathname));
   if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
 
@@ -253,7 +256,16 @@ async function installSession(flow: ActiveFlow, result: ExchangeResult) {
   // that cookie on sign-out must invalidate the proof immediately.
   const current = await sessionChangeMarker(cookie);
   const paired = Boolean(await matchingSession(cookie, result.sessionDigest));
-  if (!paired && current !== state.callbackMarker) return onFailure(flow, 409);
+  if (current !== state.callbackMarker) {
+    if (!paired) return onFailure(flow, 409);
+    // A previous account may still match on a narrower path. With multiple
+    // identities and a changed callback, return without installing a proof.
+    // The next navigation samples the new cookies before asking the API.
+    const digests = await legacySessionDigests(cookie);
+    if (digests.some((value) => value !== result.sessionDigest)) {
+      return redirect(state.destination.href, clear);
+    }
+  }
   // A pairing is continuous only if the page saw that same session or
   // the API just established it. A cookie scoped only to the callback
   // cannot extend access to the page or its assets.
@@ -288,12 +300,11 @@ async function completeExchange(flow: ActiveFlow, exchange: Exchange, code: stri
   const { ctx, state, clear, req } = flow;
   if (!state.callbackMarker) return refuseFlow(flow, 400);
   if (code === undefined) {
-    if (ctx.error?.status === 302 || ctx.error?.status === 403) {
-      return redirect(
-        buildProxyAuthRedirectUrl(state.destination, ctx.host),
-        clear,
-        HOST_SESSION + "=; " + attributes + "; Max-Age=0",
-      );
+    if (!publicPreview(ctx)) {
+      const target = buildProxyAuthRedirectUrl(state.destination, ctx.host);
+      // A late sign-in redirect must not delete another tab's new proof.
+      if (!readPlatformCookie(flow.cookie, HOST_SESSION)) return redirect(target, clear);
+      return redirect(target, clear, HOST_SESSION + "=; " + attributes + "; Max-Age=0");
     }
     return anonymous(flow);
   }
@@ -321,7 +332,7 @@ async function handleCallback(input: SessionRequest, exchange: Exchange, domain:
   const state = flowState(cookie, origin, name);
   const codes = url.searchParams.getAll("code");
   if (
-    !state && !ctx.error && ctx.environment === "preview" && url.searchParams.has("begin") &&
+    !state && publicPreview(ctx) && url.searchParams.has("begin") &&
     !codes.length && readPlatformCookie(cookie, name) === undefined
   ) {
     return previewWithoutCookies(input);
@@ -333,7 +344,7 @@ async function handleCallback(input: SessionRequest, exchange: Exchange, domain:
   // Yield to a newly installed session only, or the two paths can loop.
   const installed = readPlatformCookie(cookie, HOST_SESSION);
   if (
-    installed && !installed.startsWith("anonymous~") &&
+    installed &&
     state.hostMarker !== await hostMarker(cookie)
   ) {
     return redirect(state.destination.href, clear);
@@ -372,10 +383,10 @@ async function startSession(input: SessionRequest) {
     response.headers.set("cache-control", "no-store");
     return response;
   }
-  const preview = !ctx.error && !ctx.projectProbe && ctx.environment === "preview" &&
+  const preview = publicPreview(ctx) && !ctx.projectProbe &&
     !ctx.hasProjectSession && url.searchParams.get("__vf_preview_anonymous") !== "1" &&
     readPlatformCookie(cookie, LEGACY_SESSION) !== undefined &&
-    readPlatformCookie(cookie, HOST_SESSION) !== "anonymous~" + await sessionChangeMarker(cookie);
+    readPlatformCookie(cookie, anonymousRetry) !== await sessionChangeMarker(cookie);
   if (!protectedRedirect && !preview) return;
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   const verifier = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_")

@@ -368,6 +368,21 @@ describe("project browser exchange", () => {
     assertEquals(await projectSessionResponse(atLimit, publicPage, exchange), undefined);
     assertEquals((await projectSessionResponse(atLimit, context, exchange))?.status, 414);
   });
+  it("does not expire another tab's session on a protected callback without a proof", async () => {
+    const exchange = () => Promise.reject(new Error("unexpected exchange"));
+    const start = await begin(navigation("/dashboard", ""), context, exchange);
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const response = await projectSessionResponse(
+      navigation("/_vf/project-session?state=" + await sessionDigest(challenge), flow),
+      context,
+      exchange,
+    );
+    assertEquals(new URL(response!.headers.get("location")!).origin, "https://veryfront.org");
+    assertEquals(response?.headers.getSetCookie(), [
+      flow.split("=")[0] + "=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0",
+    ]);
+  });
   it("expires the previously installed proof when sign-in is required again", async () => {
     const exchange = () => Promise.reject(new Error("exchange unavailable"));
     const flow = await begin(navigation("/dashboard", local), context, exchange);
@@ -442,7 +457,7 @@ describe("project browser exchange", () => {
       assertEquals(fallback?.headers.get("location"), origin + "/story?q=1");
       assertEquals(fallback!.headers.getSetCookie()[0]!.includes("Max-Age=0"), true);
       const anonymous = fallback!.headers.getSetCookie()[1]!.split(";")[0]!;
-      assertEquals(anonymous.startsWith("__Host-authToken=anonymous~"), true);
+      assertEquals(anonymous.startsWith("__Host-projectFlow-anonymous="), true);
       assertEquals(
         await projectSessionResponse(
           navigation("/story?q=1", shared + "; " + anonymous),
@@ -458,6 +473,37 @@ describe("project browser exchange", () => {
       assertEquals(cleared[0]!.split("=")[0], cookie.split("=")[0]);
       assertEquals(cleared[0]!.includes("Max-Age=0"), true);
     }
+  });
+  it("uses the preview protection status when only the callback has a session", async () => {
+    const preview = { ...context, error: undefined };
+    const exchange = () => Promise.reject(new Error("exchange unavailable"));
+    const start = await begin(navigation("/story", mixed), preview, exchange, local);
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const callback = navigation(
+      "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+      local + "; " + flow,
+    );
+    const verified = { ...preview, hasProjectSession: true };
+    const protectedResult = await projectSessionResponse(
+      callback,
+      { ...verified, discloseSourceSnapshot: true },
+      exchange,
+    );
+    assertEquals(protectedResult?.status, 503);
+    assertEquals(protectedResult?.headers.getSetCookie().length, 1);
+    const fallback = await projectSessionResponse(callback, verified, exchange);
+    assertEquals(fallback?.status, 302);
+    assertEquals(fallback?.headers.get("location"), origin + "/story");
+    const anonymous = fallback!.headers.getSetCookie()[1]!.split(";")[0]!;
+    assertEquals(
+      await projectSessionResponse(
+        navigation("/story", shared + "; " + anonymous),
+        preview,
+        exchange,
+      ),
+      undefined,
+    );
   });
   it("lets a successful overlapping exchange replace an anonymous fallback", async () => {
     const preview = { ...context, error: undefined };
@@ -488,6 +534,50 @@ describe("project browser exchange", () => {
     assertEquals(
       second?.headers.getSetCookie().some((v) => v.startsWith("__Host-authToken=proof~")),
       true,
+    );
+  });
+  it("keeps a successful sign-in when an in-flight anonymous response arrives last", async () => {
+    const preview = { ...context, error: undefined };
+    const pending = Promise.withResolvers<null>();
+    const exchange = () => pending.promise;
+    const start = await begin(navigation("/slow"), preview, exchange);
+    const challenge = new URL(start!.headers.get("location")!).searchParams.get("code_challenge")!;
+    const flow = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+    const slow = projectSessionResponse(
+      navigation(
+        "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+        shared + "; " + flow,
+      ),
+      preview,
+      exchange,
+    );
+    const fast = await begin(navigation("/fast"), preview, exchange);
+    const fastChallenge = new URL(fast!.headers.get("location")!).searchParams.get(
+      "code_challenge",
+    )!;
+    const signedIn = await projectSessionResponse(
+      navigation(
+        "/_vf/project-session?code=" + "f".repeat(43) + "&state=" +
+          await sessionDigest(fastChallenge),
+        shared + "; " + fast!.headers.getSetCookie()[0]!.split(";")[0]!,
+      ),
+      preview,
+      () =>
+        Promise.resolve({ token: "host-fixture", expires_in: 300, sessionDigest: "d".repeat(43) }),
+    );
+    const proof = signedIn!.headers.getSetCookie()[1]!.split(";")[0]!;
+    assertEquals(proof.startsWith("__Host-authToken=host-fixture~"), true);
+    pending.resolve(null);
+    const fallback = await slow;
+    assertEquals(fallback?.headers.get("location"), origin + "/slow");
+    const cookies = fallback!.headers.getSetCookie();
+    assertEquals(cookies.some((value) => value.startsWith("__Host-authToken=")), false);
+    const retry = cookies[1]!.split(";")[0]!;
+    assertEquals(stripUserTokenCookie(proof + "; " + retry), undefined);
+    assertEquals(extractUserToken(proof + "; " + retry), extractUserToken(proof));
+    assertEquals(
+      await projectSessionResponse(navigation("/slow", shared + "; " + retry), preview, exchange),
+      undefined,
     );
   });
   it("uses a private verifier and returns only to the project path", async () => {
@@ -596,6 +686,11 @@ describe("project browser exchange", () => {
       exchange,
     );
     assertEquals(paired?.headers.get("location"), origin + "/page");
+    // A surviving cookie for the former account cannot authorize the
+    // newly arrived account. Only clear this flow and recheck on return.
+    assertEquals(paired?.headers.getSetCookie(), [
+      flow.split("=")[0] + "=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0",
+    ]);
   });
   it("returns an anonymous preview once when a legacy cookie applies only to the initial path", async () => {
     const preview = { ...context, error: undefined };
@@ -609,7 +704,7 @@ describe("project browser exchange", () => {
       exchange,
     );
     const anonymous = response!.headers.getSetCookie().find((v) =>
-      v.startsWith("__Host-authToken=")
+      v.startsWith("__Host-projectFlow-anonymous=")
     )!.split(";")[0]!;
     assertEquals(
       await projectSessionResponse(

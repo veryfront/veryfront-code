@@ -1,5 +1,6 @@
 import type { TokenRequestOptions, TokenScope } from "./token-manager.ts";
 import { createAbortError } from "#veryfront/utils/abort.ts";
+import { isBrowserNavigation } from "./error-response.ts";
 import { OAuthTokenRequestError } from "./oauth-client.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
@@ -102,6 +103,39 @@ export async function matchingSession(header: string, digest: string) {
   for (const token of legacyValues(header)) {
     if (await sessionDigest(token) === digest) return token;
   }
+}
+
+// A previous session can still match on a narrower path after an account
+// switch. Require a new exchange if any additional value was not observed
+// on the page or callback. Only the signed digest chooses the preview token.
+async function hasNewSession(header: string, markers: string[], signedDigest: string) {
+  if (!markers.length) return false;
+  const digests = await legacySessionDigests(header);
+  return digests.some((digest) =>
+    digest !== signedDigest && !markers.includes("=" + digest) && !markers.includes("+" + digest)
+  );
+}
+
+function isAssetRead(req: Request, path: string) {
+  if (req.method !== "GET" && req.method !== "HEAD") return false;
+  return /\.(?:m?js|css|woff2?|ttf|svg|png|jpe?g|gif|webp|avif|ico)$/i.test(path);
+}
+
+async function unchangedSession(
+  req: Request,
+  path: string,
+  cookies: string,
+  markers: string[],
+  current: string,
+) {
+  if (path === "/_vf/project-session") return markers[0] === current;
+  if (markers.includes(current)) return true;
+  // Assets can see only a subset of the cookies. A new navigation must
+  // match an observed set or establish its own session. An empty subset
+  // cannot distinguish a path-scoped cookie from a removed root cookie.
+  if (isBrowserNavigation(req) || !markers.some((m) => m.startsWith("+"))) return false;
+  if (!isAssetRead(req, path) && markers.includes(await pairedPathMarker("/_vf"))) return false;
+  return (await legacySessionDigests(cookies)).every((digest) => markers.includes("+" + digest));
 }
 
 // A cookie sent on the original path would also be sent on its descendants.
@@ -224,16 +258,16 @@ export async function resolveProxyRequestToken(
         req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken));
     if (!probe) {
       const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
-      if (projectSession && !paired) {
+      if (
+        projectSession && paired &&
+        await hasNewSession(cookies, markers, projectSession.sessionDigest)
+      ) {
+        projectSession = undefined;
+      } else if (projectSession && !paired) {
         const current = await sessionChangeMarker(cookies);
         // Only the first marker was observed at the callback. A page-scoped
         // marker must not mask sign-out on the path that held the session.
-        const unchanged = url.pathname === "/_vf/project-session"
-          ? markers[0] === current
-          : markers.includes(current) || (markers.some((m) => m.startsWith("+")) &&
-            (await legacySessionDigests(cookies)).every((digest) =>
-              markers.includes("+" + digest)
-            ));
+        const unchanged = await unchangedSession(req, url.pathname, cookies, markers, current);
         if (
           projectSession.independentUntil <= Date.now() / 1000 ||
           (markers.length > 0 && !unchanged) || await lostPathSession(url.pathname, markers)
@@ -241,7 +275,7 @@ export async function resolveProxyRequestToken(
           projectSession = undefined;
         }
       }
-      userToken = scope === "preview" ? paired : undefined;
+      userToken = scope === "preview" && projectSession ? paired : undefined;
     }
   }
   const useSignedInternalControlPlaneToken = options.allowSignedInternalControlPlaneToken &&
