@@ -69,11 +69,14 @@ process can receive requests. The executor must be ready before `render()`.
 A request whose grant expires during shared publication or readiness frees
 its slot at expiry. The launch continues for other waiters.
 
-The supervisor supplies `launchTimeoutMs` as a positive integer within the
-portable timer range. One deadline covers the shared call to `start()` even
-if all waiters leave. Later requests cannot extend it. A timeout retires the
-owner and triggers confirmed shutdown before the pool admits a replacement.
-The supervisor still needs to bound artifact publication separately.
+The supervisor supplies separate budgets for `prepare()` (`publicationTimeoutMs`)
+and `start()` (`launchTimeoutMs`). Each is a positive integer within the portable
+timer range. Each deadline starts once, even if all waiters leave. Later
+requests cannot extend it. A timeout retires the owner. Late publication
+cannot create an executor. The artifact owner's `release()` must stop further
+writes and wait for pending writes before deleting files. The pool retains
+capacity until shutdown and cleanup succeed. A permanently blocked write
+therefore keeps its generation reserved.
 
 The supervisor reports unexpected process exit through that launch's
 `onExit()` callback. This retires the failed owner even when idle. A delayed
@@ -84,7 +87,7 @@ retirement itself waits for requests to drain and the executor to stop.
 A failed publication, mismatched graph or failed launch also retires the
 owner. An individual request error leaves the ready executor available.
 During startup cleanup, a caller can disconnect or reach grant expiry
-without interrupting retirement. The renderer logs launch timeouts and
+without interrupting retirement. The renderer logs startup timeouts and
 cleanup failures even when all callers have left. If startup and cleanup
 both fail, remaining callers receive an `AggregateError` with the startup
 failure as its cause.
