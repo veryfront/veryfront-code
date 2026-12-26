@@ -13,6 +13,9 @@ const template = { inquiryTemplateId: "itmpl_ABC123" };
 const inputs: Record<string, Record<string, string>> = {
   persona__list_inquiries: {},
   persona__get_inquiry: inquiry,
+  persona__list_user_audit_logs: {},
+  persona__get_user_audit_log: { userAuditLogId: "ual_ABC123" },
+  persona__search_webhook_events: {},
   persona__list_inquiry_templates: {},
   persona__get_inquiry_template: template,
   persona__list_inquiry_template_versions: template,
