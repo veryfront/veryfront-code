@@ -2410,6 +2410,119 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
     }
   });
 
+  it("identifies native API permission refusals without exposing condition details", async () => {
+    useApiToken();
+    const lead = "The Veryfront API refused this workflow run's token for list_repos (GitHub); " +
+      "GitHub was not called";
+    for (const capability of ["project.integrations.read", "project.integrations.connect"]) {
+      const error = await refusalFor(() =>
+        Response.json({
+          isError: true,
+          content: [{
+            type: "text",
+            text: "Insufficient permissions to use this integration tool",
+          }],
+          structuredContent: { detail: "SECRET_PAYLOAD requires project.other.read" },
+          _meta: {
+            condition: {
+              slug: "authorization-denied",
+              status: 403,
+              retryable: false,
+              detail: `SECRET_DETAIL requires ${capability};SECRET_DETAIL`,
+            },
+          },
+        })
+      );
+      assertEquals(
+        error.message,
+        `${lead}: the token lacks ${capability}. The person or key that started the run, ` +
+          `or the schedule's writer, needs ${capability} in this project.`,
+      );
+      assertEquals(error.status, 403);
+      assertEquals(error.message.includes("SECRET"), false);
+      assertEquals(error.message.includes("project.other.read"), false);
+    }
+
+    const withoutCapability = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        _meta: { condition: { slug: "authorization-denied", status: 403, retryable: false } },
+      })
+    );
+    assertEquals(
+      withoutCapability.message,
+      `${lead}: the token lacks a permission this call needs (the API answered authorization-denied)`,
+    );
+
+    const unauthenticated = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        _meta: { condition: { slug: "authentication-required", status: 401, retryable: false } },
+      })
+    );
+    assertEquals(unauthenticated.message, `${lead}: the API answered 401`);
+    assertEquals(unauthenticated.status, 401);
+  });
+
+  it("does not attribute provider or malformed conditions to the API's token", async () => {
+    useApiToken();
+    for (
+      const condition of [
+        { slug: "integration-provider-permission-denied", status: 403, retryable: false },
+        { slug: "authorization-denied", status: 401, retryable: false },
+        { slug: "authentication-required", status: 403, retryable: false },
+        { slug: "authorization-denied", status: 403 },
+        undefined,
+      ]
+    ) {
+      const error = await refusalFor(() =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: {
+            slug: "authorization-denied",
+            status: 403,
+            detail: "SECRET_DETAIL requires project.integrations.read",
+          },
+          _meta: { condition },
+        })
+      );
+      assertEquals(error.message.startsWith("GitHub refused"), true);
+      assertEquals(error.message.includes("SECRET_DETAIL"), false);
+      assertEquals(error.message.includes("project.integrations.read"), false);
+    }
+  });
+
+  it("keeps connection recovery ahead of a native API permission condition", async () => {
+    useApiToken();
+    const error = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: {
+          error: "reconnect_required",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
+        },
+        _meta: {
+          condition: {
+            slug: "authorization-denied",
+            status: 403,
+            retryable: false,
+            detail: "Access denied: requires project.integrations.read",
+          },
+        },
+      })
+    );
+    assertEquals(
+      error.message,
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(error.message.includes("ocs_secret"), false);
+  });
+
   it("uses the integration id when the catalog does not list the integration", async () => {
     useApiToken();
 

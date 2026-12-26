@@ -147,6 +147,43 @@ describe("StepExecutor integration tool calls", () => {
     );
   });
 
+  it("names a native API permission refusal and never retries the step", async () => {
+    setIntegrationEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+    let calls = 0;
+    const result = await withMockFetch(
+      () => {
+        calls++;
+        return Promise.resolve(Response.json({
+          isError: true,
+          content: [{
+            type: "text",
+            text: "Insufficient permissions to use this integration tool",
+          }],
+          _meta: {
+            condition: {
+              slug: "authorization-denied",
+              status: 403,
+              retryable: false,
+              detail: "Access denied: requires project.integrations.read",
+            },
+          },
+        }));
+      },
+      () => runListCasesStep({ maxAttempts: 3, backoff: "fixed", initialDelay: 1 }),
+    );
+    assertEquals(result.success, false);
+    assertEquals(calls, 1);
+    assertEquals(
+      result.error,
+      "The Veryfront API refused this workflow run's token for list_cases (Salesforce); " +
+        "Salesforce was not called: the token lacks project.integrations.read. The person or key " +
+        "that started the run, or the schedule's writer, needs project.integrations.read in this project.",
+    );
+  });
+
   it("does not retry a permanent refusal under the step's retry policy", async () => {
     setIntegrationEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
