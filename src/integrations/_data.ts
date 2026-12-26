@@ -26856,6 +26856,11 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Only return messages with these label IDs (e.g. INBOX, UNREAD)",
           },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include messages from Spam and Trash. Defaults to false.",
+          },
           "pageToken": {
             "type": "string",
             "in": "query",
@@ -26958,6 +26963,11 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Maximum number of message summaries to return (1-50)",
             "default": 10,
+          },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include messages from Spam and Trash. Defaults to false.",
           },
           "pageToken": {
             "type": "string",
@@ -27250,6 +27260,11 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Only return threads with these label IDs",
           },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include threads from Spam and Trash. Defaults to false.",
+          },
           "pageToken": {
             "type": "string",
             "in": "query",
@@ -27379,6 +27394,11 @@ export const connectors: IntegrationConfig[] = [
             "default": 20,
           },
           "q": { "type": "string", "in": "query", "description": "Gmail search query" },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include drafts from Spam and Trash. Defaults to false.",
+          },
           "pageToken": {
             "type": "string",
             "in": "query",
