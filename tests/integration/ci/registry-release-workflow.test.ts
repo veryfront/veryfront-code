@@ -1356,6 +1356,60 @@ printf '%064d  %s\n' 0 "$1"
     );
   });
 
+  it("publishes the prepared section after a later fix or a new pending note", async () => {
+    const jobs = await readJobs();
+    const check = namedStep(asRecord(jobs.release, "release"), "Check stable changelog");
+    await withTempDir(async (cwd) => {
+      await Deno.mkdir(cwd + "/scripts");
+      await Deno.copyFile(
+        new URL("../../../scripts/release-changelog.ts", import.meta.url),
+        cwd + "/scripts/release-changelog.ts",
+      );
+      const run = (script: string) =>
+        new Deno.Command("bash", {
+          args: ["-eu", "-c", script],
+          cwd,
+          clearEnv: true,
+          env: { PATH: Deno.env.get("PATH")!, VERSION: "2.0.0" },
+        }).output();
+      const setup = await run(`
+        git init -q
+        git config user.name Tester
+        git config user.email test@example.com
+        echo '{"version":"2.0.0-rc"}' > deno.json
+        printf '## Unreleased\\n\\n### Fixed: Retry once\\n' > CHANGELOG.md
+        git add deno.json CHANGELOG.md
+        git commit -qm pending
+        echo '{"version":"2.0.0"}' > deno.json
+        deno run --no-config --allow-read --allow-write scripts/release-changelog.ts prepare > expected.md
+        git commit -qam release
+        echo '{"version":"2.0.0","tasks":{}}' > deno.json
+        git commit -qam fix
+      `);
+      assertEquals(setup.code, 0, decoder.decode(setup.stderr));
+      const expected = await Deno.readTextFile(cwd + "/expected.md");
+      const verify = async () => {
+        const result = await run(String(check.run));
+        assertEquals(result.code, 0, decoder.decode(result.stderr));
+        assertEquals(await Deno.readTextFile(cwd + "/veryfront-2.0.0.md"), expected);
+      };
+      await verify();
+      const file = cwd + "/CHANGELOG.md";
+      const pending = (await Deno.readTextFile(file)).replace(
+        "## Unreleased",
+        "## Unreleased\n\n### Added: Next version",
+      );
+      await Deno.writeTextFile(file, pending);
+      const next = await run("git commit -qam next");
+      assertEquals(next.code, 0, decoder.decode(next.stderr));
+      await verify();
+      await Deno.writeTextFile(file, pending.replace("Retry once", "Altered"));
+      const altered = await run("git commit -qam altered");
+      assertEquals(altered.code, 0, decoder.decode(altered.stderr));
+      assertEquals((await run(String(check.run))).code, 1);
+    });
+  });
+
   it("checks the release section before npm and prepends it to generated source notes", async () => {
     const jobs = await readJobs();
     const release = asRecord(jobs.release, "stable release job");
@@ -1395,7 +1449,8 @@ printf '%064d  %s\n' 0 "$1"
       assertStringIncludes(output, "--generate-notes\n");
       assertStringIncludes(
         output,
-        section + "\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v2.0.0",
+        section +
+          "\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v2.0.0",
       );
     });
   });

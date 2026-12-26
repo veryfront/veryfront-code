@@ -245,7 +245,7 @@ jobs:
           base="$TEST_LAYOUT_MIGRATION_BASE_REF"
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" != "$(git show "$base:deno.json" | jq -r '.version')" ]]; then
             git fetch --tags origin
-            deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check "$base"
+            deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check
           fi
       - name: Run ${{ matrix.check }}
         run: |
@@ -2270,7 +2270,7 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check HEAD^ \
+          deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check \
             > "veryfront-${VERSION}.md"
 
       - name: Publish tested stable npm artifact

@@ -137,11 +137,36 @@ function prepare(source: string, version: string, date: string) {
   };
 }
 
+// Merge groups and manual retries can include changes after the version bump.
+// Walk the release branch only, ignoring unrelated edits to deno.json.
+function preparationCommit(version: string): string {
+  const changes = git(
+    "log",
+    "--first-parent",
+    "--format=%H",
+    "--",
+    "deno.json",
+  );
+  for (const commit of changes.trim().split("\n")) {
+    const parent = JSON.parse(git("show", commit + "^:deno.json"));
+    if (parent.version !== version) return commit;
+  }
+  throw new Error("Cannot find the version bump for " + version);
+}
+
+function releasedHistory(source: string): string {
+  const [, pending, ...history] = splitHeadings(source, "## ");
+  if (!pending?.startsWith("Unreleased\n")) {
+    throw new Error("Expected Unreleased at the top of the changelog.");
+  }
+  return history.join("## ");
+}
+
 if (import.meta.main) {
   const { version } = JSON.parse(Deno.readTextFileSync("deno.json"));
   const file = "CHANGELOG.md";
   const source = Deno.readTextFileSync(file);
-  const [mode, base] = Deno.args;
+  const [mode] = Deno.args;
   if (mode === "prepare") {
     const result = prepare(
       source,
@@ -150,19 +175,24 @@ if (import.meta.main) {
     );
     Deno.writeTextFileSync(file, result.changelog);
     console.log(result.notes);
-  } else if (mode === "check" && base) {
+  } else if (mode === "check") {
+    const commit = preparationCommit(version);
+    const prepared = git("show", commit + ":" + file);
     // Pin the preparation date so a queue delay or a retry across midnight
     // produces the same release body.
-    const date = /^## [\d.]+ - (\d{4}-\d{2}-\d{2})$/m.exec(source)?.[1];
+    const date = /^## [\d.]+ - (\d{4}-\d{2}-\d{2})$/m.exec(prepared)?.[1];
     const expected = date &&
-      prepare(git("show", base + ":" + file), version, date);
-    if (!expected || expected.changelog !== source) {
+      prepare(git("show", commit + "^:" + file), version, date);
+    if (
+      !expected || expected.changelog !== prepared ||
+      releasedHistory(source) !== releasedHistory(prepared)
+    ) {
       throw new Error(
         "Restore CHANGELOG.md from the base and run deno task release:changelog.",
       );
     }
     console.log(expected.notes);
   } else {
-    throw new Error("Expected prepare or check <base>");
+    throw new Error("Expected prepare or check");
   }
 }

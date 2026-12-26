@@ -101,16 +101,20 @@ describe("stable release changelog", () => {
         "refs/tags/v1.0.0",
         await git(root, "write-tree"),
       );
-      await Deno.writeTextFile(root + "/deno.json", '{"version":"2.0.0"}');
       await Deno.writeTextFile(
         file,
         intro + "### Added: New feature\n\nExample.\n\n" + history,
       );
-      await git(root, "add", "CHANGELOG.md");
-      const base = await git(root, "write-tree");
+      await git(root, "config", "user.name", "Tester");
+      await git(root, "config", "user.email", "test@example.com");
+      await Deno.writeTextFile(root + "/deno.json", '{"version":"2.0.0-rc"}');
+      await git(root, "add", "CHANGELOG.md", "deno.json");
+      await git(root, "commit", "-qm", "pending");
+      await Deno.writeTextFile(root + "/deno.json", '{"version":"2.0.0"}');
       const prepared = await release(root, "prepare");
       assertEquals(prepared.code, 0, prepared.error);
-      const checked = await release(root, "check", base);
+      await git(root, "commit", "-qam", "release");
+      const checked = await release(root, "check");
       assertEquals(checked.code, 0, checked.error);
       assertEquals(checked.output, prepared.output);
       const stale = (await Deno.readTextFile(file)).replace(
@@ -118,7 +122,7 @@ describe("stable release changelog", () => {
         "Something else.",
       );
       await Deno.writeTextFile(file, stale);
-      const rejected = await release(root, "check", base);
+      const rejected = await release(root, "check");
       assertEquals(rejected.code, 1);
       assertStringIncludes(rejected.error, "release:changelog");
       assertEquals(await Deno.readTextFile(file), stale);

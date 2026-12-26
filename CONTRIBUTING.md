@@ -473,9 +473,10 @@ deno task release:changelog
 
 Commit the generated changelog with the version bump. The task groups entries
 under the new version and UTC date and leaves an empty `Unreleased` section.
-CI repeats the transformation against the PR base and again before npm
-publication. If an entry lands while the PR waits, refresh the branch, restore
-the base changelog and run the task again.
+CI replays the transformation from the parent of the version bump. If an entry
+lands before the bump, refresh the branch, restore the base changelog and run
+the task again. Later commits can add entries to `Unreleased` without changing
+the notes for this version. CI checks the dated notes again before publication.
 
 On merge, CI tags the tested commit and puts the version section above the
 generated GitHub release notes. Leave tag creation to CI.
