@@ -84,6 +84,7 @@ import {
   sweepExpiredWorkflowRunsWhenDue,
   workflowRetentionSweepKey,
 } from "./workflow-run-retention.ts";
+import { DIRECT_TOOL_TIMEOUT_MS } from "#veryfront/server/runtime-handler/timeout-manager.ts";
 import { adaptManagedEvalRunStream } from "./managed-eval-run-stream.ts";
 import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts";
 import { agentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
@@ -6370,6 +6371,8 @@ async function executeEvalRun(
   const projectFs = ctx.adapter.fs;
   const runOptions: RunEvalOptions = {
     adapters,
+    // The task deadline covers the entire dataset. Bound each tool case separately.
+    ...(definition.targetKind === "tool" ? { recordTimeoutMs: DIRECT_TOOL_TIMEOUT_MS } : {}),
     baseDir: ctx.projectDir,
     // Virtual-filesystem project files live behind the adapter, not on this host's disk.
     // A disk adapter keeps resolving dataset paths against `baseDir`.

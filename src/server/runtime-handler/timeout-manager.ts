@@ -22,7 +22,7 @@ const baseLogger = getBaseLogger("SERVER");
 const logger = baseLogger.component("runtime-handler");
 
 // Leave time for the control plane to receive the failure before its 30s transport timeout.
-const DIRECT_TOOL_TIMEOUT_MS = 25_000;
+export const DIRECT_TOOL_TIMEOUT_MS = 25_000;
 export const DIRECT_TOOL_RUN_PATH = "/api/control-plane/tools/run";
 const monotonicNow = performance.now.bind(performance);
 // Request cloning replaces the signal, so carry the original deadline across

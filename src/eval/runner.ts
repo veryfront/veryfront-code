@@ -528,8 +528,11 @@ async function runRecord(
   repetition: number,
   runId: string,
   signal?: AbortSignal,
-  onTargetFinished?: (record: EvalRecord) => void,
-  onToolInvoked?: (input: unknown) => void,
+  deadline?: {
+    check: () => void;
+    onTargetFinished: (record: EvalRecord) => void;
+    onToolInvoked: (input: unknown) => void;
+  },
 ): Promise<EvalRecord> {
   const started = Date.now();
   let result: EvalAgentAdapterResult | EvalToolAdapterResult;
@@ -549,8 +552,9 @@ async function runRecord(
         runId,
         signal,
         (invokedInput) => {
+          deadline?.check();
           toolInvoked = true;
-          onToolInvoked?.(invokedInput);
+          deadline?.onToolInvoked(invokedInput);
         },
       );
       result = toolRun.result;
@@ -604,11 +608,13 @@ async function runRecord(
     ...(result.error ? { error: result.error } : {}),
   };
 
-  onTargetFinished?.(record);
+  deadline?.check();
+  deadline?.onTargetFinished(record);
 
   // Once the record deadline passed, the record is already reported as timed
   // out. Stop before each grading stage so no evaluator starts new work.
   const stopIfTimedOut = (): void => {
+    deadline?.check();
     if (signal?.aborted) throw signal.reason;
   };
 
@@ -665,6 +671,7 @@ async function runRecord(
     record.completed = false;
   }
 
+  deadline?.check();
   return record;
 }
 
@@ -707,52 +714,54 @@ async function runRecordWithinTimeout(
   // Set once a tool target was invoked, so a timeout still reports the mapped
   // input the tool actually received.
   let executionInput: { value: unknown } | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<EvalRecord>((resolve) => {
-    timer = setTimeout(() => {
-      const error = EVAL_RECORD_TIMEOUT.create({
-        detail: `Eval "${definition.id}" case "${example.id}" did not finish within ${
-          formatRecordTimeout(timeoutMs)
-        }.`,
-        context: { evalId: definition.id, exampleId: example.id, repetition, timeoutMs },
-      });
-      controller.abort(error);
-      const timeoutMessage = error.detail ?? error.message;
-      if (targetRecord) {
-        resolve({
-          // `durationMs` stays the target's own measure, as on a record that
-          // finished grading. The whole-case wait is reported through progress.
-          ...targetRecord,
-          outcome: undefined,
-          completed: false,
-          error: [targetRecord.error, timeoutMessage].filter(Boolean).join("; "),
-          // Grading never finished, so no metric or check result is reported.
-          metrics: [],
-          checks: [],
-        });
-        return;
-      }
+  const now = performance.now.bind(performance);
+  const expiresAt = now() + timeoutMs;
+  const { promise: timedOut, resolve } = Promise.withResolvers<EvalRecord>();
+  const expire = () => {
+    if (controller.signal.aborted) return;
+    const error = EVAL_RECORD_TIMEOUT.create({
+      detail: `Eval "${definition.id}" case "${example.id}" did not finish within ${
+        formatRecordTimeout(timeoutMs)
+      }.`,
+      context: { evalId: definition.id, exampleId: example.id, repetition, timeoutMs },
+    });
+    controller.abort(error);
+    const timeoutMessage = error.detail ?? error.message;
+    if (targetRecord) {
       resolve({
-        id: `${example.id}:${repetition}`,
-        evalId: definition.id,
-        exampleId: example.id,
-        repetition,
-        input: example.input,
-        ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
-        output: undefined,
-        ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
-        ...(executionInput ? { executionInput: executionInput.value } : {}),
-        metadata: example.metadata ?? {},
-        trace: normalizeTrace(),
-        usage: {},
-        durationMs: Date.now() - started,
+        // `durationMs` stays the target's own measure, as on a record that
+        // finished grading. The whole-case wait is reported through progress.
+        ...targetRecord,
+        outcome: undefined,
         completed: false,
-        error: timeoutMessage,
+        error: [targetRecord.error, timeoutMessage].filter(Boolean).join("; "),
+        // Grading never finished, so no metric or check result is reported.
         metrics: [],
         checks: [],
       });
-    }, timeoutMs);
-  });
+      return;
+    }
+    resolve({
+      id: `${example.id}:${repetition}`,
+      evalId: definition.id,
+      exampleId: example.id,
+      repetition,
+      input: example.input,
+      ...(example.expectedOutcome ? { expectedOutcome: example.expectedOutcome } : {}),
+      output: undefined,
+      ...(Object.hasOwn(example, "reference") ? { reference: example.reference } : {}),
+      ...(executionInput ? { executionInput: executionInput.value } : {}),
+      metadata: example.metadata ?? {},
+      trace: normalizeTrace(),
+      usage: {},
+      durationMs: Date.now() - started,
+      completed: false,
+      error: timeoutMessage,
+      metrics: [],
+      checks: [],
+    });
+  };
+  const timer = setTimeout(expire, timeoutMs);
   const work = runRecord(
     definition,
     options,
@@ -760,18 +769,25 @@ async function runRecordWithinTimeout(
     repetition,
     runId,
     options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
-    (record) => {
-      targetRecord = { ...record };
-    },
-    (input) => {
-      executionInput = { value: input };
+    {
+      // Synchronous work and promise continuations can outrun the timer callback.
+      check() {
+        if (now() >= expiresAt) expire();
+        controller.signal.throwIfAborted();
+      },
+      onTargetFinished(record) {
+        targetRecord = { ...record };
+      },
+      onToolInvoked(input) {
+        executionInput = { value: input };
+      },
     },
   );
   // A record abandoned at its deadline may still settle later; nothing waits
   // for it, and the run moves on to the next record.
   work.catch(() => {});
   try {
-    return await Promise.race([work, timedOut]);
+    return await Promise.race([timedOut, work]);
   } finally {
     clearTimeout(timer);
   }

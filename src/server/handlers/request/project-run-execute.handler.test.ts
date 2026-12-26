@@ -6061,6 +6061,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         return await createDeps().findEvalById(evalId, options);
       },
       runEval: async (definition, options) => {
+        assertEquals(options.recordTimeoutMs, undefined);
         receivedRepetitions = definition.repetitions;
         options.onProgress?.({
           type: "record-finished",
@@ -6580,6 +6581,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           },
         }),
       );
+      let recordTimeoutMs: number | undefined;
       const reports: EvalReport[] = [];
       const handler = new ProjectRunExecuteHandler(createDeps({
         runTask: runTaskDefinition,
@@ -6604,7 +6606,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         createEvalAgentAdapter: () => {
           throw new Error("Unexpected agent adapter");
         },
-        runEval: runEvalDefinition,
+        runEval: (definition, options) => {
+          recordTimeoutMs = options.recordTimeoutMs;
+          return runEvalDefinition(definition, options);
+        },
         uploadEvalReport: async ({ report, reportPath }) => {
           reports.push(report);
           return reportPath;
@@ -6624,8 +6629,13 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       const result = await handler.handle(request, createCtx(publicKeyPem));
       assertExists(result.response);
       assertEquals(result.response.status, 200);
-      return { payload: await result.response.json(), calls, reports };
+      return { payload: await result.response.json(), calls, reports, recordTimeoutMs };
     }
+
+    it("bounds each hosted tool example independently of the task deadline", async () => {
+      const { recordTimeoutMs } = await runToolEval("shout");
+      assertEquals(recordTimeoutMs, 25_000);
+    });
 
     for (const target of ["tool:shout", "shout"]) {
       it(`executes ${target} once per example without an agent`, async () => {
