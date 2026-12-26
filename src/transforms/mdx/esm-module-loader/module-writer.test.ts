@@ -3,6 +3,7 @@ import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts"
 import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { makeTempDir, remove, writeTextFile } from "#veryfront/testing/deno-compat.ts";
 import { __moduleWriterInternals, buildMdxModuleCacheIdentity } from "./module-writer.ts";
 import { mdxRenderer } from "../index.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
@@ -224,11 +225,11 @@ describe("MDX root module cache identity", () => {
 });
 
 it("keeps a failed MDX dependency out of module loader logs", async () => {
-  const projectDir = await Deno.makeTempDir({ prefix: "vf-mdx-content-" });
+  const projectDir = await makeTempDir({ prefix: "vf-mdx-content-" });
   const records: LogEntry[] = [];
   const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
   try {
-    await Deno.writeTextFile(`${projectDir}/broken.mdx`, "hello <SourceMarker>");
+    await writeTextFile(`${projectDir}/broken.mdx`, "hello <SourceMarker>");
     const error = await assertRejects(
       () =>
         mdxRenderer.loadModuleESM(
@@ -251,7 +252,7 @@ it("keeps a failed MDX dependency out of module loader logs", async () => {
   } finally {
     unsubscribe();
     mdxRenderer.clearCache();
-    await Deno.remove(projectDir, { recursive: true });
+    await remove(projectDir, { recursive: true });
     const esbuild = await import("veryfront/extensions/bundler");
     await esbuild.stop();
   }
