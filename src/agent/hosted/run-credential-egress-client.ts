@@ -103,7 +103,8 @@ async function readEgressReply(
 ) {
   const cancellation = new NativeAbortController();
   const local: AbortSignal = apply(signalGetter, cancellation, []);
-  const signal = options.signal ? joinPrivateAbortSignals(options.signal, local) : local;
+  const callerSignal = hasOwn(options, "signal") ? options.signal : undefined;
+  const signal = callerSignal ? joinPrivateAbortSignals(callerSignal, local) : local;
   let iterator: ReturnType<ExecutorChannel["stream"]> | undefined;
   let onAbort = () => {};
   let finished = false;
@@ -122,11 +123,12 @@ async function readEgressReply(
     const observationDigest = hasOwn(options, "observationDigest")
       ? options.observationDigest
       : undefined;
+    const timeoutMs = hasOwn(options, "timeoutMs") ? options.timeoutMs : undefined;
     iterator = channel.stream("vf.egress", {
       routeId,
       ...(bodyText === undefined ? {} : { body: bodyText }),
       ...(observationDigest === undefined ? {} : { observationDigest }),
-    }, { signal, timeoutMs: options.timeoutMs });
+    }, { signal, timeoutMs });
     const first = await iterator.next();
     throwIfAbortSignalAborted(signal);
     const head = headSchema().safeParse(first.value);

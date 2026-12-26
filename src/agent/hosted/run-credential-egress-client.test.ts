@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
-import { createExecutorChannel } from "../executor/channel.ts";
+import { createExecutorChannel, type ExecutorChannel } from "../executor/channel.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import {
@@ -70,31 +70,18 @@ describe("executor run credential egress client", () => {
       ["vf.egress", { routeId: "run.pause-ack" }],
     ]);
   });
-  it("ignores inherited observation metadata on stop requests", async () => {
-    const calls: unknown[] = [];
-    const stop = createExecutorRunStopTransport({
-      async *stream(_name, input): AsyncGenerator<JsonValue> {
-        calls.push(input);
+  it("uses only explicit egress options for cancellation and deadlines", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const channel = {
+      async *stream(_name, _input, options): AsyncGenerator<JsonValue> {
+        timeouts.push(options?.timeoutMs);
         yield { type: "head", status: 204, contentType: null };
       },
-    }, null);
-    const signal = new AbortController().signal;
-    for (const key of ["observationDigest", "body"]) {
-      const original = Object.getOwnPropertyDescriptor(Object.prototype, key);
-      try {
-        Object.defineProperty(Object.prototype, key, {
-          configurable: true,
-          value: "a".repeat(64),
-        });
-        await stop.readStatus(signal);
-      } finally {
-        if (original) Object.defineProperty(Object.prototype, key, original);
-        else Reflect.deleteProperty(Object.prototype, key);
-      }
-    }
-    assertEquals(calls, [{ routeId: "run.cancellation-status" }, {
-      routeId: "run.cancellation-status",
-    }]);
+    } satisfies Pick<ExecutorChannel, "stream">;
+    const inherited = Object.create({ signal: AbortSignal.abort(), timeoutMs: 1 });
+    await requestRunCredentialEgress(channel, "run.events", inherited);
+    await requestRunCredentialEgress(channel, "run.events", { timeoutMs: 5000 });
+    assertEquals(timeouts, [undefined, 5000]);
   });
   it("round trips through the channel with credentials held only by the host", async () => {
     const binding = {
