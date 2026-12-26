@@ -54252,6 +54252,93 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_inquiry_templates",
+      "name": "List Inquiry Templates",
+      "description": "List inquiry templates",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates",
+        "params": {
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_inquiry_template",
+      "name": "Get Inquiry Template",
+      "description": "Get an inquiry template by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
+        "params": {
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_inquiry_template_versions",
+      "name": "List Inquiry Template Versions",
+      "description": "List versions of an inquiry template",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
+        "params": {
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "query",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[inquiry-template-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
@@ -54324,6 +54411,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
+        "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",
