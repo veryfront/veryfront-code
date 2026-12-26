@@ -7,6 +7,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parse } from "#std/yaml/parse";
+import { checkMinimumStarterPage } from "../../../scripts/test/npm-install-smoke.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import {
   type InstalledCredentialProbe,
@@ -82,6 +83,27 @@ async function runArtifactGate(
 }
 
 describe("canonical npm artifact workflow", () => {
+  it("reports the runtime, mode and server log when a starter request times out", async () => {
+    const server = { exited: () => false, log: () => "render started" };
+    const error = await assertRejects(
+      () =>
+        checkMinimumStarterPage(
+          server,
+          "http://localhost/",
+          "deno dev",
+          () =>
+            Promise.reject(
+              new DOMException("render timed out", "TimeoutError"),
+            ),
+        ),
+      Error,
+      "deno dev",
+    );
+    assert(error instanceof Error && "devLog" in error);
+    assertStringIncludes(error.message, "render timed out");
+    assertEquals(error.devLog, "render started");
+  });
+
   it("builds once and uploads SHA-addressed package and runtime artifacts", async () => {
     const jobs = await readJobs();
     const producer = asRecord(

@@ -3,10 +3,15 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parse } from "#std/yaml/parse";
 import {
   CURRENT_NPM_SMOKE_NODE_RELEASE_LINE,
+  MINIMUM_BUN_VERSION,
+  MINIMUM_DENO_VERSION,
   MINIMUM_NODE_RELEASE_LINE,
   MINIMUM_NODE_VERSION,
   NPM_SMOKE_NODE_VERSIONS,
+  REACT_PEER_RANGE,
+  SUPPORTED_OPERATING_SYSTEMS,
 } from "./runtime-support.ts";
+import { npmDependencyRange } from "./npm-dependency-sources.ts";
 import { inlinePublicPoolJobs } from "../ci/public-pool-jobs.ts";
 
 const WORKFLOW_PATH = new URL(
@@ -31,7 +36,54 @@ function steps(
   return job.steps.map((step, index) => record(step, `${label} step ${index}`));
 }
 
-describe("npm smoke Node support contract", () => {
+describe("npm smoke runtime support contract", () => {
+  it("keeps installation requirements aligned with the packed runtime and peer contract", async () => {
+    const guide = await Deno.readTextFile(
+      new URL("../../docs/getting-started/installation.md", import.meta.url),
+    );
+    const requirements = guide.split("## Requirements")[1]?.split("## ")[0]
+      ?.replace(/\s+/g, " ");
+    const version = (value: string) => value.replace(/\.0$/, "");
+    assert(requirements);
+    assert(requirements.includes(
+      `Node.js ${version(MINIMUM_NODE_VERSION)} or later, Deno ${
+        version(MINIMUM_DENO_VERSION)
+      } or later, or Bun ${version(MINIMUM_BUN_VERSION)} or later.`,
+    ));
+    assert(requirements.includes(`- ${SUPPORTED_OPERATING_SYSTEMS}.`));
+    assert(
+      requirements.includes(`React and React DOM \`${REACT_PEER_RANGE}\``),
+    );
+    const react = JSON.parse(
+      await Deno.readTextFile(
+        new URL("../../react/deno.json", import.meta.url),
+      ),
+    );
+    for (const name of ["react", "react-dom"]) {
+      assertEquals(
+        REACT_PEER_RANGE,
+        npmDependencyRange([react], `@veryfront/${name}-upstream`, "^"),
+      );
+    }
+  });
+
+  it("pins the smoke binaries to the documented minimums", async () => {
+    const { optionalDependencies } = JSON.parse(
+      await Deno.readTextFile(
+        new URL(
+          "../../tests/node/minimum-runtimes/package.json",
+          import.meta.url,
+        ),
+      ),
+    );
+    assertEquals(optionalDependencies, {
+      "@deno/darwin-arm64": MINIMUM_DENO_VERSION,
+      "@deno/linux-x64-glibc": MINIMUM_DENO_VERSION,
+      "@oven/bun-darwin-aarch64": MINIMUM_BUN_VERSION,
+      "@oven/bun-linux-x64": MINIMUM_BUN_VERSION,
+    });
+  });
+
   it("runs this contract in the required lint CI suite", async () => {
     const config = JSON.parse(
       await Deno.readTextFile(
