@@ -199,12 +199,24 @@ function sanitizeNativeProcessDiagnostic(diagnostic: string): string {
     .slice(0, 256);
 }
 
+/**
+ * The parts of `Deno.ChildProcess` that extraction uses. Declared here because
+ * published declarations resolve `Deno` to @deno/shim-deno, which lacks it.
+ */
+export interface NativeExtractionChildProcess {
+  readonly stdin: WritableStream<Uint8Array>;
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
+  readonly status: Promise<{ success: boolean; code: number; signal: string | null }>;
+  kill(signal: "SIGKILL"): void;
+}
+
 /** Test seams for the native extraction subprocess. */
 export interface NativeExtractionProcessOverrides {
   execPath?: string;
   scriptUrl?: URL;
   /** Injected subprocess used by lifecycle tests. */
-  child?: Deno.ChildProcess;
+  child?: NativeExtractionChildProcess;
 }
 
 /**
@@ -239,7 +251,7 @@ export async function extractWithNativeProcessDeno(
   // for module resolution, and load the native binding. No net, run, or write.
   // Every flag below maps to a capability the extension declares (fs:read,
   // env:read, native:ffi); keep flags and declared capabilities in sync.
-  const child = overrides.child ?? new Deno.Command(execPath, {
+  const child: NativeExtractionChildProcess = overrides.child ?? new Deno.Command(execPath, {
     args: [
       "run",
       "--quiet",
