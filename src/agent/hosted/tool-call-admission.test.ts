@@ -46,7 +46,7 @@ import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   bindHostedToolCallAdmissionWriter,
   createHostedRunEventWriterCapability,
-  dispatchHostedPayment,
+  dispatchApprovedIntegrationCall,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
 import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
@@ -386,9 +386,21 @@ describe("private tool-call admission", () => {
   });
 
   it("carries the admitted payment through the host transport after approval", async () => {
+    await assertApprovedMcpCall("mollie__create_refund", {
+      paymentId: "test",
+      amount: { currency: "EUR", value: "5.00" },
+    });
+  });
+
+  it("asks for the exact Persona label and sends its admission through MCP", async () => {
+    await assertApprovedMcpCall("persona__label_transaction", {
+      transactionId: "txn_ABC",
+      meta: { label: "fraud", score: 0 },
+    });
+  });
+
+  async function assertApprovedMcpCall(name: string, args: Record<string, unknown>) {
     const apiUrl = "https://api.example.test/prefix";
-    const name = "mollie__create_refund";
-    const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
     const steps: string[] = [];
     const capability = createHostedRunEventWriterCapability({
       apiUrl,
@@ -425,11 +437,11 @@ describe("private tool-call admission", () => {
       listTools: () =>
         Promise.resolve([{
           name,
-          description: "Refund",
+          description: name,
           parameters: {
             type: "object" as const,
             properties: {},
-            "x-veryfront-payment-approval": true,
+            ...(name === "mollie__create_refund" ? { "x-veryfront-payment-approval": true } : {}),
           },
         }]),
     });
@@ -442,6 +454,7 @@ describe("private tool-call admission", () => {
           toolCallId: receipt.toolCallId,
           requestToolApproval: (request) => {
             steps.push("approval");
+            assertEquals(request.toolName, name);
             assertEquals(request.toolCallId, receipt.toolCallId);
             assertEquals(request.input, args);
             return Promise.resolve({ approved: true as const, outcome: "approved" as const });
@@ -452,7 +465,7 @@ describe("private tool-call admission", () => {
       );
     }, callback);
     assertEquals(steps, ["approval", "dispatch"]);
-  });
+  }
 
   for (const reason of ["DNS fails", "admission expires during DNS"]) {
     it(`does not record a payment dispatch when ${reason}`, async () => {
@@ -503,7 +516,7 @@ describe("private tool-call admission", () => {
             },
             () =>
               assertRejects(() =>
-                dispatchHostedPayment(toolName, {
+                dispatchApprovedIntegrationCall(toolName, {
                   requestUrl: apiUrl + "/integration-tools/" + toolName + "/run",
                   token: "synthetic-parent",
                   serializedBody: JSON.stringify({ arguments: args }),

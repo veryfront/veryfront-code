@@ -19,9 +19,11 @@ forEachPrivateArray(connectors, (connector) => {
   });
 });
 
-// Only payment tools need a policy lookup when the agent has no rules of its own.
-export function isCatalogPaymentTool(toolName: string): boolean {
-  return catalog.get(toolName)?.kind === "payment";
+// The hosted Persona label is an API catalog addition. It always needs an exact-call
+// approval, independent of the payment setting published by discovery.
+export function catalogApprovalPolicy(toolName: string): "always" | "payment" | undefined {
+  if (toolName === "persona__label_transaction") return "always";
+  return catalog.get(toolName)?.kind === "payment" ? "payment" : undefined;
 }
 
 /**

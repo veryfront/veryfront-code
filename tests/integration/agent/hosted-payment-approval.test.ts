@@ -24,10 +24,12 @@ const receipt = {
   admissionEventId: "9007199254740993124",
 };
 
-describe("hosted payment approval", () => {
+describe("hosted payment and transaction label approval", () => {
   for (
     const scenario of [
       "approved",
+      "approved label",
+      "changed label",
       "mixed-case project",
       "other writer project",
       "missing writer",
@@ -39,12 +41,17 @@ describe("hosted payment approval", () => {
       "changed amount",
     ] as const
   ) {
-    it(`restricts the hosted REST payment fallback: ${scenario}`, async () => {
+    it(`restricts the hosted REST fallback: ${scenario}`, async () => {
       const projectId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-      const accepted = scenario === "approved" || scenario === "mixed-case project";
+      const label = scenario === "approved label" || scenario === "changed label";
+      const changed = scenario === "changed amount" || scenario === "changed label";
+      const accepted = scenario === "approved" || scenario === "mixed-case project" ||
+        scenario === "approved label";
       const apiUrl = "https://api.example.test/prefix";
-      const name = "mollie__create_refund";
-      const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+      const name = label ? "persona__label_transaction" : "mollie__create_refund";
+      const payment = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+      const transaction = { transactionId: "txn_ABC", meta: { label: "fraud" } };
+      const args = label ? transaction : payment;
       const occurrenceId = crypto.randomUUID();
       const approved = await toolCallRequestSha256(name, args);
       const steps: string[] = [];
@@ -138,36 +145,42 @@ describe("hosted payment approval", () => {
             Response.json({
               tools: [{
                 name,
-                description: "Refund",
+                description: label ? "Label Transaction" : "Refund",
                 inputSchema: {
                   type: "object",
                   properties: {},
-                  "x-veryfront-payment-approval": true,
+                  ...(label ? {} : { "x-veryfront-payment-approval": true }),
                 },
               }],
             }),
           );
         }, async () => {
+          let dispatchArgs = args;
+          if (scenario === "changed amount") {
+            dispatchArgs = { ...payment, amount: { ...payment.amount, value: "25.00" } };
+          } else if (scenario === "changed label") {
+            dispatchArgs = { ...transaction, meta: { label: "legitimate" } };
+          }
           const invoke = () =>
             runWithToolCallAdmissionReceipt(admitted, () => {}, () =>
               executeConfiguredTool(
                 name,
-                scenario === "changed amount"
-                  ? { ...args, amount: { ...args.amount, value: "25.00" } }
-                  : args,
+                dispatchArgs,
                 { [name]: true },
                 {
                   authToken: "synthetic-parent",
                   runId: "external-run",
                   toolCallId: receipt.toolCallId,
-                  requestToolApproval: scenario === "changed amount"
+                  requestToolApproval: changed
                     ? (request, signal) => gate({ ...request, input: args }, signal)
                     : gate,
                 },
                 [name],
               ), callback);
           if (accepted) assertEquals(await invoke(), { ok: true });
-          else if (scenario === "redirect") {
+          else if (scenario === "changed label") {
+            await assertRejects(invoke, Error, "does not match the hosted approval");
+          } else if (scenario === "redirect") {
             await assertRejects(invoke, Error, "unexpected redirect with redirect mode 'error'");
           } else if (scenario === "missing location") {
             await assertRejects(invoke, Error, "cannot follow a redirect");
