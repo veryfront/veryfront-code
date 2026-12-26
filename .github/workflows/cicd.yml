@@ -1537,6 +1537,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Every publishing job needs this job. Lint makes the same check on pull
+      # requests, but a manual or maintenance run can reach publishing without it.
+      - name: Refuse a version that is not approved for release
+        run: node scripts/release-policy.mjs
       - name: Detect release type
         id: check
         env:
