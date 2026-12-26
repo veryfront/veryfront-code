@@ -613,6 +613,28 @@ describe("createProject", () => {
   });
 });
 
+describe("cli/project-creation React versions", () => {
+  it("ships ai-agent with an exact React pair before the first preview", async () => {
+    for (const template of ["ai-agent", "pages-router", "app-router"]) {
+      const { files } = await materializeScaffold({ template });
+      const manifest = files.find((file) => file.path === "package.json");
+      assert(manifest);
+      const { dependencies } = JSON.parse(manifest.content);
+      assertEquals(dependencies.react, "19.2.4", template);
+      assertEquals(dependencies["react-dom"], dependencies.react, template);
+    }
+  });
+
+  it("keeps the existing React ranges on minimal", async () => {
+    const { files } = await materializeScaffold({ template: "minimal" });
+    const manifest = files.find((file) => file.path === "package.json");
+    assert(manifest);
+    const { dependencies } = JSON.parse(manifest.content);
+    assertEquals(dependencies.react, "^19.2.4");
+    assertEquals(dependencies["react-dom"], "^19.2.4");
+  });
+});
+
 describe("cli/project-creation MDX extension declaration", () => {
   // Raised in review on #3783: `firstPartyExtensions` came only from the
   // template config, so any path that put an `.mdx` file into a project the
