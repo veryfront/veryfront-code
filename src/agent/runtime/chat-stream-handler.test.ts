@@ -3057,7 +3057,7 @@ describe("chat-stream-handler", () => {
         { type: "finish", finishReason: "error", totalUsage: null },
       ]);
 
-      await processStream(result, createStreamState(), controller, encoder, "t", undefined);
+      await processStream(result, createStreamState(), controller, encoder, "t");
 
       assertEquals(events, [{
         type: "error",
