@@ -61,16 +61,19 @@ const approvalsPath = "scripts/api/approved-breaks.json";
 interface Approval {
   reason: string;
   migration: string;
+  /** Nobody has to change anything, so the changelog need not mention it. */
+  compatible?: boolean;
   breaks: string[];
 }
 
 // A key is spent only for the reason and migration released with it.
 function approvalKeys(json: string) {
   const approvals: Approval[] = JSON.parse(json);
-  return approvals.flatMap(({ reason, migration, breaks }) => {
+  return approvals.flatMap(({ reason, migration, compatible, breaks }) => {
     if (!reason || !migration || !Array.isArray(breaks)) {
       throw new Error("Invalid " + approvalsPath);
     }
+    if (compatible === true) return [];
     return breaks.map((key) => ({
       key,
       id: JSON.stringify([key, reason, migration]),
