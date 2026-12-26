@@ -1,3 +1,5 @@
+import { encodeBase64 } from "#veryfront/utils";
+import { normalizeApiBaseUrl } from "./server-resolver.ts";
 import {
   HOST_SESSION,
   isPlatformCookie,
@@ -19,25 +21,32 @@ const valuePattern = /^[A-Za-z0-9_-]{43}$/;
 type ExchangeInput = { host: string; project_id: string; code: string; code_verifier: string };
 type Exchange = (
   input: ExchangeInput,
+  signal?: AbortSignal,
 ) => Promise<{ token: string; expires_in: number; sessionDigest: string } | null>;
 
 export function createProjectExchange(
   base: string,
   user: string,
   password: string,
-  signal: AbortSignal,
   apiBaseUrl: string,
 ): Exchange {
-  return async (input) => {
-    if (!user || !password) throw new Error("Project session exchange unavailable");
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
-    const response = await fetch(new URL("/internal/project-session", base), {
+  if (!user || !password) {
+    throw new Error(
+      "Project sessions require VERYFRONT_API_INTERNAL_USER and VERYFRONT_API_INTERNAL_PASS",
+    );
+  }
+  const endpoint = new URL("internal/project-session", normalizeApiBaseUrl(base));
+  const authorization = "Basic " + encodeBase64(user + ":" + password);
+  return async (input, signal) => {
+    const timeout = AbortSignal.timeout(10000);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await fetch(endpoint, {
       method: "POST",
       redirect: "error",
       signal: deadline,
       headers: {
         "content-type": "application/json",
-        authorization: "Basic " + btoa(user + ":" + password),
+        authorization,
       },
       body: JSON.stringify(input),
     });
@@ -116,7 +125,7 @@ function flowState(cookie: string, origin: string, name: string) {
 export async function projectSessionResponse(
   req: Request,
   ctx: ProxyContext,
-  exchange: Exchange,
+  exchange: Exchange | undefined,
 ): Promise<Response | undefined> {
   const match = projectHost(ctx.host);
   if (!match || ctx.isLocalProject) return;
@@ -130,6 +139,7 @@ export async function projectSessionResponse(
     (dest === null || dest === "document" || dest === "iframe");
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
+  if (!exchange) return completing || protectedRedirect ? refuse(503) : undefined;
   if (completing) {
     const ids = url.searchParams.getAll("state");
     if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
@@ -189,7 +199,7 @@ export async function projectSessionResponse(
         project_id: ctx.projectId,
         code: codes[0]!,
         code_verifier: state.verifier,
-      });
+      }, req.signal);
       if (!result) return refuse(401);
       // A newer login or sign-out wins. A path-scoped extra cookie is harmless
       // when the API-signed session is still present on the callback.

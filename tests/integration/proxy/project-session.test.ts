@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getHostedServiceTokenFromRequest } from "#veryfront/agent/service/auth.ts";
 import { register, reset } from "#veryfront/extensions/contracts.ts";
@@ -111,7 +111,6 @@ describe("project session across proxy, API and CLI", () => {
               api,
               "test",
               "test",
-              new AbortController().signal,
               api,
             );
             const input = {
@@ -221,6 +220,34 @@ describe("HTML navigation", () => {
     contentSourceId: "error",
     error: { status: 302, message: "Sign in" },
   };
+  it("validates the exchange client at startup", () => {
+    assertThrows(() => createProjectExchange(origin, "", "", origin), Error, "Project session");
+  });
+  it("preserves internal API path prefixes and the server resolver credential encoding", async () => {
+    let valid = false;
+    const { server, port } = createMockServer((req) => {
+      valid = new URL(req.url).pathname === "/control/internal/project-session" &&
+        req.headers.get("authorization") ===
+          "Basic " + btoa(String.fromCharCode(...new TextEncoder().encode("test:例")));
+      return new Response(null, { status: 401 });
+    });
+    try {
+      const api = "http://127.0.0.1:" + port;
+      const exchange = createProjectExchange(api + "/control", "test", "例", api);
+      assertEquals(
+        await exchange({
+          host,
+          project_id: "project",
+          code: "c".repeat(43),
+          code_verifier: "v".repeat(43),
+        }),
+        null,
+      );
+      assertEquals(valid, true);
+    } finally {
+      await server.shutdown();
+    }
+  });
   it("handles HTML navigation without fetch metadata and stops on an unverifiable proof", async () => {
     const { server, port } = createMockServer(() =>
       Response.json({ token: "invalid", expires_in: 30 })
@@ -231,7 +258,6 @@ describe("HTML navigation", () => {
         api,
         "test",
         "test",
-        new AbortController().signal,
         api,
       );
       const html = (path: string, cookie: string) =>

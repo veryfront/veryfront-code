@@ -219,6 +219,12 @@ const serverResolver = new ServerResolver(
   undefined,
   { requireAssignment: requireDedicatedRouting },
 );
+// Hosted deployments need the internal login before accepting navigations.
+// A local or self-hosted server can run without the platform exchange.
+const platformApi = /^https:\/\/api\.veryfront\.(org|com)(?:[/:]|$)/i.test(config.apiBaseUrl);
+const projectExchange = apiInternalUser || (isProduction() && platformApi)
+  ? createProjectExchange(apiInternalUrl, apiInternalUser, apiInternalPass, config.apiBaseUrl)
+  : undefined;
 const proxyHttpIsolation = await startProxyHttpIsolation({
   requireDedicatedRouting,
   localProjects: config.localProjects ?? {},
@@ -550,17 +556,7 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
         () => proxyHandler.processRequest(req, { url, timing: proxyTiming }),
       );
       lifecycle.setProjectId(ctx.projectId);
-      const handoff = await projectSessionResponse(
-        req,
-        ctx,
-        createProjectExchange(
-          apiInternalUrl,
-          apiInternalUser,
-          apiInternalPass,
-          req.signal,
-          config.apiBaseUrl,
-        ),
-      );
+      const handoff = await projectSessionResponse(req, ctx, projectExchange);
       if (handoff) {
         lifecycle.end(handoff.status);
         return withProxyTiming(handoff);
