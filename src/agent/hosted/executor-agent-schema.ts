@@ -151,6 +151,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     mediaType: v.string(),
     filename: v.string().optional(),
     uploadId: v.string().optional(),
+    estimatedTokens: v.number().int().nonnegative().optional(),
     uploadPath: v.string().optional(),
   };
   const parts = v.union([

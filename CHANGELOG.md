@@ -140,11 +140,18 @@ OpenAI and OpenAI-compatible providers refuse one request that alone is over
 their per-minute token limit with a 429, the same status as a rate limit. A
 large attachment is the usual cause, and waiting never clears it. Veryfront
 reported it as `RATE_LIMITED` and kept sending the attachment inline on every
-turn. It is now the non-retryable `REQUEST_TOO_LARGE` error (status 413), whose
-message names the attachment as the likely cause. Uploaded attachments (those
-with an upload id) in the refused request are then sent only as their
-`<uploaded_files>` reference on later requests. Inline `data:` and URL-only
-attachments are still sent inline. If you match on
+turn. When the request contains uploaded files, the agent can now make one
+smaller request in the same turn using their `<uploaded_files>` references.
+It does this before any answer, tool call or usage is committed. Later calls
+in the same runtime process use those references too. A measured upload over
+half the served model context goes by reference from the first call. The
+prompt tells the model to read omitted content with a tool or tell the user
+if it cannot access the file. A stream that already retried a transient
+failure reports the size refusal and uses references on the next turn.
+Inline `data:` and URL-only attachments keep their native parts.
+
+If the refusal persists, the agent reports `REQUEST_TOO_LARGE` (status 413)
+and names an attached file as the likely cause. If you match on
 `RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
 separately.
 

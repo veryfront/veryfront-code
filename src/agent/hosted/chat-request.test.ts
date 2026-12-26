@@ -1843,6 +1843,7 @@ describe("agent/hosted-chat-request", () => {
             {
               type: "file",
               upload_id: "upload-file-1",
+              estimatedTokens: 100_001,
               media_type: "application/pdf",
               url: "https://uploads.example.com/report.pdf",
               filename: "report.pdf",
@@ -1866,6 +1867,7 @@ describe("agent/hosted-chat-request", () => {
       {
         type: "file",
         uploadId: "upload-file-1",
+        estimatedTokens: 100_001,
         mediaType: "application/pdf",
         url: "https://uploads.example.com/report.pdf",
         filename: "report.pdf",

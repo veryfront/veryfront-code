@@ -120,6 +120,7 @@ const sourceDocumentPartShape = (v: SchemaValidator) =>
 const attachmentMetadataFields = (v: SchemaValidator) => ({
   filename: v.string().optional(),
   uploadId: v.string().optional(),
+  estimatedTokens: v.number().int().nonnegative().optional(),
   upload_id: v.string().optional(),
   uploadPath: v.string().optional(),
   upload_path: v.string().optional(),

@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import { PLATFORM_TOOL_RESULT_MAX_SERIALIZED_BYTES } from "../platform-tool-result-limits.ts";
 import { inheritToolResultSource } from "#veryfront/chat/tool-result-source.ts";
 import {
@@ -38,7 +39,11 @@ import {
   type UploadedFileReference,
 } from "../../chat/types.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
-import { annotationNamesUpload, isOversizedAttachment } from "./oversized-attachments.ts";
+import {
+  annotationNamesUpload,
+  isOversizedAttachment,
+  OMITTED_UPLOAD_NOTICE,
+} from "./oversized-attachments.ts";
 
 const hasOwn = Object.hasOwn;
 
@@ -52,6 +57,7 @@ type RuntimeAttachmentFields = {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 type RuntimeAttachmentPart =
@@ -217,6 +223,7 @@ function toNativeFilePart(
     ...(filename ? { filename } : {}),
     ...(uploadId ? { uploadId } : {}),
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   };
 
   return type === "file"
@@ -385,6 +392,9 @@ function convertContentToAgentRuntimeParts(
     : buildAttachmentContextPart(attachmentReferences);
   if (attachmentContextPart) {
     pushPrivateArray(parts, attachmentContextPart);
+  }
+  if (refusedReferences.length > 0) {
+    pushPrivateArray(parts, { type: "text", text: OMITTED_UPLOAD_NOTICE });
   }
 
   return parts;
@@ -718,6 +728,9 @@ function collectAgentRuntimeProviderContentParts(
     unnamedReferences(oversizedReferences, joinTextParts(textParts)),
   );
   if (contextPart?.type === "text") pushPrivateArray(textParts, contextPart);
+  if (oversizedReferences.length > 0) {
+    pushPrivateArray(textParts, { type: "text", text: OMITTED_UPLOAD_NOTICE });
+  }
 
   return { textParts, reasoningParts, toolCallParts, toolResultParts, fileParts };
 }

@@ -1,10 +1,16 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert";
 import { afterEach, describe, it } from "#veryfront/testing/bdd";
-import { ProviderRequestTooLargeError } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import {
+  ProviderOverloadedError,
+  ProviderRequestTooLargeError,
+} from "#veryfront/provider/runtime-loader/provider-http.ts";
 import type { ProviderModelMessage } from "../../chat/types.ts";
 import type { Message } from "../types.ts";
 import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
+import { AgentRuntime } from "./index.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import { prepareAgentRuntimeMessagesFromUiMessages } from "./message-preparation.ts";
 import {
   convertAgentRuntimeMessagesToProviderMessages,
   convertProviderMessagesToAgentRuntimeMessages,
@@ -63,6 +69,117 @@ function runtimeText(messages: ReturnType<typeof convertProviderMessagesToAgentR
 describe("an attachment the provider refused as too large", () => {
   afterEach(() => resetOversizedAttachmentsForTesting());
 
+  it("preserves the API token estimate when refreshing and preparing a signed upload", async () => {
+    const file = { ...UPLOADED_PDF, estimatedTokens: 100_001 };
+    const [message] = await prepareAgentRuntimeMessagesFromUiMessages({
+      messages: [{ id: "request", role: "user", parts: [file] }],
+      resolveFileUrl: () => Promise.resolve(UPLOADED_PDF.url),
+    });
+    const part = message?.parts.find((part) => part.type === "file");
+    assertEquals(part && "estimatedTokens" in part && part.estimatedTokens, 100_001);
+  });
+
+  function runtimeFor(model: ReturnType<typeof scriptedModel>, active = false) {
+    return new AgentRuntime("attachment-refusal", {
+      model: model.modelId,
+      system: "Read the upload",
+      maxSteps: 1,
+      skills: false,
+      tools: {},
+      resolveModelTransport: () => Promise.resolve({ model }),
+    }, { streamLifecycleMode: active ? "active" : "legacy" });
+  }
+
+  for (const mode of ["generate", "stream", "active stream"] as const) {
+    it(`recovers the refused ${mode} turn and the next turn with the upload reference`, async () => {
+      const model = scriptedModel([
+        () => {
+          throw tooLarge();
+        },
+        { text: "Recovered" },
+        { text: "Continued" },
+      ], { only: mode === "generate" ? "generate" : "stream" });
+      const runtime = runtimeFor(model, mode === "active stream");
+      const history: Message[] = [{
+        id: "request",
+        role: "user",
+        parts: [{ type: "text", text: "Read the file" }, UPLOADED_PDF],
+      }];
+      const run = async () =>
+        mode === "generate"
+          ? (await runtime.generate(history)).text
+          : await new Response(await runtime.stream(history)).text();
+      assertEquals((await run()).includes("Recovered"), true);
+      history.push({ id: "next", role: "user", parts: [{ type: "text", text: "What next?" }] });
+      assertEquals((await run()).includes("Continued"), true);
+      assertEquals(model.callCount, 3);
+      assertEquals(JSON.stringify(model.calls[0]?.prompt).includes('"type":"file"'), true);
+      for (const call of model.calls.slice(1)) {
+        const prompt = JSON.stringify(call.prompt);
+        assertEquals(prompt.includes('"type":"file"'), false);
+        assertEquals(prompt.includes("content was omitted"), true);
+        assertEquals(prompt.includes(String.raw`upload_id=\"upload-report-1\"`), true);
+      }
+    });
+  }
+
+  it("surfaces the second refusal without looping or resending the native file", async () => {
+    const refuse = () => {
+      throw tooLarge();
+    };
+    const model = scriptedModel([refuse, refuse]);
+    const runtime = runtimeFor(model);
+    await assertRejects(() =>
+      runtime.generate([{
+        id: "request",
+        role: "user",
+        parts: [UPLOADED_PDF],
+      }]), ProviderRequestTooLargeError);
+    assertEquals(model.callCount, 2);
+    assertEquals(JSON.stringify(model.calls[1]?.prompt).includes('"type":"file"'), false);
+  });
+
+  it("shares the stream retry limit between overload and an upload refusal", async () => {
+    const model = scriptedModel([
+      () => {
+        throw new ProviderOverloadedError({
+          provider: "openai",
+          status: 503,
+          message: "Temporarily overloaded",
+          retryable: true,
+        });
+      },
+      () => {
+        throw tooLarge();
+      },
+    ], { only: "stream" });
+    const stream = await runtimeFor(model).stream([{
+      id: "request",
+      role: "user",
+      parts: [UPLOADED_PDF],
+    }]);
+    const body = await new Response(stream).text();
+    assertEquals(body.includes("REQUEST_TOO_LARGE"), true);
+    assertEquals(model.callCount, 2);
+    assertEquals(isOversizedAttachment(UPLOADED_PDF), true);
+  });
+
+  it("does not reopen a stream after delivering text", async () => {
+    const model = scriptedModel([{
+      parts: [
+        { type: "text-delta", text: "Already sent" },
+        { type: "error", error: tooLarge() },
+      ],
+    }]);
+    const stream = await runtimeFor(model).stream([{
+      id: "request",
+      role: "user",
+      parts: [UPLOADED_PDF],
+    }]);
+    assertEquals((await new Response(stream).text()).includes("Already sent"), true);
+    assertEquals(model.callCount, 1);
+  });
+
   it("is sent natively until a request carrying it is refused as too large", () => {
     const before = convertProviderMessagesToAgentRuntimeMessages(userTurn(UPLOADED_PDF));
     assertEquals(partTypes(before).includes("file"), true);
@@ -73,6 +190,7 @@ describe("an attachment the provider refused as too large", () => {
     assertEquals(partTypes(after).includes("file"), false);
     const text = runtimeText(after);
     assertEquals(text.includes("<uploaded_files>"), true);
+    assertEquals(text.includes("content was omitted"), true);
     assertEquals(text.includes('upload_id="upload-report-1"'), true);
     assertEquals(text.includes('path="uploads/report.pdf"'), true);
   });
@@ -103,6 +221,7 @@ describe("an attachment the provider refused as too large", () => {
       ? content
       : parts.flatMap((part) => part.type === "text" ? [part.text] : []).join("\n");
     assertEquals(text.includes('upload_id="upload-report-1"'), true);
+    assertEquals(text.includes("content was omitted"), true);
   });
 
   it("adds the reference when runtime parts built elsewhere carry no annotation", () => {
@@ -142,6 +261,7 @@ describe("an attachment the provider refused as too large", () => {
     });
     const serialized = JSON.stringify(after);
     assertEquals(serialized.includes('"type":"file"'), false);
+    assertEquals(serialized.includes("content was omitted"), true);
     assertEquals(serialized.includes('upload_id=\\"upload-report-1\\"'), true);
   });
 
