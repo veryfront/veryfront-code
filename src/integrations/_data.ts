@@ -54252,6 +54252,44 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_inquiry_sessions",
+      "name": "List Inquiry Sessions",
+      "description": "List inquiry sessions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions",
+        "params": {
+          "inquiryId": {
+            "type": "string",
+            "in": "query",
+            "description": "Limit sessions to this Persona inquiry ID (inq_...)",
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+            "queryName": "filter[inquiry-id]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_inquiry_session",
+      "name": "Get Inquiry Session",
+      "description": "Get inquiry session and device details",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions/{inquirySessionId}",
+        "params": {
+          "inquirySessionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry session ID from List Inquiry Sessions (iqse_...)",
+            "required": true,
+            "pattern": "^iqse_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
       "id": "persona__list_inquiry_templates",
       "name": "List Inquiry Templates",
       "description": "List inquiry templates",
@@ -54411,6 +54449,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
+        "To list inquiry sessions and inspect device details, use a key with session read permission.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
