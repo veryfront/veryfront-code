@@ -190,6 +190,8 @@ function preparedOwner(
   let released = false;
   const onExit = () => {
     exited = true;
+    // A caller waiting for readiness would otherwise block the dead executor's drain.
+    startup.abort(new Error("Prepared executor exited before readiness"));
     // After release this identity can belong to a replacement.
     return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
   };

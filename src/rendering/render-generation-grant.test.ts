@@ -826,6 +826,53 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("stops a process that exits before readiness without waiting out the drain", async () => {
+    const { input, events, fixture } = await preparedFixture(1);
+    using time = new FakeTime(fixture.now * 1000);
+    const launching = Promise.withResolvers<() => Promise<void>>();
+    const ready = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const dispatch = {
+      ...input.dispatch,
+      drainTimeoutMs: 10_000,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        start(onExit: () => Promise<void>) {
+          launching.resolve(onExit);
+          return ready.promise;
+        },
+        stop() {
+          events.push("stop");
+          return stopped.promise;
+        },
+      }),
+    };
+    try {
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const outcome = pending.then(() => "rendered", (error: Error) => error.message);
+      const reportExit = await launching.promise;
+      const retirement = reportExit();
+      await time.runMicrotasks();
+      assertEquals(events, ["prepare", "start", "stop"]);
+      await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "draining");
+      stopped.resolve();
+      await retirement;
+      assertEquals(await outcome, "Prepared executor exited before readiness");
+      assertEquals(events, ["prepare", "start", "stop", "release"]);
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await replacement.text(), "rendered");
+      ready.reject(new Error("late launch failure"));
+      await time.runMicrotasks();
+      const next = await renderPreparedGenerationWithGrant(input);
+      assertEquals(await next.text(), "rendered");
+      assertEquals(events.slice(4), ["prepare", "start", "render", "render"]);
+    } finally {
+      stopped.resolve();
+      ready.resolve();
+      await input.pool.close();
+    }
+  });
+
   it("replaces a ready executor on exit and ignores its late exit reports", async () => {
     const { input, events } = await preparedFixture();
     let reportExit!: () => Promise<void>;

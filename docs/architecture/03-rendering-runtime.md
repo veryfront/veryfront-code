@@ -79,10 +79,13 @@ capacity until shutdown and cleanup succeed. A permanently blocked write
 therefore keeps its generation reserved.
 
 The supervisor reports unexpected process exit through that launch's
-`onExit()` callback. This retires the failed owner even when idle. A delayed
-report cannot retire a replacement for the same generation. Observe the
-returned retirement promise independently of `start()` and `stop()`, since
-retirement itself waits for requests to drain and the executor to stop.
+`onExit()` callback. This retires the failed owner even when idle. An exit
+before readiness interrupts the shared launch so waiting requests can drain
+immediately. The owner still waits for `stop()` to confirm shutdown before
+releasing artifacts. A delayed report cannot retire a replacement for the
+same generation. Observe the returned retirement promise independently of
+`start()` and `stop()`, since retirement itself waits for requests to drain
+and the executor to stop.
 
 A failed publication, mismatched graph or failed launch also retires the
 owner. An individual request error leaves the ready executor available.
