@@ -19660,6 +19660,69 @@ describe("server/handlers/request/project-run-execute.handler cancellation", () 
     assertEquals(callback.init.body, "{}");
   });
 
+  for (const cancellation of [false, true, "refused", "malformed", "unavailable"] as const) {
+    it(`rechecks canonical cancellation after task settlement without transport abort (${cancellation})`, async () => {
+      const started = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      const firstStatus = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      let stopRequested = false;
+      let statusReads = 0;
+      let executionSettled = false;
+      const acknowledgements: boolean[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          started.resolve();
+          await settled.promise;
+          executionSettled = true;
+          return { success: false, error: "Task child cancelled", durationMs: 1 };
+        },
+      }));
+      const signed = await signedRequest("/api/control-plane/runs/run_settled_cancel/execute", {
+        runId: "run_settled_cancel",
+        kind: "task",
+        target: "task:sync-calendar-events",
+        projectId: "proj-1",
+      }, {
+        "x-veryfront-run-stop-token": `header.${
+          btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 60 }))
+        }.signature`,
+      });
+      await withMockFetch(async (input, init) => {
+        if (String(input).endsWith("/cancellation-status")) {
+          statusReads++;
+          const requested = stopRequested;
+          firstStatus.resolve();
+          if (executionSettled) {
+            if (cancellation === "unavailable") throw new Error("Status unavailable");
+            if (cancellation === "refused") {
+              return Response.json({ stop_requested: true }, { status: 403 });
+            }
+            if (cancellation === "malformed") return Response.json({ stop_requested: "true" });
+          }
+          return Response.json({ stop_requested: requested });
+        }
+        assertStringIncludes(String(input), "/cancellation-ack");
+        assertEquals(observeFetchRequestInit(init).signal?.aborted, false);
+        acknowledgements.push(executionSettled);
+        return Response.json({ acknowledged: true });
+      }, async () => {
+        const pending = handler.handle(
+          new Request(signed.request, { signal: controller.signal }),
+          createCtx(signed.publicKeyPem),
+        );
+        await Promise.all([started.promise, firstStatus.promise]);
+        assertEquals(acknowledgements, [], "a running task cannot acknowledge settlement");
+        stopRequested = cancellation === true;
+        settled.resolve();
+        await pending;
+      });
+      assertEquals(controller.signal.aborted, false, "the API transport has not observed cancel");
+      assertEquals(acknowledgements, cancellation === true ? [true] : []);
+      assertEquals(statusReads, 2, "settlement must independently re-read committed cancellation");
+    });
+  }
+
   for (const cancelled of [false, true]) {
     it(`waits for every knowledge download after a sibling rejects (cancelled: ${cancelled})`, async () => {
       const controller = new AbortController();

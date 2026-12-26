@@ -4378,7 +4378,7 @@ function createRunStopAcknowledger(
   afterAcknowledged?: () => Promise<void>,
   onCancellationRequested?: () => void,
 ): {
-  acknowledge: () => Promise<void>;
+  acknowledge: (recheckCancellation?: boolean) => Promise<void>;
   startObserver: () => boolean;
   disposeObserver: () => void;
 } | undefined {
@@ -4415,6 +4415,26 @@ function createRunStopAcknowledger(
   let stopped = false;
   let cancellationObserved = isAbortSignalAborted(signal);
   let acknowledgement: Promise<void> | undefined;
+  let settlementObservation: Promise<void> | undefined;
+  const observeSettledCancellation = async () => {
+    if (cancellationObserved || expiresAt === undefined || expiresAt <= RunStopObserverNow()) {
+      return;
+    }
+    try {
+      const response = await readStatus(ReflectApply(RunStopTimeout, AbortSignal, [1_000]));
+      if (response.status !== 200) {
+        await cancelAcknowledgementBody(response);
+        return;
+      }
+      const body = await readRunReply(response);
+      if (
+        isRecord(body) && ObjectValues(body).length === 1 &&
+        getOwnDataProperty(body, "stop_requested") === true
+      ) cancellationObserved = true;
+    } catch {
+      // An unavailable or refused observation cannot establish cancellation.
+    }
+  };
   const reconcile = (): Promise<void> => {
     if (!stopped || !cancellationObserved) return primordialPromiseResolve(undefined);
     acknowledgement ??= sendAcknowledgement();
@@ -4464,8 +4484,14 @@ function createRunStopAcknowledger(
   return {
     startObserver,
     disposeObserver,
-    acknowledge: () => {
+    acknowledge: async (recheckCancellation = false) => {
       stopped = true;
+      // A child can report cancellation before the parent's transport is aborted.
+      // Re-read after an unsuccessful task settles; successful attempts stay retired.
+      if (recheckCancellation) {
+        settlementObservation ??= observeSettledCancellation();
+        await settlementObservation;
+      }
       return reconcile();
     },
   };
@@ -7112,7 +7138,7 @@ async function executeProjectRun(
   req: Request,
   deps: ProjectRunExecuteHandlerDeps,
   taskClock: TaskDeadlineClock,
-  acknowledgeStop?: () => Promise<void>,
+  acknowledgeStop?: (recheckCancellation?: boolean) => Promise<void>,
   acknowledgePause?: (decisionStopped?: AbortSignal) => Promise<boolean | undefined>,
   releaseStop?: () => void,
   retainedEventToken?: string,
@@ -7133,6 +7159,7 @@ async function executeProjectRun(
     return executeTaskRun(
       request,
       async (control) => {
+        let success = false;
         try {
           const signal = control
             ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[req.signal, control.signal]])
@@ -7212,9 +7239,13 @@ async function executeProjectRun(
                 });
             }
           };
-          return observeExecution ? await observeExecution(execute, signal) : await execute();
+          const result = observeExecution
+            ? await observeExecution(execute, signal)
+            : await execute();
+          success = result.success;
+          return result;
         } finally {
-          await acknowledgeStop?.();
+          await acknowledgeStop?.(!success);
         }
       },
       taskClock,
@@ -7594,11 +7625,11 @@ export class ProjectRunExecuteHandler extends BaseHandler {
           stopCallbacks?.disposeObserver();
           throw error;
         }
-        const acknowledgeStop = async () => {
+        const acknowledgeStop = async (recheckCancellation = false) => {
           // This callback follows actual task/workflow settlement, even after an HTTP timeout.
           stopCallbacks?.disposeObserver();
           settledStop();
-          await stopCallbacks?.acknowledge();
+          await stopCallbacks?.acknowledge(recheckCancellation);
         };
         const releaseStop = () => {
           stopCallbacks?.disposeObserver();
