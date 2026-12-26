@@ -101,14 +101,17 @@ export async function matchingSession(header: string, digest: string) {
 }
 
 /** Keep platform credentials and pending exchange state out of project requests. */
-export function stripUserTokenCookie(cookieHeader: string): string | undefined {
+export function stripUserTokenCookie(
+  cookieHeader: string,
+  hostedProject = true,
+): string | undefined {
   const kept: string[] = [];
   for (const part of cookieHeader.split(";")) {
     const trimmed = part.trim();
     if (trimmed === "") continue;
     const separatorIndex = trimmed.indexOf("=");
     const name = separatorIndex === -1 ? trimmed : trimmed.slice(0, separatorIndex).trim();
-    if (isPlatformCookie(name)) continue;
+    if (hostedProject ? isPlatformCookie(name) : name === LEGACY_SESSION) continue;
     kept.push(trimmed);
   }
   if (kept.length === 0) return undefined;
@@ -171,7 +174,11 @@ export async function resolveProxyRequestToken(
     url,
   } = options;
   const cookies = req.headers.get("cookie") ?? "";
-  let userToken = extractUserToken(cookies);
+  // A custom domain owns its __Host- cookies. Only its legacy platform
+  // credential participates in the existing protected-environment gate.
+  let userToken = projectSlug && (!config.projectSessions || projectHost(host))
+    ? extractUserToken(cookies)
+    : readPlatformCookie(cookies, LEGACY_SESSION) ?? undefined;
   let projectSession: VerifiedProjectSession | undefined;
   const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
   const mode = req.headers.get("sec-fetch-mode");

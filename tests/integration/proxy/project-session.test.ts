@@ -187,6 +187,26 @@ describe("project session across proxy, API and CLI", () => {
             "matching",
           );
           assertEquals((await handler.processRequest(request(paired))).error?.status, 302);
+          const preflight = await visit("/dashboard", shared);
+          const kickoff = new URL(preflight.headers.get("location")!);
+          const onCallback = await visit(
+            kickoff.pathname + kickoff.search,
+            preflight.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=matching",
+          );
+          const callbackCookies = onCallback.headers.getSetCookie()[0]!.split(";")[0]! +
+            "; authToken=matching";
+          const callbackChallenge = new URL(onCallback.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const finish = await visit(
+            "/_vf/project-session?code=" + "y".repeat(43) + "&state=" +
+              await sessionDigest(callbackChallenge),
+            callbackCookies,
+          );
+          const completed = finish.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          assertEquals(await visit("/dashboard", shared + "; " + completed), undefined);
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);

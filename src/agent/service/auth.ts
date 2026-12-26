@@ -1,5 +1,4 @@
 import {
-  HOST_SESSION,
   LEGACY_SESSION,
   projectHost,
   readPlatformCookie,
@@ -637,14 +636,8 @@ export function getHostedServiceTokenFromRequest(request: Request): string | nul
   const host = url && UrlHostGetter && ReflectApply(UrlHostGetter, url, []) as string;
   if (host && !projectHost(host) && !projectHost(readRequestHeader(request, "host") ?? "")) {
     const cookies = readRequestHeader(request, "cookie") || "";
-    const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
-    const token = hostCookie === undefined
-      ? readPlatformCookie(cookies, LEGACY_SESSION)
-      : hostCookie;
-    if (
-      token && token !== "anonymous" &&
-      readTokenType(token, decodeBase64Url) !== "vf-project-session+jwt"
-    ) return token;
+    const legacy = readPlatformCookie(cookies, LEGACY_SESSION);
+    if (legacy) return legacy;
   }
 
   const authHeader = readIngressCredential(request, "authorization");

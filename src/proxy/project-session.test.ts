@@ -9,7 +9,7 @@ import { checkProtectedProxyAccess } from "./proxy-access-control.ts";
 import { resolveProxyRequestToken, stripUserTokenCookie } from "./proxy-token-resolution.ts";
 import { filterProjectCookies, projectSessionResponse } from "./project-session.ts";
 import { parseProjectDomain } from "../server/utils/domain-parser.ts";
-import type { ProxyContext } from "./handler.ts";
+import { createProxyContextHeaders, type ProxyContext } from "./handler.ts";
 import { sessionDigest } from "./proxy-token-resolution.ts";
 import { readPlatformCookie, SESSION_FLOW } from "../security/http/project-cookies.ts";
 
@@ -69,9 +69,43 @@ describe("project session migration", () => {
   it("keeps both credentials out of application cookies", () => {
     assertEquals(stripUserTokenCookie(mixed + "; theme=dark") === "theme=dark", true);
   });
-  it("uses the host credential on the hosted service path", () => {
-    const req = new Request("https://project.example.invalid/", { headers: { cookie: mixed } });
-    assertEquals(getHostedServiceTokenFromRequest(req) === "host-fixture", true);
+  it("keeps a custom domain application cookie separate from the platform session", async () => {
+    const url = new URL("https://custom.example.invalid/");
+    const cookie = mixed + "; __Host-projectFlow-session=app";
+    const req = new Request(url, { headers: { cookie } });
+    const ctx: ProxyContext = {
+      host: url.host,
+      parsedDomain: parseProjectDomain(url.host),
+      isLocalProject: false,
+      contentSourceId: "fixture",
+      environment: "production",
+    };
+    const result = await resolveProxyRequestToken({
+      req,
+      url,
+      host: url.host,
+      projectSlug: undefined,
+      scope: "production",
+      config: { projectSessions: true, apiClientId: "", apiClientSecret: "" },
+      tokenManager: { getToken: () => Promise.reject() },
+      tokenFetchErrorMessage: "unexpected",
+    });
+    assertEquals(result.userToken, "legacy-fixture");
+    const headers = createProxyContextHeaders(req.headers, ctx);
+    assertEquals(headers.get("cookie"), local + "; __Host-projectFlow-session=app");
+    assertEquals(getHostedServiceTokenFromRequest(new Request(url, { headers })), null);
+    assertEquals(getHostedServiceTokenFromRequest(req), "legacy-fixture");
+  });
+  it("keeps the explicit service credential independent of both project cookies", () => {
+    const url = "https://project.preview.veryfront.org/";
+    const req = new Request(url, {
+      headers: { cookie: mixed, authorization: "Bearer host-fixture" },
+    });
+    assertEquals(getHostedServiceTokenFromRequest(req), "host-fixture");
+    assertEquals(
+      getHostedServiceTokenFromRequest(new Request(url, { headers: { cookie: mixed } })),
+      null,
+    );
   });
   it("keeps local combined mode independent of the standalone exchange", async () => {
     const url = new URL("https://demo.preview.veryfront.org/");

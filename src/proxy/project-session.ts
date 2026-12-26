@@ -210,7 +210,9 @@ export async function projectSessionResponse(
       if (!paired && current !== state.callbackMarker) return refuse(409);
       // Without a pair, the page and its subrequests can see different paths.
       // Neither marker can authorize a different legacy token.
-      const markers = paired || state.marker === current ? current : state.marker + "~" + current;
+      const markers = state.callbackMarker !== current || state.marker === current
+        ? current
+        : state.marker + "~" + current;
       return redirect(
         state.destination.href,
         clear,
