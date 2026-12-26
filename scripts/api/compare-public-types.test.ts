@@ -181,6 +181,24 @@ describe("comparePublicTypes", () => {
       ["A parameters-changed", "A type-requires-more"],
     ],
     [
+      "a wider parameter of a method on an interface that projects write",
+      "export interface A { on(x: 1): void }",
+      "export interface A { on(x: 1 | 2): void }",
+      ["A parameters-changed"],
+    ],
+    [
+      "a narrower property of a result that projects write to",
+      "export declare function f(): { x: 1 | 2 };",
+      "export declare function f(): { x: 1 };",
+      ["f write-narrowed"],
+    ],
+    [
+      "a narrower alias inside a method with type parameters",
+      "type P = 1 | 2;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
+      "type P = 1;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
+      ["A parameters-changed"],
+    ],
+    [
       "a narrower method parameter",
       "export interface A { f(x: string | number): void }",
       "export interface A { f(x: string): void }",
@@ -412,6 +430,19 @@ describe("comparePublicTypes", () => {
           "export declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
           "export declare function f(x: boolean): { b?: 1 };\nexport declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
         ],
+        [
+          "export declare function f(): { readonly x: 1 | 2 };",
+          "export declare function f(): { readonly x: 1 };",
+        ],
+        // A caller can use a wider method on a returned interface.
+        [
+          "interface R { on(x: 1): void }\nexport declare function f(): R;\nexport {};",
+          "interface R { on(x: 1 | 2): void }\nexport declare function f(): R;\nexport {};",
+        ],
+        [
+          "type P = 1 | 2;\nexport interface A { f<T>(x: { v: T }, y: P): void }\nexport {};",
+          "type P = 2 | 1;\nexport interface A { f<T>(x: { v: T }, y: P): void; extra?: 1 }\nexport {};",
+        ],
         // Open type parameters do not decide which overload is which.
         [
           "interface R { r: 1 }\nexport declare function f<T>(x: { s?: T }): Partial<T> & R;\nexport declare function f<T, U extends string>(x: { s?: T; u?: U }): { [k: string]: T } & R;",
@@ -473,28 +504,4 @@ describe("comparePublicTypes", () => {
       assertEquals(kinds(before, after), []);
     }
   });
-
-  // Known gaps. Move a case up when the comparison learns to report it.
-  const missed: Array<[string, string, string]> = [
-    [
-      "a wider parameter of a method on an interface that projects write",
-      "export interface A { on(x: 1): void }",
-      "export interface A { on(x: 1 | 2): void }",
-    ],
-    [
-      "a narrower property of a result that projects write to",
-      "export declare function f(): { x: 1 | 2 };",
-      "export declare function f(): { x: 1 };",
-    ],
-    [
-      "a narrower alias inside a method with type parameters",
-      "type P = 1 | 2;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
-      "type P = 1;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
-    ],
-  ];
-  for (const [title, before, after] of missed) {
-    it(`does not report ${title}`, () => {
-      assertEquals(kinds(before, after), []);
-    });
-  }
 });
