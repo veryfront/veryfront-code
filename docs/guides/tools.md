@@ -968,6 +968,31 @@ export default tool({
 - A returned policy is checked like a static one. When it names no approvers, or the function throws, rejects or returns anything else, the call is refused and nobody is asked.
 - The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
 
+### Hide sensitive arguments
+
+Name the top-level arguments that hold sensitive values in `sensitiveArguments`. The tool runs with the real values, and the people who may approve the call see them. Everyone else, including the person who started the run, sees `[hidden: sensitive argument]`.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  description: "Pay a supplier",
+  sensitiveArguments: ["iban"],
+  approval: { approvers: [role("admin")], summary: "Pay {amount} EUR" },
+  inputSchema: defineSchema((v) => v.object({ amount: v.number(), iban: v.string() }))(),
+  execute: async ({ amount }) => ({ paid: amount }),
+});
+```
+
+- The runtime hides the values as soon as the model produces them. The chat stream, the message history and callbacks such as `onToolCall` and `onToolResult` never hold them.
+- Later model calls see the placeholder too. When the model needs a value again it has to ask for it, and a call made with the placeholder does not run.
+- A name the input schema does not declare fails when the tool is defined. So does an `approval.summary` that names a sensitive argument, because the summary is the request's title.
+- The option works without `approval` as well. A call that was interrupted without an approval cannot continue later, because nothing kept its values.
+- Only the arguments are hidden. Text the user or the model writes, what the tool returns or logs, and what it sends to other services stay as they are, so do not return a sensitive value. The runtime removes the exact values from errors the tool throws, but not a changed form of them, such as an IBAN with spaces added.
+- It covers the calls an agent makes. A workflow step that runs the tool keeps its input as it is.
+- A host with its own `requestToolApproval` gets the names in `request.sensitiveArguments` and must hide the values itself.
+
 ### Approval rules for a whole agent
 
 `toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host

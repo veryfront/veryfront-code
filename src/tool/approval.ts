@@ -11,6 +11,11 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { isContractSchema } from "#veryfront/schemas/schema-input.ts";
 import type { Tool, ToolExecutionContext } from "./types.ts";
 import { hasHiddenCharacters, snapshotToolApprovalSummary } from "./approval-summary.ts";
+import {
+  readSensitiveArguments,
+  sensitiveArgumentsOf,
+  summaryShowsSensitiveArgument,
+} from "./sensitive-arguments.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -138,6 +143,8 @@ export interface ToolApprovalRequest {
   toolTitle?: string;
   /** Each argument's title from the tool's input schema, keyed by argument name, for the arguments the call has. */
   argumentTitles?: Readonly<Record<string, string>>;
+  /** The arguments of this call only its approvers may read, from the tool's `sensitiveArguments`. */
+  sensitiveArguments?: readonly string[];
   /**
    * The asking call's stream. A gate that opens a request for the call announces it there (an
    * input request lifecycle event keyed by the call id), so the chat shows that the call waits.
@@ -788,6 +795,8 @@ export interface ToolApprovalOrigin {
   title?: unknown;
   /** The tool's input JSON Schema: each top-level property's `title` names that argument. */
   inputSchema?: unknown;
+  /** The tool's `sensitiveArguments`: a gate shows their values to the call's approvers only. */
+  sensitiveArguments?: readonly string[];
 }
 
 /**
@@ -895,6 +904,11 @@ function approvalTitles(
   }
 }
 
+function withoutSummary(policy: ToolApprovalPolicy): ToolApprovalPolicy {
+  const { summary: _summary, ...rest } = policy;
+  return rest;
+}
+
 /**
  * Ask the host for a decision. Returns undefined when the call may run, or the refusal the
  * model should see instead. Fails closed when the host has no approval channel.
@@ -923,12 +937,19 @@ export async function requireToolApproval(
   }
   const origin = typeof originSource === "function" ? await originSource() : originSource;
   const publishDataEvent = context?.publishDataEvent;
+  // Not display data: a malformed list throws, so a value is never sent unmarked.
+  const marked = origin === undefined ? undefined : readSensitiveArguments(origin, toolName);
+  const sensitiveArguments = sensitiveArgumentsOf(marked, input);
   const decision = await gate(
     {
       toolName,
       toolCallId: context?.toolCallId,
       input,
-      policy,
+      // The summary becomes the request's title, which more people read than its arguments.
+      policy: summaryShowsSensitiveArgument(policy.summary, marked)
+        ? withoutSummary(policy)
+        : policy,
+      ...(sensitiveArguments ? { sensitiveArguments } : {}),
       ...(origin?.mcpServerId ? { mcpServerId: origin.mcpServerId } : {}),
       ...approvalTitles(origin, input),
       ...(publishDataEvent ? { publishDataEvent } : {}),

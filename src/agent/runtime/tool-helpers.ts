@@ -31,7 +31,11 @@ import {
   getActivePlatformToolDependencies,
 } from "#veryfront/agent/service/auth.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { forEachPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
+import {
+  concatPrivateArrays,
+  forEachPrivateArray,
+  mapPrivateArray,
+} from "#veryfront/security/private-array.ts";
 import { stripLeadingEmptyObjectPlaceholder } from "../streaming/tool-input.ts";
 /**
  * Tool Helpers
@@ -47,6 +51,7 @@ import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } fro
 import { executeTool, isToolVisibleTo, toolRegistry } from "#veryfront/tool";
 import { assertLocalToolId, toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
+import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import { refreshFrameworkSkillLoaderAuthority } from "#veryfront/skill/loader-provenance.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
@@ -188,6 +193,7 @@ async function executeLocalWrapper(
     const refusal = await requireToolApproval(toolName, policy, args, context, {
       title: ownToolTitle(localTool.mcp),
       inputSchema: localTool.inputSchemaJson,
+      sensitiveArguments: localTool.sensitiveArguments,
     });
     if (refusal) return refusal;
     throwIfRunCancelled(context);
@@ -501,6 +507,25 @@ export function getToolDisplay(
     : undefined;
   const declared = typeof entry === "object" ? entry.display : undefined;
   return normalizeToolDisplay(declared) ?? normalizeToolDisplay(toolRegistry.get(name)?.display);
+}
+
+/**
+ * The arguments a tool marks as sensitive, from the tool object in the agent config and from the
+ * project registry entry. Both count, so a copy that lost the marks never shows the values.
+ */
+export function getToolSensitiveArguments(
+  name: string,
+  toolsConfig?: boolean | Record<string, ToolConfigEntry>,
+): readonly string[] {
+  const entry = typeof toolsConfig === "object" && intrinsicHasOwn(toolsConfig, name)
+    ? toolsConfig[name]
+    : undefined;
+  const configured = typeof entry === "object" ? readSensitiveArguments(entry, name) : undefined;
+  const registered = toolRegistry.get(name);
+  return concatPrivateArrays(
+    configured ?? [],
+    (registered && readSensitiveArguments(registered, name)) ?? [],
+  );
 }
 
 /**
@@ -1177,6 +1202,7 @@ async function executeConfiguredToolImplementation(
         ...(registration ? { mcpServerId: registration.id } : {}),
         title: ownToolTitle(definition),
         inputSchema: definition?.parameters,
+        sensitiveArguments: definition?.sensitiveArguments,
       },
     );
     if (refusal) return { refusal };

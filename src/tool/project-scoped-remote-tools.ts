@@ -5,6 +5,7 @@ import {
 } from "#veryfront/security/private-array.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
+import { readSensitiveArguments } from "./sensitive-arguments.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
@@ -397,6 +398,8 @@ function normalizeToolDefinitions(
       Object.getOwnPropertyDescriptor(definition, "display")?.value,
     );
     if (display) normalized.display = display;
+    const sensitiveArguments = readSensitiveArguments(definition, name);
+    if (sensitiveArguments) normalized.sensitiveArguments = sensitiveArguments;
     copyToolDiscoveryMetadata(definition, normalized);
     const title = definition.title;
     if (title !== undefined) {
@@ -446,6 +449,7 @@ function copyNormalizedCatalog(snapshot: ToolDefinition[]): ToolDefinition[] {
   for (let index = 0; index < copy.length; index++) {
     const tool = copy[index]!;
     if (hasOwn(tool, "display")) freeze(tool.display);
+    if (hasOwn(tool, "sensitiveArguments")) freeze(tool.sensitiveArguments);
     if (hasOwn(tool, "discovery")) setPrototypeOf(tool.discovery!, null);
   }
   return copy;

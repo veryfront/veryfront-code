@@ -111,6 +111,9 @@ export async function createExecutorRuntimeFacades(options: {
           ? {}
           : { outputSchemaJson: definition.outputSchema }),
         ...approvalHints(definition.annotations),
+        ...(definition.sensitiveArguments === undefined
+          ? {}
+          : { sensitiveArguments: definition.sensitiveArguments }),
         // The project asks for its tool's own approval; the host learns of it to combine agent rules with it.
         ...(definition.approval
           ? { sourceApproval: readToolApprovalMetadata(definition.approval, definition.name) }

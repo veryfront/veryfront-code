@@ -83,6 +83,8 @@ if (pending) {
 
 Each pending entry carries the call's tool name and arguments, the line the approver reads (`message`), who may approve, and who started the run.
 
+When the tool names `sensitiveArguments`, the entry lists the ones the call has in `call.sensitiveArguments`. `call.input` still holds their real values, so show those only to people in `approvers`. A store of your own gets the names in `ticket.request.sensitiveArguments`.
+
 ## What is refused
 
 The channel fails closed. A gated call returns a `not_approved` result, and never runs, when:

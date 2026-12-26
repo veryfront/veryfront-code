@@ -161,6 +161,22 @@ describe("executor tool schema", () => {
     }
   });
 
+  it("carries a tool's sensitive arguments and refuses a list it cannot read", () => {
+    const source = {
+      name: "pay",
+      description: "Pay someone",
+      parameters: { type: "object", properties: { iban: { type: "string" } } },
+    };
+    const limits = executorToolLimits();
+    const read = (sensitiveArguments: unknown) =>
+      executorToolDefinition({ ...source, sensitiveArguments }, limits).sensitiveArguments;
+    assertEquals(read(["iban"]), ["iban"]);
+    assertEquals(read(undefined), undefined);
+    for (const invalid of ["iban", ["amount"], [1], [""], null, { iban: true }]) {
+      assertThrows(() => read(invalid), TypeError);
+    }
+  });
+
   it("preserves bounded discovery metadata through executor definition validation", () => {
     const discovery = {
       version: 1 as const,

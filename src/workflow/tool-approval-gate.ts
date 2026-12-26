@@ -31,6 +31,8 @@ export interface WorkflowToolApprovalCall {
   input: Record<string, unknown>;
   mcpServerId?: string;
   toolTitle?: string;
+  /** Arguments of `input` that only the approvers may read. */
+  sensitiveArguments?: readonly string[];
 }
 
 /** A gated call waiting on the store, as an approver reads it. */
@@ -146,6 +148,9 @@ export function createWorkflowApprovalGate(
           input: ticket.request.input,
           ...(ticket.request.mcpServerId ? { mcpServerId: ticket.request.mcpServerId } : {}),
           ...(ticket.request.toolTitle ? { toolTitle: ticket.request.toolTitle } : {}),
+          ...(ticket.request.sensitiveArguments
+            ? { sensitiveArguments: [...ticket.request.sensitiveArguments] }
+            : {}),
         };
         const run: WorkflowRun = {
           id: runId,
