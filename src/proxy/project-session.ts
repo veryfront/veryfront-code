@@ -206,6 +206,11 @@ export async function projectSessionResponse(
     }
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
     const clear = name + "=; " + attributes + "; Max-Age=0";
+    const refuseFlow = (status: number) => {
+      const response = refuse(status);
+      response.headers.append("set-cookie", clear);
+      return response;
+    };
     // A previous proof may still be visible on the callback path alone.
     // Yield to a newly installed session only, or the two paths can loop.
     const installed = readPlatformCookie(cookie, HOST_SESSION);
@@ -216,7 +221,7 @@ export async function projectSessionResponse(
       return redirect(state.destination.href, clear);
     }
     if (ctx.error && !protectedRedirect && ctx.error.status !== 403) {
-      return refuse(ctx.error.status);
+      return refuseFlow(ctx.error.status);
     }
     const anonymous = () =>
       redirect(
@@ -230,15 +235,15 @@ export async function projectSessionResponse(
       !ctx.error && ctx.environment === "preview" && !ctx.discloseSourceSnapshot &&
         !ctx.hasProjectSession
         ? anonymous()
-        : refuse(status);
+        : refuseFlow(status);
     if (url.searchParams.has("begin")) {
-      if (codes.length || state.callbackMarker !== null) return refuse(400);
+      if (codes.length || state.callbackMarker !== null) return refuseFlow(400);
       // Sample the same path before and after the API visit. An application's
       // page can receive a different set of cookies from this callback.
       const target = new URL("https://api." + match[2] + "/auth/project/session");
       target.searchParams.set("host", ctx.host);
       const challenge = await sessionDigest(state.verifier);
-      if (await sessionDigest(challenge) !== ids[0]) return refuse(400);
+      if (await sessionDigest(challenge) !== ids[0]) return refuseFlow(400);
       target.searchParams.set("code_challenge", challenge);
       const pending = encodeURIComponent(
         JSON.stringify([
@@ -254,7 +259,7 @@ export async function projectSessionResponse(
       if (pending.length > 3800) return onFailure(414);
       return redirect(target.href, name + "=" + pending + "; " + attributes + "; Max-Age=120");
     }
-    if (!state.callbackMarker) return refuse(400);
+    if (!state.callbackMarker) return refuseFlow(400);
     if (!codes.length) {
       if (protectedRedirect || ctx.error?.status === 403) {
         return redirect(
@@ -265,7 +270,7 @@ export async function projectSessionResponse(
       }
       return anonymous();
     }
-    if (!valuePattern.test(codes[0]!)) return refuse(400);
+    if (!valuePattern.test(codes[0]!)) return refuseFlow(400);
     try {
       const result = await exchange({
         host: ctx.host,

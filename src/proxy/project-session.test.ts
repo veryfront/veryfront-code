@@ -451,7 +451,12 @@ describe("project browser exchange", () => {
         ),
         undefined,
       );
-      assertEquals((await projectSessionResponse(callback, context, exchange))?.status, status);
+      const denied = await projectSessionResponse(callback, context, exchange);
+      assertEquals(denied?.status, status);
+      const cleared = denied!.headers.getSetCookie();
+      assertEquals(cleared.length, 1);
+      assertEquals(cleared[0]!.split("=")[0], cookie.split("=")[0]);
+      assertEquals(cleared[0]!.includes("Max-Age=0"), true);
     }
   });
   it("lets a successful overlapping exchange replace an anonymous fallback", async () => {
