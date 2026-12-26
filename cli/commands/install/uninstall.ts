@@ -3,8 +3,7 @@
  */
 
 import { dirname, join } from "veryfront/internal/platform/path";
-import { cwd as getCwd } from "veryfront/internal/platform";
-import { exists, readDir, remove } from "veryfront/internal/platform";
+import { cwd as getCwd, exists, readDir, remove } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { bold, brand, multiSelect, type MultiSelectOption, muted, success, warning } from "#cli/ui";

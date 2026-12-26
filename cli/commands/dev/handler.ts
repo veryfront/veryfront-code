@@ -4,9 +4,8 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { isAbsolute, join } from "veryfront/internal/platform/path";
-import { cwd } from "veryfront/internal/platform";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import { type HostRuntime, liveHostRuntime } from "#cli/host-runtime";
-import { createFileSystem } from "veryfront/internal/platform";
 import { setEnv } from "#cli/process-env";
 import { cliLogger, DEFAULT_DEV_SERVER_PORT, logWarning, showHeader } from "#cli/utils";
 import { refreshLoggerConfig } from "#cli/logger-config";

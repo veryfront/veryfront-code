@@ -6,9 +6,8 @@
  * browser integrations during `veryfront dev`.
  */
 
-import { cwd, readTextFile } from "veryfront/internal/platform";
+import { cwd, readTextFile, type StdinReader } from "veryfront/internal/platform";
 import { createHttpServer, type HttpServer } from "veryfront/platform/http";
-import type { StdinReader } from "veryfront/internal/platform";
 import { cliLogger } from "#cli/utils";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { createIssuesManager } from "veryfront/issues";

@@ -1224,7 +1224,7 @@ async function checkScaffoldExport(workDir: string): Promise<void> {
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (scaffold.code !== 0) {
     fail(
-      `veryfront/scaffold did not resolve from an installed package\n${scaffold.combined}`,
+      `veryfront/internal/scaffold did not resolve from an installed package\n${scaffold.combined}`,
     );
   }
 }

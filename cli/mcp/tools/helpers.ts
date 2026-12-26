@@ -2,9 +2,8 @@
  * Shared helpers for MCP advanced tools.
  */
 
-import { type FileSystem } from "veryfront/internal/platform";
+import { cwd, type FileSystem } from "veryfront/internal/platform";
 import { join } from "veryfront/internal/platform/path";
-import { cwd } from "veryfront/internal/platform";
 import { directoryExists, ensureDir, fileExists, getFs } from "../../utils/fs.ts";
 import { formatError, toComponentName, toSlug as toSlugBase } from "../../utils/string.ts";
 

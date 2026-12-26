@@ -11,8 +11,7 @@
  **************************/
 
 import { openBrowser } from "../auth/browser.ts";
-import { createFileSystem } from "veryfront/internal/platform";
-import { getOsType } from "veryfront/internal/platform";
+import { createFileSystem, getOsType } from "veryfront/internal/platform";
 import { runCommand } from "#cli/process-command";
 import { formatError } from "../utils/string.ts";
 import { dirname, join } from "veryfront/internal/platform/path";

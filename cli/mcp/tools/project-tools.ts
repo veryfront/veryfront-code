@@ -4,9 +4,8 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import type { FileSystem } from "veryfront/internal/platform";
+import { cwd, type FileSystem } from "veryfront/internal/platform";
 import { join } from "veryfront/internal/platform/path";
-import { cwd } from "veryfront/internal/platform";
 import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import type { MCPTool } from "../tools.ts";
 import {

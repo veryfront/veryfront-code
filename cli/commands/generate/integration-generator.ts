@@ -8,9 +8,13 @@
 import { join } from "veryfront/internal/platform/path";
 import { bold, brand, dim } from "#cli/ui";
 import { cliLogger } from "#cli/utils";
-import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
+import {
+  createFileSystem,
+  type FileSystem,
+  isInteractive as checkIsInteractive,
+  promptSync,
+} from "veryfront/internal/platform";
 import { ensureDir } from "../../utils/fs.ts";
-import { isInteractive as checkIsInteractive, promptSync } from "veryfront/internal/platform";
 import { isCiEnv, isDenoTestingEnv } from "veryfront/config";
 import { isInteractive as isCliInteractive } from "../../shared/interactive.ts";
 import {

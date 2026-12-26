@@ -1,5 +1,4 @@
-import { writeStdoutAsync } from "veryfront/internal/platform";
-import { getStdinReader, type StdinReader } from "veryfront/internal/platform";
+import { getStdinReader, type StdinReader, writeStdoutAsync } from "veryfront/internal/platform";
 
 export interface StartStdioJsonRpcOptions<TRequest, TResponse> {
   isRunning: () => boolean;

@@ -3,8 +3,7 @@
  */
 
 import { join } from "veryfront/internal/platform/path";
-import { cwd as getCwd } from "veryfront/internal/platform";
-import { exists } from "veryfront/internal/platform";
+import { cwd as getCwd, exists } from "veryfront/internal/platform";
 import { type AIToolId, type DetectOptions, DetectOptionsSchema } from "./types.ts";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 
