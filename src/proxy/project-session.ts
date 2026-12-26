@@ -14,6 +14,7 @@ import { buildProxyAuthRedirectUrl, verifyProjectSession } from "./proxy-access-
 import {
   legacySessionDigests,
   matchingSession,
+  pairedPathMarker,
   sessionChangeMarker,
   sessionDigest,
 } from "./proxy-token-resolution.ts";
@@ -244,13 +245,15 @@ export async function projectSessionResponse(
       // A pairing is continuous only if the page saw that same session or
       // the API just established it. A cookie scoped only to the callback
       // cannot extend access to the page or its assets.
-      const independent = !paired ||
-        (state.callbackMarker === current && !state.pageDigests.includes(result.sessionDigest));
+      const pagePaired = state.pageDigests.includes(result.sessionDigest);
+      const independent = !paired || (state.callbackMarker === current && !pagePaired);
       const maxAge = independent ? Math.min(300, result.expires_in) : result.expires_in;
       const markers = new Set([current]);
       if (state.callbackMarker === current && state.marker !== current) {
         markers.add(state.marker);
         if (independent) markers.add(await sessionChangeMarker(""));
+        if (pagePaired && !paired) markers.add(await pairedPathMarker(state.destination.pathname));
+        if (paired && !pagePaired) markers.add(await pairedPathMarker(callback));
       }
       return redirect(
         state.destination.href,

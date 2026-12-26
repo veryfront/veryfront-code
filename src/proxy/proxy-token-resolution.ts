@@ -104,6 +104,25 @@ export async function matchingSession(header: string, digest: string) {
   }
 }
 
+// A cookie sent on the original path would also be sent on its descendants.
+// Remember that scope without putting a visitor's path in a cookie.
+export async function pairedPathMarker(path: string) {
+  return "!" + path.length + ":" + await sessionDigest(path);
+}
+
+async function lostPathSession(path: string, markers: string[]) {
+  for (const marker of markers) {
+    if (!marker.startsWith("!")) continue;
+    const length = Number(marker.slice(1, marker.indexOf(":")));
+    const prefix = path.slice(0, length);
+    if (
+      (prefix === path || prefix.endsWith("/") || path[length] === "/") &&
+      await pairedPathMarker(prefix) === marker
+    ) return true;
+  }
+  return false;
+}
+
 /** Keep platform credentials and pending exchange state out of project requests. */
 export function stripUserTokenCookie(
   cookieHeader: string,
@@ -214,7 +233,7 @@ export async function resolveProxyRequestToken(
           : markers.includes(current);
         if (
           projectSession.independentUntil <= Date.now() / 1000 ||
-          (markers.length > 0 && !unchanged)
+          (markers.length > 0 && !unchanged) || await lostPathSession(url.pathname, markers)
         ) {
           projectSession = undefined;
         }

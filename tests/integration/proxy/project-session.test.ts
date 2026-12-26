@@ -295,6 +295,42 @@ describe("project session across proxy, API and CLI", () => {
             undefined,
           );
           claims.independentUntil += 301;
+          const pageOnly = await visit("/account", "authToken=matching");
+          const beginPageOnly = new URL(pageOnly.headers.get("location")!);
+          const flowPageOnly = await visit(
+            beginPageOnly.pathname + beginPageOnly.search,
+            pageOnly.headers.getSetCookie()[0]!.split(";")[0]!,
+          );
+          const challengePageOnly = new URL(flowPageOnly.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const finishPageOnly = await visit(
+            "/_vf/project-session?code=" + "o".repeat(43) + "&state=" +
+              await sessionDigest(challengePageOnly),
+            flowPageOnly.headers.getSetCookie()[0]!.split(";")[0]!,
+          );
+          const protectedPath = finishPageOnly.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          assertEquals(
+            await handler.getTokenForApi(
+              resource("/account", protectedPath + "; authToken=matching"),
+            ),
+            "matching",
+          );
+          assertEquals(
+            (await handler.processRequest(resource("/assets/page.js", protectedPath))).error,
+            undefined,
+          );
+          assertEquals(
+            (await handler.processRequest(resource("/account", protectedPath))).error?.status,
+            302,
+          );
+          assertEquals(
+            (await handler.processRequest(resource("/account/settings", protectedPath))).error
+              ?.status,
+            302,
+          );
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);
