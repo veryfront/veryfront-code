@@ -32,7 +32,7 @@ const ZERO_VERSION = /^0\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0
 export function isReleaseAllowed(version, approved = APPROVED_VERSIONS) {
   if (typeof version !== "string") return false;
   if (ZERO_VERSION.test(version) || approved.includes(version)) return true;
-  const build = version.match(/^(.+-.+)\.[1-9]\d*$/);
+  const build = /^(.+-.+)\.[1-9]\d*$/.exec(version);
   return build !== null && approved.includes(build[1]);
 }
 
@@ -72,7 +72,7 @@ export function collectReleaseVersions(read) {
     }
   }
   const constantPath = "src/utils/version-constant.ts";
-  const constant = read(constantPath).match(/^export const VERSION = "([^"]*)";$/m);
+  const constant = /^export const VERSION = "([^"]*)";$/m.exec(read(constantPath));
   versions.push({ source: constantPath, version: constant?.[1] });
   return versions;
 }
