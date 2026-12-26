@@ -10,6 +10,7 @@ import { toolDefinition } from "./local-tool-source.ts";
 const version = "2026-09-29";
 const inquiry = { inquiryId: "inq_ABC123" };
 const template = { inquiryTemplateId: "itmpl_ABC123" };
+const batchJob = { batchJobId: "mprtpr_XYZ789" };
 const inputs = {
   persona__list_inquiries: {},
   persona__get_inquiry: inquiry,
@@ -19,6 +20,10 @@ const inputs = {
   persona__list_inquiry_templates: {},
   persona__get_inquiry_template: template,
   persona__list_inquiry_template_versions: template,
+  persona__list_importers: {},
+  persona__get_importer: { importerId: "mprt_ABC123" },
+  persona__get_batch_job: batchJob,
+  persona__list_batch_job_errors: batchJob,
   persona__list_workflow_runs: {},
   persona__get_workflow_run: { workflowRunId: "wfr_XYZ789" },
   persona__list_workflow_versions: { workflowId: "wfl_ABC123" },

@@ -33,6 +33,7 @@ import {
   assertExists,
   assertMatch,
   assertNotEquals,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -23329,6 +23330,7 @@ describe("installed captured framework task execution", () => {
     const scenario of [
       "accepted",
       "host-events",
+      "host-child",
       "host-unavailable",
       "cancel-task",
       "pause-workflow",
@@ -23344,8 +23346,9 @@ describe("installed captured framework task execution", () => {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
       const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
-      const hosted = scenario === "host-events" || scenario === "host-unavailable";
-      const accepted = scenario === "accepted" || internal || cancel || pause ||
+      const child = scenario === "host-child";
+      const hosted = child || scenario === "host-events" || scenario === "host-unavailable";
+      const accepted = child || scenario === "accepted" || internal || cancel || pause ||
         scenario === "host-events";
       const calls: string[] = [];
       const entered = Promise.withResolvers<void>();
@@ -23429,6 +23432,19 @@ describe("installed captured framework task execution", () => {
                   cursor > 0,
                   "execution entry must be acknowledged before authored task code",
                 );
+                if (child) {
+                  assertExists(context.runChild);
+                  const runChild = context.runChild;
+                  await assertRejects(
+                    () =>
+                      runChild({
+                        target: { type: "task", id: "child" },
+                        idempotencyKey: "child-step",
+                      }),
+                    Error,
+                    "Task child start failed (409)",
+                  );
+                }
                 if (cancel) {
                   assertExists(context.signal);
                   const aborted = Promise.withResolvers<void>();
@@ -23458,9 +23474,15 @@ describe("installed captured framework task execution", () => {
         installation,
         stop?.transport,
         hosted
-          ? async (endpoint: string, text: string, _signal: AbortSignal, digest?: string) => {
+          ? async (endpoint, text, _signal, digest, stepKind) => {
             calls.push(endpoint);
             if (scenario === "host-unavailable") throw new Error("Missing host");
+            if (stepKind !== undefined) {
+              assertEquals(stepKind, "task-child-start");
+              assertEquals(digest, await computeHash(`${canonicalRunId}:${attemptId}:child-step`));
+              calls.push(stepKind);
+              return { status: 409, body: null };
+            }
             const payload = JSON.parse(text);
             if (payload.schema_snapshot) {
               assertEquals(digest, undefined);
@@ -23579,6 +23601,7 @@ describe("installed captured framework task execution", () => {
           assertEquals(direct, 0);
           assertEquals(calls[0], "events");
           if (accepted) assert(calls.length >= 2);
+          if (child) assertEquals(calls.filter((call) => call === "task-child-start").length, 1);
         }
         if (cancel) {
           assertEquals(executions, 1);
