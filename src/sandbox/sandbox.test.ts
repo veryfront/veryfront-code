@@ -6006,6 +6006,58 @@ describe("Sandbox", () => {
     });
   }
 
+  it("preserves true and false foreground truncation flags on eager and lazy proxies", async () => {
+    const receipt = {
+      stdout: "partial",
+      stderr: "",
+      exit_code: 0,
+      stdout_truncated: true,
+      stderr_truncated: false,
+    };
+    mockFetch([jsonResponse(receipt), jsonResponse({ ok: true }), jsonResponse(receipt)]);
+    const options = { authToken: "token", apiUrl: "https://api.test.com" };
+    const eager = Sandbox.attach({ ...options, id: "existing", endpoint: "https://sb.test" });
+    const lazy = Sandbox.createLazy({
+      ...options,
+      sandboxId: "existing",
+      sandboxEndpoint: "https://sb.test",
+    });
+    const expected = {
+      stdout: "partial",
+      stderr: "",
+      exitCode: 0,
+      stdoutTruncated: true,
+      stderrTruncated: false,
+    };
+    try {
+      assertEquals(await eager.runCommand("echo test"), expected);
+      assertEquals(await lazy.runCommand("echo test"), expected);
+    } finally {
+      await lazy.close();
+    }
+  });
+
+  it("rejects malformed foreground flags and leaves unreported truncation unknown", async () => {
+    const output = { stdout: "", stderr: "partial", exit_code: 1 };
+    mockFetch([
+      jsonResponse({ ...output, stderr_truncated: "false" }),
+      jsonResponse({ ...output, stderr_truncated: true }),
+    ]);
+    const sandbox = Sandbox.attach({
+      id: "existing",
+      endpoint: "https://sb.test",
+      authToken: "token",
+      apiUrl: "https://api.test.com",
+    });
+    await assertRejects(() => sandbox.runCommand("echo test"), Error, "truncation flag");
+    assertEquals(await sandbox.runCommand("echo test"), {
+      stdout: "",
+      stderr: "partial",
+      exitCode: 1,
+      stderrTruncated: true,
+    });
+  });
+
   it("preserves reported truncation in canonical eager and lazy output", async () => {
     const receipt = {
       command_id: "command-1",

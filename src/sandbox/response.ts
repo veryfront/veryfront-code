@@ -295,28 +295,41 @@ export function assertSandboxRuntimeFilesWritten(
   assertSandboxFilesWritten({ results }, expectedPaths);
 }
 
+function truncationFlag(value: unknown): boolean {
+  if (typeof value !== "boolean") {
+    throw REQUEST_ERROR.create({ detail: "Invalid sandbox truncation flag" });
+  }
+  return value;
+}
+
 /** @internal Decode a synchronous command result without guessing its exit code. */
 export function parseSandboxCommandResult(value: unknown): CommandResult {
   const input = record(value);
   if (typeof input.exit_code !== "number" || !Number.isSafeInteger(input.exit_code)) {
     throw REQUEST_ERROR.create({ detail: "Invalid sandbox command result" });
   }
-  return { stdout: text(input.stdout), stderr: text(input.stderr), exitCode: input.exit_code };
+  const result: CommandResult = {
+    stdout: text(input.stdout),
+    stderr: text(input.stderr),
+    exitCode: input.exit_code,
+  };
+  if (objectHasOwn(input, "stdout_truncated")) {
+    result.stdoutTruncated = truncationFlag(input.stdout_truncated);
+  }
+  if (objectHasOwn(input, "stderr_truncated")) {
+    result.stderrTruncated = truncationFlag(input.stderr_truncated);
+  }
+  return result;
 }
 
 /** @internal Decode output without losing truncation reported by a runtime. */
 export function parseSandboxBackgroundCommandOutput(value: unknown): BackgroundCommandOutput {
   const input = record(value);
-  for (const flag of [input.stdout_truncated, input.stderr_truncated]) {
-    if (typeof flag !== "boolean") {
-      throw REQUEST_ERROR.create({ detail: "Invalid sandbox truncation flag" });
-    }
-  }
   return {
     ...parseSandboxBackgroundCommand(input),
     stdout: text(input.stdout),
     stderr: text(input.stderr),
-    stdoutTruncated: input.stdout_truncated === true,
-    stderrTruncated: input.stderr_truncated === true,
+    stdoutTruncated: truncationFlag(input.stdout_truncated),
+    stderrTruncated: truncationFlag(input.stderr_truncated),
   };
 }
