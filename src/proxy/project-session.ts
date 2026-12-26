@@ -156,7 +156,8 @@ export async function projectSessionResponse(
       return refuse(503);
     }
   }
-  const preview = !ctx.error && ctx.environment === "preview" && !ctx.hasProjectSession &&
+  const preview = !ctx.error && !ctx.projectProbe && ctx.environment === "preview" &&
+    !ctx.hasProjectSession &&
     readPlatformCookie(cookie, LEGACY_SESSION) !== undefined &&
     readPlatformCookie(cookie, HOST_SESSION) !== "anonymous~" + await sessionChangeMarker(cookie);
   if (!protectedRedirect && !preview) return;

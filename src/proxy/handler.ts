@@ -199,6 +199,7 @@ export interface ProxyContext {
    */
   discloseSourceSnapshot?: boolean;
   hasProjectSession?: boolean;
+  projectProbe?: boolean;
   error?: {
     status: number;
     message: string;
@@ -1149,6 +1150,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
     let projectSession: VerifiedProjectSession | undefined;
     let discardedSession = false;
+    let projectProbe = false;
     let userToken: string | undefined;
     let token: string | undefined;
     let tokenSource: "signed-internal" | "user" | "service" | "static" | undefined;
@@ -1324,6 +1326,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             tokenFetchErrorMessage: "Token fetch failed",
           },
         ));
+      projectProbe = !!config.projectSessions && !!userToken && !projectSession;
       metadataToken = token;
 
       if (tokenSource === "user" && config.apiClientId && config.apiClientSecret) {
@@ -1699,6 +1702,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     return {
       token,
       ...(visitorProjectToken && { projectToken: visitorProjectToken }),
+      ...(projectProbe && { projectProbe: true }),
       ...((projectSession || discardedSession) && !signedInternalControlPlaneRequest &&
         { hasProjectSession: !!projectSession }),
       projectSlug,

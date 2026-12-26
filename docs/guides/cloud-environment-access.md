@@ -44,8 +44,8 @@ without an extra header.
 If your client sends a project member's session token to a Veryfront
 environment host, also set `Sec-Veryfront-Probe` to the unpadded base64url
 encoding of the SHA-256 digest of the UTF-8 token. Hash just the token value.
-Use a client that omits `Sec-Fetch-Mode`. The current deployment CLI sends
-the confirmation automatically. Keep session tokens secret and account for
+The proxy accepts the default `cors` mode of Node fetch with this confirmation.
+The deployment CLI sends the confirmation automatically. Keep session tokens secret and account for
 their expiration.
 
 `VERYFRONT_API_KEY` does not open a protected environment on its own. It

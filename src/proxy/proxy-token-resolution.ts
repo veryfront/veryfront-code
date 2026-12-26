@@ -174,7 +174,7 @@ export async function resolveProxyRequestToken(
   let userToken = extractUserToken(cookies);
   let projectSession: VerifiedProjectSession | undefined;
   const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
-  const browser = req.headers.has("sec-fetch-mode");
+  const mode = req.headers.get("sec-fetch-mode");
   if (
     projectHost(host) && (config.projectSessions || hostCookie !== undefined)
   ) {
@@ -184,9 +184,13 @@ export async function resolveProxyRequestToken(
       : undefined;
     // A non-browser probe explicitly confirms its session. Environment tokens
     // are gate-only and independently checked against the project and environment.
-    const probe = !browser && hostCookie === undefined && userToken &&
-      (claimsEnvironmentAccess(userToken) ||
-        req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken));
+    // Node fetch supplies cors even on server-side requests. Browser scripts
+    // cannot set the Sec- confirmation, and navigations never qualify.
+    const probe = hostCookie === undefined && userToken &&
+      !req.headers.has("sec-fetch-site") && !req.headers.has("sec-fetch-dest") &&
+      ((mode === null && claimsEnvironmentAccess(userToken)) ||
+        ((mode === null || mode === "cors") &&
+          req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken)));
     if (!probe) {
       const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
       if (

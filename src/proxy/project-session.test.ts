@@ -216,7 +216,18 @@ describe("hosted project session", () => {
           const browser = request(mixed + "; authToken=matching");
           assertEquals((await handler.processRequest(browser)).token, "matching");
           assertEquals(await handler.getTokenForApi(browser), "matching");
+          const probe = (extra: Record<string, string>) =>
+            new Request("https://" + host + "/", { headers: { cookie: shared, ...extra } });
+          const confirmation = { "sec-veryfront-probe": await sessionDigest("legacy-fixture") };
           if (!protectedEnv) {
+            const html = probe({ ...confirmation, accept: "text/html" });
+            const access = await handler.processRequest(html);
+            assertEquals(access.token, "legacy-fixture");
+            assertEquals(
+              await projectSessionResponse(html, access, () => Promise.reject()),
+              undefined,
+            );
+
             claims.projectId = "prior-project";
             const ctx = await handler.processRequest(browser);
             assertEquals(ctx.error, undefined);
@@ -240,9 +251,6 @@ describe("hosted project session", () => {
           assertEquals((await handler.processRequest(request(mixed))).error?.status, 302);
           assertEquals(await handler.getTokenForApi(browser), "matching");
           claims.independentUntil += 301;
-          const probe = (extra: Record<string, string>) =>
-            new Request("https://" + host + "/", { headers: { cookie: shared, ...extra } });
-          const confirmation = { "sec-veryfront-probe": await sessionDigest("legacy-fixture") };
           assertEquals((await handler.processRequest(probe({}))).error?.status, 302);
           assertEquals(
             (await handler.processRequest(probe({ "sec-veryfront-probe": "other" }))).error?.status,
@@ -252,6 +260,34 @@ describe("hosted project session", () => {
           assertEquals(
             (await handler.processRequest(probe({ ...confirmation, "sec-fetch-mode": "navigate" })))
               .error?.status,
+            302,
+          );
+          const receiver = createMockServer(async (req) => {
+            const headers = new Headers(req.headers);
+            headers.delete("host");
+            const routed = await handler.processRequest(
+              new Request("https://" + host + "/", { headers }),
+            );
+            return new Response(null, { status: routed.error?.status ?? 204 });
+          });
+          try {
+            const node = await new Deno.Command("node", {
+              args: [
+                "-e",
+                'fetch(process.argv[1], {redirect:"manual",headers:JSON.parse(process.argv[2])}).then(r=>console.log(r.status))',
+                "http://127.0.0.1:" + receiver.port,
+                JSON.stringify({ cookie: shared, ...confirmation }),
+              ],
+            }).output();
+            assertEquals(node.code, 0);
+            assertEquals(new TextDecoder().decode(node.stdout).trim(), "204");
+          } finally {
+            await receiver.server.shutdown();
+          }
+          assertEquals(
+            (await handler.processRequest(
+              probe({ ...confirmation, "sec-fetch-mode": "cors", "sec-fetch-site": "same-site" }),
+            )).error?.status,
             302,
           );
           claims.userId = "other";
