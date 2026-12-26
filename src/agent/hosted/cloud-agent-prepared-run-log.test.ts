@@ -4,7 +4,6 @@ import "#veryfront/schemas/_test-setup.ts";
 import type { CreateSandboxBashTool } from "#veryfront/sandbox";
 import { clearModelProviders, registerModelProvider } from "#veryfront/provider";
 import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
-import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
 import { createStdYamlSkillDocumentParserProvider } from "../../../extensions/ext-yaml/src/adapter.ts";
 import { createNodeVeryfrontCloudAgentServiceContext } from "./cloud-agent-config.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
@@ -162,20 +161,8 @@ describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
     } as unknown as ParsedHostedChatRequest;
 
     try {
-      const api = (() =>
-        Promise.resolve(new Response(null, { status: 404 }))) as typeof globalThis.fetch;
-      await __runWithOutboundFetchTransportForTests(
-        {
-          fetch: api,
-          pinnedFetch: (url, _addresses, init) => api(url, init),
-          resolveHost: () => Promise.resolve(["192.0.2.1"]),
-        },
-        async () => {
-          const prepared = await prepareChatExecutionWithinProjectRuntime(context, request);
-          await prepared.cleanup();
-        },
-        { allowedResolvedAddresses: ["192.0.2.1"] },
-      );
+      const prepared = await prepareChatExecutionWithinProjectRuntime(context, request);
+      await prepared.cleanup();
     } finally {
       clearModelProviders();
     }
