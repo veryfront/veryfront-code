@@ -110,6 +110,18 @@ describe("discovery/import-rewriter", () => {
     assertEquals(transformed.includes('from "veryfront/'), false);
   });
 
+  it("links compiled imports outside the discovery globals to the embedded library", async () => {
+    const source = [
+      'import * as llm from "veryfront/llm";',
+      'export { x } from "veryfront/run-events";',
+      'const lazy = import("veryfront/api/ai-gateway");',
+    ].join("\n");
+    const result = await rewriteForDeno(source, "/project", { compiled: true });
+    for (const name of ["veryfront/llm", "veryfront/run-events", "veryfront/api/ai-gateway"]) {
+      assertStringIncludes(result, import.meta.resolve(name));
+    }
+  });
+
   it("rewrites supported veryfront public imports to globals in compiled Deno binaries", async () => {
     const transformed = await rewriteForDeno(
       [

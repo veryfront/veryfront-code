@@ -78,6 +78,7 @@ import {
   NODE_BUILTINS,
   readProjectDependencies,
   resolveEsmUserDependencies,
+  rewriteCompiledBinaryVeryfrontImports,
   rewriteExternalImports,
 } from "./external-import-rewriter.ts";
 import {
@@ -2739,7 +2740,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`transpiled size ${js.length} bytes`);
 
       return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
-        frameworkLinkage,
+        frameworkLinkage: frameworkLinkage === "host" ? "defer" : frameworkLinkage,
       });
     },
     { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
@@ -3161,42 +3162,18 @@ async function importModuleFromCode(
   const tempDir = await fs.makeTempDir({ prefix: "vf-api-" });
   const tempFile = pathHelper.join(tempDir, "handler.mjs");
 
-  const transformedCode = code;
-
-  // In compiled Deno binaries, external modules loaded from temp files cannot
-  // resolve "veryfront" since the source is embedded in the binary's virtual FS.
-  // Write runtime shims: a root shim for `from "veryfront"` and per-subpath shims
-  // for `from "veryfront/xxx"` (e.g., middleware, workflow, tool).
-  if (isDeno && isCompiledBinary()) {
-    // Register the real public root module, then generate its shim from the
-    // namespace exports. This keeps compiled-binary routes aligned with the
-    // source barrel as exports are added or removed.
-    await registerVfModules(new Set([""]));
-    await fs.writeTextFile(
-      pathHelper.join(tempDir, "_vf_runtime.mjs"),
-      generateSubpathShim(""),
-    );
-
-    // Discover which veryfront/* subpaths the user code imports, register the
-    // real modules on globalThis, and write per-subpath shim files.
-    const subpaths = extractSubpathsFromCode(transformedCode);
-    if (subpaths.size > 0) {
-      await registerVfModules(subpaths);
-
-      for (const subpath of subpaths) {
-        const shimName = `_vf_${subpath.replace(/\//g, "_")}.mjs`;
-        const shimCode = generateSubpathShim(subpath);
-        await fs.writeTextFile(pathHelper.join(tempDir, shimName), shimCode);
+  try {
+    let transformedCode = code;
+    if (isDeno && isCompiledBinary()) {
+      const shims = new Map<string, string>();
+      transformedCode = await rewriteCompiledBinaryVeryfrontImports(code, shims);
+      await registerVfModules(shims.keys());
+      for (const [specifier, file] of shims) {
+        await fs.writeTextFile(pathHelper.join(tempDir, file), generateSubpathShim(specifier));
       }
     }
 
-    // Note: user npm dependencies are externalized and loaded at runtime via
-    // a custom CJS loader (see generateCompiledBinaryRequireShim), no shims needed.
-  }
-
-  await fs.writeTextFile(tempFile, transformedCode);
-
-  try {
+    await fs.writeTextFile(tempFile, transformedCode);
     return await import(`file://${tempFile}?v=${Date.now()}`);
   } catch (e: unknown) {
     // The message, not the stack: its frames name host-absolute paths.
@@ -3227,34 +3204,15 @@ function extractAPIRouteHandlers(module: unknown): APIRoute | null {
 }
 
 /**
- * Extract veryfront subpath references from transpiled code.
- * After rewriteExternalImports, subpath imports look like `./_vf_<name>.mjs`.
- */
-function extractSubpathsFromCode(code: string): Set<string> {
-  const subpaths = new Set<string>();
-
-  // Match _vf_<subpath>.mjs patterns (but not _vf_runtime.mjs which is the root)
-  const re = /_vf_([a-zA-Z0-9_]+)\.mjs/g;
-  let match;
-  while ((match = re.exec(code)) !== null) {
-    const shimName = match[1] ?? "";
-    if (shimName && shimName !== "runtime") {
-      subpaths.add(shimName.replace(/_/g, "/"));
-    }
-  }
-
-  return subpaths;
-}
-
-/**
  * Register veryfront modules on globalThis so per-subpath shims can delegate.
  * Imports are from embedded source (works in compiled binaries).
  */
-async function registerVfModules(subpaths: Set<string>): Promise<void> {
-  const modules = ((globalThis as Record<string, unknown>).__vfModules ?? {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
+async function registerVfModules(specifiers: Iterable<string>): Promise<void> {
+  const globals = globalThis as typeof globalThis & {
+    __vfModules?: Record<string, Record<string, unknown>>;
+  };
+  globals.__vfModules ??= {};
+  const modules = globals.__vfModules;
 
   // __VERYFRONT_MODULES__ is populated by the discovery transpiler via hash
   // imports (#veryfront/...) which resolve correctly in compiled binaries.
@@ -3263,50 +3221,44 @@ async function registerVfModules(subpaths: Set<string>): Promise<void> {
     | Record<string, Record<string, unknown>>
     | undefined;
 
-  for (const subpath of subpaths) {
-    const moduleKey = subpath || "veryfront";
-    if (modules[moduleKey]) continue;
-
-    const specifier = subpath ? `veryfront/${subpath}` : "veryfront";
+  for (const specifier of specifiers) {
+    if (modules[specifier]) continue;
 
     const fromDiscovery = discoveryModules?.[specifier];
     if (fromDiscovery) {
-      modules[moduleKey] = fromDiscovery;
+      modules[specifier] = fromDiscovery;
       logger.debug(`[API] Registered module ${specifier} from discovery globals`);
       continue;
     }
 
     try {
-      modules[moduleKey] = await import(specifier) as Record<string, unknown>;
+      modules[specifier] = await import(specifier) as Record<string, unknown>;
       logger.debug(`[API] Registered module ${specifier} on globalThis`);
     } catch (e) {
       logger.warn(`[API] Failed to register ${specifier}: ${e}`);
     }
   }
-
-  (globalThis as Record<string, unknown>).__vfModules = modules;
 }
 
 /**
  * Generate an ESM shim for a specific veryfront subpath.
  * Named exports are discovered from the registered module.
  */
-function generateSubpathShim(subpath: string): string {
+function generateSubpathShim(specifier: string): string {
   const modules = (globalThis as Record<string, unknown>).__vfModules as
     | Record<string, Record<string, unknown>>
     | undefined;
-  const moduleKey = subpath || "veryfront";
-  const specifier = subpath ? `veryfront/${subpath}` : "veryfront";
-  const mod = modules?.[moduleKey];
+  const mod = modules?.[specifier];
 
   if (!mod) {
-    return `throw new Error("${specifier} runtime not registered in compiled binary context");`;
+    return `throw new Error(${
+      JSON.stringify(specifier + " runtime not registered in compiled binary context")
+    });`;
   }
 
   const exportNames = Object.keys(mod).filter((k) => k !== "default" && k !== "__esModule");
   const lines: string[] = [
-    `// Auto-generated shim for ${specifier}`,
-    `const _mod = globalThis.__vfModules["${moduleKey}"];`,
+    `const _mod = globalThis.__vfModules[${JSON.stringify(specifier)}];`,
   ];
 
   for (const name of exportNames) {
