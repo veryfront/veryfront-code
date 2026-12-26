@@ -5,9 +5,11 @@ import {
 } from "./terminal-credential.ts";
 import type { ParsedHostedChatRequest } from "./chat-request-parser.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { bootstrapHostedChildRun, buildHostedChildConversationBody } from "./child-bootstrap.ts";
+import * as childBootstrap from "./child-bootstrap.ts";
+
+const { bootstrapHostedChildRun } = childBootstrap;
 
 const API_URL = "https://api.example.com";
 const AUTH_TOKEN = "token-123";
@@ -32,31 +34,27 @@ describe("agent/hosted-child-bootstrap", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("builds hidden child conversation metadata", () => {
-    assertEquals(
-      buildHostedChildConversationBody({
-        ensureProjectId: PROJECT_ID,
-        parentConversationId: PARENT_CONVERSATION_ID,
-        parentRunId: "parent-run-1",
-        parentMessageId: PARENT_MESSAGE_ID,
-        spawnedFromToolCallId: "tool-call-1",
-        description: "Inspect logs",
-      }),
-      {
-        project_id: PROJECT_ID,
-        type: "project_agent",
-        title: "Inspect logs",
-        metadata: {
-          hiddenFromChatList: true,
-          projectAgentChildRun: {
-            parentConversationId: PARENT_CONVERSATION_ID,
-            parentRunId: "parent-run-1",
-            spawnedFromMessageId: PARENT_MESSAGE_ID,
-            spawnedFromToolCallId: "tool-call-1",
-            description: "Inspect logs",
-          },
-        },
-      },
+  it("exposes run admission without a standalone child conversation builder", () => {
+    assertEquals("buildHostedChildConversationBody" in childBootstrap, false);
+  });
+
+  it("requires inherited admission even with complete parent metadata", async () => {
+    await assertRejects(
+      () =>
+        bootstrapHostedChildRun({
+          apiUrl: API_URL,
+          authToken: AUTH_TOKEN,
+          ensureProjectId: PROJECT_ID,
+          parentConversationId: PARENT_CONVERSATION_ID,
+          parentRunId: "parent-run-1",
+          parentMessageId: PARENT_MESSAGE_ID,
+          spawnedFromToolCallId: "tool-call-1",
+          description: "Inspect logs",
+          prompt: "Find the latest logs.",
+          agentId: "invoke-agent-child",
+        }),
+      Error,
+      "Inherited child admission authority is required",
     );
   });
 

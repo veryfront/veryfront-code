@@ -20,7 +20,6 @@ import type {
   ConversationParticipantType,
   ConversationReadState,
   ConversationStatus,
-  ConversationType,
   CreateConversationInitialMessageInput,
   CreateConversationInput,
   CreateConversationMessageBranchInput,
@@ -34,16 +33,6 @@ import type {
 type Wire = Record<string, unknown>;
 
 /** The documented values of each closed union. A missing value is a type error. */
-const CONVERSATION_TYPES: Record<ConversationType, true> = {
-  chat: true,
-  default_chat: true,
-  plan: true,
-  research: true,
-  agent_task: true,
-  support: true,
-  channel: true,
-  project_agent: true,
-};
 const CONVERSATION_STATUSES: Record<ConversationStatus, true> = {
   active: true,
   archived: true,
@@ -180,9 +169,14 @@ function userMessageFields(input: CreateConversationInitialMessageInput): Wire {
 export function toListConversationsQuery(
   params: ListConversationsParams,
 ): ConversationsWireInput["query"] {
+  // Older JavaScript clients must not receive an unfiltered page by accident.
+  if ("type" in params && params.type !== undefined) {
+    throw new TypeError(
+      "Conversation.list no longer supports type. Filter by agentId or participantIds.",
+    );
+  }
   return {
     project_reference: params.projectReference,
-    type: params.type,
     participant_ids: params.participantIds?.length ? params.participantIds.join(",") : undefined,
     agent_id: params.agentId,
     user_id: params.userId,
@@ -203,9 +197,14 @@ export function toListMessagesQuery(
 
 /** Body of `createConversation`. */
 export function toCreateConversationBody(input: CreateConversationInput): Wire {
+  // Dropping a child category would create an ordinary conversation instead.
+  if ("type" in input && input.type !== undefined && input.type !== "chat") {
+    throw new TypeError(
+      "Conversation.create no longer supports type. Omit it for chat or use run admission for a child.",
+    );
+  }
   return defined({
     project_reference: input.projectReference,
-    type: input.type,
     title: input.title,
     metadata: input.metadata,
     idempotency_key: input.idempotencyKey,
@@ -259,8 +258,6 @@ export function fromConversation(wire: Wire): ConversationDetails {
   return {
     id: str(wire, "id"),
     projectId: optStr(wire, "project_id"),
-    respondingAgentId: optStr(wire, "responding_agent_id"),
-    type: oneOfOr(wire, "type", CONVERSATION_TYPES, "chat"),
     title: optStr(wire, "title"),
     summary: optStr(wire, "summary"),
     status: oneOf(wire, "status", CONVERSATION_STATUSES),

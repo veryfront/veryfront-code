@@ -6,6 +6,23 @@ versions are listed at
 
 ## Unreleased
 
+### Conversation categories and the responding agent field removed
+
+Remove `type` from calls to `Conversation.create` and `Conversation.list`.
+For a list, use `agentId` or `participantIds` to find conversations by participant.
+A supplied category filter now raises a `TypeError` before the request.
+For JavaScript callers, create omits the former default `chat` and rejects other
+categories to prevent accidental creation of an ordinary chat.
+
+Remove imports of `ConversationType` from `veryfront/conversations` and
+`veryfront/agent`. Conversation details no longer include `type` or
+`respondingAgentId`. Use `participants` for membership and the message's
+`senderType` and `senderId` to identify its author.
+
+The `veryfront/agent` export `buildHostedChildConversationBody` is removed.
+Use `bootstrapHostedChildRun` with the parent run's admission capability.
+The run creates its own child conversation.
+
 ### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
 
 Both flags selected how a push treated a `package.json` the API had rewritten

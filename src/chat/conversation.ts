@@ -114,13 +114,6 @@ export const getMessagePartSchema = defineSchema((v) =>
 /** Public API contract for message part. */
 export type MessagePart = InferSchema<ReturnType<typeof getMessagePartSchema>>;
 
-/** Zod schema for get conversation type. */
-export const getConversationTypeSchema = defineSchema((v) =>
-  v.enum(["chat", "agent_task", "support", "channel", "project_agent"])
-);
-/** Public API contract for conversation type. */
-export type ConversationType = InferSchema<ReturnType<typeof getConversationTypeSchema>>;
-
 /** Zod schema for get message status. */
 export const getMessageStatusSchema = defineSchema((v) =>
   v.enum(["pending", "streaming", "completed", "error", "failed", "cancelled", "stopped"])
@@ -133,7 +126,6 @@ export const getApiConversationSchema = defineSchema((v) =>
   v.object({
     id: v.string(),
     projectId: v.string().nullable().optional(),
-    type: v.string().optional(),
     title: v.string().nullable().optional(),
     status: v.enum(["active", "archived", "deleted"]),
     summary: v.string().nullable().optional(),

@@ -1032,7 +1032,6 @@ export type {
   ConversationSortOrder,
   ConversationsProblem,
   ConversationStatus,
-  ConversationType,
   CreateConversationInitialMessageInput,
   CreateConversationInput,
   CreateConversationMessageBranchInput,
@@ -1074,7 +1073,6 @@ export {
   bootstrapHostedChildRun,
   type BootstrapHostedChildRunInput,
   type BootstrapHostedChildRunResult,
-  buildHostedChildConversationBody,
   type HostedChildConversationBodyInput,
 } from "./hosted/child-bootstrap.ts";
 export {

@@ -132,7 +132,6 @@ export type {
   ConversationSortOrder,
   ConversationsProblem,
   ConversationStatus,
-  ConversationType,
   CreateConversationInitialMessageInput,
   CreateConversationInput,
   CreateConversationMessageBranchInput,
