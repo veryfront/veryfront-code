@@ -221,7 +221,7 @@ describe("internal-agents/run-system-prompt", () => {
       assertStringIncludes(systemText(prompt), '<project_context>\nproject_reference: "project-1"');
       assertStringIncludes(
         systemText(prompt),
-        "branch_id: main (no branch_id needed for file operations)",
+        "branch: main (no branch needed for file operations)",
       );
       assertStringIncludes(systemText(prompt), "<environment_context>");
       assertStringIncludes(systemText(prompt), "Visible panels: [chat]");
@@ -241,7 +241,7 @@ describe("internal-agents/run-system-prompt", () => {
       });
 
       assertStringIncludes(systemText(prompt), 'project_reference: "sandbox-project"');
-      assertStringIncludes(systemText(prompt), 'branch_id: "branch-9"');
+      assertStringIncludes(systemText(prompt), 'branch: "branch-9"');
     });
 
     it("prefers a trusted main branch target over Studio context", async () => {
@@ -257,9 +257,9 @@ describe("internal-agents/run-system-prompt", () => {
 
       assertStringIncludes(
         systemText(prompt),
-        "branch_id: main (no branch_id needed for file operations)",
+        "branch: main (no branch needed for file operations)",
       );
-      assertEquals(systemText(prompt).includes('branch_id: "branch-9"'), false);
+      assertEquals(systemText(prompt).includes('branch: "branch-9"'), false);
     });
 
     it("includes the requested model in runtime info", async () => {
@@ -339,7 +339,7 @@ describe("internal-agents/run-system-prompt", () => {
 
       assertEquals(
         systemText(prompt),
-        'You are Custom Agent.\n\n<project_context>\nproject_reference: "project-1"\nbranch_id: main (no branch_id needed for file operations)\n\nUse the exact project_reference above for project/platform tools unless a tool result explicitly confirms a different active project.\n\nCRITICAL: Do NOT guess or invent project references. If a tool requires project_reference, use the value above.\n</project_context>\n\n<runtime_info>\nmodel: "openai/gpt-5.4-nano"\n</runtime_info>\n\n<environment_context>\n<date_time>\nCurrent ISO date: 2026-07-22\n</date_time>\n</environment_context>\n\nCurrent run tool inventory:\n\n- create_file\n- update_file\n\nOnly treat the tools listed above as actually available in this run.\nIf the list is "- none", say plainly that no tools are available.\nDo NOT infer tool availability from examples, skills, or the base prompt.',
+        'You are Custom Agent.\n\n<project_context>\nproject_reference: "project-1"\nbranch: main (no branch needed for file operations)\n\nUse the exact project_reference above for project/platform tools unless a tool result explicitly confirms a different active project.\n\nCRITICAL: Do NOT guess or invent project references. If a tool requires project_reference, use the value above.\n</project_context>\n\n<runtime_info>\nmodel: "openai/gpt-5.4-nano"\n</runtime_info>\n\n<environment_context>\n<date_time>\nCurrent ISO date: 2026-07-22\n</date_time>\n</environment_context>\n\nCurrent run tool inventory:\n\n- create_file\n- update_file\n\nOnly treat the tools listed above as actually available in this run.\nIf the list is "- none", say plainly that no tools are available.\nDo NOT infer tool availability from examples, skills, or the base prompt.',
       );
     });
 

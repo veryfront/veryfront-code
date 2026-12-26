@@ -1186,9 +1186,9 @@ describe("server/handlers/request/agent-stream.handler", () => {
     const prompt = flattenSystemInstructions(resolvedRuntimeSystem as ChatSystemMessage[]);
     assertStringIncludes(
       prompt,
-      'branch_id: "10000000-1000-4000-8000-100000000006"',
+      'branch: "10000000-1000-4000-8000-100000000006"',
     );
-    assertEquals(prompt.includes("branch_id: main"), false);
+    assertEquals(prompt.includes("branch: main"), false);
 
     const text = await result.response.text();
     assertStringIncludes(text, "event: RunStarted");
