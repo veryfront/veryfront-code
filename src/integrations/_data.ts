@@ -54374,6 +54374,62 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "persona__list_lists",
+      "name": "List Lists",
+      "description": "List block and allow lists",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/lists",
+        "params": {
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter lists by status (active or archived)",
+            "pattern": "^(active|archived)$",
+            "queryName": "filter[status]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_list",
+      "name": "Get List",
+      "description": "Get list details by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/lists/{listId}",
+        "params": {
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "List ID from List Lists (lst_...)",
+            "required": true,
+            "pattern": "^lst_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "kyc_queue",
@@ -54411,6 +54467,7 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
+        "List Lists and Get List require the list.read permission on your Persona API key.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
