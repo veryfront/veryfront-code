@@ -5,6 +5,7 @@ import { NETWORK_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   createExternalAgentWorkerClient,
   type ExternalAgentWorker,
+  ExternalAgentWorkerRequestSnapshotSchema,
   readExternalAgentWorkerRunAuthority,
 } from "#veryfront/agent/service/external-worker-client.ts";
 import type { AgentWorkerRuntimeOwnershipProbe } from "#veryfront/agent/service/agent-worker-runtime-ownership-probe.ts";
@@ -137,6 +138,47 @@ function authorization(call: FetchCall): string | null {
 function requestBody(call: FetchCall): unknown {
   return JSON.parse(String(call[1]?.body));
 }
+
+describe("worker request snapshot", () => {
+  const native = { taskId: "native", task_id: "authored" };
+  const shared = {
+    messages: [{ id: "m", role: "user", parts: [{ type: "text", providerMetadata: native }] }],
+    tools: [{ name: "lookup", inputSchema: { properties: native } }],
+    context: [],
+  };
+  const legacy = { taskId: "task", forwardedProps: native, traceContext: { traceId: "trace" } };
+  const canonical = {
+    task_id: "task",
+    forwarded_props: { task_id: "authored", taskId: "native" },
+    trace_context: { traceId: "trace" },
+  };
+
+  it("normalizes either spelling or equal pairs to the same worker input", () => {
+    for (const fields of [legacy, canonical, { ...legacy, ...canonical }]) {
+      assertEquals(ExternalAgentWorkerRequestSnapshotSchema.parse({ ...shared, ...fields }), {
+        ...shared,
+        ...legacy,
+      });
+    }
+  });
+
+  it("rejects conflicts before dropping fields the worker does not use", () => {
+    for (
+      const conflict of [
+        { task_id: "other" },
+        { forwarded_props: {} },
+        { trace_context: null },
+        { agentSource: { branch: "main" }, agent_source: { branch: "other" } },
+      ]
+    ) {
+      assertEquals(
+        ExternalAgentWorkerRequestSnapshotSchema.safeParse({ ...shared, ...legacy, ...conflict })
+          .success,
+        false,
+      );
+    }
+  });
+});
 
 describe("external agent worker client", () => {
   it("creates a worker and uses its scoped worker token for worker-owned requests", async () => {
