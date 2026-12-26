@@ -7,8 +7,10 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir, remove, withTempDir, writeTextFile } from "#veryfront/testing/deno-compat.ts";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { join } from "#veryfront/compat/path/index.ts";
+import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { DiskCacheBackend } from "#veryfront/cache/backends/disk.ts";
 import {
   createBundleManifest,
@@ -25,6 +27,14 @@ import { stop as stopEsbuild } from "veryfront/extensions/bundler";
 // backend is configured once for the whole file. API and Redis win over disk.
 const MANAGED_ENV = ["VF_DISK_CACHE_DIR", "VERYFRONT_API_BASE_URL", "REDIS_URL"] as const;
 const MANIFEST_KEY_PREFIX = "bm:";
+
+/** Answers every HTTP dependency, so the test needs no network. */
+const moduleFetch = (() =>
+  Promise.resolve(
+    new Response("export default {};", {
+      headers: { "content-type": "application/javascript" },
+    }),
+  )) as typeof fetch;
 
 describe("bundle manifest writes", () => {
   const originalEnv = new Map<string, string | undefined>();
@@ -62,7 +72,7 @@ describe("bundle manifest writes", () => {
     manifestWrites = 0;
     let modules = 0;
     await withTempDir(async (projectDir) => {
-      const code = await ssrVfModulesPlugin.transform({
+      const context = {
         code: `import { Chat } from "/_vf_modules/_veryfront/chat/index.js";`,
         target: "ssr",
         projectDir,
@@ -70,7 +80,12 @@ describe("bundle manifest writes", () => {
         onProgress: ({ phase }) => {
           if (phase === "framework:module-transformed") modules++;
         },
-      } as TransformContext);
+      } as TransformContext;
+      // The stubbed modules must not reach the cache directory other tests share.
+      const code = await withMockFetch(
+        moduleFetch,
+        () => runWithCacheDir(projectDir, async () => await ssrVfModulesPlugin.transform(context)),
+      );
       assert(String(code).includes("file://"), "the framework import is rewritten");
     }, { prefix: "vf-manifest-project-" });
     await flushDistributedWrites();
