@@ -1578,6 +1578,19 @@ export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>
   return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
 }
 
+/** Ask the platform to bound each schema before one oversized input can hide every run tool. */
+export function createSharedPlatformMCPConfig(
+  config: RemoteMCPToolSourceConfig,
+): RemoteMCPToolSourceConfig {
+  return shareRemoteMCPProtocolState({
+    ...config,
+    listMeta: {
+      ...config.listMeta,
+      "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    },
+  });
+}
+
 /** Return an opaque identity shared by credential variants, without exposing protocol or header state. */
 export function getRemoteMCPSharedDiscoveryScope(
   config: RemoteMCPToolSourceConfig,

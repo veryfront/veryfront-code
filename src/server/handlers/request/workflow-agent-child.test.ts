@@ -1,3 +1,4 @@
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { getActiveRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
 import { getRuntimeObservationWriterBinding } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import {
@@ -141,6 +142,34 @@ describe("workflow agent child protocol", () => {
   });
   afterEach(() => {
     __resetVeryfrontCloudCatalogForTests();
+  });
+  it("sends both parent lifecycle events through the host even when child admission fails", async () => {
+    const calls: unknown[] = [];
+    const run = createWorkflowAgentNodeRunner({
+      runId: "run_parent",
+      projectId: parentId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "parent-invocation",
+      hostAppend: async (endpoint, body, signal, digest, kind) => {
+        const [step] = JSON.parse(body).events;
+        calls.push([endpoint, step.type, step.stepId, step.status, digest, kind, signal.aborted]);
+        return { status: 204, body: null };
+      },
+      fetch: (url) => {
+        calls.push(String(url));
+        throw new Error("Admission failed");
+      },
+    });
+    await assertRejects(() =>
+      run({ ...invocation, execute: async () => ({ success: true, executionTime: 0 }) })
+    );
+    const digest = await computeHash(parentId + ":attempt:research");
+    assertEquals(calls, [
+      ["events", "STEP_STARTED", "research", undefined, digest, "workflow-node-start", false],
+      "https://api.example.test/runs",
+      ["events", "STEP_FINISHED", "research", "failed", digest, "workflow-node-finish", false],
+    ]);
   });
   it("binds node start replay to the attempt while retaining one child invocation key", async () => {
     const starts: string[] = [];

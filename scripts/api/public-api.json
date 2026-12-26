@@ -462,6 +462,123 @@
     },
     "./server/http-host": {
       "status": "internal"
+    },
+    "./internal/agent": {
+      "status": "internal"
+    },
+    "./internal/agent/pause-checkpoint": {
+      "status": "internal"
+    },
+    "./internal/runtime/managed-recovery-snapshot": {
+      "status": "internal"
+    },
+    "./internal/agent/executor-runtime": {
+      "status": "internal"
+    },
+    "./internal/agent/managed-broker": {
+      "status": "internal"
+    },
+    "./internal/agent/trusted-broker": {
+      "status": "internal"
+    },
+    "./internal/agent/identity": {
+      "status": "internal"
+    },
+    "./internal/channels/control-plane": {
+      "status": "internal"
+    },
+    "./internal/channels/invoke": {
+      "status": "internal"
+    },
+    "./internal/workflow/discovery": {
+      "status": "internal"
+    },
+    "./internal/events/canonical-v1": {
+      "status": "internal"
+    },
+    "./internal/observability/otlp-setup": {
+      "status": "internal"
+    },
+    "./internal/utils": {
+      "status": "internal"
+    },
+    "./internal/utils/logger": {
+      "status": "internal"
+    },
+    "./internal/release-assets": {
+      "status": "internal"
+    },
+    "./internal/provider/veryfront-cloud/cli-context": {
+      "status": "internal"
+    },
+    "./internal/provider/shared": {
+      "status": "internal"
+    },
+    "./internal/provider/openai-reasoning": {
+      "status": "internal"
+    },
+    "./internal/provider/types": {
+      "status": "internal"
+    },
+    "./internal/integrations/diagnostics": {
+      "status": "internal"
+    },
+    "./internal/extensions/distributed": {
+      "status": "internal"
+    },
+    "./internal/extensions/distributed/agent-memory-support": {
+      "status": "internal"
+    },
+    "./internal/extensions/distributed/cache-support": {
+      "status": "internal"
+    },
+    "./internal/extensions/distributed/rate-limit-support": {
+      "status": "internal"
+    },
+    "./internal/extensions/distributed/routing-invalidation-support": {
+      "status": "internal"
+    },
+    "./internal/extensions/dev-ui": {
+      "status": "internal"
+    },
+    "./internal/extensions/dev-ui/protocol": {
+      "status": "internal"
+    },
+    "./internal/extensions/rendering": {
+      "status": "internal"
+    },
+    "./internal/extensions/compat": {
+      "status": "internal"
+    },
+    "./internal/extensions/first-party-import": {
+      "status": "internal"
+    },
+    "./internal/extensions/websocket": {
+      "status": "internal"
+    },
+    "./internal/platform": {
+      "status": "internal"
+    },
+    "./internal/platform/path": {
+      "status": "internal"
+    },
+    "./internal/scaffold": {
+      "status": "internal"
+    },
+    "./internal/chat/message-prep": {
+      "status": "internal"
+    },
+    "./internal/server/http-broker": {
+      "status": "internal"
+    },
+    "./internal/server/http-runtime": {
+      "status": "internal"
+    },
+    "./internal/server/http-resolver": {
+      "status": "internal"
+    },
+    "./internal/server/http-host": {
+      "status": "internal"
     }
   }
 }

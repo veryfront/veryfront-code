@@ -1,3 +1,4 @@
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { bundlerLogger as logger } from "#veryfront/utils";
 import { extract } from "#std/front-matter/yaml.ts";
 import { dirname, join } from "#veryfront/compat/path/index.ts";
@@ -23,16 +24,23 @@ const MDX_PROVIDER_IMPORT_SOURCE = "veryfront/mdx";
 
 function extractFrontmatter(
   content: string,
-): { body: string; frontmatter: Record<string, unknown> } {
+): { body: string; frontmatter: Record<string, unknown> } | SyntaxError {
   if (!content.trim().startsWith("---")) {
     return { body: content, frontmatter: {} };
   }
 
-  const extracted = extract(content);
-  return {
-    body: extracted.body,
-    frontmatter: extracted.attrs as Record<string, unknown>,
-  };
+  try {
+    const extracted = extract(content);
+    return {
+      body: extracted.body,
+      frontmatter: extracted.attrs as Record<string, unknown>,
+    };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // Keep the original YAML exception for callers without logging its excerpt.
+    logger.error("Failed to bundle MDX", { rule: "frontmatter" });
+    return error;
+  }
 }
 
 async function validateLocalImport(
@@ -1265,7 +1273,12 @@ export function bundleMdx(
     "build.renderer.bundleMDX",
     async () => {
       try {
-        const { body, frontmatter } = extractFrontmatter(source.content);
+        const parsed = extractFrontmatter(source.content);
+        if (parsed instanceof SyntaxError) {
+          result.errors.push(parsed);
+          return;
+        }
+        const { body, frontmatter } = parsed;
 
         const processedContent = await processImports(
           body,
@@ -1286,7 +1299,10 @@ export function bundleMdx(
 
                 return outputPath;
               } catch (error) {
-                logger.debug("Failed to compile MDX import", { importPath, error });
+                logger.debug(
+                  "Failed to compile MDX import",
+                  contentSourceDiagnostic(error) ?? { importPath, error },
+                );
                 return null;
               }
             }
@@ -1336,7 +1352,7 @@ export function bundleMdx(
 
         logger.debug(`Bundled MDX: ${source.path} -> ${outputPath}`);
       } catch (error) {
-        logger.error(`Failed to bundle MDX ${source.path}`, error);
+        logger.error("Failed to bundle MDX", contentSourceDiagnostic(error) ?? error);
         result.errors.push(ensureError(error));
       }
     },
@@ -1363,10 +1379,14 @@ export function bundleMDXWithOptions(options: MDXBundleOptions): Promise<MDXBund
         rehypePlugins = [],
       } = options;
 
-      logger.info(`Bundling MDX file: ${filePath}`);
+      logger.info("Bundling MDX file");
 
       try {
-        const { body, frontmatter } = extractFrontmatter(content);
+        const parsed = extractFrontmatter(content);
+        if (parsed instanceof SyntaxError) {
+          return { code: "", frontmatter: {}, dependencies: [], errors: [parsed] };
+        }
+        const { body, frontmatter } = parsed;
 
         const processor = resolveContract<ContentProcessor>("ContentProcessor");
         const compiled = await processor.compileMdx({
@@ -1397,7 +1417,7 @@ export function bundleMDXWithOptions(options: MDXBundleOptions): Promise<MDXBund
           dependencies,
         };
       } catch (error) {
-        logger.error(`Failed to bundle MDX: ${filePath}`, error);
+        logger.error("Failed to bundle MDX", contentSourceDiagnostic(error) ?? error);
         return {
           code: "",
           frontmatter: {},

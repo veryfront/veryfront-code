@@ -7172,6 +7172,7 @@ async function executeProjectRun(
   captureSchemas?: HostSchemaCapture,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
+  hostAppend?: RunEventAppend,
 ): Promise<ProjectRunExecuteResponse> {
   if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
@@ -7245,6 +7246,7 @@ async function executeProjectRun(
                     projectId: request.projectId,
                     apiUrl,
                     eventToken: retainedEventToken,
+                    hostAppend,
                     authToken: getRuntimeApiToken(req, ctx),
                     signal,
                     fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
@@ -7288,6 +7290,7 @@ async function executeProjectRun(
             apiUrl,
             fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
             eventToken,
+            hostAppend,
             authToken,
           });
         }
@@ -7704,6 +7707,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
                   captureSchemas,
                   stopController.signal,
                   retainCancellationClient,
+                  hostAppend,
                 );
               };
               const limited = enforceRunOutputLimit(

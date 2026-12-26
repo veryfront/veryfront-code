@@ -28,6 +28,7 @@ import {
   type ReactServerRuntime,
 } from "#veryfront/react/compat/ssr-adapter/server-loader.ts";
 import { loadModuleFromSource } from "#veryfront/modules/react-loader/index.ts";
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { compileContent, extractFrontmatter } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { withDeadlineSignal } from "#veryfront/rendering/utils/stream-utils.ts";
 import { MODULE_LOAD_TIMEOUT_MS } from "#veryfront/rendering/orchestrator/module-collection.ts";
@@ -356,7 +357,7 @@ export class RenderHandler {
   }
 
   private createErrorResponse(error: unknown): Response {
-    logger.error("Render error:", error);
+    logger.error("Render error:", contentSourceDiagnostic(error) ?? error);
 
     const message = getErrorMessage(error);
     let vfError;

@@ -2,6 +2,7 @@
 title: "veryfront/eval"
 description: "First-class eval primitives for agent, tool, and stored dataset quality checks."
 order: 10
+status: stable
 ---
 
 ## Import
@@ -224,6 +225,8 @@ const report = await runEval(definition, {
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
 ### `veryfront/eval/agent-service`
+
+**Beta:** this import path can change in a minor release.
 
 ```ts
 import {

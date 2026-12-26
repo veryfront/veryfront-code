@@ -69,5 +69,15 @@
       "src/integrations/schema#getIntegrationConfigSchema changed": "c97b41c633a6",
       "src/integrations/schema#getIntegrationToolSchema changed": "d8d38b09c310"
     }
+  },
+  {
+    "reason": "The API no longer returns type or responding_agent_id on conversation records.",
+    "migration": "Remove both fields from generated conversation response reads. Use agent?.id for display and the message sender for authorship.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "6958abecf579"
+    }
   }
 ]

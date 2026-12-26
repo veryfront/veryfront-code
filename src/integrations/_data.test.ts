@@ -1429,7 +1429,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 137 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 141 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1452,7 +1452,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 137);
+    assertEquals(totalEndpointTools, 141);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
@@ -3350,6 +3350,17 @@ describe("integration endpoint specs", () => {
       return getConnectorLocalToolId("github", tool.id).replaceAll("_", "-");
     }).sort();
     assertEquals(toolFiles.sort(), expectedFiles);
+  });
+
+  it("ships Gmail filter settings as an opt-in grant in the scaffold", async () => {
+    const files = new URL("../../templates/integrations/gmail/files/", import.meta.url);
+    const route = await Deno.readTextFile(new URL("app/api/auth/gmail/route.ts", files));
+    const example = await Deno.readTextFile(new URL("_env.example", files));
+    assertStringIncludes(example, "GMAIL_FILTER_WRITES_ENABLED=false");
+    assertStringIncludes(route, 'getEnv("GMAIL_FILTER_WRITES_ENABLED") === "true"');
+    assertStringIncludes(route, "authOptions:");
+    assertStringIncludes(route, "...gmailConfig.defaultScopes");
+    assertStringIncludes(route, "https://www.googleapis.com/auth/gmail.settings.basic");
   });
 
   it("keeps gmail connector tools aligned with scaffolded tool files", async () => {
