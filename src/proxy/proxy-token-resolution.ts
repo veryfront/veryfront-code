@@ -188,9 +188,9 @@ export async function resolveProxyRequestToken(
     // cannot set the Sec- confirmation, and navigations never qualify.
     const probe = hostCookie === undefined && userToken &&
       !req.headers.has("sec-fetch-site") && !req.headers.has("sec-fetch-dest") &&
-      ((mode === null && claimsEnvironmentAccess(userToken)) ||
-        ((mode === null || mode === "cors") &&
-          req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken)));
+      (mode === null || mode === "cors") &&
+      (claimsEnvironmentAccess(userToken) ||
+        req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken));
     if (!probe) {
       const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
       if (

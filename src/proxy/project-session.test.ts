@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createHostedServiceAuth,
@@ -165,12 +165,16 @@ describe("hosted project session", () => {
           independentUntil: Math.floor(Date.now() / 1000) + 300,
           sessionDigest: "",
         };
-        const sum = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("matching"));
-        claims.sessionDigest = btoa(String.fromCharCode(...new Uint8Array(sum))).replaceAll(
-          "+",
-          "-",
-        )
-          .replaceAll("/", "_").replaceAll("=", "");
+        claims.sessionDigest = await sessionDigest("matching");
+        const gateClaims = {
+          sub: "member",
+          userId: "member",
+          tokenUse: "environment_access",
+          aud: "environment-gate",
+          projectId: "project",
+          environmentId: "env",
+        };
+        const gateToken = "fixture." + btoa(JSON.stringify(gateClaims)) + ".signature";
         const provider: AuthProvider = {
           sign: () => Promise.reject(),
           decode: () => ({ alg: "RS256", typ: "vf-project-session+jwt" }),
@@ -179,11 +183,15 @@ describe("hosted project session", () => {
           verifyWithJwks: (value) =>
             value === "host-fixture"
               ? Promise.resolve(claims)
+              : value === gateToken
+              ? Promise.resolve(gateClaims)
               : Promise.resolve({ sub: "member", userId: "member" }),
         };
         register<AuthProvider>("AuthProvider", provider);
         const { server, port } = createMockServer((req) =>
-          new URL(req.url).pathname === "/auth/token"
+          new URL(req.url).pathname === "/internal/project-session"
+            ? Response.json({ token: "host-fixture", expires_in: 3600 })
+            : new URL(req.url).pathname === "/auth/token"
             ? Response.json({ access_token: token, token_type: "Bearer", expires_in: 3600 })
             : Response.json({
               id: "project",
@@ -228,6 +236,24 @@ describe("hosted project session", () => {
               undefined,
             );
 
+            claims.independentUntil -= 301;
+            const api = "http://127.0.0.1:" + port;
+            const exchange = createProjectExchange(
+              api,
+              "test",
+              "test",
+              new AbortController().signal,
+              api,
+            );
+            const input = {
+              host,
+              project_id: "project",
+              code: "c".repeat(43),
+              code_verifier: "v".repeat(43),
+            };
+            await assertRejects(() => exchange(input), Error, "Unverifiable project session");
+            claims.independentUntil += 301;
+            assertEquals((await exchange(input))?.token, "host-fixture");
             claims.projectId = "prior-project";
             const ctx = await handler.processRequest(browser);
             assertEquals(ctx.error, undefined);
@@ -271,16 +297,22 @@ describe("hosted project session", () => {
             return new Response(null, { status: routed.error?.status ?? 204 });
           });
           try {
-            const node = await new Deno.Command("node", {
-              args: [
-                "-e",
-                'fetch(process.argv[1], {redirect:"manual",headers:JSON.parse(process.argv[2])}).then(r=>console.log(r.status))',
-                "http://127.0.0.1:" + receiver.port,
-                JSON.stringify({ cookie: shared, ...confirmation }),
-              ],
-            }).output();
-            assertEquals(node.code, 0);
-            assertEquals(new TextDecoder().decode(node.stdout).trim(), "204");
+            for (
+              const headers of [{ cookie: shared, ...confirmation }, {
+                cookie: "authToken=" + gateToken,
+              }]
+            ) {
+              const node = await new Deno.Command("node", {
+                args: [
+                  "-e",
+                  'fetch(process.argv[1], {redirect:"manual",headers:JSON.parse(process.argv[2])}).then(r=>console.log(r.status))',
+                  "http://127.0.0.1:" + receiver.port,
+                  JSON.stringify(headers),
+                ],
+              }).output();
+              assertEquals(node.code, 0);
+              assertEquals(new TextDecoder().decode(node.stdout).trim(), "204");
+            }
           } finally {
             await receiver.server.shutdown();
           }

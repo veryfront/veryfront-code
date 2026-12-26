@@ -54,7 +54,9 @@ export function createProjectExchange(
     ) throw new Error("Invalid project session response");
     // Fail at the callback instead of restarting the flow on every navigation.
     const proof = await verifyProjectSession(result.token, apiBaseUrl, input.host);
-    if (!proof || proof.projectId !== input.project_id) {
+    if (
+      !proof || proof.projectId !== input.project_id || proof.independentUntil <= Date.now() / 1000
+    ) {
       throw new Error("Unverifiable project session");
     }
     return { token: result.token, expires_in: result.expires_in };
