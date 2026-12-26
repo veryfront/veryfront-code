@@ -488,6 +488,11 @@ Set `VERYFRONT_CACHE_DIR` to keep the cache somewhere else. Set
 `VF_CACHE_BACKEND=memory` to turn disk persistence off and keep the cache in
 memory for the life of the process.
 
+On a deployed runtime, `VF_CACHE_BACKEND=memory` also stops sharing compiled
+code, generated CSS and project files with other instances, even when Redis or
+the Veryfront Cloud cache is available. Do not set it on several instances that
+serve the same pages: one instance can link to CSS that another does not have.
+
 ### Deployed runtimes
 
 Set `REDIS_URL` to back the SSR transform cache with Redis. Runtime instances

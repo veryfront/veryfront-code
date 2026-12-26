@@ -41,6 +41,15 @@ export function isApiCacheAvailable(): boolean {
   return isProduction && !!apiUrl;
 }
 
+/**
+ * Whether the operator chose `VF_CACHE_BACKEND=memory`. Every cache that does not
+ * name its own backend then stays in this process. Read from the host
+ * environment, so a project variable of the same name cannot undo it.
+ */
+export function isMemoryCacheConfigured(): boolean {
+  return getHostEnv("VF_CACHE_BACKEND") === "memory";
+}
+
 export function isDiskCacheConfigured(): boolean {
   return getEnv("VF_CACHE_BACKEND") === "disk" || !!getEnv("VF_DISK_CACHE_DIR");
 }
@@ -81,6 +90,7 @@ export function isPersistentLocalCacheEnabled(): boolean {
  * resolution order applies unchanged.
  */
 export function localDevCodeCacheBackend(): CacheBackendConfig["preferredBackend"] {
+  if (isMemoryCacheConfigured()) return "memory";
   const configured = getEnv("VF_CACHE_BACKEND");
   if (
     configured === "api" || configured === "redis" || configured === "disk" ||
@@ -95,7 +105,7 @@ export function createCacheBackend(config: CacheBackendConfig = {}): Promise<Cac
   const {
     keyPrefix = "",
     memoryMaxEntries = DEFAULT_MEMORY_MAX_ENTRIES,
-    preferredBackend,
+    preferredBackend = isMemoryCacheConfigured() ? "memory" : undefined,
     apiBaseUrl,
     circuitBreakerName,
   } = config;
