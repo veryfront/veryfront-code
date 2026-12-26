@@ -54339,6 +54339,87 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_transactions",
+      "name": "List Transactions",
+      "description": "List transactions for risk review",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transactions",
+        "params": {
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter transactions by your reference ID",
+            "queryName": "filter[reference-id]",
+          },
+          "transactionTypeId": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by Persona transaction type ID (txntp_...)",
+            "pattern": "^txntp_[A-Za-z0-9_-]+$",
+            "queryName": "filter[transaction-type-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_transaction",
+      "name": "Get Transaction",
+      "description": "Get a transaction by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transactions/{transactionId}",
+        "params": {
+          "transactionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Transaction ID from List Transactions (txn_...)",
+            "required": true,
+            "pattern": "^txn_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_transaction_type",
+      "name": "Get Transaction Type",
+      "description": "Get a transaction type by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transaction-types/{transactionTypeId}",
+        "params": {
+          "transactionTypeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Transaction type ID from the transaction-type relationship (txntp_...)",
+            "required": true,
+            "pattern": "^txntp_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
