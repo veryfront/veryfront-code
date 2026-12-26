@@ -10,6 +10,7 @@
     ],
     "digests": {
       "./conversations#ConversationDetails changed": "e05dac6a22df",
+      "./conversations#ConversationType export-removed": "removed",
       "./conversations#CreateConversationInput changed": "935d9fa65733",
       "./conversations#ListConversationsParams changed": "59cd82eda424"
     }

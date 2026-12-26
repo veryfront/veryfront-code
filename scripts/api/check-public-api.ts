@@ -12,6 +12,7 @@
  *   deno task public-api:check --previous <package directory>
  */
 
+import { existsSync } from "#std/fs";
 import { parseArgs } from "#std/flags";
 import { fromFileUrl, join } from "#std/path";
 import {
@@ -22,6 +23,7 @@ import {
 import {
   type ApprovedBreaks,
   breakKey,
+  contractTestBreaks,
   demotions,
   isStable,
   judge,
@@ -111,12 +113,8 @@ async function ensureReleaseTag(tag: string): Promise<void> {
   ]);
 }
 
-/**
- * A public contract test states behavior a project relies on. New assertions
- * are free. Changing or deleting a released line is a behavior break.
- */
 async function changedContractTests(tag: string): Promise<PublicBreak[]> {
-  const output = await mustRun("git", [
+  const numstat = await mustRun("git", [
     "diff",
     "--numstat",
     "--no-renames",
@@ -124,14 +122,9 @@ async function changedContractTests(tag: string): Promise<PublicBreak[]> {
     "--",
     CONTRACT_TESTS,
   ]);
-  return output.split("\n").flatMap((line) => {
-    const [, deleted, path] = line.split("\t");
-    if (!path || deleted === "0") return [];
-    return [{
-      entry: path,
-      kind: "contract-test-changed" as const,
-      detail: `${deleted} released lines changed or removed.`,
-    }];
+  return contractTestBreaks(numstat, (path) => {
+    const file = join(ROOT, path);
+    return existsSync(file) ? Deno.readTextFileSync(file) : undefined;
   });
 }
 
@@ -243,9 +236,7 @@ async function main(): Promise<number> {
       breaks: keys,
       digests: Object.fromEntries(
         verdict.unapproved.flatMap((item) =>
-          item.digest && keys.includes(breakKey(item))
-            ? [[breakKey(item), item.digest]]
-            : []
+          keys.includes(breakKey(item)) ? [[breakKey(item), item.digest]] : []
         ),
       ),
     });

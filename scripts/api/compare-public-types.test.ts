@@ -268,6 +268,25 @@ describe("comparePublicTypes", () => {
     assertNotEquals(digests[0], digests[1]);
   });
 
+  it("reports a moved export and its old declaration under two names", () => {
+    const p = (type: string) =>
+      `export interface A { x: ${type} }\nexport interface B { a: A }`;
+    assertEquals(
+      changes(
+        {
+          entry: 'export { A, B } from "./old.js";',
+          old: p("1"),
+        },
+        {
+          entry: 'export { A } from "./new.js";\nexport { B } from "./old.js";',
+          old: p("2"),
+          new: "export interface A { x: 1 }",
+        },
+      ),
+      ["./a#A changed", "old#A changed"],
+    );
+  });
+
   it("compares only guarded exports", () => {
     const result = comparePublicTypes(
       tree({ entry: "export declare const a: 1;\nexport declare const b: 1;" }),

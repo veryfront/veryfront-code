@@ -41,8 +41,15 @@ export interface PublicBreak {
   name?: string;
   kind: BreakKind;
   detail: string;
-  /** Identifies the new declaration, so an approval covers no later change. */
-  digest?: string;
+  /** Identifies the new state, so an approval covers no later change. */
+  digest: string;
+}
+
+/** The digest of something that is gone: it cannot change any further. */
+export const REMOVED = "removed";
+
+export function textDigest(text: string): string {
+  return createHash("sha256").update(text).digest("hex").slice(0, 12);
 }
 
 export interface PublicComparison {
@@ -110,6 +117,7 @@ export function comparePublicTypes(
         entry,
         kind: "entry-removed",
         detail: "The entry point is no longer exported.",
+        digest: REMOVED,
       });
     }
   }
@@ -163,6 +171,7 @@ function changedExports(
       name,
       kind: "export-removed" as const,
       detail: "The export is gone.",
+      digest: REMOVED,
     })),
     ...kept.filter((item) => item.after !== item.before).map((item) => ({
       entry: item.entry,
@@ -185,6 +194,8 @@ function changedDeclarations(
   const publicName = new Map<string, GuardedExport>();
   for (const item of guarded) {
     roots.set(`${item.entry}#${item.name}`, item.before);
+    // A moved export is reported under its own name already.
+    if (item.after !== item.before) continue;
     const declaration = declarationName(item.before);
     if (!publicName.has(declaration)) publicName.set(declaration, item);
   }
@@ -237,8 +248,7 @@ function digest(
   const texts = [...reachable(after, target)]
     .filter((name) => !isSame(name, before, after))
     .map((name) => `${name}\n${after.declarations.get(name)!.text}`);
-  return createHash("sha256").update([target, ...texts].join("\n"))
-    .digest("hex").slice(0, 12);
+  return textDigest([target, ...texts].join("\n"));
 }
 
 /** Where two declarations start to differ, with a little context. */

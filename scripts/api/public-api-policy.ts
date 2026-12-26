@@ -9,7 +9,11 @@
  * - `remove`: repeats another entry point and is planned for removal.
  */
 
-import type { PublicBreak } from "./compare-public-types.ts";
+import {
+  type PublicBreak,
+  REMOVED,
+  textDigest,
+} from "./compare-public-types.ts";
 
 export type EntryStatus = "stable" | "beta" | "internal" | "remove";
 
@@ -37,8 +41,8 @@ export interface ApprovedBreaks {
   compatible?: boolean;
   /** `<entry>#<export> <kind>`, as the check prints it. */
   breaks: string[];
-  /** For each changed declaration, the version of it that was approved. */
-  digests?: Record<string, string>;
+  /** For each break, the exact state that was approved. */
+  digests: Record<string, string>;
 }
 
 const STATUSES = new Set<string>(["stable", "beta", "internal", "remove"]);
@@ -96,6 +100,7 @@ export function demotions(
         entry,
         kind: "no-longer-stable",
         detail: `The status is now ${after?.status ?? "missing"}, was stable.`,
+        digest: after?.status ?? REMOVED,
       });
       continue;
     }
@@ -111,6 +116,7 @@ export function demotions(
           name,
           kind: "no-longer-stable",
           detail: "The export was stable.",
+          digest: REMOVED,
         });
       }
     }
@@ -119,10 +125,33 @@ export function demotions(
         entry,
         kind: "no-longer-stable",
         detail: "Only the listed exports are still stable.",
+        digest: textDigest(after.stableExports.join("\n")),
       });
     }
   }
   return breaks;
+}
+
+/**
+ * A public contract test states behavior a project relies on. New assertions
+ * are free. Changing or deleting a released line is a behavior break. The digest
+ * covers the whole file, because later edits can weaken the replaced lines.
+ */
+export function contractTestBreaks(
+  numstat: string,
+  readFile: (path: string) => string | undefined,
+): PublicBreak[] {
+  return numstat.split("\n").flatMap((line) => {
+    const [, deleted, path] = line.split("\t");
+    if (!path || deleted === "0") return [];
+    const text = readFile(path);
+    return [{
+      entry: path,
+      kind: "contract-test-changed" as const,
+      detail: `${deleted} released lines changed or removed.`,
+      digest: text === undefined ? REMOVED : textDigest(text),
+    }];
+  });
 }
 
 export function stableEntries(policy: PublicApiPolicy): string[] {
@@ -212,7 +241,7 @@ export function judge(
     // An approval of an earlier version stays: its migration still applies.
     if (approvals.length > 0) used.add(key);
     const approval = approvals.find(({ digests }) =>
-      digests?.[key] === item.digest
+      Boolean(item.digest) && digests?.[key] === item.digest
     );
     if (!approval) {
       verdict.unapproved.push(item);

@@ -493,12 +493,12 @@ We follow [Semantic Versioning](https://semver.org/):
 
 Every entry point in `deno.json` has a status in `scripts/api/public-api.json`:
 
-| Status     | Promise                                                                    |
-| ---------- | -------------------------------------------------------------------------- |
-| `stable`   | Follows semantic versioning.                                               |
-| `beta`     | Documented and usable, but can change in a minor release.                  |
-| `internal` | For Veryfront's own packages and hosts. It can change in any release.      |
-| `remove`   | Repeats another entry point and is planned for removal.                    |
+| Status     | Promise                                                               |
+| ---------- | --------------------------------------------------------------------- |
+| `stable`   | Follows semantic versioning.                                          |
+| `beta`     | Documented and usable, but can change in a minor release.             |
+| `internal` | For Veryfront's own packages and hosts. It can change in any release. |
+| `remove`   | Repeats another entry point and is planned for removal.               |
 
 CI compares the built package with the last npm release. It refuses every change
 to the type declaration of a stable export, including the private types that the
@@ -524,17 +524,17 @@ This approves every reported change. For unrelated changes, add
 
 Commit `scripts/api/approved-breaks.json`, add the `sdk-breaking` label, and
 [write an upgrade note](#write-an-upgrade-note) that lists each break key. A maintainer reviews the approval with the pull
-request. An approval covers the declaration as it was approved: change it again and
+request. An approval covers the declaration or test file as it was approved: change it again and
 it needs another one. It counts until the next release contains it. Add
 `--compatible` only when no project has to change anything. After 1.0, any other
 approved break also needs a new major version.
 
 ### CI/CD Pipeline
 
-| Trigger       | Workflow   | Action                                                                 |
-| ------------- | ---------- | ---------------------------------------------------------------------- |
-| PR to main    | `cicd.yml` | Runs format, lint, typecheck, unit, integration, binary e2e tests      |
-| RC push to main | `cicd.yml` | Runs tests and publishes a numbered RC |
+| Trigger                     | Workflow   | Action                                                                 |
+| --------------------------- | ---------- | ---------------------------------------------------------------------- |
+| PR to main                  | `cicd.yml` | Runs format, lint, typecheck, unit, integration, binary e2e tests      |
+| RC push to main             | `cicd.yml` | Runs tests and publishes a numbered RC                                 |
 | Stable version bump on main | `cicd.yml` | Checks the changelog, publishes to npm and creates the tag and release |
 
 ### Troubleshooting

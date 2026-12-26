@@ -2,6 +2,7 @@ import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { PublicBreak } from "./compare-public-types.ts";
 import {
+  contractTestBreaks,
   demotions,
   isStable,
   judge,
@@ -15,9 +16,15 @@ const removed: PublicBreak = {
   name: "tool",
   kind: "export-removed",
   detail: "",
+  digest: "removed",
 };
 const key = "./tool#tool export-removed";
-const approval = { reason: "Renamed", migration: "Use x", breaks: [key] };
+const approval = {
+  reason: "Renamed",
+  migration: "Use x",
+  breaks: [key],
+  digests: { [key]: "removed" },
+};
 
 describe("public API policy", () => {
   it("reports missing, stale and unknown statuses", () => {
@@ -118,6 +125,45 @@ describe("public API policy", () => {
       judge([{ ...change }], [first, second], versions).needsMajor,
       [change],
     );
+  });
+
+  it("refuses a break or an approval without a digest", () => {
+    const versions = { previous: "0.1.1", next: "0.1.2" };
+    const { digests: _, ...undated } = approval;
+    const approvals = [undated as typeof approval];
+    assertEquals(judge([removed], approvals, versions).unapproved, [removed]);
+    const { digest: __, ...rest } = removed;
+    const unknown = rest as PublicBreak;
+    assertEquals(judge([unknown], approvals, versions).unapproved, [unknown]);
+  });
+
+  it("asks again when an approved contract test changes further", () => {
+    const versions = { previous: "0.1.1", next: "0.1.2" };
+    const breaks = (text?: string) =>
+      contractTestBreaks("3\t0\tnew.test.ts\n1\t2\ta.test.ts\n", () => text);
+    const [first] = breaks("assert(1)");
+    const name = "a.test.ts contract-test-changed";
+    const approved = {
+      ...approval,
+      breaks: [name],
+      digests: { [name]: first!.digest },
+    };
+    const open = (text?: string) =>
+      judge(breaks(text), [approved], versions).unapproved.length;
+    assertEquals(["assert(1)", "assert(2)", undefined].map(open), [0, 1, 1]);
+  });
+
+  it("does not let an approved list of stable exports shrink further", () => {
+    const before: PublicApiPolicy = {
+      entries: { "./a": { status: "stable" } },
+    };
+    const digests = [["x", "y"], ["x"]].map((stableExports) =>
+      demotions(before, {
+        entries: { "./a": { status: "stable", stableExports } },
+      }).find(({ name }) => name === undefined)?.digest
+    );
+    assertEquals(digests.filter(Boolean).length, 2);
+    assertEquals(digests[0] === digests[1], false);
   });
 
   it("needs a reason, and names approvals that match nothing", () => {
