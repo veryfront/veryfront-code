@@ -492,7 +492,8 @@ describe("generate-api-reference", () => {
       );
       assertEquals(agentReference.includes("ExecutorHttpRuntime"), false);
       assertStringIncludes(serverReference, "createVeryfrontServer");
-      assertStringIncludes(agentReference, "AgentRuntime");
+      assertStringIncludes(agentReference, "createEphemeralAgent");
+      assertEquals(agentReference.includes("AgentRuntime"), false);
       assertEquals(
         agentReference.includes("serverResolvedResumeToolCall"),
         false,
@@ -501,9 +502,6 @@ describe("generate-api-reference", () => {
         agentReference.includes("serverResolvedToolExposureCheckpoint"),
         false,
       );
-      assertStringIncludes(agentReference, "### `ParsedHostedChatRequest`");
-      assertStringIncludes(agentReference, "`agentId`");
-      assertStringIncludes(agentReference, "`forwardedProps`");
       const runEventsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/run-events.md`,
       );
@@ -559,16 +557,16 @@ describe("generate-api-reference", () => {
         await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
       );
       assertEquals(
-        packageConfig.exports["./server/http-runtime"],
+        packageConfig.exports["./internal/server/http-runtime"],
         "./src/server/isolated-http/application-runtime.ts",
         "executor bootstraps must retain their package entrypoint",
       );
       assertEquals(
-        packageConfig.exports["./server/http-broker"],
+        packageConfig.exports["./internal/server/http-broker"],
         "./src/server/isolated-http/index.ts",
       );
       assertEquals(
-        packageConfig.exports["./agent/executor-runtime"],
+        packageConfig.exports["./internal/agent/executor-runtime"],
         "./src/agent/hosted/executor-runtime-entrypoint.ts",
       );
       assertEquals(

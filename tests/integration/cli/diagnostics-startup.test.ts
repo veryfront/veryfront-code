@@ -109,7 +109,7 @@ describe("public diagnostics startup graph", () => {
       "./src/integrations/error-context.ts",
     );
     assertEquals(
-      config.imports["veryfront/internal/integrations/diagnostics"],
+      config.imports["veryfront/integrations/diagnostics"],
       "./src/integrations/error-context.ts",
     );
   });

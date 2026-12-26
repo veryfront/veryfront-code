@@ -1,5 +1,5 @@
 /**
- * Import paths that left the package exports before 1.0. Projects on the hosted
+ * Import paths that left the package exports. Projects on the hosted
  * platform may still import them, so the runtime keeps resolving every one.
  */
 export const REMOVED_ENTRY_POINTS = [

@@ -118,7 +118,7 @@ it("exports CLI framework dependencies as internal package subpaths", async () =
     ] as const
   ) {
     assertEquals(exports[`./internal/${subpath}`], source);
-    assertEquals(imports[`veryfront/internal/${subpath}`], source);
+    assertEquals(imports[`veryfront/${subpath}`], source);
   }
 });
 
@@ -136,7 +136,7 @@ it("exports cross-runtime platform tooling as internal package subpaths", async 
     ] as const
   ) {
     assertEquals(exports[`./internal/${subpath}`], source);
-    assertEquals(imports[`veryfront/internal/${subpath}`], source);
+    assertEquals(imports[`veryfront/${subpath}`], source);
   }
 });
 

@@ -186,7 +186,9 @@ it("compiled CLI embeds the permissionless parser entry", () => {
 });
 
 it("compiled CLI embeds every removed entry point that hosted projects can still import", async () => {
-  const { imports } = JSON.parse(await Deno.readTextFile("deno.json"));
+  const { imports } = JSON.parse(
+    await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
+  );
   for (const specifier of [...REMOVED_ENTRY_POINTS, ...Object.keys(REMOVED_NAMES)]) {
     const target = imports[specifier].slice(2);
     assertEquals(DEFAULT_INCLUDES.includes(target), true, `${specifier} needs ${target}`);
