@@ -71,6 +71,7 @@ import { extractBundleDeps, validateBundleDepsExist } from "./bundle-deps-valida
 import {
   type BundleAccumulator,
   bundleAccumulatorStorage,
+  bundlePrefetchHints,
   createBundleAccumulator,
   trackCachedBundleGraph,
   trackWrittenBundle,
@@ -543,6 +544,9 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
     inFlight = inFlightHttpFetches.get(cacheKey);
   }
 
+  // Only top-level URL hits start a cold dependency walk. Do not double
+  // the key count of every nested lookup during a fresh network fetch.
+  const graphRoot = !hasInFlightHttpFetchOwner();
   const computeHttpBundle = async (
     abortSignal: AbortSignal,
     reportProgress: TransformProgressListener,
@@ -554,7 +558,7 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
     });
     const cacheResult = publicationPending
       ? { code: null, wasGzipped: false, failReason: "not_found" as const }
-      : await httpBundleCache.getCodeByUrl(String(hash));
+      : await httpBundleCache.getCodeByUrl(String(hash), graphRoot);
     abortSignal.throwIfAborted();
     reportProgress({
       phase: "http-cache:cache-lookup-complete",
@@ -566,7 +570,7 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
       const deps = extractBundleDeps(cachedCode);
       const isUsable = !isDegradedArtifact(cachedCode) &&
         isHttpBundleCodeWithinLimit(cachedCode) &&
-        (deps.length === 0 || await validateBundleDepsExist(deps, cacheDir));
+        (deps.length === 0 || await validateBundleDepsExist(deps, cacheDir, cacheResult.hints));
 
       if (!isUsable) {
         httpCacheLog.debug("Distributed cache bundle is incomplete or oversized, will re-fetch", {
@@ -681,6 +685,7 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
             normalizedUrl,
             HTTP_MODULE_DISTRIBUTED_TTL_SEC,
             identityMetadata,
+            graphRoot ? bundlePrefetchHints(code) : [],
           );
         } catch (error) {
           if (error instanceof VeryfrontError && error.slug === "cache-invariant-violation") {

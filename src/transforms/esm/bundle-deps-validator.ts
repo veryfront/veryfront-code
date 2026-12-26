@@ -10,7 +10,7 @@
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { rendererLogger } from "#veryfront/utils";
-import { httpBundleCache } from "./http-cache-wrapper.ts";
+import { BundleGraphReader, httpBundleCache } from "./http-cache-wrapper.ts";
 import { unbrand } from "./http-cache-types.ts";
 import { extractSourceUrl } from "./source-url-embed.ts";
 import { ensureAbsoluteDir, hasIncompatibleFilePaths } from "./http-cache-helpers.ts";
@@ -64,7 +64,9 @@ export function extractBundleDeps(code: string): Array<{ path: string; hash: str
 export async function validateBundleDepsExist(
   deps: Array<{ path: string; hash: string }>,
   cacheDir: string,
+  hints?: string[],
 ): Promise<boolean> {
+  const reader = new BundleGraphReader(hints);
   const absoluteCacheDir = ensureAbsoluteDir(cacheDir);
   const fs = createFileSystem();
 
@@ -135,7 +137,7 @@ export async function validateBundleDepsExist(
       hashes: missingDeps.map((d) => d.hash),
     });
 
-    const codes = await httpBundleCache.getBatchCodes(missingDeps.map((d) => d.hash));
+    const { codes } = await reader.read(missingDeps.map((d) => d.hash));
 
     for (const { hash } of missingDeps) {
       const localCode = codes.get(hash);

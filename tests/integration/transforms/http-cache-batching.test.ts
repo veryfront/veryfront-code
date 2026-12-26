@@ -15,6 +15,7 @@ import {
   __clearInFlightHttpFetches,
   __injectCachesForTests,
   cacheHttpImportsToLocal,
+  ensureHttpBundlesExist,
 } from "#veryfront/transforms/esm/http-cache.ts";
 import {
   __setDistributedCacheAccessorForTests,
@@ -181,6 +182,43 @@ describe("transforms/esm/http-cache-batcher cold render", () => {
       `expected at most ${GRAPH_MODULES} cache requests, got ${JSON.stringify(trips)}`,
     );
     assertEquals(trips.set, 0, "writes go through the batch write");
+  });
+
+  it("loads the full dependency set in one batch after the root URL hit", async () => {
+    const { backend, entries, trips } = createCountingBackend();
+    await renderGraph(backend, async (render) => {
+      await render();
+    });
+    const before = trips.get + trips.getBatch;
+    await renderGraph(backend, async (render, cacheDir) => {
+      const result = await render();
+      assert(result.code.includes(cacheDir));
+      for (const key of codeKeysIn(entries)) {
+        const hash = key.split(":").at(-1);
+        assert((await readTextFile(`${cacheDir}/http-${hash}.mjs`)).length > 0);
+      }
+    });
+    assertEquals(trips.get + trips.getBatch - before, 2, "root and one dependency batch");
+  });
+
+  it("recovers a cold root with one code and identity pass for its descendants", async () => {
+    const { backend, entries, trips } = createCountingBackend();
+    let hash = "";
+    await renderGraph(backend, async (render) => {
+      const result = await render();
+      hash = /http-([a-f0-9]+)\.mjs/.exec(result.code)![1]!;
+    });
+    const before = trips.get + trips.getBatch;
+    await renderGraph(backend, async (_, cacheDir) => {
+      const path = `${cacheDir}/http-${hash}.mjs`;
+      assertEquals(await ensureHttpBundlesExist([{ hash, path }], cacheDir), []);
+      for (const key of codeKeysIn(entries)) {
+        const id = key.split(":").at(-1);
+        assert((await readTextFile(`${cacheDir}/http-${id}.mjs`)).length > 0);
+      }
+    });
+    // Code, identity and the shared import map for the root and again for the graph.
+    assertEquals(trips.get + trips.getBatch - before, 6);
   });
 
   it("does not wait for a slow distributed write before returning", async () => {
