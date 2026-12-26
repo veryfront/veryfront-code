@@ -54339,6 +54339,111 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_importers",
+      "name": "List Importers",
+      "description": "List importers with status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers",
+        "params": {
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_importer",
+      "name": "Get Importer",
+      "description": "Get importer status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers/{importerId}",
+        "params": {
+          "importerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Importer ID from List Importers (mprt_...)",
+            "required": true,
+            "pattern": "^mprt_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_batch_job",
+      "name": "Get Batch Job",
+      "description": "Get batch job status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}",
+        "params": {
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona batch job ID (mprtpr_...)",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_batch_job_errors",
+      "name": "List Batch Job Errors",
+      "description": "List batch job errors",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}/errors",
+        "params": {
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona batch job ID (mprtpr_...)",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of row errors per page (1 to 100, default 50)",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the last row-number for the next page. Omit pageBefore.",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the first row-number for the previous page. Omit pageAfter.",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
