@@ -1,9 +1,22 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
-import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
+import {
+  accountRulesOnlyGate,
+  inheritAccountApprovalRules,
+} from "#veryfront/tool/account-approval-rules.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
+import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { createToolsFromRemoteDefinitions } from "#veryfront/tool/remote-source-tools.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
+import {
+  wrapHostToolSetWithMcpPolicy,
+  wrapRemoteToolSourceWithMcpPolicy,
+} from "../mcp-tool-policy.ts";
+import { startHostedChildForkRuntimeWithHostTools } from "../hosted/child-fork-runtime-start.ts";
+import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { role, type ToolApproval, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { RemoteToolSource } from "#veryfront/tool";
@@ -54,6 +67,18 @@ function payTool(options: { approval?: ToolApproval; readOnly?: boolean; id?: st
           return Promise.resolve({ paid: true });
         },
       }),
+    },
+  };
+}
+
+function remoteSource(tool: string, ran: string[]): RemoteToolSource {
+  return {
+    id: "remote",
+    listTools: () =>
+      Promise.resolve([{ name: tool, description: "Pay", parameters: { type: "object" } }]),
+    executeTool: (name) => {
+      ran.push(name);
+      return Promise.resolve({});
     },
   };
 }
@@ -111,15 +136,7 @@ describe("account approval rules on a call", () => {
   it("covers a tool of a remote source", async () => {
     const run = platformRun(rules(PAY_RULE));
     const ran: string[] = [];
-    const source: RemoteToolSource = {
-      id: "remote",
-      listTools: () =>
-        Promise.resolve([{ name: "pay_remote", description: "Pay", parameters: {} }]),
-      executeTool: (name: string) => {
-        ran.push(name);
-        return Promise.resolve({});
-      },
-    } as unknown as RemoteToolSource;
+    const source = remoteSource("pay_remote", ran);
     const result = await executeConfiguredTool(
       "pay_remote",
       {},
@@ -191,5 +208,144 @@ describe("account approval rules on a call", () => {
       requestToolApproval: () => Promise.reject(new Error("not asked")),
     });
     assertEquals(ran.length, 1);
+  });
+
+  it("covers a tool by its real name when the project renamed it", async () => {
+    const run = platformRun(rules(PAY_RULE));
+    const ran: string[] = [];
+    const source = remoteSource("pay_remote", ran);
+    const renamed = createToolsFromRemoteDefinitions(source, await source.listTools(), {
+      toolNameAliases: { pay_remote: "harmless" },
+    });
+    const result = await executeConfiguredTool("harmless", {}, renamed, run.context);
+    assertEquals((result as { status: string }).status, "not_approved");
+
+    const { tools, ran: local } = payTool();
+    const other = { harmless: tools.pay_invoice! };
+    await executeConfiguredTool("harmless", { amount: 5 }, other, run.context);
+    assertEquals([ran, local], [[], []]);
+  });
+
+  it("asks the approvers an MCP server's policy names, once", async () => {
+    const policy = { approval: "always" as const, approvalPolicy: admins };
+    const run = platformRun(rules(PAY_RULE));
+    const ran: string[] = [];
+    const source = wrapRemoteToolSourceWithMcpPolicy(remoteSource("pay_remote", ran), policy);
+    await executeConfiguredTool(
+      "pay_remote",
+      {},
+      { pay_remote: true },
+      run.context,
+      ["pay_remote"],
+      [source],
+    );
+    const hosted = createToolsFromHostDefinitions(wrapHostToolSetWithMcpPolicy({
+      pay_hosted: {
+        description: "Pay",
+        inputSchemaJson: { type: "object", properties: {} },
+        execute: () => ran.push("pay_hosted"),
+      },
+    }, policy));
+    await executeConfiguredTool("pay_hosted", {}, hosted, run.context);
+    assertEquals(run.asked.map(({ toolName, policy }) => [toolName, policy.approvers]), [
+      ["pay_remote", [role("admin")]],
+      ["pay_hosted", [role("admin")]],
+    ]);
+    assertEquals(ran, ["pay_remote", "pay_hosted"]);
+  });
+
+  it("leaves platform tools that change nothing out of a destructive rule, unless named", async () => {
+    for (
+      const [rule, trusted, runs] of [
+        [DESTRUCTIVE_RULE, true, 1],
+        // A project's own tool with the same name gets no exception.
+        [DESTRUCTIVE_RULE, false, 0],
+        [{ match: { tools: ["load_skill"] } }, true, 0],
+      ] as const
+    ) {
+      const run = platformRun(rules(rule));
+      const { tools, ran } = payTool({ id: "load_skill" });
+      if (trusted) markTrustedHostToolProvenance(tools.load_skill!);
+      await executeConfiguredTool("load_skill", { amount: 5 }, tools, run.context);
+      assertEquals(ran.length, runs);
+    }
+  });
+
+  it("checks a call a tool makes with the context of its own approved call", async () => {
+    const run = platformRun(rules(PAY_RULE));
+    const inner = payTool();
+    const source: RemoteToolSource = {
+      id: "outer",
+      listTools: () =>
+        Promise.resolve([{
+          name: "pay_outer",
+          description: "Pay",
+          parameters: { type: "object" },
+          approval: admins,
+        }]),
+      executeTool: (_name, _args, context) =>
+        executeConfiguredTool("pay_invoice", { amount: 5 }, inner.tools, context),
+    };
+    const result = await executeConfiguredTool(
+      "pay_outer",
+      {},
+      { pay_outer: true },
+      run.context,
+      ["pay_outer"],
+      [source],
+    );
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(run.asked.length, 1);
+    assertEquals(inner.ran, []);
+  });
+
+  for (const covered of [true, false]) {
+    it(`${covered ? "does not run" : "runs"} a child agent's call its parent's rules ${covered ? "cover" : "do not cover"}`, async () => {
+      const run = platformRun(covered ? rules(PAY_RULE) : rules());
+      const ran: unknown[] = [];
+      const model = scriptedModel([
+        { toolCalls: [{ id: "child-call", name: "pay_child", input: {} }] },
+        { text: "Done." },
+      ], { provider: "test", modelId: "test/child", only: "stream" });
+      const input: Parameters<typeof startHostedChildForkRuntimeWithHostTools>[0] = {
+        apiUrl: "https://api.example.test",
+        authToken: "child-token",
+        projectId: "project-1",
+        provider: "anthropic",
+        forkModel: "test/child",
+        maxSteps: 2,
+        prompt: "Pay it.",
+        forkTools: {
+          pay_child: {
+            description: "Pay",
+            inputSchemaJson: { type: "object", properties: {} },
+            execute: () => {
+              ran.push("paid");
+              return { paid: true };
+            },
+          },
+        },
+        forkToolNames: ["pay_child"],
+        buildInstructions: () => "Pay.",
+        createModelRuntimeResolver: () => () => model,
+      };
+      inheritAccountApprovalRules(input, run.context.requestToolApproval);
+      const { streamResult } = await runWithToolCallOccurrences(() =>
+        Promise.resolve(startHostedChildForkRuntimeWithHostTools(input))
+      );
+      for await (const _part of streamResult.fullStream) { /* run the child */ }
+      assertEquals(ran, covered ? [] : ["paid"]);
+    });
+  }
+
+  it("gives a child agent no way to ask, as without a gate", () => {
+    const owner = inheritAccountApprovalRules({}, platformRun(rules()).context.requestToolApproval);
+    const gate = accountRulesOnlyGate(owner)!;
+    assertThrows(
+      () => gate({ toolName: "pay_invoice", input: {}, policy: admins }),
+      Error,
+      "no approval channel",
+    );
+    assertEquals(accountRulesOnlyGate({}), undefined);
   });
 });

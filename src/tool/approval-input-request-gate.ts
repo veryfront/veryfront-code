@@ -395,7 +395,7 @@ export function createInputRequestApprovalGate(
           // tool's call on a server (a request without a server id was asked for no server).
           item.metadata?.mcp_server_id === request.mcpServerId &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
-          // A request asked under another policy (a shorter step-up, say) never stands in for this one.
+          // A request asked under a looser policy (a longer step-up, say) never stands in for this one.
           sameRules(item.responder_rules, rules) &&
           // Nor does one that stayed open longer than this call's expiry allows.
           withinWindow(item, windowMs) &&
@@ -880,12 +880,16 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
   };
 }
 
-/** Whether a stored request was asked under exactly these rules. */
+/**
+ * Whether a stored request was asked under these rules. The platform may have tightened them when it opened the
+ * request (an account rule can raise the quorum), so a larger quorum or a shorter step-up still matches.
+ */
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null) &&
-    (stored?.quorum ?? 1) === (wanted.quorum ?? 1) &&
+    (wanted.step_up_seconds === undefined ||
+      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds) &&
+    (stored?.quorum ?? 1) >= (wanted.quorum ?? 1) &&
     escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
 }
 

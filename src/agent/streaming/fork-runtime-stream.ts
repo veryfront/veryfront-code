@@ -4,6 +4,10 @@ import { convertAgentRuntimeMessagesToProviderMessages } from "../runtime/messag
 import type { RuntimeReasoningOption, RuntimeStateResolver } from "../types.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import {
+  accountRulesOnlyGate,
+  inheritAccountApprovalRules,
+} from "#veryfront/tool/account-approval-rules.ts";
 import { canonicalPlatformHostTools } from "../platform-host-tools.ts";
 import {
   hostedPlatformDependencyRuntimeContext,
@@ -505,7 +509,9 @@ export async function runAgentRuntimeForkStep(input: RunAgentRuntimeForkStepInpu
     );
 
     const taskInput = readHostedTaskInputAuthority(input, input.projectId);
-    const toolContext = resolveForkToolContext(input, dependencyContext, taskInput);
+    const requestToolApproval = accountRulesOnlyGate(input);
+    const forkContext = resolveForkToolContext(input, dependencyContext, taskInput);
+    const toolContext = requestToolApproval ? { ...forkContext, requestToolApproval } : forkContext;
     stream = await runWithVeryfrontCloudContextAsync(
       {
         apiBaseUrl: input.apiUrl,
@@ -887,5 +893,6 @@ function inheritForkExecutionAuthority<T extends HostedInferenceAuthorityOwner>(
   inheritHostedChildInferenceAuthority(target, source);
   inheritHostedTaskInputAuthority(target, source);
   inheritHostedPlatformDependencyRuntime(target, source);
+  inheritAccountApprovalRules(target, source);
   return target;
 }

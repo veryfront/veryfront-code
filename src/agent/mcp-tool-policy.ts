@@ -6,13 +6,17 @@ import type {
   HostToolDefinition,
   HostToolSet,
   RemoteToolSource,
+  ToolDefinition,
   ToolExecutionContext,
 } from "#veryfront/tool";
 import {
   askToolCallApproval,
   combineToolApprovalPolicies,
+  describeToolApproval,
+  isPerCallToolApprovalPolicy,
   namesNoApproversDetail,
   ownToolTitle,
+  readToolApprovalMetadata,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
@@ -229,6 +233,34 @@ function withRefusalOutput<T extends { outputSchema?: unknown }>(definition: T):
   };
 }
 
+/**
+ * The definition with the approval this server's policy asks for, beside any its source already publishes, so a rule
+ * on the call sees whom it names and one request covers both. An approval decided per call stays as it is.
+ */
+function withPublishedApproval(
+  definition: ToolDefinition,
+  policy: ToolApprovalPolicy,
+): ToolDefinition {
+  const own = definition.approval === undefined
+    ? undefined
+    : readToolApprovalMetadata(definition.approval, definition.name);
+  if (own && isPerCallToolApprovalPolicy(own)) return definition;
+  return {
+    ...definition,
+    approval: describeToolApproval(own ? combineToolApprovalPolicies(own, policy) : policy),
+  };
+}
+
+/** As `withPublishedApproval`, for a tool the host already holds. */
+function publishedHostApproval(
+  definition: HostToolDefinition,
+  policy: ToolApprovalPolicy,
+): ToolApprovalPolicy {
+  const own = definition.sourceApproval;
+  if (own === undefined) return policy;
+  return isPerCallToolApprovalPolicy(own) ? own : combineToolApprovalPolicies(own, policy);
+}
+
 function defaultDeniedDetail(toolName: string): string {
   return `Tool "${toolName}" is not allowed for this run`;
 }
@@ -305,7 +337,10 @@ export function wrapRemoteToolSourceWithMcpPolicy(
       for (let index = 0; index < definitions.length; index++) {
         const definition = definitions[index]!;
         if (gated ? gated.has(definition.name) : approvalGates(approval, definition.name)) {
-          definitions[index] = withRefusalOutput(definition);
+          definitions[index] = withPublishedApproval(
+            withRefusalOutput(definition),
+            snapshotMcpApprovalPolicy(policy, serverId),
+          );
         }
       }
       return definitions;
@@ -381,6 +416,14 @@ export function wrapHostToolSetWithMcpPolicy(
     const resolveLive = liveMcpResolvers.get(execute);
     wrapped[toolName] = {
       ...definition,
+      ...(gate.requiresApproval(toolName)
+        ? {
+          sourceApproval: publishedHostApproval(
+            definition,
+            snapshotMcpApprovalPolicy(policy, label),
+          ),
+        }
+        : {}),
       ...(gate.requiresApproval(toolName) && definition.outputSchemaJson !== undefined
         ? { outputSchemaJson: withToolApprovalRefusal(definition.outputSchemaJson) }
         : {}),

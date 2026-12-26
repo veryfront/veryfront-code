@@ -3,7 +3,7 @@
  * run's approval gate knows how to read them, so exactly the runs that can ask for approval apply them. A rule never
  * names who approves: only the tool's code does.
  */
-import { AGENT_ERROR } from "#veryfront/errors";
+import { AGENT_ERROR, PERMISSION_DENIED } from "#veryfront/errors";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   createToolApprovalRefusal,
@@ -34,7 +34,8 @@ const dateNow = Date.now;
 /** An account rule adds no limit of its own: the platform applies its quorum and step-up when the request opens. */
 const ACCOUNT_RULE_POLICY: ToolApprovalPolicy = objectFreeze({});
 
-const readers = createPrivateWeakStore<ToolApprovalGate, ReadAccountApprovalRules>();
+/** Keyed by a run's approval gate, or by the host-owned input that starts a child agent for that run. */
+const readers = createPrivateWeakStore<object, ReadAccountApprovalRules>();
 
 /** @internal Record how the run behind `gate` reads its account's rules. */
 export function bindAccountApprovalRules(
@@ -44,14 +45,29 @@ export function bindAccountApprovalRules(
   readers.set(gate, read);
 }
 
-/** @internal `target` wraps `source`: it asks for the same run, so it applies the same rules. */
-export function inheritAccountApprovalRules(
-  target: ToolApprovalGate,
-  source: ToolApprovalGate,
-): ToolApprovalGate {
-  const read = readers.get(source);
+/** @internal `target` works for the same run as `source`, so it applies the same rules. */
+export function inheritAccountApprovalRules<T extends object>(
+  target: T,
+  source: object | undefined,
+): T {
+  const read = source === undefined ? undefined : readers.get(source);
   if (read) readers.set(target, read);
   return target;
+}
+
+/**
+ * @internal The gate of a child agent that cannot ask for approval itself: it refuses every ask, as having no gate
+ * does, and carries the rules of the run that started the child, so delegating a call never avoids them. Undefined
+ * when `owner` has no rules to carry.
+ */
+export function accountRulesOnlyGate(owner: object): ToolApprovalGate | undefined {
+  if (!readers.get(owner)) return undefined;
+  return inheritAccountApprovalRules<ToolApprovalGate>((request) => {
+    throw PERMISSION_DENIED.create({
+      detail:
+        `Tool "${request.toolName}" requires approval, but a child agent has no approval channel`,
+    });
+  }, owner);
 }
 
 /**
@@ -62,7 +78,7 @@ export async function readAccountApprovalRules(
   gate: unknown,
 ): Promise<readonly AccountApprovalRule[] | undefined> {
   if (typeof gate !== "function") return undefined;
-  const read = readers.get(gate as ToolApprovalGate);
+  const read = readers.get(gate);
   if (!read) return undefined;
   const rules = await read();
   return rules.length > 0 ? rules : undefined;
