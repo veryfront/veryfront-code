@@ -77,6 +77,14 @@ JSON methods return their contract success body. Errors pass through from the ho
 transport. Empty successful responses return `undefined` when the host transport
 uses the canonical decoder.
 
+## Display the agent on a conversation
+
+In the execution API, `createConversation`, `getConversation`, `updateConversation`
+and the records returned by `listConversations` omit `type` and `responding_agent_id`.
+Use `conversation.agent?.id` to identify the displayed agent. The agent can be
+`null`. Read the sender on a message to identify its author. A `type` key in
+`conversation.metadata` remains part of your application data.
+
 ## Read the requester on an agent run
 
 In the execution API, `listScheduleAgentRunSummaries`,

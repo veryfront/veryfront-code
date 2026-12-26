@@ -95905,26 +95905,6 @@
                               "null"
                             ]
                           },
-                          "responding_agent_id": {
-                            "type": [
-                              "string",
-                              "null"
-                            ],
-                            "default": null
-                          },
-                          "type": {
-                            "type": "string",
-                            "enum": [
-                              "chat",
-                              "default_chat",
-                              "plan",
-                              "research",
-                              "agent_task",
-                              "support",
-                              "channel",
-                              "project_agent"
-                            ]
-                          },
                           "title": {
                             "type": [
                               "string",
@@ -96132,7 +96112,6 @@
                         },
                         "required": [
                           "id",
-                          "type",
                           "status",
                           "message_count",
                           "created_by",
@@ -96692,26 +96671,6 @@
                         "null"
                       ]
                     },
-                    "responding_agent_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "default": null
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "chat",
-                        "default_chat",
-                        "plan",
-                        "research",
-                        "agent_task",
-                        "support",
-                        "channel",
-                        "project_agent"
-                      ]
-                    },
                     "title": {
                       "type": [
                         "string",
@@ -96926,7 +96885,6 @@
                   },
                   "required": [
                     "id",
-                    "type",
                     "status",
                     "message_count",
                     "created_by",
@@ -97108,26 +97066,6 @@
                       "type": [
                         "string",
                         "null"
-                      ]
-                    },
-                    "responding_agent_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "default": null
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "chat",
-                        "default_chat",
-                        "plan",
-                        "research",
-                        "agent_task",
-                        "support",
-                        "channel",
-                        "project_agent"
                       ]
                     },
                     "title": {
@@ -97337,7 +97275,6 @@
                   },
                   "required": [
                     "id",
-                    "type",
                     "status",
                     "message_count",
                     "created_by",
@@ -97525,26 +97462,6 @@
                         "null"
                       ]
                     },
-                    "responding_agent_id": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "default": null
-                    },
-                    "type": {
-                      "type": "string",
-                      "enum": [
-                        "chat",
-                        "default_chat",
-                        "plan",
-                        "research",
-                        "agent_task",
-                        "support",
-                        "channel",
-                        "project_agent"
-                      ]
-                    },
                     "title": {
                       "type": [
                         "string",
@@ -97752,7 +97669,6 @@
                   },
                   "required": [
                     "id",
-                    "type",
                     "status",
                     "message_count",
                     "created_by",
