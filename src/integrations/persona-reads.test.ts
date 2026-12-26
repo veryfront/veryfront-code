@@ -135,3 +135,89 @@ describe("Persona inquiry templates", () => {
     }
   });
 });
+
+// Trimmed Persona examples with synthetic IDs and additional pagination links.
+// https://docs.withpersona.com/api-reference/workflows/list-all-workflow-runs
+// https://docs.withpersona.com/api-reference/workflows/retrieve-a-workflow-run
+// https://docs.withpersona.com/api-reference/workflows/list-all-workflow-versions
+describe("Persona workflows", () => {
+  const workflow = { data: { type: "workflow", id: "wfl_ABC123" } };
+  const run = {
+    type: "workflow-run",
+    id: "wfr_XYZ789",
+    attributes: {
+      "completed-at": null,
+      "created-at": "2022-08-08T18:55:44.910Z",
+      status: "in_progress",
+    },
+    relationships: {
+      creator: { data: null },
+      workflow,
+      "workflow-version": { data: { type: "workflow-version", id: "wfv_ABC123" } },
+    },
+  };
+
+  it("lists runs without a filter and preserves the next page link", async () => {
+    await read("persona__list_workflow_runs", {}, "workflow-runs", {
+      data: [run],
+      links: { prev: null, next: "/api/v1/workflow-runs?page%5Bafter%5D=wfr_XYZ789" },
+    });
+  });
+
+  it("passes the run status and cursor as Persona query parameters", async () => {
+    await read(
+      "persona__list_workflow_runs",
+      { status: "in_progress", pageSize: 1, pageAfter: run.id },
+      "workflow-runs?filter%5Bstatus%5D=in_progress&page%5Bsize%5D=1&page%5Bafter%5D=wfr_XYZ789",
+      { data: [], links: { prev: null, next: null } },
+    );
+  });
+
+  it("retrieves a run with its status and workflow relationships", async () => {
+    await read("persona__get_workflow_run", { workflowRunId: run.id }, "workflow-runs/wfr_XYZ789", {
+      data: run,
+    });
+  });
+
+  it("keeps the required workflow filter when paging through versions", async () => {
+    const id = "persona__list_workflow_versions";
+    const filter = { workflowId: workflow.data.id };
+    const path = "workflow-versions?filter%5Bworkflow-id%5D=wfl_ABC123";
+    const version = {
+      type: "workflow-version",
+      id: "wfv_DRAFT123",
+      attributes: {
+        "workflow-name": "KYC Review Workflow",
+        status: "draft",
+        live: false,
+        "published-at": null,
+        outputs: [{ name: "risk_score" }],
+      },
+      relationships: { workflow },
+    };
+    await read(id, filter, path, {
+      data: [version],
+      links: { prev: `/api/v1/${path}&page%5Bbefore%5D=wfv_DRAFT123`, next: null },
+    });
+    await read(id, { ...filter, pageBefore: version.id }, `${path}&page%5Bbefore%5D=wfv_DRAFT123`, {
+      data: [],
+      links: { prev: null, next: null },
+    });
+  });
+
+  it("rejects missing IDs and distinguishes run IDs from workflow IDs", async () => {
+    for (
+      const [id, param, invalid] of [
+        ["persona__get_workflow_run", "workflowRunId", workflow.data.id],
+        ["persona__list_workflow_versions", "workflowId", run.id],
+      ] as const
+    ) {
+      await assertRejects(() => read(id, {}, "", {}), Error, `"${param}" is required`);
+      await assertRejects(
+        () => read(id, { [param]: invalid }, "", {}),
+        Error,
+        `"${param}" does not match`,
+      );
+    }
+  });
+});
