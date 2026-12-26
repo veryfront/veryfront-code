@@ -238,6 +238,15 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - name: Check the changelog on stable version bumps
+        if: ${{ matrix.check == 'scripts' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: |
+          version=$(jq -r '.version' deno.json)
+          base="$TEST_LAYOUT_MIGRATION_BASE_REF"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" != "$(git show "$base:deno.json" | jq -r '.version')" ]]; then
+            git fetch --tags origin
+            deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check "$base"
+          fi
       - name: Run ${{ matrix.check }}
         run: |
           case "${{ matrix.check }}" in
@@ -2193,6 +2202,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Read version
         id: version
@@ -2256,6 +2266,13 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
+      - name: Check stable changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check HEAD^ \
+            > "veryfront-${VERSION}.md"
+
       - name: Publish tested stable npm artifact
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -2300,6 +2317,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/public-release
+          cp "veryfront-${VERSION}.md" dist/public-release/
           for file in binaries/veryfront-*/veryfront-* dist/sbom-${VERSION}/*.json; do
             [ -f "$file" ] || continue
             cp -- "$file" dist/public-release/
@@ -2892,10 +2910,14 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |
+          notes="public-release-assets/veryfront-${VERSION}.md"
+          test -s "$notes"
+          cat "$notes" > source-notes.md
+          printf '\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v%s\n' "$VERSION" >> source-notes.md
           gh release create "v${VERSION}" \
             --title "v${VERSION}" \
             --generate-notes \
-            --notes "Binaries available at: https://github.com/veryfront/veryfront/releases/tag/v${VERSION}"
+            --notes-file source-notes.md
 
   registry-validation-rc:
     name: release asset validation (RC)

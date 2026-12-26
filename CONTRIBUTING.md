@@ -434,58 +434,51 @@ Brief description of changes
 
 ## Release Process
 
-Releases are automated via GitHub Actions. When you push a version tag, CI automatically builds and publishes to npm.
+### Write an upgrade note
 
-### Quick Release
+Add an entry under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md). Use one
+of `Breaking`, `Deprecated`, `Added`, `Changed` or `Fixed` and explain what a
+caller should do when upgrading.
 
-```bash
-# 1. Update version in deno.json (e.g., "version": "0.0.68")
-# 2. Commit and merge to main
-# 3. Create and push tag:
-git checkout main && git pull
-git tag v0.0.68
-git push origin v0.0.68
+```markdown
+### Breaking: Rename the message type
+
+Replace imports of `OldMessage` with `Message`.
+
+Affected exports
+
+- `./chat#OldMessage export-removed`
 ```
 
-CI will automatically:
+Include each new break key from `scripts/api/approved-breaks.json` in backticks
+in the relevant entry. The check ignores approvals already present in the
+previous stable tag with the same reason and migration.
 
-- Validate tag matches `deno.json` version
-- Build the npm package (`deno task build:npm`)
-- Publish to npm
-- Create a GitHub Release with auto-generated notes
+### Prepare a stable release
 
-### Using the Release Script (Alternative)
+RC builds leave the pending entries in place. From a clean release branch,
+preview the next stable patch with `deno task release patch --dry-run`.
+Use `deno task release patch` to prepare the release commit. You can also
+specify `minor`, `major` or an explicit version such as `1.2.3`.
 
-For a guided release process, use the release task:
-
-```bash
-# Patch release (0.0.1 -> 0.0.2)
-deno task release patch
-
-# Minor release (0.1.0 -> 0.2.0)
-deno task release minor
-
-# Major release (1.0.0 -> 2.0.0)
-deno task release major
-
-# Specific version
-deno task release 1.2.3
-```
-
-The script will:
-
-1. Run tests to ensure stability
-2. Update the version in `deno.json`
-3. Build the npm package
-4. Prompt to publish (or you can push the tag for CI to publish)
-
-### Dry Run
-
-Preview the release process without making changes:
+The stable release task runs
+`deno task release:changelog` after updating the version. If you prepare the
+version bump directly in a release PR, run the same step after setting the
+stable version in `deno.json`.
 
 ```bash
-deno task release patch --dry-run
+git fetch origin --tags
+deno task release:changelog
 ```
+
+Commit the generated changelog with the version bump. The task groups entries
+under the new version and UTC date and leaves an empty `Unreleased` section.
+CI repeats the transformation against the PR base and again before npm
+publication. If an entry lands while the PR waits, refresh the branch, restore
+the base changelog and run the task again.
+
+On merge, CI tags the tested commit and puts the version section above the
+generated GitHub release notes. Leave tag creation to CI.
 
 ### Version Numbering
 
@@ -500,18 +493,10 @@ We follow [Semantic Versioning](https://semver.org/):
 | Trigger       | Workflow   | Action                                                                 |
 | ------------- | ---------- | ---------------------------------------------------------------------- |
 | PR to main    | `cicd.yml` | Runs format, lint, typecheck, unit, integration, binary e2e tests      |
-| Push to main  | `cicd.yml` | Runs tests, builds binaries, publishes RC to npm                       |
-| Push tag `v*` | `cicd.yml` | Validates version, builds binaries, publishes to npm, updates Homebrew |
+| RC push to main | `cicd.yml` | Runs tests and publishes a numbered RC |
+| Stable version bump on main | `cicd.yml` | Checks the changelog, publishes to npm and creates the tag and release |
 
 ### Troubleshooting
-
-**Tag doesn't match deno.json version:**
-
-```
-Error: Tag version (0.0.68) doesn't match deno.json version (0.0.67)
-```
-
-Fix: Update `deno.json` version before creating the tag.
 
 **npm publish fails:**
 

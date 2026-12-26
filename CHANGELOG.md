@@ -6,7 +6,7 @@ versions are listed at
 
 ## Unreleased
 
-### Conversation categories and the responding agent field removed
+### Breaking: Conversation categories and the responding agent field removed
 
 Remove `type` from calls to `Conversation.create` and `Conversation.list`.
 For a list, use `agentId` or `participantIds` to find conversations by participant.
@@ -23,7 +23,50 @@ The `veryfront/agent` export `buildHostedChildConversationBody` is removed.
 Use `bootstrapHostedChildRun` with the parent run's admission capability.
 The run creates its own child conversation.
 
-### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
+Affected exports
+
+- `./conversations#Conversation type-changed`
+- `./conversations#Conversation value-changed`
+- `./conversations#ConversationDetails type-changed`
+- `./conversations#ConversationPage type-changed`
+- `./conversations#ConversationType export-removed`
+
+### Changed: An agent run summary can have no requesting user
+
+`requested_by_user_id` can be `null` for runs started by a schedule or
+another agent. Handle this case when reading a run summary.
+
+Affected exports
+
+- `./api/client#callOperation value-changed`
+- `./api/execution#createExecutionApi value-changed`
+
+### Changed: Recover oversized uploads in the same turn
+
+OpenAI and OpenAI-compatible providers refuse one request that alone is over
+their per-minute token limit with a 429, the same status as a rate limit. A
+large attachment is the usual cause, and waiting never clears it. Veryfront
+reported it as `RATE_LIMITED` and kept sending the attachment inline on every
+turn. When the request contains uploaded files, the agent can now make one
+smaller request in the same turn using their `<uploaded_files>` references.
+It does this before any answer, tool call or usage is committed. Later calls
+in the same runtime process use those references too. A measured upload over
+half the served model context goes by reference from the first call. The
+prompt tells the model to read omitted content with a tool or tell the user
+if it cannot access the file. A stream that already retried a transient
+failure reports the size refusal and uses references on the next turn.
+Inline `data:` and URL-only attachments keep their native parts.
+
+If the refusal persists, the agent reports `REQUEST_TOO_LARGE` (status 413)
+and names an attached file as the likely cause. If you match on
+`RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
+separately.
+
+## 0.1.1294 - 2026-12-25
+
+### Breaking
+
+#### Removed: `push --no-adopt-pins` and `push --adopt-new-deps`
 
 Both flags selected how a push treated a `package.json` the API had rewritten
 with its resolved dependency versions. The API no longer makes that write: it
@@ -40,7 +83,9 @@ from this release reports `push-conflict`, because the remote manifest no longer
 matches the bytes the last push recorded. Run `veryfront pull` once to take the
 pinned manifest, then push.
 
-### Changed: the total over runner processes counts a runner's start up to 128 MiB
+### Changed
+
+#### the total over runner processes counts a runner's start up to 128 MiB
 
 `WORKER_RUNNER_MEMORY_TOTAL_BYTES` still counts the figure each runner process
 reports, but the part of it from before the runner connected now counts up to
@@ -52,7 +97,7 @@ counts in full. Nothing changes under a runtime that accounts memory as the
 host does: a runner's first report there is about 49 MiB, which is under the
 limit.
 
-### Changed: a runner process's memory budget bounds what it took on
+#### a runner process's memory budget bounds what it took on
 
 `WORKER_MEMORY_BUDGET_BYTES` now bounds how far a runner process's resident
 memory has grown since the runner connected, instead of the figure it reports.
@@ -69,7 +114,7 @@ ceiling the reported figure used to have, lower the budget by what a runner
 reports when it connects — its first report, which is well below what it
 reports at rest.
 
-### Changed: a prompt registers under its declared id
+#### a prompt registers under its declared id
 
 A prompt in `prompts/` that declares an `id` now registers under that id.
 Before, discovery ignored it and used the file name in camelCase, so
@@ -81,7 +126,7 @@ name. Prompts scaffolded before this release declare a `snake_case` id
 (`triage_ticket`) and now register under it; newly scaffolded prompts declare
 the camelCase id their file name derives.
 
-### Changed: the API transport no longer resends an unprotected mutation
+#### the API transport no longer resends an unprotected mutation
 
 The default retry policy of the Veryfront API transport, used by
 `VeryfrontApiClient` and the Runs and conversations SDKs, now checks the request
@@ -96,7 +141,35 @@ asset manifest, dependency resolution, dependency build result and style build
 calls (style builds only without `force`), so those keep their retries. A host
 `shouldRetry` replaces the default policy and decides for every method.
 
-### Fixed: a declared id wins in multi-export files
+#### PurgeCSS uses selector parser 7.1.8
+
+The CSS purging extension now uses PurgeCSS 8's in-memory algorithm with exact
+selector-parser 7.1.8. Upstream 8's file-glob dependency would reintroduce the
+unpatched braces High advisory, so a verified source distribution removes file
+and glob handling while preserving the existing raw-input contract. Unsupported
+file/config inputs fail explicitly. The MIT license, pinned upstream source and
+reversible edits are retained and verified; SBOMs identify the modified source
+and its upstream origin.
+
+The extension keeps four color environment keys and removes the obsolete
+minimatch key. CPU-information permission is no longer needed. The distribution
+version, source digest and selector parser pin determine the CSS cache identity.
+
+#### Typography uses selector parser 7.1.8
+
+The Tailwind extension retains Typography 0.5.19's styles and selector algorithm
+in a verified source distribution bound to selector-parser 7.1.8. The upstream npm
+package still requires affected 6.0.10, so it is removed from the runtime graph.
+All three original module hashes, reversible module-binding edits and MIT license
+are retained; SBOMs and cache identity bind the modified source. Eight captured
+upstream CSS output hashes remain unchanged. Plugin/config admission and runtime
+capabilities are unchanged. Typography's configuration merge also rejects prototype-affecting
+keys and copies only own properties, fixing the upstream helper's prototype-pollution
+behavior. Invalid configuration throws before producing components.
+
+### Fixed
+
+#### a declared id wins in multi-export files
 
 A tool, agent, eval, workflow, schedule or webhook that declares an `id` now
 registers under that id when its file has several exports. Before, discovery
@@ -104,7 +177,11 @@ used the export name when the declared id equalled the file name, so
 `export const triage = tool({ id: "support", ... })` in `tools/support.ts`
 registered as `triage`.
 
-### Changed: an app can resolve its agent instead of naming an id
+## 0.1.1293 - 2026-12-23
+
+### Changed
+
+#### an app can resolve its agent instead of naming an id
 
 `createAgUiHandler()` without an agent id now resolves the agent the project
 exposes: the only agent in `agents/`, the one the request names, or — for a
@@ -134,28 +211,27 @@ AG-UI requests may now carry an `agentId`. It is validated as an agent id —
 bounded in length, any non-blank value — rather than as a run-id token, so an
 agent such as `support.v2` is no longer refused with 400.
 
-### Changed: a request too large for the model is `REQUEST_TOO_LARGE`, not `RATE_LIMITED`
+## 0.1.1292 - 2026-12-21
+
+### Changed
+
+#### a request too large for the model is `REQUEST_TOO_LARGE`, not `RATE_LIMITED`
 
 OpenAI and OpenAI-compatible providers refuse one request that alone is over
 their per-minute token limit with a 429, the same status as a rate limit. A
 large attachment is the usual cause, and waiting never clears it. Veryfront
 reported it as `RATE_LIMITED` and kept sending the attachment inline on every
-turn. When the request contains uploaded files, the agent can now make one
-smaller request in the same turn using their `<uploaded_files>` references.
-It does this before any answer, tool call or usage is committed. Later calls
-in the same runtime process use those references too. A measured upload over
-half the served model context goes by reference from the first call. The
-prompt tells the model to read omitted content with a tool or tell the user
-if it cannot access the file. A stream that already retried a transient
-failure reports the size refusal and uses references on the next turn.
-Inline `data:` and URL-only attachments keep their native parts.
-
-If the refusal persists, the agent reports `REQUEST_TOO_LARGE` (status 413)
-and names an attached file as the likely cause. If you match on
+turn. It is now the non-retryable `REQUEST_TOO_LARGE` error (status 413), whose
+message names the attachment as the likely cause. Uploaded attachments (those
+with an upload id) in the refused request are then sent only as their
+`<uploaded_files>` reference on later requests. Inline `data:` and URL-only
+attachments are still sent inline. If you match on
 `RATE_LIMITED` to retry or to show a wait message, handle `REQUEST_TOO_LARGE`
 separately.
 
-### Fixed: `up` and `deploy` name an environment URL they cannot route to
+### Fixed
+
+#### `up` and `deploy` name an environment URL they cannot route to
 
 Run from a sandbox, a container or a CI runner, `veryfront up` and
 `veryfront deploy` waited the full readiness timeout and then reported
@@ -175,7 +251,7 @@ This reads the peer address off the connect error, which the Node runtime
 provides: an `npm`- or `npx`-installed CLI. The compiled binary runs on Deno,
 whose `fetch` exposes no peer address, and there the message is unchanged.
 
-### Fixed: a chat whose agent does not exist says so
+#### a chat whose agent does not exist says so
 
 `<Chat agentId="…">` rendered an empty thread with a working composer when no
 agent could answer it, so a visitor could type into a chat that could not
@@ -192,7 +268,7 @@ metadata. If you wrap the handler, pass this request through.
 `useAgentMetadata` reports the runtime's `404` as the `agent-not-found` error
 instead of the generic `network-error`.
 
-### Fixed: remote MCP tools whose annotations carry a title
+#### remote MCP tools whose annotations carry a title
 
 A remote MCP server may send a `title` inside a tool's `annotations`, as the
 MCP specification allows. Veryfront rejected the server's whole tool list for
@@ -201,50 +277,11 @@ call any Veryfront integration tool. The title is now accepted and annotation
 keys Veryfront does not know are ignored. A tool whose hints have the wrong
 type is left out of the list, and the server's other tools stay available.
 
-### Fixed: isolated API routes serve agents by id
+## 0.1.1289 - 2026-12-10
 
-With `WORKER_ISOLATION_API=1`, a route such as `createAgUiHandler("assistant")`
-answered `404` because the project worker has no agent registry. The worker now
-hands the request to the host, which runs the project's agent and streams the
-response. Before you enable API isolation, check routes that pass
-`beforeStream`, `onComplete` or `runtimeRestrictions`, accept injected tools
-with a `sessionManager`, or build a `context` that is not plain data. An
-isolated route answers `501` (or `500` for such a `context`) for those.
+### Breaking
 
-### Changed: API route builds run in workers with a per-project budget
-
-Veryfront now validates an API route's modules in a worker, so a large route no
-longer pauses other requests on the same server. Each project runs at most two
-route builds at a time, and each build has a 60-second budget. A build that
-exceeds its budget, or arrives when 32 builds of the same project are already
-queued, gets a `503` with `Retry-After`. A route that loaded before still loads
-the same way.
-
-### Changed: agents that omit a model use openai/gpt-5.4-mini
-
-An agent that sets no `model` now runs `openai/gpt-5.4-mini`. `"auto"` does the
-same when you use your own OpenAI key. Before, that default was
-`openai/gpt-5-nano`. OpenAI shuts `gpt-5-nano` down on December 11, 2026. Cost,
-latency, and output can differ from `gpt-5-nano`.
-
-To keep a specific model, set `model` on the agent. `model: "gpt-5-nano"` and
-`model: "openai/gpt-5-nano"` still name `openai/gpt-5-nano`. After the shutdown,
-OpenAI rejects that id.
-
-### Changed: the agent service refuses the run cancellation bearer outside the cancel route
-
-`createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is
-`projectless_run_cancellation` in `verifyJwt` or `authenticateRequest`. Both
-answer `UNAUTHENTICATED`. The run cancellation route still admits it, and
-`verifyRunCancellationToken` decides for the exact run. Session tokens and
-service-account tokens are unaffected.
-
-If you build your own route set, pass the route's request to
-`authenticateRequest` unchanged. A wrapper that builds a new `Request`, or that
-calls `verifyJwt` on the extracted token, answers 401 to this bearer on
-`DELETE /api/runs/:runId`.
-
-### Breaking: prompt-reference starters resolve to the prompt
+#### prompt-reference starters resolve to the prompt
 
 An agent starter that names a project prompt, `{ type: "prompt", id }`, now
 shows in `<Chat>` and `GET /api/agents`. The runtime serves it as
@@ -270,7 +307,7 @@ returns a `Promise`. Await it, and call it inside the request's project context
 after project discovery, so the reference resolves against that project's
 prompts.
 
-### Breaking: refused integration calls in workflow tool steps throw
+#### refused integration calls in workflow tool steps throw
 
 `runRemoteIntegrationTool` called with a workflow tool step's context now
 throws when the call does not return a result: the API refuses it, the
@@ -303,18 +340,58 @@ return the error object. A local
 `veryfront workflow run` now authenticates these calls with
 `VERYFRONT_API_KEY` or the `veryfront login` token.
 
-### Added: attachment budgets with explicit omissions
+### Changed
 
-`planFileParts` from `veryfront/llm` applies per-file, total, and count byte
-budgets to local files in input order without throwing for file data. It returns
-the file parts to send, each omitted file with a reason (`invalid_metadata`,
-`invalid_content`, `over_file_limit`, `over_count_limit`, or
-`over_total_budget`), and `complete`. A PDF (by `application/pdf` MIME type or
-`.pdf` filename) without a `%PDF-` header is omitted as `invalid_content`. A path or padded filename
-is omitted as `invalid_metadata`, and omitted entries report only a base name. Budgets count raw bytes and do
-not infer page or context limits.
+#### API route builds run in workers with a per-project budget
 
-### Breaking: unsupported file parts fail before inference
+Veryfront now validates an API route's modules in a worker, so a large route no
+longer pauses other requests on the same server. Each project runs at most two
+route builds at a time, and each build has a 60-second budget. A build that
+exceeds its budget, or arrives when 32 builds of the same project are already
+queued, gets a `503` with `Retry-After`. A route that loaded before still loads
+the same way.
+
+#### agents that omit a model use openai/gpt-5.4-mini
+
+An agent that sets no `model` now runs `openai/gpt-5.4-mini`. `"auto"` does the
+same when you use your own OpenAI key. Before, that default was
+`openai/gpt-5-nano`. OpenAI shuts `gpt-5-nano` down on December 11, 2026. Cost,
+latency, and output can differ from `gpt-5-nano`.
+
+To keep a specific model, set `model` on the agent. `model: "gpt-5-nano"` and
+`model: "openai/gpt-5-nano"` still name `openai/gpt-5-nano`. After the shutdown,
+OpenAI rejects that id.
+
+#### the agent service refuses the run cancellation bearer outside the cancel route
+
+`createAgentServiceAuth` no longer authenticates a token whose `tokenUse` is
+`projectless_run_cancellation` in `verifyJwt` or `authenticateRequest`. Both
+answer `UNAUTHENTICATED`. The run cancellation route still admits it, and
+`verifyRunCancellationToken` decides for the exact run. Session tokens and
+service-account tokens are unaffected.
+
+If you build your own route set, pass the route's request to
+`authenticateRequest` unchanged. A wrapper that builds a new `Request`, or that
+calls `verifyJwt` on the extracted token, answers 401 to this bearer on
+`DELETE /api/runs/:runId`.
+
+### Fixed
+
+#### isolated API routes serve agents by id
+
+With `WORKER_ISOLATION_API=1`, a route such as `createAgUiHandler("assistant")`
+answered `404` because the project worker has no agent registry. The worker now
+hands the request to the host, which runs the project's agent and streams the
+response. Before you enable API isolation, check routes that pass
+`beforeStream`, `onComplete` or `runtimeRestrictions`, accept injected tools
+with a `sessionManager`, or build a `context` that is not plain data. An
+isolated route answers `501` (or `500` for such a `context`) for those.
+
+## 0.1.1282 - 2026-10-19
+
+### Breaking
+
+#### unsupported file parts fail before inference
 
 File parts that a provider transport cannot send now throw a `TypeError` that
 names the file and MIME type, before any provider request. Before, they were
@@ -361,24 +438,72 @@ recover, set `openAITransport: "responses"` for an OpenAI model pinned to Chat
 Completions or served by a compatible server that implements Responses, switch to a document-capable provider, or remove the file parts
 from the history before the next turn.
 
-### Changed: managed knowledge embeddings use the registered Gemini model
+### Added
+
+#### attachment budgets with explicit omissions
+
+`planFileParts` from `veryfront/llm` applies per-file, total, and count byte
+budgets to local files in input order without throwing for file data. It returns
+the file parts to send, each omitted file with a reason (`invalid_metadata`,
+`invalid_content`, `over_file_limit`, `over_count_limit`, or
+`over_total_budget`), and `complete`. A PDF (by `application/pdf` MIME type or
+`.pdf` filename) without a `%PDF-` header is omitted as `invalid_content`. A path or padded filename
+is omitted as `invalid_metadata`, and omitted entries report only a base name. Budgets count raw bytes and do
+not infer page or context limits.
+
+## 0.1.1277 - 2026-10-16
+
+### Changed
+
+#### managed knowledge embeddings use the registered Gemini model
 
 Managed knowledge indexing defaults to `google/gemini-embedding-001` with 3072
 dimensions. Retrieval carries the query model identity so compatible API ranking
 keeps embeddings from different models separate. Deploy with the matching API
 model policy and query isolation changes.
 
-### Fixed: native push preserves referenced OKF assets
+### Fixed
+
+#### native push preserves referenced OKF assets
 
 `veryfront push` includes text assets explicitly referenced by OKF frontmatter,
 including SQL, Python, CSV, notebooks and extensionless executors. Push and pull
 share bundle-root reference rules. Ignore rules and path safety still apply;
 unreferenced files with unsupported extensions remain outside sync.
 
-### Changed: PurgeCSS uses a verified in-memory distribution and patched parser
+## 0.1.1272 - 2026-10-11
+
+### Breaking
+
+#### bare UUID run ids are reserved for control-plane runs
+
+`WorkflowClient.start()` and `WorkflowExecutor.start()` now also throw
+`INVALID_ARGUMENT` when you pass a caller-chosen `runId` that is a bare UUID.
+The control plane identifies a run by its UUID, so that shape is reserved the
+same way as `run_<uuid>`.
+
+- If you choose your own run ids as bare UUIDs, add a prefix before you
+  upgrade. Generated run ids are unaffected.
+
+## 0.1.1271 - 2026-10-11
+
+### Breaking
+
+#### sandbox callers use the canonical workspace API
+
+The `veryfront/sandbox` SDK requires the canonical `/sandboxes` API deployment.
+Upgrade veryfront-api before publishing this SDK, then migrate veryfront-studio
+and other consumers. See the [sandbox migration guide](docs/guides/sandbox.md#migrate-from-the-previous-sandbox-sdk)
+for removed methods and types, option changes and workspace cleanup semantics.
+The removed names have no compatibility aliases. Keep API transition routes
+until all consumers and runtime images have migrated.
+
+### Changed
+
+#### PurgeCSS uses a verified in-memory distribution and patched parser
 
 The CSS purging extension now uses PurgeCSS 8's in-memory algorithm with exact
-selector-parser 7.1.8. Upstream 8's file-glob dependency would reintroduce the
+selector-parser 7.1.6. Upstream 8's file-glob dependency would reintroduce the
 unpatched braces High advisory, so a verified source distribution removes file
 and glob handling while preserving the existing raw-input contract. Unsupported
 file/config inputs fail explicitly. The MIT license, pinned upstream source and
@@ -387,12 +512,12 @@ and its upstream origin.
 
 The extension keeps four color environment keys and removes the obsolete
 minimatch key. CPU-information permission is no longer needed. The distribution
-version, source digest and selector parser pin determine the CSS cache identity.
+version and source digest change the CSS cache identity.
 
-### Changed: Typography uses the patched selector parser
+#### Typography uses the patched selector parser
 
 The Tailwind extension retains Typography 0.5.19's styles and selector algorithm
-in a verified source distribution bound to selector-parser 7.1.8. The upstream npm
+in a verified source distribution bound to selector-parser 7.1.6. The upstream npm
 package still requires affected 6.0.10, so it is removed from the runtime graph.
 All three original module hashes, reversible module-binding edits and MIT license
 are retained; SBOMs and cache identity bind the modified source. Eight captured
@@ -401,7 +526,7 @@ capabilities are unchanged. Typography's configuration merge also rejects protot
 keys and copies only own properties, fixing the upstream helper's prototype-pollution
 behavior. Invalid configuration throws before producing components.
 
-### Changed: a malformed provider stream reports `PROVIDER_STREAM_PROTOCOL_ERROR`
+#### a malformed provider stream reports `PROVIDER_STREAM_PROTOCOL_ERROR`
 
 When a provider answers with a successful status but its response stream breaks
 the provider's event protocol, the run now fails with the curated code
@@ -418,16 +543,11 @@ hosted child runs, including durable child forks, no longer retry it the way
 they retry an unknown provider stream failure. Run the agent again, or choose a
 different model.
 
-### Breaking: sandbox callers use the canonical workspace API
+## 0.1.1270 - 2026-10-08
 
-The `veryfront/sandbox` SDK requires the canonical `/sandboxes` API deployment.
-Upgrade veryfront-api before publishing this SDK, then migrate veryfront-studio
-and other consumers. See the [sandbox migration guide](docs/guides/sandbox.md#migrate-from-the-previous-sandbox-sdk)
-for removed methods and types, option changes and workspace cleanup semantics.
-The removed names have no compatibility aliases. Keep API transition routes
-until all consumers and runtime images have migrated.
+### Breaking
 
-### Breaking: run creation can return a compact receipt
+#### run creation can return a compact receipt
 
 `CreateRunResponse.run` is now a full `Run` or a compact `{ run_id, status }`
 receipt. The API can accept a run without returning its complete resource.
@@ -436,7 +556,7 @@ Use `result.run.run_id` and `result.run.status` in either variant. Narrow with
 or use `runs.get(result.run.run_id)` to read the current resource. Do not
 assume every creation response includes those fields.
 
-### Breaking: init project names and options are validated
+#### init project names and options are validated
 
 Project names passed to `veryfront init`, provided by its wizard, or set in its
 config must use lowercase letters, numbers, dots, and hyphens. Names such as
@@ -446,25 +566,7 @@ before you upgrade.
 The `init`, `dev`, `doctor`, `routes`, and `schema` commands now reject unknown
 options. Remove misspelled or unsupported flags from your scripts.
 
-### Changed: init and routes JSON use a single result envelope
-
-`veryfront init --json` runs without prompts and returns one JSON envelope,
-including when you combine it with `--deploy`. A deployment failure exits with
-code 1 and retains the created project in `error.context.localProject`.
-`veryfront routes --json` returns pages and APIs under `data`. Update scripts
-that read these commands' previous output.
-
-### Breaking: bare UUID run ids are reserved for control-plane runs
-
-`WorkflowClient.start()` and `WorkflowExecutor.start()` now also throw
-`INVALID_ARGUMENT` when you pass a caller-chosen `runId` that is a bare UUID.
-The control plane identifies a run by its UUID, so that shape is reserved the
-same way as `run_<uuid>`.
-
-- If you choose your own run ids as bare UUIDs, add a prefix before you
-  upgrade. Generated run ids are unaffected.
-
-### Breaking: `run_<uuid>` run ids are reserved for control-plane runs
+#### `run_<uuid>` run ids are reserved for control-plane runs
 
 `WorkflowClient.start()` and `WorkflowExecutor.start()` now throw
 `INVALID_ARGUMENT` when you pass a caller-chosen `runId` shaped like
@@ -476,7 +578,27 @@ runs and the runtime cancel route points to the canonical cancel.
 - If you choose your own run ids in the `run_<uuid>` shape, switch to another
   prefix before you upgrade. Generated run ids are unaffected.
 
-### Changed: a run waiting on a delegated child reads `waiting_reason: "child_run"`
+### Added
+
+#### workflows can wait on independently durable child runs
+
+`waitForRuns(nodeId, { runIds })` pauses a workflow until every listed run is
+terminal. The runtime reports each child through `waiting_on` with
+`correlation.kind: "workflow_node"` and the wait node ID, then continues the
+same workflow run when the control plane dispatches its child-run resume.
+Resolved run IDs are checkpointed once, and one node accepts 1 to 1000 IDs.
+
+### Changed
+
+#### init and routes JSON use a single result envelope
+
+`veryfront init --json` runs without prompts and returns one JSON envelope,
+including when you combine it with `--deploy`. A deployment failure exits with
+code 1 and retains the created project in `error.context.localProject`.
+`veryfront routes --json` returns pages and APIs under `data`. Update scripts
+that read these commands' previous output.
+
+#### a run waiting on a delegated child reads `waiting_reason: "child_run"`
 
 A run parked on `invoke_agent` now reports `waiting_reason: "child_run"` instead
 of `"tool"`, and the new `waiting_on` field lists the run it waits on with the
@@ -492,15 +614,11 @@ other wait and absent from APIs that predate it.
 - A child adopted through `task_id` is not listed: only the parent that spawned
   a child waits on it, and only that parent's cancel cancels it.
 
-### Added: workflows can wait on independently durable child runs
+## 0.1.1269 - 2026-09-29
 
-`waitForRuns(nodeId, { runIds })` pauses a workflow until every listed run is
-terminal. The runtime reports each child through `waiting_on` with
-`correlation.kind: "workflow_node"` and the wait node ID, then continues the
-same workflow run when the control plane dispatches its child-run resume.
-Resolved run IDs are checkpointed once, and one node accepts 1 to 1000 IDs.
+### Breaking
 
-### Breaking: the bundled Veryfront Cloud model list is removed
+#### the bundled Veryfront Cloud model list is removed
 
 The Veryfront Cloud catalog facts this package bundled now come only from the
 served model catalog (`GET <api>/ai/models`): the model list, the short aliases
@@ -567,64 +685,9 @@ Ensure `loadVeryfrontCloudModelCatalog()` succeeds with the credentials your
 deployment uses before you upgrade if you rely on catalog short aliases,
 thinking defaults or per-model transports.
 
-### Breaking: `VERYFRONT_CLOUD_GATEWAY_ROUTES` is removed
+### Changed
 
-`veryfront-cloud/*` models always call the vendor-neutral endpoints:
-`<api>/ai/v1` for the OpenAI and Anthropic protocols and `<api>/ai/v1beta` for
-Google. `VERYFRONT_CLOUD_GATEWAY_ROUTES=vendor` no longer restores the
-per-provider routes, and the variable is ignored. The API announced those
-routes with a `Sunset: 2026-12-31` deprecation contract. API deployments that
-have removed the vendor-scoped inference paths return `410 Gone` and name the
-neutral replacement. This SDK no longer selects them even while an API
-deployment is still serving the deprecation window. A provider other than
-Google served on the Google surface now fails with `NOT_SUPPORTED` instead of
-calling a per-provider route. Remove the variable from your environment.
-
-### Fixed: preview rendering recovers from a source snapshot change
-
-When your preview source changes during rendering, eligible document requests
-now reach the runtime's existing one-replay recovery rule. Repeated source
-changes still return `503`, and requests that have started project middleware
-are not replayed.
-
-### Breaking: eval cost budgets and gateway usage are measured in credits
-
-`metrics.ops.cost` takes `maxCredits` and reads the gateway `costCredits` of a
-record; its evidence carries `costCredits` and `maxCredits`, and the Markdown
-eval report's examples table drops its `Billed USD` column. `maxUsd` is
-removed: `metrics.ops.cost({ maxUsd })` throws at construction and names
-`maxCredits`. Gateway usage envelopes and AG-UI run metadata contribute
-`costCredits` only: `cost_usd`, `provider_*_cost_usd`, `veryfront_*_charge_usd`
-and `veryfront_billed_usd` are no longer copied into runtime or eval usage, and
-eval billing finalization parses `charged_credits`, `target_credits` and
-`adjustment_credits` without requiring the USD keys the API stops sending.
-
-### Changed: API handlers that cannot be parsed are rejected
-
-Veryfront validates every API handler module with its parser
-(`@veryfront/ext-parser-babel`, a dependency of the `veryfront` package). A
-module that parses under neither the TypeScript nor the TSX grammar is now
-rejected with "Veryfront could not parse this module as TypeScript or
-JavaScript", and a missing parser extension is reported as a broken install.
-Previously such a module was validated by a textual scan of its source, which
-could accept a handler that later failed to build or run. Handlers written in
-the syntax the parser supports are unaffected.
-
-### Fixed: streamed Gemini tool continuations retain thought signatures
-
-Google tool turns now wait for the provider's final stream metadata under the
-normal idle deadline. They no longer end after the short local tool handoff
-grace period, which could discard signatures and fail the next model request.
-A committed tool whose required provider finish never arrives fails as a
-provider stream error instead of continuing with incomplete replay data.
-Normal Google completion (`STOP` or `[DONE]` without a finish reason) now
-preserves local tool handoff, including when text precedes the function call.
-Explicit provider limit and filter reasons remain unchanged.
-For finish-required streams in the active lifecycle, a completed turn containing
-only unavailable tool calls now permits the same recovery turn as the legacy lifecycle. Rejected tools are
-not executed, and malformed or empty handoff requests still fail.
-
-### Changed: Veryfront Cloud model facts come from the served model catalog
+#### Catalog fallback after removing the bundled model list
 
 `veryfront-cloud/*` models now read their facts from the model catalog your
 Veryfront API serves at `<api>/ai/models`, instead of from a table shipped in
@@ -664,7 +727,26 @@ unchanged.
   were deprecated here and are now removed (see "the bundled Veryfront Cloud
   model list is removed" above).
 
-### Changed: Veryfront Cloud models call the vendor-neutral endpoints
+## 0.1.1267 - 2026-09-29
+
+### Breaking
+
+#### `VERYFRONT_CLOUD_GATEWAY_ROUTES` is removed
+
+`veryfront-cloud/*` models always call the vendor-neutral endpoints:
+`<api>/ai/v1` for the OpenAI and Anthropic protocols and `<api>/ai/v1beta` for
+Google. `VERYFRONT_CLOUD_GATEWAY_ROUTES=vendor` no longer restores the
+per-provider routes, and the variable is ignored. The API announced those
+routes with a `Sunset: 2026-12-31` deprecation contract. API deployments that
+have removed the vendor-scoped inference paths return `410 Gone` and name the
+neutral replacement. This SDK no longer selects them even while an API
+deployment is still serving the deprecation window. A provider other than
+Google served on the Google surface now fails with `NOT_SUPPORTED` instead of
+calling a per-provider route. Remove the variable from your environment.
+
+### Changed
+
+#### Anthropic messages use the shared API path
 
 `veryfront-cloud/*` models now send requests under `<api>/ai/v1`: models that
 speak the OpenAI protocol use `/chat/completions` or `/responses`, and models
@@ -673,7 +755,189 @@ that speak the Anthropic protocol use `/messages`. The request body names the mo
 project and billing headers are unchanged, and platform refusals such as
 insufficient credits or a missing project are reported as before.
 
-### Changed: model IDs naming a provider this package does not list now route through Veryfront Cloud
+### Fixed
+
+#### preview rendering recovers from a source snapshot change
+
+When your preview source changes during rendering, eligible document requests
+now reach the runtime's existing one-replay recovery rule. Repeated source
+changes still return `503`, and requests that have started project middleware
+are not replayed.
+
+## 0.1.1266 - 2026-09-28
+
+### Breaking
+
+#### eval cost budgets and gateway usage are measured in credits
+
+`metrics.ops.cost` takes `maxCredits` and reads the gateway `costCredits` of a
+record; its evidence carries `costCredits` and `maxCredits`, and the Markdown
+eval report's examples table drops its `Billed USD` column. `maxUsd` is
+removed: `metrics.ops.cost({ maxUsd })` throws at construction and names
+`maxCredits`. Gateway usage envelopes and AG-UI run metadata contribute
+`costCredits` only: `cost_usd`, `provider_*_cost_usd`, `veryfront_*_charge_usd`
+and `veryfront_billed_usd` are no longer copied into runtime or eval usage, and
+eval billing finalization parses `charged_credits`, `target_credits` and
+`adjustment_credits` without requiring the USD keys the API stops sending.
+
+## 0.1.1265 - 2026-09-28
+
+### Changed
+
+#### API handlers that cannot be parsed are rejected
+
+Veryfront validates every API handler module with its parser
+(`@veryfront/ext-parser-babel`, a dependency of the `veryfront` package). A
+module that parses under neither the TypeScript nor the TSX grammar is now
+rejected with "Veryfront could not parse this module as TypeScript or
+JavaScript", and a missing parser extension is reported as a broken install.
+Previously such a module was validated by a textual scan of its source, which
+could accept a handler that later failed to build or run. Handlers written in
+the syntax the parser supports are unaffected.
+
+#### Veryfront Cloud model facts come from the served model catalog
+
+`veryfront-cloud/*` models now read their facts from the model catalog your
+Veryfront API serves at `<api>/ai/models`, instead of from a table shipped in
+this package. The facts are the wire protocol, whether the Responses operation
+is served, the default thinking budget, the two chat completions capability
+flags, short model aliases such as `opus`, and the default model. For the
+models this package listed, the served facts are the same, so requests are
+unchanged.
+
+- Model construction stays synchronous and makes no network call. The catalog
+  loads on the first async step of a model (`prepare`, `doGenerate` or
+  `doStream`), with the same credentials and project as inference, and is
+  cached for five minutes per API, project and credential.
+- Until the catalog has loaded for the credentials in use, and whenever it
+  cannot be loaded, the facts shipped with this package apply, as in the
+  previous release. A model whose first load failed tries again on a later
+  call.
+- A model keeps the facts it settled with for its lifetime. A catalog refreshed
+  later applies to models constructed after the refresh.
+- Agents resolve a short alias or a provider the platform added after this
+  release through Veryfront Cloud once the catalog has loaded, after the
+  built-in aliases, so a bare vendor model name keeps its meaning for your own
+  provider key.
+- A model the catalog does not list is refused only against a catalog loaded
+  within the last five minutes, or the shipped list before any has loaded. A
+  model enabled since the catalog was cached is not refused; the catalog is
+  refreshed first.
+- `loadVeryfrontCloudModelCatalog()` loads the catalog for the Veryfront Cloud
+  credentials in effect, so synchronous helpers such as
+  `resolveVeryfrontCloudModelId("opus")` and
+  `resolveVeryfrontCloudModelThinking()` read served facts, including models
+  the platform added after this release.
+- `resolveVeryfrontCloudDefaultModelId()` returns the default model the
+  catalog names, or the built-in default before it loads.
+  `VeryfrontCloudModelId` types a model ID as `<provider>/<model>`.
+- `VERYFRONT_CLOUD_CHAT_MODELS`, `findVeryfrontCloudModel`,
+  `findVeryfrontCloudModelByModelId` and `groupVeryfrontCloudModelsByProvider`
+  are deprecated. They still return the list shipped with this package, and a
+  later release removes them.
+
+## 0.1.1264 - 2026-09-27
+
+### Changed
+
+#### Veryfront Cloud models call the vendor-neutral endpoints
+
+`veryfront-cloud/*` models that speak the OpenAI protocol now send requests to
+`<api>/ai/v1`, and models that speak the Anthropic protocol send them to
+`<api>/ai/anthropic/v1`. The request body names the model as
+`<provider>/<model>`. Google models keep their existing route. Authentication,
+project and billing headers are unchanged, and platform refusals such as
+insufficient credits or a missing project are reported as before.
+
+To keep the previous per-provider routes and request bodies for one release,
+set `VERYFRONT_CLOUD_GATEWAY_ROUTES=vendor` in the environment. The opt-out is
+temporary and a later release removes it.
+
+### Fixed
+
+#### streamed Gemini tool continuations retain thought signatures
+
+Google tool turns now wait for the provider's final stream metadata under the
+normal idle deadline. They no longer end after the short local tool handoff
+grace period, which could discard signatures and fail the next model request.
+A committed tool whose required provider finish never arrives fails as a
+provider stream error instead of continuing with incomplete replay data.
+Normal Google completion (`STOP` or `[DONE]` without a finish reason) now
+preserves local tool handoff, including when text precedes the function call.
+Explicit provider limit and filter reasons remain unchanged.
+For finish-required streams in the active lifecycle, a completed turn containing
+only unavailable tool calls now permits the same recovery turn as the legacy lifecycle. Rejected tools are
+not executed, and malformed or empty handoff requests still fail.
+
+## 0.1.1262 - 2026-09-22
+
+### Breaking
+
+#### push, up, deploy, and pull respect Git ignore rules
+
+`veryfront push`, `up`, `deploy`, and `pull` now skip untracked files that Git
+ignores, whether the rule comes from a `.gitignore` at any level,
+`.git/info/exclude`, or `core.excludesFile`. Previously only the built-in
+defaults and `.vfignore` applied, so local-only files such as tooling scratch
+directories were uploaded. Remote paths Git ignores are treated like paths
+`.vfignore` ignores even when no local copy exists: pull does not write them and
+`push --prune` does not delete them. Pull into a directory that does not exist
+yet applies the enclosing repository's rules, and files inside a checked-out
+submodule or another nested Git repository follow that repository's own rules.
+Tracked files are never skipped by a Git ignore rule, and a directory outside
+Git behaves as before.
+
+A supported file that Git ignores and earlier versions uploaded, such as
+generated source, is now skipped. To keep uploading it, re-include it in
+`.vfignore` with a `!` rule, for example `!dist` or `!generated/data.json`; the
+rule also reaches a file inside a directory Git ignores as a whole. The first
+`veryfront up` or `deploy` after upgrading re-pushes a project whose uploaded
+file set changes. Remote copies of newly ignored paths are preserved, not
+pruned; delete them in Studio if they should go.
+
+Git ignore rules are read when a command scans the project, so a rule changed
+during a push or pull applies from the next run. Nested Git repositories other
+than checked-out submodules and repositories created inside the project are a
+known limitation: a nested repository inside a directory the enclosing
+repository ignores stays ignored, and other layouts may not follow the nested
+repository's rules. Use `.vfignore` for exact control there. See
+[Git ignore limitations](./docs/guides/deploy-from-ci.md#git-ignore-limitations).
+
+If the enclosing repository ignores the project directory itself, Git ignore
+rules are not applied for that project and the CLI prints a warning; with
+`--json` it emits a `warning` line with code `git-ignore-rules-not-applied`. The
+defaults and `.vfignore` still apply.
+
+`.context` is now ignored by default, and a `.vfignore` negation can re-include
+it.
+
+If Git fails while reading ignore rules inside a repository, push (and so `up`
+and `deploy`) stops with an error instead of uploading files the checkout
+ignores. Pull stops the same way. Fix the Git error, then run the command
+again.
+
+### Added
+
+#### `veryfront eval` progress and `--record-timeout`
+
+`veryfront eval` now shows which eval and case is running, finished cases, and
+elapsed time while cases run, and prints a notice when a model request is
+retried. `--record-timeout <seconds>` fails a case that runs too long,
+including its metrics and checks, with the `eval-record-timeout` error (default
+600). While the limit is active, a stalled model stream can no longer hold the
+run open; `--record-timeout 0` disables it and restores the previous unbounded
+wait. The failed case keeps its target output, trace, and usage.
+
+`runEval()` from `veryfront/eval` accepts matching `recordTimeoutMs` and
+`onProgress` options. Target adapters, `evalTool` input mappers, mock tool
+resolvers, metric `evaluate()` contexts, check contexts, and LLM judge inputs
+receive a `signal` that aborts at the record deadline, and the built-in LLM
+judges pass it to the model request. With `LOG_LEVEL=DEBUG`, provider requests log their start,
+status, duration, and retries.
+
+### Changed
+
+#### model IDs naming a provider this package does not list now route through Veryfront Cloud
 
 `resolveVeryfrontCloudGatewayModelId` and its alias
 `resolveHostedVeryfrontCloudModelId` now add the `veryfront-cloud/` prefix to
@@ -699,7 +963,7 @@ gateway path, which a chat-only surface does not serve, so it failed at the
 gateway instead. Reasoning-style model IDs on those providers stay on chat
 completions for the same reason.
 
-### Changed: a stalled provider stream now fails after 120 seconds instead of hanging
+#### a stalled provider stream now fails after 120 seconds instead of hanging
 
 Once response headers arrived, a provider response body had no deadline at
 all. A model stream that went silent mid-response blocked its caller until the
@@ -753,7 +1017,7 @@ operator safety bound, so a value that `loadEnv` copied out of a project `.env`
 is ignored and the host's own setting stands. Custom provider extensions can also pass `idleTimeoutMs` per request
 to `requestStream`, which takes precedence over the environment.
 
-### Changed: a response cut at the output token limit reports `PROVIDER_OUTPUT_TRUNCATED`
+#### a response cut at the output token limit reports `PROVIDER_OUTPUT_TRUNCATED`
 
 An Anthropic response that stops at the output token limit part way through a
 tool call now fails with the new curated code `PROVIDER_OUTPUT_TRUNCATED` and
@@ -784,7 +1048,7 @@ that ends with no reported cause, such as a client cancellation, and a failure
 to persist a durable run event now reports
 `DURABLE_RUN_EVENT_PERSISTENCE_FAILED` rather than a provider failure.
 
-### Changed: `veryfront up` pushes committed work again
+#### `veryfront up` pushes committed work again
 
 `veryfront up` now pushes the local source to main whenever the checkout no
 longer matches the last push to the same project and branch on the same
@@ -800,89 +1064,7 @@ receipt.
 of uploading committed work, so run `veryfront push` before promoting new
 commits.
 
-### Breaking: push, up, deploy, and pull respect Git ignore rules
-
-`veryfront push`, `up`, `deploy`, and `pull` now skip untracked files that Git
-ignores, whether the rule comes from a `.gitignore` at any level,
-`.git/info/exclude`, or `core.excludesFile`. Previously only the built-in
-defaults and `.vfignore` applied, so local-only files such as tooling scratch
-directories were uploaded. Remote paths Git ignores are treated like paths
-`.vfignore` ignores even when no local copy exists: pull does not write them and
-`push --prune` does not delete them. Pull into a directory that does not exist
-yet applies the enclosing repository's rules, and files inside a checked-out
-submodule or another nested Git repository follow that repository's own rules.
-Tracked files are never skipped by a Git ignore rule, and a directory outside
-Git behaves as before.
-
-A supported file that Git ignores and earlier versions uploaded, such as
-generated source, is now skipped. To keep uploading it, re-include it in
-`.vfignore` with a `!` rule, for example `!dist` or `!generated/data.json`; the
-rule also reaches a file inside a directory Git ignores as a whole. The first
-`veryfront up` or `deploy` after upgrading re-pushes a project whose uploaded
-file set changes. Remote copies of newly ignored paths are preserved, not
-pruned; delete them in Studio if they should go.
-
-Git ignore rules are read when a command scans the project, so a rule changed
-during a push or pull applies from the next run. Nested Git repositories other
-than checked-out submodules and repositories created inside the project are a
-known limitation: a nested repository inside a directory the enclosing
-repository ignores stays ignored, and other layouts may not follow the nested
-repository's rules. Use `.vfignore` for exact control there. See
-[Git ignore limitations](./docs/guides/deploy-from-ci.md#git-ignore-limitations).
-
-If the enclosing repository ignores the project directory itself, Git ignore
-rules are not applied for that project and the CLI prints a warning; with
-`--json` it emits a `warning` line with code `git-ignore-rules-not-applied`. The
-defaults and `.vfignore` still apply.
-
-`.context` is now ignored by default, and a `.vfignore` negation can re-include
-it.
-
-If Git fails while reading ignore rules inside a repository, push (and so `up`
-and `deploy`) stops with an error instead of uploading files the checkout
-ignores. Pull stops the same way. Fix the Git error, then run the command
-again.
-
-### Added: `veryfront eval` progress and `--record-timeout`
-
-`veryfront eval` now shows which eval and case is running, finished cases, and
-elapsed time while cases run, and prints a notice when a model request is
-retried. `--record-timeout <seconds>` fails a case that runs too long,
-including its metrics and checks, with the `eval-record-timeout` error (default
-600). While the limit is active, a stalled model stream can no longer hold the
-run open; `--record-timeout 0` disables it and restores the previous unbounded
-wait. The failed case keeps its target output, trace, and usage.
-
-`runEval()` from `veryfront/eval` accepts matching `recordTimeoutMs` and
-`onProgress` options. Target adapters, `evalTool` input mappers, mock tool
-resolvers, metric `evaluate()` contexts, check contexts, and LLM judge inputs
-receive a `signal` that aborts at the record deadline, and the built-in LLM
-judges pass it to the model request. With `LOG_LEVEL=DEBUG`, provider requests log their start,
-status, duration, and retries.
-
-### Changed: `runEval()` rejects when the model gateway refuses model access
-
-`runEval()` from `veryfront/eval` now rejects with the
-`eval-model-access-denied` error when a target or metric model request returns
-HTTP 402 from the model gateway for an account-wide denial (insufficient AI
-credits or the AI provider spend limit). Request-scoped limits, such as a
-resource limit or an agent run credit limit, still fail only the affected
-record. Built-in LLM judges stop the eval the same way, and so does the agent service
-adapter when the service returns the gateway's 402 problem body. A credit code
-carried only by an AG-UI run error still fails just that record, because the
-stream does not show whether the Veryfront gateway or another provider raised
-it.
-
-An AI provider spend limit rejects with `eval-model-spend-limit-exceeded`
-instead, because buying credits does not clear it.
-
-It also rejects with `eval-project-required` when the gateway returns HTTP 400
-with code `gateway_project_required` because the model request named no
-project. It previously recorded the refusal on every
-record, ran checks against the empty output, and resolved with a report.
-`veryfront eval` stops at the first refusal and prints one error. If you call
-`runEval()` directly, handle the rejection where you previously inspected
-failed records for credit errors.
+#### `runEval()` handles authorization and egress refusals
 
 It also rejects with `eval-model-unauthorized` when the Veryfront Cloud gateway
 returns HTTP 401 for the credential, and with `eval-model-project-access-denied`
@@ -898,7 +1080,11 @@ private API, without naming the private host. A block of any other request, such
 custom metric endpoint, still fails only the affected record. A refusal thrown by an
 eval `check` now stops the eval too.
 
-### Deprecated: the `event` key on conversation-scoped run event rows
+## 0.1.1259 - 2026-09-16
+
+### Deprecated
+
+#### the `event` key on conversation-scoped run event rows
 
 The Veryfront API now serves every run event row keyed `payload`, on the
 conversation-scoped events route, GraphQL `agentRunEvents`, and the MCP
@@ -922,7 +1108,37 @@ checks as `ConversationTypedRunEventRow`; annotate it with the new
 Stop sending `format=typed` to any run event surface. The API accepts and
 ignores it, and refuses every other value, including `format=raw`.
 
-### Breaking: eval exports omit the dataset content hash
+### Changed
+
+#### `runEval()` rejects when the model gateway refuses model access
+
+`runEval()` from `veryfront/eval` now rejects with the
+`eval-model-access-denied` error when a target or metric model request returns
+HTTP 402 from the model gateway for an account-wide denial (insufficient AI
+credits or the AI provider spend limit). Request-scoped limits, such as a
+resource limit or an agent run credit limit, still fail only the affected
+record. Built-in LLM judges stop the eval the same way, and so does the agent service
+adapter when the service returns the gateway's 402 problem body. A credit code
+carried only by an AG-UI run error still fails just that record, because the
+stream does not show whether the Veryfront gateway or another provider raised
+it.
+
+An AI provider spend limit rejects with `eval-model-spend-limit-exceeded`
+instead, because buying credits does not clear it.
+
+It also rejects with `eval-project-required` when the gateway returns HTTP 400
+with code `gateway_project_required` because the model request named no
+project. It previously recorded the refusal on every
+record, ran checks against the empty output, and resolved with a report.
+`veryfront eval` stops at the first refusal and prints one error. If you call
+`runEval()` directly, handle the rejection where you previously inspected
+failed records for credit errors.
+
+## 0.1.1257 - 2026-09-05
+
+### Breaking
+
+#### eval exports omit the dataset content hash
 
 `EvalReportExporterRegistry.export()` now strips `dataset.hash` from the report
 copy every exporter receives, alongside `dataset.path`. The hash is an unsalted
@@ -942,7 +1158,7 @@ required. Code that types a report read back from an artifact or from storage as
 the read with `report.dataset?.hash` and handle the missing case, or type a
 locally produced report as `LocalEvalReport`.
 
-### Breaking: project API URLs no longer steer ambient credentials
+#### project API URLs no longer steer ambient credentials
 
 Veryfront no longer sends a shell, `.env`, or stored CLI credential to the
 `apiUrl` in a project's `veryfront.json` during login, `whoami`, or an
@@ -953,7 +1169,7 @@ defined in the same `veryfront.json` still uses that file's `apiUrl`.
 If you use a self-hosted control plane with an ambient credential, set
 `VERYFRONT_API_URL` or `VERYFRONT_API_BASE_URL` in your trusted environment.
 
-### Breaking: Redis workflow `runTtl` no longer expires runs
+#### Redis workflow `runTtl` no longer expires runs
 
 `RedisBackendConfig.runTtl` is now a deprecated no-op. It previously started a
 fixed expiry when a run was created. That expiry could remove an active or
@@ -973,7 +1189,11 @@ application has made the run ineligible for retry or resume. The option remains
 in the public type so your existing configuration continues to compile while
 you migrate.
 
-### Breaking: workflow HTTP reads return summaries
+## 0.1.1255 - 2026-08-31
+
+### Breaking
+
+#### workflow HTTP reads return summaries
 
 The built-in workflow handler now returns `WorkflowRunSummary` from
 `GET /runs`, `GET /runs/{runId}`, and the initial SSE `snapshot`. The
@@ -998,7 +1218,11 @@ developer-authored fields.
 See [Workflows: loops, blob storage, React hooks](./docs/guides/workflow-ui.md#understand-run-summaries)
 for the exact summary shape and authorization guidance.
 
-### Breaking: `veryfront dev` enforces CSRF
+## 0.1.1253 - 2026-08-27
+
+### Breaking
+
+#### `veryfront dev` enforces CSRF
 
 `security.csrf` now resolves the same way in every environment. Local
 development runs the same double-submit check as a deployed build, so a

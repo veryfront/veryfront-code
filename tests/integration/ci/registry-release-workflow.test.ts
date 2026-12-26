@@ -1356,6 +1356,50 @@ printf '%064d  %s\n' 0 "$1"
     );
   });
 
+  it("checks the release section before npm and prepends it to generated source notes", async () => {
+    const jobs = await readJobs();
+    const release = asRecord(jobs.release, "stable release job");
+    const sequence = steps(release, "stable release job");
+    const check = namedStep(release, "Check stable changelog");
+    const npm = namedStep(release, "Publish tested stable npm artifact");
+    assert(sequence.indexOf(check) < sequence.indexOf(npm));
+    assertStringIncludes(String(check.run), "release-changelog.ts check");
+    assertStringIncludes(String(check.run), "veryfront-${VERSION}.md");
+    const publisher = asRecord(jobs["publish-public-release"], "GitHub release");
+    const publish = namedStep(publisher, "Create source repo release");
+    assertStringIncludes(
+      String(namedStep(release, "Prepare public release assets").run),
+      'cp "veryfront-${VERSION}.md" dist/public-release/',
+    );
+    await withTempDir(async (cwd) => {
+      const section = "## 2.0.0 - 2026-12-01\n\n### Fixed\n\nKeep `$VERSION` literal.\n";
+      await Deno.mkdir(cwd + "/public-release-assets");
+      await Deno.writeTextFile(cwd + "/public-release-assets/veryfront-2.0.0.md", section);
+      const result = await new Deno.Command("bash", {
+        args: [
+          "-eu",
+          "-c",
+          `gh() {
+            printf '%s\\n' "$@"
+            while [ "$1" != --notes-file ]; do shift; done
+            cat "$2"
+          }
+          ${publish.run}`,
+        ],
+        env: { VERSION: "2.0.0" },
+        cwd,
+      }).output();
+      assertEquals(result.code, 0, decoder.decode(result.stderr));
+      const output = decoder.decode(result.stdout);
+      assertStringIncludes(output, "release\ncreate\nv2.0.0\n");
+      assertStringIncludes(output, "--generate-notes\n");
+      assertStringIncludes(
+        output,
+        section + "\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v2.0.0",
+      );
+    });
+  });
+
   it("attaches every package tarball and provenance, attested, to every stable release", async () => {
     const jobs = await readJobs();
     const release = asRecord(jobs.release, "stable release job");
