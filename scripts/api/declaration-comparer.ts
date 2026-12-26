@@ -12,9 +12,8 @@ export function resolveAlias(
   checker: ts.TypeChecker,
   symbol: ts.Symbol,
 ): ts.Symbol {
-  return symbol.flags & ts.SymbolFlags.Alias
-    ? checker.getAliasedSymbol(symbol)
-    : symbol;
+  const aliasFlag = symbol.flags & ts.SymbolFlags.Alias;
+  return aliasFlag === 0 ? symbol : checker.getAliasedSymbol(symbol);
 }
 
 /**
