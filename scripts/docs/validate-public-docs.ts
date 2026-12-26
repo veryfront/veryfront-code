@@ -651,8 +651,8 @@ const DEPLOY_ACCESS_COVERAGE: CoveragePage[] = [
         pattern: /VERYFRONT_API_(?:KEY|TOKEN)[^.]{0,120}does not open/i,
       },
       {
-        label: "name the Studio switch that makes an environment public",
-        pattern: /Public Environment/,
+        label: "name the Studio option that makes an environment public",
+        pattern: /Anyone with the link/,
       },
     ],
   },
@@ -665,8 +665,8 @@ const DEPLOY_ACCESS_COVERAGE: CoveragePage[] = [
         pattern: /protected by default/i,
       },
       {
-        label: "name the Studio switch that makes an environment public",
-        pattern: /Public Environment/,
+        label: "name the Studio option that makes an environment public",
+        pattern: /Anyone with the link/,
       },
     ],
   },

@@ -174,8 +174,9 @@ Commit `veryfront.json` once it holds no `apiToken`. Keep
 ## Check environment access
 
 Veryfront Cloud environments are protected by default. Open a protected URL in
-a browser signed in as a project member. To make an environment public, enable
-**Public Environment** in Veryfront Studio.
+a browser signed in as a project member. To make an environment public, select
+**Anyone with the link** under **Who can use it** on the environment in
+Veryfront Studio.
 
 See [Cloud environment access](./cloud-environment-access.md) for sign-in
 redirects, non-browser clients, API-token behavior, and public access.

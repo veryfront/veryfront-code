@@ -45,8 +45,8 @@ That is more scalable than hard-coding one universal customer model.
 
 The curated tools still use business names where they are stable enough, for
 example "Find Customer" for support triage. Underneath, the implementation stays
-grounded in Salesforce objects and metadata, so consultants can adapt behavior
-to each customer org without replacing the integration architecture.
+grounded in Salesforce objects and metadata, so you can adapt behavior to each
+org without replacing the integration architecture.
 
 ## What Veryfront adds
 

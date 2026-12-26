@@ -81,10 +81,10 @@ the token from `.data.access_token` and its API-provided lifetime from
 
 In Veryfront Studio:
 
-1. Open **Environments**.
-2. Select the environment.
-3. Enable **Public Environment**.
-4. Confirm **Make Public**.
+1. In your project, open **Runtime** > **Environments**.
+2. Select **Open** on the environment.
+3. Under **Who can use it**, select **Anyone with the link**.
+4. Select **Make public**.
 
 Keep protection enabled for internal or unreleased environments.
 
