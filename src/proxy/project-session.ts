@@ -133,6 +133,8 @@ export async function projectSessionResponse(
   const completing = url.pathname === callback;
   const cookie = req.headers.get("cookie") ?? "";
   const protectedRedirect = ctx.error?.status === 302;
+  // Use the same canonical HTTPS hostname as the API callback and sign-in
+  // builder. A client-supplied Host port must not select a different listener.
   const origin = "https://" + ctx.host;
   const dest = req.headers.get("sec-fetch-dest");
   const navigates = req.method === "GET" && isBrowserNavigation(req) &&
@@ -140,7 +142,7 @@ export async function projectSessionResponse(
   if (completing && ctx.error && ctx.error.status >= 500) return refuse(ctx.error.status);
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
-  if (!exchange) return completing || protectedRedirect ? refuse(503) : undefined;
+  if (!exchange) return completing ? refuse(503) : undefined;
   if (completing) {
     const ids = url.searchParams.getAll("state");
     if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);

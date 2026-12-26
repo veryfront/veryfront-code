@@ -128,6 +128,19 @@ describe("project session migration", () => {
     assertEquals((await resolve(mixed, "preview")).token, "legacy-fixture");
     assertEquals((await resolve(local, "preview")).token, undefined);
   });
+  it("classifies trailing-dot project authorities before service credential selection", () => {
+    const url = "https://project.preview.veryfront.org.:8443";
+    const req = new Request(url, { headers: { cookie: mixed, authorization: "Bearer explicit" } });
+    assertEquals(getHostedServiceTokenFromRequest(req), "explicit");
+    assertEquals(
+      getHostedServiceTokenFromRequest(
+        new Request("https://agent.test/", {
+          headers: { host: "project.preview.veryfront.org.", cookie: shared },
+        }),
+      ),
+      null,
+    );
+  });
   it("keeps local combined mode independent of the standalone exchange", async () => {
     const url = new URL("https://demo.preview.veryfront.org/");
     const result = await resolveProxyRequestToken({
@@ -290,6 +303,21 @@ describe("project browser exchange", () => {
     assertEquals(response?.headers.getSetCookie().map((v) => v.split("=")[0]), [
       flow.split("=")[0],
     ]);
+  });
+  it("leaves an unconfigured development proxy's existing sign-in response intact", async () => {
+    assertEquals(await projectSessionResponse(navigation("/page"), context, undefined), undefined);
+    assertEquals(
+      (await projectSessionResponse(navigation("/_vf/project-session"), context, undefined))
+        ?.status,
+      503,
+    );
+  });
+  it("uses the canonical project origin even if the request supplies a port", async () => {
+    const start = await projectSessionResponse(navigation("/page"), {
+      ...context,
+      requestAuthority: host + ":8443",
+    }, () => Promise.reject());
+    assertEquals(new URL(start!.headers.get("location")!).origin, origin);
   });
   it("preserves upstream failures when a callback has no project id", async () => {
     for (const status of [502, 503]) {

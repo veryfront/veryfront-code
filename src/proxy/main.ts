@@ -167,7 +167,6 @@ const apiClientId = getEnv("VERYFRONT_PROXY_API_CLIENT_ID") || "";
 const apiClientSecret = getEnv("VERYFRONT_PROXY_API_CLIENT_SECRET") || "";
 
 const config: ProxyConfig = {
-  projectSessions: true,
   apiBaseUrl: getEnv("VERYFRONT_PROXY_API_BASE_URL") || "https://api.veryfront.com",
   apiClientId,
   apiClientSecret,
@@ -310,7 +309,7 @@ const routingInvalidationLogger = {
     proxyLogger.error(msg, extra ?? {}, error),
 };
 const proxyHandler = createProxyHandler({
-  config,
+  config: { ...config, projectSessions: projectExchange !== undefined },
   cache,
   logger: routingInvalidationLogger,
 });
