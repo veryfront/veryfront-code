@@ -22,6 +22,7 @@
  * @module agent/runtime/oversized-attachments
  */
 
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import { parseProviderError } from "#veryfront/chat/provider-errors.ts";
 import { REQUEST_TOO_LARGE_ERROR } from "#veryfront/chat/provider-error-registry.ts";
 import { isRecord } from "#veryfront/chat/conversation.ts";
@@ -102,12 +103,17 @@ function rememberKey(key: string): void {
 }
 
 /**
- * Whether an attachment part was refused as too large before and has a
- * reference the agent can read, so it must be replayed only as that reference.
+ * Only uploaded files have a retrievable reference. The API publishes half the
+ * model context per file. Recompute that limit for the served model without
+ * recording a refusal that would follow the upload to a larger model.
  */
-export function isOversizedAttachment(part: unknown): boolean {
+export function isOversizedAttachment(part: unknown, context?: number): boolean {
   const key = attachmentKey(part);
-  return key !== undefined && recordedAttachmentKeys.has(key);
+  if (key === undefined) return false;
+  if (recordedAttachmentKeys.has(key)) return true;
+  if (context === undefined) return false;
+  const { estimatedTokens } = attachmentTokenEstimate(part);
+  return estimatedTokens !== undefined && estimatedTokens > Math.floor(context / 2);
 }
 
 /**
@@ -144,9 +150,9 @@ export function recordOversizedAttachments(
 export function recordOversizedAttachmentsOnRefusal(
   error: unknown,
   messages: ReadonlyArray<{ readonly role: string; readonly parts?: unknown }>,
-): void {
-  if (parseProviderError(error).code !== REQUEST_TOO_LARGE_ERROR.code) return;
-  recordOversizedAttachments(messages);
+): boolean {
+  if (parseProviderError(error).code !== REQUEST_TOO_LARGE_ERROR.code) return false;
+  return recordOversizedAttachments(messages) > 0;
 }
 
 /** Forget every recorded attachment. Tests only. */

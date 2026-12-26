@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import { PLATFORM_TOOL_RESULT_MAX_SERIALIZED_BYTES } from "../platform-tool-result-limits.ts";
 import { inheritToolResultSource } from "#veryfront/chat/tool-result-source.ts";
 import {
@@ -52,6 +53,7 @@ type RuntimeAttachmentFields = {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 type RuntimeAttachmentPart =
@@ -217,6 +219,7 @@ function toNativeFilePart(
     ...(filename ? { filename } : {}),
     ...(uploadId ? { uploadId } : {}),
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   };
 
   return type === "file"

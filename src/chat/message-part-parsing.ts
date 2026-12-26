@@ -226,6 +226,15 @@ export function isProviderVisibleReasoningPart(value: unknown): value is Reasoni
       getNonEmptyStringField(value, "redactedData") !== undefined);
 }
 
+/** Keep only the API's measured attachment size, in input tokens. */
+export function attachmentTokenEstimate(part: unknown): { estimatedTokens?: number } {
+  if (!isRecord(part) || !Object.hasOwn(part, "estimatedTokens")) return {};
+  const estimate = part.estimatedTokens;
+  return typeof estimate === "number" && Number.isSafeInteger(estimate) && estimate >= 0
+    ? { estimatedTokens: estimate }
+    : {};
+}
+
 export function getFilePart(part: unknown): {
   type: "file" | "image";
   mediaType: string;
@@ -234,6 +243,7 @@ export function getFilePart(part: unknown): {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 } | null {
   if (!isRecord(part) || (part.type !== "file" && part.type !== "image")) {
     return null;
@@ -260,5 +270,6 @@ export function getFilePart(part: unknown): {
     ...(filename ? { filename } : {}),
     ...(uploadId ? { uploadId } : {}),
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   };
 }

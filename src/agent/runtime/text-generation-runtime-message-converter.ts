@@ -228,8 +228,9 @@ export function buildAttachmentContextFromParts(parts: Message["parts"]): string
     const mediaType = getStringPartField(part, "mediaType");
     if (!mediaType) return [];
 
-    const uploadId = getStringPartField(part, "uploadId");
-    const uploadPath = getStringPartField(part, "uploadPath");
+    const uploadId = getStringPartField(part, "uploadId") ?? getStringPartField(part, "upload_id");
+    const uploadPath = getStringPartField(part, "uploadPath") ??
+      getStringPartField(part, "upload_path");
     const url = getStringPartField(part, "url");
 
     return [{
@@ -341,15 +342,20 @@ export interface TextGenerationRuntimeConversionOptions {
  * annotation gets every reference from `buildAttachmentContextFromParts`, so
  * this is empty for it.
  */
-function buildRefusedAttachmentContext(parts: Message["parts"], text: string): string {
+export function buildRefusedAttachmentContext(
+  parts: Message["parts"],
+  text: string,
+  context?: number,
+): string {
   if (!privateTextIncludes(text, "<uploaded_files>")) return "";
   const refs = flatMapPrivateArray(parts, (part) => {
     const type = getStringPartField(part, "type");
-    if ((type !== "file" && type !== "image") || !isOversizedAttachment(part)) return [];
+    if ((type !== "file" && type !== "image") || !isOversizedAttachment(part, context)) return [];
     const mediaType = getStringPartField(part, "mediaType");
     const uploadId = getStringPartField(part, "uploadId") ?? getStringPartField(part, "upload_id");
     if (!mediaType || annotationNamesUpload(text, uploadId)) return [];
-    const uploadPath = getStringPartField(part, "uploadPath");
+    const uploadPath = getStringPartField(part, "uploadPath") ??
+      getStringPartField(part, "upload_path");
     const url = getStringPartField(part, "url");
     return [{
       __proto__: null,

@@ -68,6 +68,42 @@ describe("final model request budget", () => {
     return model;
   }
 
+  function pdf(uploadId: string, estimatedTokens?: number) {
+    return {
+      type: "file" as const,
+      mediaType: "application/pdf",
+      url: "https://files.example.test/" + uploadId + ".pdf",
+      filename: uploadId + ".pdf",
+      uploadId,
+      estimatedTokens,
+    };
+  }
+
+  for (const mode of ["generate", "stream"] as const) {
+    it(`sends a measured file over half the served context only as a reference in ${mode}`, async () => {
+      const model = servedModel(mode, 200_000);
+      const runtime = new AgentRuntime(`measured-${mode}`, {
+        model: model.modelId,
+        system: "Read the uploads",
+        maxSteps: 1,
+        skills: false,
+        tools: {},
+      }, { resolveModelRuntime: () => model });
+      const messages: Message[] = [{
+        id: "request",
+        role: "user",
+        parts: [pdf("boundary", 100_000), pdf("over", 100_001)],
+      }];
+      if (mode === "generate") await runtime.generate(messages);
+      else await new Response(await runtime.stream(messages)).text();
+      const prompt = JSON.stringify(model.calls[0]?.prompt);
+      assertEquals(prompt.match(/"type":"file"/g)?.length, 1);
+      assert(prompt.includes('"filename":"boundary.pdf"'));
+      assert(prompt.includes(String.raw`upload_id=\"over\"`));
+      assertEquals(messages[0]?.parts.length, 2);
+    });
+  }
+
   function historicalSkillReferences(): Message[] {
     const result = (id: string, toolName: string, value: unknown): Message[] => [{
       id: `call-${id}`,

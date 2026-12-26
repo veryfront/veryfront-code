@@ -147,8 +147,15 @@ import {
   withSpan,
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
-import { recordOversizedAttachmentsOnRefusal } from "./oversized-attachments.ts";
+import {
+  buildAttachmentContextFromParts,
+  buildRefusedAttachmentContext,
+  convertToTextGenerationRuntimeRequestMessages,
+} from "./text-generation-runtime-message-converter.ts";
+import {
+  isOversizedAttachment,
+  recordOversizedAttachmentsOnRefusal,
+} from "./oversized-attachments.ts";
 import {
   attachProviderMetadata,
   isProviderReplayDelivered,
@@ -756,6 +763,7 @@ const PROVIDER_VISIBLE_MESSAGE_PART_FIELDS = [
   "title",
   "mediaType",
   "filename",
+  "estimatedTokens",
   "uploadId",
   "upload_id",
   "uploadPath",
@@ -1402,8 +1410,7 @@ function rewriteReplayReasoningSseChunkId(
   return encodePrivateText(`data: ${privateJsonStringify({ ...event, id })}\n\n`, encoder);
 }
 
-function shouldRetryRuntimeProviderStreamFailure(input: {
-  error: unknown;
+function canReplayProviderStream(input: {
   state: ChatStreamState;
   attempts: number;
   abortSignal: AbortSignal | undefined;
@@ -1412,7 +1419,6 @@ function shouldRetryRuntimeProviderStreamFailure(input: {
 }): boolean {
   return input.attempts < MAX_RUNTIME_PROVIDER_STREAM_RETRIES &&
     (input.abortSignal === undefined || !isAbortSignalAborted(input.abortSignal)) &&
-    hasRetryableProviderCause(input.error) &&
     !input.hasUsageProgress &&
     !input.attemptOutput.sawNonReasoningEvent &&
     !hasRuntimeCommittedStreamProgress(input.state);
@@ -2824,6 +2830,29 @@ function admitWithoutServedLimit(admission: TurnProviderRequestAdmission): void 
   unlimitedServedAdmissions.add(admission);
 }
 
+/** Project the same upload references for budget inspection, validation and dispatch. */
+function projectOversizedAttachments(messages: Message[], context?: number): Message[] {
+  return mapPrivateArray(messages, (message) => {
+    if (
+      message.role !== "user" ||
+      !somePrivateArray(message.parts, (part) => isOversizedAttachment(part, context))
+    ) {
+      return message;
+    }
+    const parts = filterPrivateArray(
+      message.parts,
+      (part) => !isOversizedAttachment(part, context),
+    );
+    const annotation = buildAttachmentContextFromParts(message.parts) ||
+      buildRefusedAttachmentContext(message.parts, getTextFromParts(message.parts), context);
+    if (annotation) pushPrivateArray(parts, { type: "text", text: annotation });
+    const projected = { ...message, parts };
+    propagateSyntheticMessageMarks(message, projected);
+    if (isRuntimeGeneratedUserMessage(message)) markRuntimeGeneratedUserMessage(projected);
+    return projected;
+  });
+}
+
 /**
  * Fit one step's request to the served context window before dispatch: first
  * project old tool results to retrievable references, then unload previously
@@ -2869,7 +2898,7 @@ async function fitRuntimeStepRequestToServedBudget(input: {
   const servedLimit = unlimitedServedAdmissions.has(input.turnAdmission)
     ? undefined
     : readServedModelLimit(input.languageModel, input.model);
-  let modelMessages = input.modelMessages;
+  let modelMessages = projectOversizedAttachments(input.modelMessages, servedLimit?.context);
   let plan = input.plan;
   let commitToolExposure = async () => {};
   if (servedLimit?.context === undefined) {
@@ -5342,7 +5371,8 @@ export class AgentRuntime {
         }
         const request = assembleRequest(modelMessages);
         currentSystemPrompt = request.systemPrompt;
-        const { tools, runtimeTools, providerSystemPrompt, providerMessages } = request;
+        const { tools, runtimeTools, providerSystemPrompt } = request;
+        let { providerMessages } = request;
         setSpanAttributes(loopSpan, {
           "tool.loading.mode": runtimeStepToolLoading.mode,
           "tool.loading.provenance": toolLoadingResolution.provenance,
@@ -5363,27 +5393,28 @@ export class AgentRuntime {
           });
           // Reject an over-budget request before the turn is accepted, so a
           // rejected input is rolled back instead of committed to memory.
-          const { maxOutputTokens } = enforceProviderRequestBudget({
-            model: languageModel,
-            ...(reasoning === undefined ? {} : { reasoning }),
-            ...(providerOptions === undefined ? {} : { providerOptions }),
-            system: providerSystemPrompt,
-            messages: providerMessages,
-            tools: runtimeTools,
-            responseFormat: outputSchema?.responseFormat,
-            limit: fittedRequest.servedLimit,
-            requestedOutputTokens,
-            explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-            additionalOutputTokens,
-          });
+          const budgetFor = (messages: typeof providerMessages) =>
+            enforceProviderRequestBudget({
+              model: languageModel,
+              ...(reasoning === undefined ? {} : { reasoning }),
+              ...(providerOptions === undefined ? {} : { providerOptions }),
+              system: providerSystemPrompt,
+              messages,
+              tools: runtimeTools,
+              responseFormat: outputSchema?.responseFormat,
+              limit: fittedRequest.servedLimit,
+              requestedOutputTokens,
+              explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
+              additionalOutputTokens,
+            });
+          let { maxOutputTokens } = budgetFor(providerMessages);
           await validateProviderRequest(
             providerSystemPrompt,
             modelMessages,
             { beforeAcceptance: fittedRequest.commitToolExposure },
           );
-          let result: Awaited<ReturnType<typeof generateText>>;
-          try {
-            result = await generateText({
+          const dispatch = () =>
+            generateText({
               model: languageModel,
               system: providerSystemPrompt,
               messages: providerMessages,
@@ -5410,10 +5441,17 @@ export class AgentRuntime {
               ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
               abortSignal,
             });
+          let result: Awaited<ReturnType<typeof generateText>>;
+          try {
+            result = await dispatch();
           } catch (error) {
-            // Later turns replay a refused attachment only as its reference.
-            recordOversizedAttachmentsOnRefusal(error, modelMessages);
-            throw error;
+            if (!recordOversizedAttachmentsOnRefusal(error, modelMessages)) throw error;
+            throwIfAborted(abortSignal);
+            const references = projectOversizedAttachments(modelMessages);
+            providerMessages = assembleRequest(references).providerMessages;
+            maxOutputTokens = budgetFor(providerMessages).maxOutputTokens;
+            await validateProviderRequest(providerSystemPrompt, references);
+            result = await dispatch();
           }
           setSpanAttributes(span, buildRuntimeUsageTraceAttributes(result.usage));
           return result;
@@ -6914,7 +6952,8 @@ export class AgentRuntime {
       }
       const request = assembleRequest(modelMessages);
       currentSystemPrompt = request.systemPrompt;
-      const { tools, runtimeTools, providerSystemPrompt, providerMessages } = request;
+      const { tools, runtimeTools, providerSystemPrompt } = request;
+      let { providerMessages } = request;
       setOtelActiveSpanAttributes({
         "tool.loading.mode": resolveRuntimeToolLoading(runtimeStepConfig).mode,
         "tool.loading.provenance": toolLoadingResolution.provenance,
@@ -6936,19 +6975,21 @@ export class AgentRuntime {
       const genAiProviderName = resolveRuntimeGenAiProviderName(effectiveModel);
       // Reject an over-budget request before the turn is accepted, so a
       // rejected input is rolled back instead of committed to memory.
-      const { maxOutputTokens } = enforceProviderRequestBudget({
-        model: languageModel,
-        ...(reasoning === undefined ? {} : { reasoning }),
-        ...(providerOptions === undefined ? {} : { providerOptions }),
-        system: providerSystemPrompt,
-        messages: providerMessages,
-        tools: runtimeTools,
-        responseFormat: outputSchema?.responseFormat,
-        limit: fittedRequest.servedLimit,
-        requestedOutputTokens,
-        explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-        additionalOutputTokens,
-      });
+      const budgetFor = (messages: typeof providerMessages) =>
+        enforceProviderRequestBudget({
+          model: languageModel,
+          ...(reasoning === undefined ? {} : { reasoning }),
+          ...(providerOptions === undefined ? {} : { providerOptions }),
+          system: providerSystemPrompt,
+          messages,
+          tools: runtimeTools,
+          responseFormat: outputSchema?.responseFormat,
+          limit: fittedRequest.servedLimit,
+          requestedOutputTokens,
+          explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
+          additionalOutputTokens,
+        });
+      let { maxOutputTokens } = budgetFor(providerMessages);
       await validateProviderRequest(
         providerSystemPrompt,
         modelMessages,
@@ -7256,25 +7297,39 @@ export class AgentRuntime {
           }, abortSignal);
           break;
         } catch (error) {
+          const refusal =
+            error instanceof StreamLifecycleFailure && error.lifecycleError.source === "provider"
+              ? readStreamFailureDiagnosticCause(error)
+              : undefined;
+          const replaceUploads = recordOversizedAttachmentsOnRefusal(
+            refusal?.found ? refusal.cause : error,
+            modelMessages,
+          );
           if (
-            !shouldRetryRuntimeProviderStreamFailure({
-              error,
+            !canReplayProviderStream({
               state,
               attempts: providerStreamRetryAttempts,
               abortSignal,
               hasUsageProgress: sawProviderStreamUsage,
               attemptOutput: providerStreamAttemptOutput,
             })
-          ) {
-            // Later turns replay a refused attachment only as its reference.
-            recordOversizedAttachmentsOnRefusal(error, modelMessages);
+          ) throw error;
+
+          if (replaceUploads) {
+            // Reopen the stream once with a smaller, separately validated request.
+            if (providerStreamRetryAttempts > 0) throw error;
+            const references = projectOversizedAttachments(modelMessages);
+            providerMessages = assembleRequest(references).providerMessages;
+            maxOutputTokens = budgetFor(providerMessages).maxOutputTokens;
+            await validateProviderRequest(providerSystemPrompt, references);
+          } else if (!hasRetryableProviderCause(error)) {
             throw error;
           }
 
           const silentMs = performanceMonotonicClock.nowMs() -
             providerStreamAttemptOutput.lastProgressAtMs;
           closeProviderStreamAttemptReasoning(providerStreamAttemptOutput, stepController, encoder);
-          const retryDelayMs = resolveRuntimeProviderStreamRetryDelayMs(
+          const retryDelayMs = replaceUploads ? 0 : resolveRuntimeProviderStreamRetryDelayMs(
             readProviderStreamRetryAfterMs(error),
             this.#streamIdleTimeoutMs === undefined
               ? undefined
