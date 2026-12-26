@@ -1721,6 +1721,73 @@ describe("agent/agent-service-auth", () => {
     assertEquals(sent, false);
   });
 
+  it("admits a wrapper that declares the other name of the renamed tool it is granted", async () => {
+    const scope = {
+      projectId: "11111111-1111-4111-8111-111111111111",
+      runId: "run_1",
+      agentId: "ingestion-agent",
+    };
+    const previous = "veryfront__list_knowledge_catalog";
+    const current = "veryfront__list_knowledge_files";
+    for (
+      const { granted, declared, requested, reached } of [
+        { granted: current, declared: previous, requested: previous, reached: current },
+        { granted: previous, declared: current, requested: current, reached: current },
+        { granted: current, declared: previous, requested: current, reached: undefined },
+        {
+          granted: "veryfront__get_file",
+          declared: previous,
+          requested: previous,
+          reached: undefined,
+        },
+      ]
+    ) {
+      const fixture = await createRs256JwtFixture({
+        ...apiRunEventWriterContract.payload,
+        agentId: scope.agentId,
+        platformToolDependencies: [{ toolId: "intake", platformTools: [granted] }],
+      });
+      pinHostedWriterFixture(fixture);
+      const auth = createHostedServiceAuth({
+        authProvider: webCryptoAuthProvider,
+        getConfig: () => ({
+          OAUTH_PUBLIC_KEY: fixture.publicKeyPem,
+          SERVICE_ACCOUNT_VERYFRONT_SERVER_ID: apiRunEventWriterContract.payload.serviceAccountId,
+          NODE_ENV: "production",
+          VERYFRONT_API_URL: "https://api.example.test",
+        }),
+      });
+      const verification = await auth.verifyRunEventAppendToken({ token: fixture.token, ...scope });
+      const calls: string[] = [];
+      const source = markTrustedPlatformSource({
+        id: "platform",
+        listTools: async () =>
+          [current, "veryfront__get_file"].map((name) => ({
+            name,
+            description: name,
+            parameters: { type: "object" as const, properties: {} },
+          })),
+        executeTool: async (name: string) => {
+          calls.push(name);
+          return name;
+        },
+      });
+      const intake = dynamicTool({
+        id: "intake",
+        description: "Intake",
+        inputSchema: {},
+        delegatedPlatformTools: [declared],
+        execute: async (_, context) => await context!.executePlatformTool!(requested, {}),
+      });
+      await runWithVerifiedPlatformToolDependencies(verification, scope, async () => {
+        const run = () => executeConfiguredTool("intake", {}, { intake }, scope, [], [source]);
+        if (reached === undefined) await assertRejects(run);
+        else assertEquals(await run(), reached);
+      });
+      assertEquals(calls, reached === undefined ? [] : [reached]);
+    }
+  });
+
   it("executes only the signed wrapper dependency during its exact active invocation", async () => {
     const platformToolDependencies = [{
       toolId: "intake",

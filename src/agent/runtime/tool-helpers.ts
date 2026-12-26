@@ -205,6 +205,9 @@ async function executeLocalWrapper(
     for (let nameIndex = 0; nameIndex < entry.platformTools.length; nameIndex++) {
       const name = entry.platformTools[nameIndex]!;
       if (declared.has(name)) allowed.add(name);
+      // The grant can carry the other name of a renamed tool. The wrapper calls it by the name it declares.
+      const counterpart = renamedPlatformToolNameCounterpart(name);
+      if (counterpart !== undefined && declared.has(counterpart)) allowed.add(counterpart);
     }
   }
   const invocation = {};

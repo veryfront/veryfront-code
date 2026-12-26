@@ -315,6 +315,27 @@ describe("eval/metrics", () => {
     );
   });
 
+  it("reads both reserved names of a renamed platform tool as one tool", async () => {
+    const called = (name: string) =>
+      createRecord({ trace: { ...createRecord().trace, toolCalls: [{ name, input: {} }] } });
+    const previous = "veryfront__publish_project_files";
+    const current = "veryfront__commit_files";
+    for (const [asserted, recorded] of [[previous, current], [current, previous]] as const) {
+      const record = called(recorded);
+      assertEquals((await metrics.agent.calledTool(asserted).gate().evaluate(record)).pass, true);
+      assertEquals(
+        (await metrics.agent.notCalledTool(asserted).gate().evaluate(record)).pass,
+        false,
+      );
+    }
+    // A bare name can be a project tool's own name, so it is matched exactly.
+    const bare = called("commit_files");
+    assertEquals(
+      (await metrics.agent.notCalledTool("publish_project_files").gate().evaluate(bare)).pass,
+      true,
+    );
+  });
+
   it("evaluates agent tool behavior metrics", async () => {
     const record = createRecord({
       trace: {
