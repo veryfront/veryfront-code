@@ -122,8 +122,10 @@ describe("comparePublicTypes", () => {
         { entries: ["./a"] },
       );
     assertEquals(
-      compare("export interface P { x: 1 }").breaks.map(({ name }) => name),
-      ["f"],
+      compare("export interface P { x: 1 }").breaks.map(({ name, kind }) =>
+        `${name} ${kind}`
+      ),
+      ["f member-removed", "f value-changed"],
     );
     const compatible = compare("export interface P { x: 1; y: 2; z: 3 }");
     assertEquals(compatible.breaks, []);
@@ -139,4 +141,215 @@ describe("comparePublicTypes", () => {
       [],
     );
   });
+
+  // TypeScript assignability alone accepts every change below.
+  const accepted: Array<[string, string, string, string[]]> = [
+    [
+      "a removed optional property",
+      "export interface A { x: 1; y?: number }",
+      "export interface A { x: 1 }",
+      ["A member-removed"],
+    ],
+    [
+      "a removed option of a function",
+      "export declare function f(o: { a?: 1; b?: { c?: 1 } }): void;",
+      "export declare function f(o: { a?: 1; b?: {} }): void;",
+      ["f member-removed"],
+    ],
+    [
+      "a property removed from one member of a union",
+      'export type A = { type: "a"; x?: 1 } | { type: "b"; y?: 1 } | undefined;',
+      'export type A = { type: "a"; x?: 1 } | { type: "b" } | undefined;',
+      ["A member-removed"],
+    ],
+    [
+      "a property removed inside a promise",
+      "export declare function f(): Promise<{ x?: 1 }[]>;",
+      "export declare function f(): Promise<{}[]>;",
+      ["f member-removed"],
+    ],
+    [
+      "a removed parameter",
+      "export declare function f(a: 1, b?: 2): void;",
+      "export declare function f(a: 1): void;",
+      ["f parameters-changed"],
+    ],
+    [
+      "a removed parameter of a callback",
+      "export interface A { run: (a: 1, b: 2) => void }",
+      "export interface A { run: (a: 1) => void }",
+      ["A parameters-changed", "A type-requires-more"],
+    ],
+    [
+      "a narrower method parameter",
+      "export interface A { f(x: string | number): void }",
+      "export interface A { f(x: string): void }",
+      ["A parameters-changed"],
+    ],
+    [
+      "a narrower class method and constructor parameter",
+      "export declare class A { constructor(x: 1 | 2); f(x: 1 | 2): void }",
+      "export declare class A { constructor(x: 1); f(x: 1): void }",
+      ["A parameters-changed"],
+    ],
+    [
+      "a wider argument for a method that the project writes",
+      "export declare function f(o: { on(x: 1): void }): void;",
+      "export declare function f(o: { on(x: 1 | 2): void }): void;",
+      ["f parameters-changed"],
+    ],
+    [
+      "a generic type that uses its argument differently",
+      "export interface A<T> { v: T }",
+      "export interface A<T> { v: T[] }",
+      ["A type-changed", "A type-requires-more"],
+    ],
+    [
+      "a tighter type parameter constraint",
+      "export interface A<T> { v: T }",
+      "export interface A<T extends string> { v: T }",
+      ["A type-parameters-changed"],
+    ],
+    [
+      "a changed type parameter default",
+      "export interface A<T, U = string> { v: T; u: U }",
+      "export interface A<T, U = number> { v: T; u: U }",
+      ["A type-parameters-changed"],
+    ],
+    [
+      "a type parameter that is no longer used",
+      "export type A<T> = { value: T };",
+      "export type A<T> = { value: string };",
+      ["A type-changed", "A type-requires-more"],
+    ],
+    [
+      "a member that became protected",
+      "export declare class A {\n    x: string;\n    f(): void;\n}",
+      "export declare class A {\n    protected x: string;\n    protected f(): void;\n}",
+      ["A member-removed"],
+    ],
+    [
+      "a constructor that became protected",
+      "export declare class A {\n    constructor();\n}",
+      "export declare class A {\n    protected constructor();\n}",
+      ["A member-removed"],
+    ],
+    [
+      "a result that became any",
+      "export declare function f(): string;",
+      "export declare function f(): any;",
+      ["f became-any"],
+    ],
+    [
+      "a property that became any",
+      "export interface A { x: string }",
+      "export interface A { x: any }",
+      ["A became-any"],
+    ],
+    [
+      "a property that became readonly",
+      "export interface A { x: string }",
+      "export interface A { readonly x: string }",
+      ["A became-readonly"],
+    ],
+    [
+      "properties that became readonly together",
+      "type P = { x: 1 };\nexport type A = P;",
+      "type P = { x: 1 };\nexport type A = Readonly<P>;",
+      ["A became-readonly"],
+    ],
+    [
+      "a type removed from a namespace",
+      "export declare namespace n { const v: 1; interface T { x: 1 } }",
+      "export declare namespace n { const v: 1 }",
+      ["n.T export-removed"],
+    ],
+  ];
+  for (const [title, before, after, expected] of accepted) {
+    it(`reports ${title}`, () => {
+      assertEquals([...new Set(kinds(before, after))].sort(), expected);
+    });
+  }
+
+  it("compares the exports of a re-exported module", () => {
+    const compare = (after: string) =>
+      comparePublicTypes(
+        tree({
+          a: 'export * as n from "./private.js";',
+          private: "export type T = 1;",
+        }),
+        tree({ a: 'export * as n from "./private.js";', private: after }),
+        { entries: ["./a"] },
+      ).breaks.map(({ name, kind }) => `${name} ${kind}`);
+    assertEquals(compare("export type T = 1;\nexport type U = 1;"), []);
+    assertEquals(compare("export type U = 1;"), ["n.T export-removed"]);
+  });
+
+  it("accepts compatible changes to options, methods and generics", () => {
+    for (
+      const [before, after] of [
+        // Nobody can pass a forbidden key.
+        [
+          "export interface A { x: 1; y?: never }",
+          "export interface A { x: 1 }",
+        ],
+        // A project does not change the options it passes.
+        [
+          "export declare function f(o: { a?: 1 }): void;",
+          "export declare function f(o: { readonly a?: 1; b?: 2 }): void;",
+        ],
+        [
+          "export declare class A { f(x: 1): void }",
+          "export declare class A { f(x: 1 | 2, y?: 3): void }",
+        ],
+        [
+          "interface C { c: 1 }\nexport interface A<T extends C, U = T> { v: T; u?: U }",
+          "interface C { c: 1 }\nexport interface A<T extends C, U = T> { v: T; u?: U; w?: T }",
+        ],
+        // The compiler cannot compare a conditional type with an open `T`.
+        [
+          "interface O { a: 1 }\nexport type A<K extends keyof O> = O[K] extends 1 ? K : never;\nexport {};",
+          "interface O { a: 1; b: 2 }\nexport type A<K extends keyof O> = O[K] extends 1 ? K : never;\nexport {};",
+        ],
+        [
+          "export declare function f<T>(x: T): Promise<T>;",
+          "export declare function f<T>(x: T, y?: 1): Promise<T>;",
+        ],
+        [
+          "export declare class A {\n    protected x: 1;\n}",
+          "export declare class A {\n    x: 1;\n    protected y: 1;\n}",
+        ],
+        [
+          "export interface A { next?: A; x: 1 }",
+          "export interface A { next?: A; x: 1; y?: 1 }",
+        ],
+      ] as const
+    ) {
+      assertEquals(kinds(before, after), []);
+    }
+  });
+
+  // Known limits. Move a case up when the comparison learns to report it.
+  const missed: Array<[string, string, string]> = [
+    [
+      "a narrower parameter of a generic method",
+      "export interface A { f<T>(x: T, y: 1 | 2): void }",
+      "export interface A { f<T>(x: T, y: 1): void }",
+    ],
+    [
+      "a wider parameter of a method on an interface that projects write",
+      "export interface A { on(x: 1): void }",
+      "export interface A { on(x: 1 | 2): void }",
+    ],
+    [
+      "a conditional type that differs only for some arguments",
+      "export type A<T> = T extends string ? 1 : 2 | 3;",
+      "export type A<T> = T extends number ? 1 : 2 | 3;",
+    ],
+  ];
+  for (const [title, before, after] of missed) {
+    it(`does not report ${title}`, () => {
+      assertEquals(kinds(before, after), []);
+    });
+  }
 });

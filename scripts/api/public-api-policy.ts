@@ -137,12 +137,15 @@ export function isStable(
   const value = policy.entries[entry];
   if (value?.status !== "stable") return false;
   if (name === undefined) return true;
-  if (value.stableExports) return value.stableExports.includes(name);
-  return !value.unstableExports?.includes(name);
+  // `ns.Name` is a member of the exported namespace `ns`.
+  const exported = name.split(".")[0]!;
+  if (value.stableExports) return value.stableExports.includes(exported);
+  return !value.unstableExports?.includes(exported);
 }
 
 export function breakKey({ entry, name, kind }: PublicBreak): string {
-  return `${entry}${name === undefined ? "" : `#${name}`} ${kind}`;
+  const target = name === undefined ? entry : `${entry}#${name}`;
+  return `${target} ${kind}`;
 }
 
 export interface Verdict {

@@ -1,13 +1,15 @@
 /**
  * Compare the public types of two built `veryfront` npm packages.
  *
- * The comparison runs on the declaration files npm consumers read, in two steps:
+ * The comparison runs on the declaration files npm consumers read, in three steps:
  *
  * 1. Pair every export with its previous version and compare the declaration
  *    text, including every package declaration it refers to. Equal pairs are done.
  * 2. Let the TypeScript compiler judge the rest. A value must stay usable where
  *    the previous one was. A type must accept the previous type, and be accepted
  *    where the previous type was expected.
+ * 3. Compare the shapes of those pairs, for the breaks that assignability
+ *    accepts. See `public-type-shape.ts`.
  *
  * A refactor that only moves or renames private declarations is therefore not a
  * break. A removed export, a new required property or a narrower parameter is.
@@ -15,7 +17,16 @@
 
 import { walkSync } from "#std/fs/walk";
 import { join, relative } from "#std/path";
-import { createProjectSync, ts } from "#ts-morph/bootstrap";
+import { createProjectSync, type Project, ts } from "#ts-morph/bootstrap";
+import {
+  createDeclarationComparer,
+  resolveAlias,
+} from "./declaration-comparer.ts";
+import {
+  compareShapes,
+  PROTECTED_MARKER,
+  type ShapeBreakKind,
+} from "./public-type-shape.ts";
 
 export interface PackageTree {
   /** Absolute posix path to file content, for `package.json` and every `.d.ts`. */
@@ -32,7 +43,7 @@ export type BreakKind =
   | "type-changed"
   | "type-requires-more"
   | "type-parameters-changed"
-  | "became-any"
+  | ShapeBreakKind
   | "no-longer-stable"
   | "contract-test-changed";
 
@@ -55,7 +66,7 @@ export interface PublicComparison {
 const TYPE_FLAGS = ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias |
   ts.SymbolFlags.Class | ts.SymbolFlags.Enum;
 const VALUE_FLAGS = ts.SymbolFlags.Variable | ts.SymbolFlags.Function |
-  ts.SymbolFlags.Class | ts.SymbolFlags.Enum | ts.SymbolFlags.ValueModule;
+  ts.SymbolFlags.Class | ts.SymbolFlags.Enum;
 
 /** Read a built package directory: `package.json` and its declaration files. */
 export function readPackageTree(root: string): PackageTree {
@@ -108,7 +119,18 @@ function normalizeDeclarations(
       "",
     )
     .replace(/^\s*private (?:static )?(?:get|set) [\w$]+\(.*\);\s*$/gm, "")
-    .replace(/^(\s*)protected /gm, "$1")
+    // Two copies of a protected member are different to the compiler. Make it
+    // public, and leave a marker so that losing access is still a difference.
+    .replace(
+      /^(\s*)protected ((?:(?:static|abstract|readonly|override|accessor|get|set) )*)([\w$]+)/gm,
+      (_match, indent: string, modifiers: string, name: string) => {
+        const scope = modifiers.includes("static ") || name === "constructor"
+          ? "static "
+          : "";
+        const marker = `${scope}"${PROTECTED_MARKER}${name}"?: never;`;
+        return `${indent}${marker}\n${indent}${modifiers}${name}`;
+      },
+    )
     .replace(
       /\bconst ([\w$]+): unique symbol;/g,
       (_match, name: string) => {
@@ -160,49 +182,112 @@ function reexport(path: string, text: string): string {
       : "");
 }
 
-interface Declared {
-  text: string;
-  refs: ts.Symbol[];
+interface ComparisonOptions {
+  entries: Iterable<string>;
+  /** Absolute path to content, for the types of external packages. */
+  externalTypes?: Map<string, string>;
 }
+
+const COMPILER_OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ESNext,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  lib: ["lib.esnext.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
+  jsx: ts.JsxEmit.ReactJSX,
+  strict: true,
+  noEmit: true,
+  types: [],
+};
 
 /** Compare the given entry points of two packages. */
 export function comparePublicTypes(
   previous: PackageTree,
   next: PackageTree,
-  options: {
-    entries: Iterable<string>;
-    /** Absolute path to content, for the types of external packages. */
-    externalTypes?: Map<string, string>;
-  },
+  options: ComparisonOptions,
 ): PublicComparison {
   const project = createProjectSync({ useInMemoryFileSystem: true });
+  writePackages(project, previous, next, options.externalTypes);
+  const { entries, breaks } = pairEntries(previous, next, options.entries);
+  const rootNames = entries.flatMap(({ before, after }) => [before, after]);
+  const program = project.createProgram({
+    rootNames,
+    options: COMPILER_OPTIONS,
+  });
+  const pairs = new ExportPairs(program.getTypeChecker(), breaks);
+  for (const { entry, before, after } of entries) {
+    pairs.compareModules(
+      entry,
+      "",
+      moduleSymbol(program, before),
+      moduleSymbol(program, after),
+      [moduleReference(before), moduleReference(after)],
+    );
+  }
+  judgeChecks(project, program, rootNames, pairs);
+
+  const broken = new Set(breaks.map(({ entry, name }) => `${entry}#${name}`));
+  const sortKey = ({ entry, name, kind }: PublicBreak) =>
+    `${entry}#${name}#${kind}`;
+  breaks.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  return {
+    breaks,
+    comparedEntries: entries.length,
+    comparedExports: pairs.compared,
+    compatibleChanges:
+      [...pairs.changed].filter((key) => !broken.has(key)).length,
+  };
+}
+
+/** Put both packages in one file system, as `/old` and `/new`. */
+function writePackages(
+  project: Project,
+  previous: PackageTree,
+  next: PackageTree,
+  externalTypes: Map<string, string> | undefined,
+): void {
   const uniqueSymbols = new Set<string>();
   const unchanged = unchangedModules(previous.files, next.files);
+  const content = (prefix: string, path: string, tree: PackageTree): string => {
+    const text = tree.files.get(path)!;
+    if (!path.endsWith(".d.ts")) return text;
+    if (prefix === "/new" && unchanged.has(path)) {
+      return reexport("/old" + path, text);
+    }
+    return normalizeDeclarations(text, uniqueSymbols, tree.version);
+  };
   for (const [prefix, tree] of [["/old", previous], ["/new", next]] as const) {
-    for (const [path, text] of tree.files) {
+    for (const path of tree.files.keys()) {
       project.fileSystem.writeFileSync(
         prefix + path,
-        !path.endsWith(".d.ts")
-          ? text
-          : prefix === "/new" && unchanged.has(path)
-          ? reexport("/old" + path, text)
-          : normalizeDeclarations(text, uniqueSymbols, tree.version),
+        content(prefix, path, tree),
       );
     }
   }
+  const symbols = [...uniqueSymbols]
+    .map((name) => `export declare const ${name}: unique symbol;`);
   project.fileSystem.writeFileSync(
     "/shared/symbols.d.ts",
-    [...uniqueSymbols].map((name) =>
-      `export declare const ${name}: unique symbol;`
-    ).join("\n") + "\nexport {};\n",
+    [...symbols, "export {};", ""].join("\n"),
   );
-  for (const [path, text] of options.externalTypes ?? []) {
+  for (const [path, text] of externalTypes ?? []) {
     project.fileSystem.writeFileSync(path, text);
   }
+}
 
+interface EntryPair {
+  entry: string;
+  before: string;
+  after: string;
+}
+
+function pairEntries(
+  previous: PackageTree,
+  next: PackageTree,
+  names: Iterable<string>,
+): { entries: EntryPair[]; breaks: PublicBreak[] } {
   const breaks: PublicBreak[] = [];
-  const entries: Array<{ entry: string; before: string; after: string }> = [];
-  for (const entry of options.entries) {
+  const entries: EntryPair[] = [];
+  for (const entry of names) {
     const before = previous.entries.get(entry);
     if (before === undefined) continue; // New since the previous release.
     const after = next.entries.get(entry);
@@ -216,338 +301,336 @@ export function comparePublicTypes(
     }
     entries.push({ entry, before: "/old" + before, after: "/new" + after });
   }
-
-  const compilerOptions: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ESNext,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    lib: ["lib.esnext.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
-    jsx: ts.JsxEmit.ReactJSX,
-    strict: true,
-    noEmit: true,
-    types: [],
-  };
-  const rootNames = entries.flatMap(({ before, after }) => [before, after]);
-  const program = project.createProgram({
-    rootNames,
-    options: compilerOptions,
-  });
-  const checker = program.getTypeChecker();
-
-  const exportsOf = (path: string): Map<string, ts.Symbol> => {
-    const file = program.getSourceFile(path);
-    if (!file) throw new Error(`Missing declaration file ${path}`);
-    const symbol = checker.getSymbolAtLocation(file);
-    return new Map(
-      (symbol ? checker.getExportsOfModule(symbol) : [])
-        .map((item) => [item.getName(), resolveAlias(checker, item)]),
-    );
-  };
-
-  const samePublicType = createDeclarationComparer(checker);
-  const statements: string[] = [];
-  const checks: Array<{ entry: string; name: string; kind: BreakKind }> = [];
-  const anyChecks: Array<{ entry: string; name: string; line: number }> = [];
-  let comparedExports = 0;
-  const changed = new Set<string>();
-  const check = (
-    entry: string,
-    name: string,
-    kind: BreakKind,
-    from: string,
-    to: string,
-  ) => {
-    const index = statements.length;
-    statements.push(
-      `export const c${index}: ${to} = null! as ${from};`,
-    );
-    checks.push({ entry, name, kind });
-    return index;
-  };
-
-  for (const { entry, before, after } of entries) {
-    const oldExports = exportsOf(before);
-    const newExports = exportsOf(after);
-    for (const [name, oldSymbol] of oldExports) {
-      comparedExports++;
-      const newSymbol = newExports.get(name);
-      if (!newSymbol) {
-        breaks.push({
-          entry,
-          name,
-          kind: "export-removed",
-          detail: "The export is gone.",
-        });
-        continue;
-      }
-      if (samePublicType(oldSymbol, newSymbol)) continue;
-      changed.add(`${entry}#${name}`);
-
-      const oldRef = `import("${before.replace(/\.d\.ts$/, "")}").${name}`;
-      const newRef = `import("${after.replace(/\.d\.ts$/, "")}").${name}`;
-      if (oldSymbol.flags & VALUE_FLAGS) {
-        if (!(newSymbol.flags & VALUE_FLAGS)) {
-          breaks.push({
-            entry,
-            name,
-            kind: "export-removed",
-            detail: "The export is now only a type.",
-          });
-          continue;
-        }
-        const line = check(
-          entry,
-          name,
-          "value-changed",
-          `typeof ${newRef}`,
-          `typeof ${oldRef}`,
-        );
-        anyChecks.push({ entry, name, line });
-      }
-      if (oldSymbol.flags & TYPE_FLAGS) {
-        if (!(newSymbol.flags & TYPE_FLAGS)) {
-          breaks.push({
-            entry,
-            name,
-            kind: "export-removed",
-            detail: "The export is no longer a type.",
-          });
-          continue;
-        }
-        const oldParams = typeParameters(oldSymbol);
-        const newParams = typeParameters(newSymbol);
-        if (
-          newParams.required > oldParams.total ||
-          newParams.required > oldParams.required ||
-          newParams.total < oldParams.total
-        ) {
-          breaks.push({
-            entry,
-            name,
-            kind: "type-parameters-changed",
-            detail:
-              `Takes ${newParams.required} to ${newParams.total} type parameters, was ${oldParams.required} to ${oldParams.total}.`,
-          });
-          continue;
-        }
-        const args = oldParams.total > 0
-          ? `<${Array(oldParams.total).fill("any").join(", ")}>`
-          : "";
-        const line = check(
-          entry,
-          name,
-          "type-changed",
-          newRef + args,
-          oldRef + args,
-        );
-        anyChecks.push({ entry, name, line });
-        // Consumers receive class instances from the package; they do not
-        // build them, so a new member is not a new requirement.
-        if (!(oldSymbol.flags & ts.SymbolFlags.Class)) {
-          check(
-            entry,
-            name,
-            "type-requires-more",
-            oldRef + args,
-            newRef + args,
-          );
-        }
-      }
-    }
-  }
-
-  if (statements.length > 0) {
-    project.fileSystem.writeFileSync("/check.ts", statements.join("\n") + "\n");
-    const judged = project.createProgram({
-      rootNames: ["/check.ts", ...rootNames],
-      options: compilerOptions,
-      oldProgram: program,
-    });
-    const file = judged.getSourceFile("/check.ts")!;
-    const syntax = judged.getSyntacticDiagnostics(file);
-    if (syntax.length > 0) {
-      throw new Error(
-        "The generated comparison does not parse: " +
-          ts.flattenDiagnosticMessageText(syntax[0]!.messageText, "\n"),
-      );
-    }
-    for (const diagnostic of judged.getSemanticDiagnostics(file)) {
-      const line = file.getLineAndCharacterOfPosition(diagnostic.start ?? 0)
-        .line;
-      const target = checks[line];
-      if (!target) throw new Error(`No comparison on line ${line + 1}`);
-      breaks.push({
-        ...target,
-        detail: describeDiagnostic(diagnostic.messageText),
-      });
-    }
-    const judge = judged.getTypeChecker();
-    for (const { entry, name, line } of anyChecks) {
-      const declaration = (file.statements[line] as ts.VariableStatement)
-        .declarationList.declarations[0]!;
-      const to = judge.getTypeAtLocation(declaration.type!);
-      const from = judge.getTypeAtLocation(
-        (declaration.initializer as ts.AsExpression).type,
-      );
-      if (
-        (from.flags & ts.TypeFlags.Any) && !(to.flags & ts.TypeFlags.Any)
-      ) {
-        breaks.push({
-          entry,
-          name,
-          kind: "became-any",
-          detail: "The type is now `any`, so callers lose type checking.",
-        });
-      }
-    }
-  }
-
-  const broken = new Set(breaks.map(({ entry, name }) => `${entry}#${name}`));
-  return {
-    breaks: breaks.sort((a, b) =>
-      `${a.entry}#${a.name}#${a.kind}`.localeCompare(
-        `${b.entry}#${b.name}#${b.kind}`,
-      )
-    ),
-    comparedEntries: entries.length,
-    comparedExports,
-    compatibleChanges: [...changed].filter((key) => !broken.has(key)).length,
-  };
+  return { entries, breaks };
 }
 
-function resolveAlias(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
-  return symbol.flags & ts.SymbolFlags.Alias
-    ? checker.getAliasedSymbol(symbol)
-    : symbol;
+function moduleSymbol(
+  program: ts.Program,
+  path: string,
+): ts.Symbol | undefined {
+  const file = program.getSourceFile(path);
+  if (!file) throw new Error(`Missing declaration file ${path}`);
+  return program.getTypeChecker().getSymbolAtLocation(file);
+}
+
+function moduleReference(path: string): string {
+  return `import("${path.replace(/\.d\.ts$/, "")}")`;
+}
+
+/** One line of the generated comparison: is `from` usable as `to`? */
+interface Check {
+  entry: string;
+  name: string;
+  kind: BreakKind;
+  /** `from` is the new type, so its shape is compared as well. */
+  forward: boolean;
+  /** Ignore the types themselves; another line compares them. */
+  onlyConstraints?: boolean;
+}
+
+/** Pairs the exports of two modules and collects what the compiler must judge. */
+class ExportPairs {
+  readonly checks: Check[] = [];
+  readonly statements: string[] = [];
+  /** Declarations to add to an old module, by path. */
+  readonly additions = new Map<string, string[]>();
+  readonly changed = new Set<string>();
+  compared = 0;
+  readonly #same: (before: ts.Symbol, after: ts.Symbol) => boolean;
+  readonly #computes: (symbol: ts.Symbol) => boolean;
+
+  constructor(
+    readonly checker: ts.TypeChecker,
+    readonly breaks: PublicBreak[],
+  ) {
+    const { same, computes } = createDeclarationComparer(checker);
+    this.#same = same;
+    this.#computes = computes;
+  }
+
+  compareModules(
+    entry: string,
+    prefix: string,
+    before: ts.Symbol | undefined,
+    after: ts.Symbol | undefined,
+    references: [string, string],
+    parents: ts.Symbol[] = [],
+  ): void {
+    if (!before || before === after || parents.includes(before)) return;
+    const newExports = this.#exports(after);
+    for (const [key, oldSymbol] of this.#exports(before)) {
+      const name = prefix + key;
+      this.compared++;
+      const newSymbol = newExports.get(key);
+      if (!newSymbol) {
+        this.#removed(entry, name, "The export is gone.");
+        continue;
+      }
+      const refs: [string, string] = [
+        `${references[0]}.${key}`,
+        `${references[1]}.${key}`,
+      ];
+      if (oldSymbol.flags & ts.SymbolFlags.Module) {
+        this.compareModules(entry, `${name}.`, oldSymbol, newSymbol, refs, [
+          ...parents,
+          before,
+        ]);
+      }
+      if (this.#same(oldSymbol, newSymbol)) continue;
+      this.changed.add(`${entry}#${name}`);
+      this.#compareValue(entry, name, oldSymbol, newSymbol, refs);
+      this.#compareType(entry, name, oldSymbol, newSymbol, refs);
+    }
+  }
+
+  #exports(symbol: ts.Symbol | undefined): Map<string, ts.Symbol> {
+    return new Map(
+      (symbol ? this.checker.getExportsOfModule(symbol) : [])
+        .map((item) => [item.getName(), resolveAlias(this.checker, item)]),
+    );
+  }
+
+  #removed(entry: string, name: string, detail: string): void {
+    this.breaks.push({ entry, name, kind: "export-removed", detail });
+  }
+
+  #check(check: Check, parameters: string, from: string, to: string): void {
+    this.statements.push(
+      `export const c${this.checks.length} = ${parameters}(value: ${from}): ${to} => value;`,
+    );
+    this.checks.push({ ...check });
+  }
+
+  #compareValue(
+    entry: string,
+    name: string,
+    before: ts.Symbol,
+    after: ts.Symbol,
+    [oldRef, newRef]: [string, string],
+  ): void {
+    if (!(before.flags & VALUE_FLAGS)) return;
+    if (!(after.flags & VALUE_FLAGS)) {
+      this.#removed(entry, name, "The export is now only a type.");
+      return;
+    }
+    this.#check(
+      { entry, name, kind: "value-changed", forward: true },
+      "",
+      `typeof ${newRef}`,
+      `typeof ${oldRef}`,
+    );
+  }
+
+  #compareType(
+    entry: string,
+    name: string,
+    before: ts.Symbol,
+    after: ts.Symbol,
+    [oldRef, newRef]: [string, string],
+  ): void {
+    if (!(before.flags & TYPE_FLAGS)) return;
+    if (!(after.flags & TYPE_FLAGS)) {
+      this.#removed(entry, name, "The export is no longer a type.");
+      return;
+    }
+    const oldParams = typeParameters(before);
+    const newParams = typeParameters(after);
+    if (
+      required(newParams) > required(oldParams) ||
+      newParams.length < oldParams.length
+    ) {
+      this.breaks.push({
+        entry,
+        name,
+        kind: "type-parameters-changed",
+        detail: `Takes ${required(newParams)} to ${newParams.length} type ` +
+          `parameters, was ${required(oldParams)} to ${oldParams.length}.`,
+      });
+      return;
+    }
+    const names = oldParams.map((param) => param.name.text);
+    const args = names.length > 0 ? `<${names.join(", ")}>` : "";
+    const parameters = this.#typeParameterList(oldParams, args);
+    const forward = {
+      entry,
+      name,
+      kind: "type-changed",
+      forward: true,
+    } as const;
+    this.#check(forward, parameters, newRef + args, oldRef + args);
+    const isOpen = names.length > 0 && [before, after].some(this.#computes);
+    // The compiler cannot compare `T extends X ? A : B` while `T` is open, so
+    // the line above only judges the constraints. `any` settles the rest.
+    const settled = isOpen ? `<${names.map(() => "any").join(", ")}>` : args;
+    if (isOpen) {
+      this.checks.at(-1)!.onlyConstraints = true;
+      this.#check(forward, "", newRef + settled, oldRef + settled);
+    }
+    const defaults = (params: readonly ts.TypeParameterDeclaration[]) =>
+      params.slice(0, names.length).map((param) => param.default?.getText());
+    if (defaults(oldParams).join() !== defaults(newParams).join()) {
+      this.#compareDefaults(entry, name, oldParams, parameters, [
+        oldRef,
+        newRef,
+      ]);
+    }
+    // Consumers receive class instances from the package; they do not
+    // build them, so a new member is not a new requirement.
+    if (before.flags & ts.SymbolFlags.Class) return;
+    this.#check(
+      { entry, name, kind: "type-requires-more", forward: false },
+      isOpen ? "" : parameters,
+      oldRef + settled,
+      newRef + settled,
+    );
+  }
+
+  /** Compare the types a project gets when it leaves out optional arguments. */
+  #compareDefaults(
+    entry: string,
+    name: string,
+    params: readonly ts.TypeParameterDeclaration[],
+    parameters: string,
+    [oldRef, newRef]: [string, string],
+  ): void {
+    const names = params.filter((param) => !param.default)
+      .map((param) => param.name.text);
+    const args = names.length > 0 ? `<${names.join(", ")}>` : "";
+    const check = {
+      entry,
+      name,
+      kind: "type-parameters-changed",
+      forward: false,
+    } as const;
+    this.#check(check, parameters, newRef + args, oldRef + args);
+    this.#check(check, parameters, oldRef + args, newRef + args);
+  }
+
+  /**
+   * Keep type parameters open in the comparison, with the constraints of the
+   * previous release. A constraint can use names that its module does not
+   * export, so the module gets an exported alias for each one.
+   */
+  #typeParameterList(
+    params: readonly ts.TypeParameterDeclaration[],
+    args: string,
+  ): string {
+    if (params.length === 0) return "";
+    const list = params.map((param) => {
+      if (!param.constraint) return param.name.text;
+      const file = param.getSourceFile();
+      const added = this.additions.get(file.fileName) ?? [];
+      this.additions.set(file.fileName, added);
+      const alias = `VeryfrontConstraint${added.length}`;
+      added.push(
+        `export type ${alias}${args} = ${param.constraint.getText(file)};`,
+      );
+      return `${param.name.text} extends ${
+        moduleReference(file.fileName)
+      }.${alias}${args}`;
+    });
+    return `<${list.join(", ")}>`;
+  }
+}
+
+/** Let the compiler judge the collected pairs, then compare their shapes. */
+function judgeChecks(
+  project: Project,
+  program: ts.Program,
+  rootNames: string[],
+  { checks, statements, additions, breaks }: ExportPairs,
+): void {
+  if (checks.length === 0) return;
+  for (const [path, added] of additions) {
+    const text = program.getSourceFile(path)!.text;
+    project.updateSourceFile(path, `${text}\n${added.join("\n")}\n`);
+  }
+  project.createSourceFile("/check.ts", statements.join("\n") + "\n");
+  const judged = project.createProgram({
+    rootNames: ["/check.ts", ...rootNames],
+    options: COMPILER_OPTIONS,
+  });
+  const file = judged.getSourceFile("/check.ts")!;
+  const syntax = judged.getSyntacticDiagnostics(file);
+  if (syntax.length > 0) {
+    throw new Error(
+      "The generated comparison does not parse: " +
+        ts.flattenDiagnosticMessageText(syntax[0]!.messageText, "\n"),
+    );
+  }
+  const arrows = file.statements.map((statement) =>
+    (statement as ts.VariableStatement).declarationList.declarations[0]!
+      .initializer as ts.ArrowFunction
+  );
+  for (const diagnostic of judged.getSemanticDiagnostics(file)) {
+    const start = diagnostic.start ?? 0;
+    const line = file.getLineAndCharacterOfPosition(start).line;
+    const kind = diagnosedKind(checks[line]!, arrows[line]!, start);
+    if (!kind) continue;
+    const { entry, name } = checks[line]!;
+    if (breaks.some((b) => keyOf(b) === keyOf({ entry, name, kind }))) continue;
+    const detail = describeDiagnostic(diagnostic.messageText);
+    breaks.push({ entry, name, kind, detail });
+  }
+  const checker = judged.getTypeChecker();
+  checks.forEach(({ entry, name, forward, onlyConstraints }, line) => {
+    if (!forward || onlyConstraints) return;
+    const arrow = arrows[line]!;
+    const found = compareShapes(
+      checker,
+      checker.getTypeAtLocation(arrow.type!),
+      checker.getTypeAtLocation(arrow.parameters[0]!.type!),
+      arrow,
+    );
+    for (const [kind, details] of found) {
+      if (breaks.some((b) => keyOf(b) === keyOf({ entry, name, kind }))) {
+        continue;
+      }
+      const more = details.length > 3 ? ` And ${details.length - 3} more.` : "";
+      const detail = details.slice(0, 3).join(" ") + more;
+      breaks.push({ entry, name, kind, detail });
+    }
+  });
+}
+
+function keyOf(
+  { entry, name, kind }: Pick<PublicBreak, "entry" | "name" | "kind">,
+): string {
+  return `${entry}#${name} ${kind}`;
+}
+
+/** What a compiler error on a generated line means, if anything. */
+function diagnosedKind(
+  check: Check,
+  arrow: ts.ArrowFunction,
+  start: number,
+): BreakKind | undefined {
+  if (start >= arrow.body.getStart()) {
+    return check.onlyConstraints ? undefined : check.kind;
+  }
+  // An old type argument no longer satisfies the constraint of the new type.
+  const from = arrow.parameters[0]!;
+  const inFrom = start >= from.getStart() && start < from.getEnd();
+  return check.forward && inFrom ? "type-parameters-changed" : undefined;
 }
 
 function typeParameters(
   symbol: ts.Symbol,
-): { required: number; total: number } {
+): readonly ts.TypeParameterDeclaration[] {
   for (const declaration of symbol.declarations ?? []) {
     if (
       ts.isInterfaceDeclaration(declaration) ||
       ts.isTypeAliasDeclaration(declaration) ||
       ts.isClassDeclaration(declaration)
     ) {
-      const params = declaration.typeParameters ?? [];
-      return {
-        total: params.length,
-        required: params.filter((param) => !param.default).length,
-      };
+      return declaration.typeParameters ?? [];
     }
   }
-  return { required: 0, total: 0 };
+  return [];
 }
 
-/**
- * Compare two symbols by declaration text and, recursively, by every package
- * declaration they refer to. A cycle counts as equal until a difference shows.
- */
-function createDeclarationComparer(
-  checker: ts.TypeChecker,
-): (before: ts.Symbol, after: ts.Symbol) => boolean {
-  const printer = ts.createPrinter({ removeComments: true });
-  const declared = new Map<ts.Symbol, Declared>();
-  const ids = new Map<ts.Symbol, number>();
-  const pairs = new Map<string, { different: boolean; users: Set<string> }>();
-
-  const id = (symbol: ts.Symbol): number => {
-    let value = ids.get(symbol);
-    if (value === undefined) ids.set(symbol, value = ids.size);
-    return value;
-  };
-  const describe = (symbol: ts.Symbol): Declared => {
-    const known = declared.get(symbol);
-    if (known) return known;
-    const result: Declared = { text: "", refs: [] };
-    declared.set(symbol, result);
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node)) {
-        const found = checker.getSymbolAtLocation(node);
-        const target = found && resolveAlias(checker, found);
-        if (target && target !== symbol && isPackageDeclaration(target)) {
-          result.refs.push(target);
-        }
-      }
-      ts.forEachChild(node, visit);
-    };
-    for (const declaration of symbol.declarations ?? []) {
-      // `const` is on the list, two levels above the declaration.
-      const node = ts.isVariableDeclaration(declaration)
-        ? declaration.parent.parent
-        : declaration;
-      const file = node.getSourceFile();
-      result.text += ts.isSourceFile(node)
-        ? file.fileName.replace(/^\/(?:old|new)/, "")
-        : printer.printNode(ts.EmitHint.Unspecified, node, file) + "\n";
-      if (!ts.isSourceFile(node)) visit(declaration);
-    }
-    return result;
-  };
-  const markDifferent = (key: string): void => {
-    const queue = [key];
-    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
-      const pair = pairs.get(next)!;
-      if (pair.different) continue;
-      pair.different = true;
-      queue.push(...pair.users);
-    }
-  };
-
-  return (before, after) => {
-    if (before === after) return true;
-    const rootKey = `${id(before)}:${id(after)}`;
-    const queue: Array<[ts.Symbol, ts.Symbol]> = [];
-    const visitPair = (
-      left: ts.Symbol,
-      right: ts.Symbol,
-      user?: string,
-    ): void => {
-      if (left === right) return;
-      const key = `${id(left)}:${id(right)}`;
-      const known = pairs.get(key);
-      if (known) {
-        if (user === undefined) return;
-        known.users.add(user);
-        if (known.different) markDifferent(user);
-        return;
-      }
-      pairs.set(key, {
-        different: false,
-        users: new Set(user === undefined ? [] : [user]),
-      });
-      queue.push([left, right]);
-    };
-    visitPair(before, after);
-    for (let pair = queue.pop(); pair; pair = queue.pop()) {
-      const key = `${id(pair[0])}:${id(pair[1])}`;
-      const left = describe(pair[0]);
-      const right = describe(pair[1]);
-      if (left.text !== right.text || left.refs.length !== right.refs.length) {
-        markDifferent(key);
-        continue;
-      }
-      left.refs.forEach((ref, index) =>
-        visitPair(ref, right.refs[index]!, key)
-      );
-    }
-    return !pairs.get(rootKey)!.different;
-  };
-}
-
-/** A top-level declaration inside one of the two packages. */
-function isPackageDeclaration(symbol: ts.Symbol): boolean {
-  return (symbol.declarations ?? []).some((declaration) => {
-    if (!/^\/(?:old|new)\//.test(declaration.getSourceFile().fileName)) {
-      return false;
-    }
-    const node = ts.isVariableDeclaration(declaration)
-      ? declaration.parent.parent
-      : declaration;
-    return ts.isSourceFile(node) || ts.isSourceFile(node.parent) ||
-      ts.isModuleBlock(node.parent);
-  });
+function required(params: readonly ts.TypeParameterDeclaration[]): number {
+  return params.filter((param) => !param.default).length;
 }
 
 /** Keep the outer message and the deepest cause; the levels between repeat. */

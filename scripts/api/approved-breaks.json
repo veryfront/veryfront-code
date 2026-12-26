@@ -3,11 +3,16 @@
     "reason": "A conversation no longer has a category or a single responding agent. The API removed both fields.",
     "migration": "Remove type from Conversation.create and Conversation.list, and stop importing ConversationType. Use participants, and the senderType and senderId of a message.",
     "breaks": [
+      "./conversations#Conversation member-removed",
       "./conversations#Conversation type-changed",
       "./conversations#Conversation value-changed",
+      "./conversations#ConversationDetails member-removed",
       "./conversations#ConversationDetails type-changed",
+      "./conversations#ConversationPage member-removed",
       "./conversations#ConversationPage type-changed",
-      "./conversations#ConversationType export-removed"
+      "./conversations#ConversationType export-removed",
+      "./conversations#CreateConversationInput member-removed",
+      "./conversations#ListConversationsParams member-removed"
     ]
   },
   {

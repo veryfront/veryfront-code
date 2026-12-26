@@ -1,0 +1,426 @@
+/**
+ * Find breaks that TypeScript assignability accepts.
+ *
+ * The compiler lets a type lose an optional property, a function take fewer
+ * parameters, a method take narrower ones, a property become `readonly` and any
+ * part become `any`. Each of these can stop a project from compiling, so this
+ * walks the previous and the new type side by side and reports them.
+ *
+ * Not reported: a narrower parameter of a method inside a generic signature, and
+ * a wider parameter of a method on an exported interface that projects write
+ * themselves. A generic type that computes its result, such as a conditional
+ * type, is compared with `any` as its argument.
+ */
+
+import { ts } from "#ts-morph/bootstrap";
+
+export type ShapeBreakKind =
+  | "became-any"
+  | "became-readonly"
+  | "member-removed"
+  | "parameters-changed";
+
+/**
+ * Who provides the value. A project reads an `output`, such as a result. It
+ * writes an `input`, such as an options object or a callback.
+ */
+type Position = "output" | "input";
+
+interface Pair {
+  before: ts.Type;
+  after: ts.Type;
+  path: string;
+  position: Position;
+  /** Inside a generic signature, whose type parameters cannot be compared. */
+  generic: boolean;
+  depth: number;
+}
+
+/** Prefix of a member that `compare-public-types.ts` adds per protected member. */
+export const PROTECTED_MARKER = "protected ";
+
+/** Recursive generic types can expand without end. */
+const MAX_DEPTH = 12;
+
+/** `CheckFlags.Readonly` in the TypeScript compiler. */
+const MAPPED_READONLY = 8;
+
+const NO_VALUE = ts.TypeFlags.Undefined | ts.TypeFlags.Null |
+  ts.TypeFlags.Void | ts.TypeFlags.Never;
+
+export function compareShapes(
+  checker: ts.TypeChecker,
+  before: ts.Type,
+  after: ts.Type,
+  location: ts.Node,
+): Map<ShapeBreakKind, string[]> {
+  const walk = new ShapeWalk(checker, location);
+  walk.run({
+    before,
+    after,
+    path: "",
+    position: "output",
+    generic: false,
+    depth: 0,
+  });
+  return walk.found;
+}
+
+class ShapeWalk {
+  readonly found = new Map<ShapeBreakKind, string[]>();
+  readonly #seen = new Map<ts.Type, Map<ts.Type, Set<string>>>();
+  readonly #queue: Pair[] = [];
+
+  constructor(
+    readonly checker: ts.TypeChecker,
+    readonly location: ts.Node,
+  ) {}
+
+  run(root: Pair): void {
+    this.#queue.push(root);
+    for (let index = 0; index < this.#queue.length; index++) {
+      this.#visit(this.#queue[index]!);
+    }
+  }
+
+  #report(kind: ShapeBreakKind, path: string, problem: string): void {
+    const details = this.found.get(kind) ?? [];
+    this.found.set(kind, details);
+    const subject = path === "" ? "The type" : "`" + path + "`";
+    details.push(`${subject} ${problem}`);
+  }
+
+  /** Whether this pair of types was not compared yet in this position. */
+  #isNew(
+    before: ts.Type,
+    after: ts.Type,
+    { position, generic }: Pair,
+  ): boolean {
+    const byAfter = this.#seen.get(before) ?? new Map<ts.Type, Set<string>>();
+    this.#seen.set(before, byAfter);
+    const visits = byAfter.get(after) ?? new Set<string>();
+    byAfter.set(after, visits);
+    const visit = `${position} ${generic}`;
+    if (visits.has(visit)) return false;
+    visits.add(visit);
+    return true;
+  }
+
+  #visit(pair: Pair): void {
+    const { before, after, path, position, depth } = pair;
+    if (before === after || depth > MAX_DEPTH) return;
+    if (before.flags & ts.TypeFlags.Any) return;
+    if (after.flags & ts.TypeFlags.Any) {
+      if (position === "output") {
+        this.#report(
+          "became-any",
+          path,
+          "is now `any`, so callers lose type checking.",
+        );
+      }
+      return;
+    }
+    if (!this.#isNew(before, after, pair)) return;
+    const candidates = objectParts(after);
+    const parts = objectParts(before);
+    for (const part of parts) {
+      const match = this.#counterpart(part, parts, candidates);
+      if (match && match !== part) {
+        this.#compareObjects({ ...pair, before: part, after: match });
+      }
+    }
+  }
+
+  /** Find the member of the new union that replaces a member of the old one. */
+  #counterpart(
+    part: ts.Type,
+    parts: ts.Type[],
+    candidates: ts.Type[],
+  ): ts.Type | undefined {
+    if (candidates.includes(part)) return part;
+    if (parts.length === 1 && candidates.length === 1) return candidates[0];
+    const tags = this.#tags(part);
+    const tagged = candidates.filter((candidate) => {
+      const other = this.#tags(candidate);
+      return [...tags].some((tag) => other.has(tag));
+    });
+    if (tagged.length === 1) return tagged[0];
+    const name = declaredName(part);
+    const named = candidates.filter((item) => declaredName(item) === name);
+    return name !== undefined && named.length === 1 ? named[0] : undefined;
+  }
+
+  /** Properties with one literal value, such as `type: "text"`. */
+  #tags(type: ts.Type): Set<string> {
+    const tags = new Set<string>();
+    if (isExternal(type)) return tags;
+    for (const property of this.checker.getPropertiesOfType(type)) {
+      const value = this.#typeOf(property);
+      if (value.isStringLiteral()) tags.add(`${property.name}=${value.value}`);
+    }
+    return tags;
+  }
+
+  #typeOf(symbol: ts.Symbol): ts.Type {
+    return this.checker.getTypeOfSymbolAtLocation(symbol, this.location);
+  }
+
+  #compareObjects(pair: Pair): void {
+    if (isExternal(pair.before) || isExternal(pair.after)) {
+      if (pair.before.symbol === pair.after.symbol) {
+        this.#compareTypeArguments(pair);
+      }
+      return;
+    }
+    // A fluent interface returns itself with other arguments from each method.
+    // Its declaration needs one comparison, not one for every instance.
+    const target = genericTarget(pair.before);
+    const other = genericTarget(pair.after);
+    if (target && other) {
+      this.#compareTypeArguments(pair);
+      if (!this.#isNew(target, other, pair)) return;
+    }
+    this.#compareProperties(pair);
+    this.#compareAccess(pair);
+    for (const kind of [ts.SignatureKind.Call, ts.SignatureKind.Construct]) {
+      this.#compareSignatures(pair, kind);
+    }
+    for (const info of this.checker.getIndexInfosOfType(pair.before)) {
+      const other = this.checker.getIndexInfosOfType(pair.after)
+        .find((item) => item.keyType === info.keyType);
+      if (other) this.#next(pair, info.type, other.type, `${pair.path}[key]`);
+    }
+  }
+
+  #next(pair: Pair, before: ts.Type, after: ts.Type, path: string): void {
+    this.#queue.push({ ...pair, before, after, path, depth: pair.depth + 1 });
+  }
+
+  /** `Promise<Old>` and `Promise<New>`: only the arguments are ours. */
+  #compareTypeArguments(pair: Pair): void {
+    const before = this.#typeArguments(pair.before);
+    const after = this.#typeArguments(pair.after);
+    if (before.length !== after.length) return;
+    before.forEach((type, index) =>
+      this.#next(pair, type, after[index]!, pair.path)
+    );
+  }
+
+  #typeArguments(type: ts.Type): readonly ts.Type[] {
+    const reference = type as ts.TypeReference;
+    return reference.target ? this.checker.getTypeArguments(reference) : [];
+  }
+
+  #compareProperties(pair: Pair): void {
+    const { before, after, path, position } = pair;
+    const isOpen = this.checker.getIndexInfosOfType(after).length > 0;
+    // By escaped name: a property can be keyed by a unique symbol.
+    const others = new Map(
+      this.checker.getPropertiesOfType(after)
+        .map((property) => [property.escapedName, property]),
+    );
+    for (const property of this.checker.getPropertiesOfType(before)) {
+      const name = path === "" ? property.name : `${path}.${property.name}`;
+      const type = this.#typeOf(property);
+      const other = others.get(property.escapedName);
+      if (!other) {
+        // `key?: never` only forbids the key, so nobody can be using it.
+        if (!isOpen && !isAlways(type, NO_VALUE)) {
+          this.#report("member-removed", name, "is gone.");
+        }
+        continue;
+      }
+      if (
+        position === "output" && isReadonly(other) && !isReadonly(property)
+      ) {
+        this.#report("became-readonly", name, "is now `readonly`.");
+      }
+      this.#next(pair, type, this.#typeOf(other), name);
+    }
+  }
+
+  /** Report public members that only subclasses can still use. */
+  #compareAccess({ before, after, path }: Pair): void {
+    const had = new Set(
+      this.checker.getPropertiesOfType(before).map(({ name }) => name),
+    );
+    for (const { name } of this.checker.getPropertiesOfType(after)) {
+      if (!name.startsWith(PROTECTED_MARKER) || had.has(name)) continue;
+      const member = name.slice(PROTECTED_MARKER.length);
+      if (member !== "constructor" && !had.has(member)) continue; // New member.
+      const label = path === "" ? member : `${path}.${member}`;
+      this.#report("member-removed", label, "is now protected.");
+    }
+  }
+
+  #compareSignatures(pair: Pair, kind: ts.SignatureKind): void {
+    const before = this.checker.getSignaturesOfType(pair.before, kind);
+    const after = this.checker.getSignaturesOfType(pair.after, kind);
+    if (before.length === 0 || after.length === 0) return;
+    for (const [index, signature] of before.entries()) {
+      const problems = after.map((item) =>
+        this.#signatureProblem(signature, item, pair)
+      );
+      // Overloads usually keep their order.
+      const sameIndex = index < after.length && problems[index] === undefined;
+      const match = sameIndex ? index : problems.indexOf(undefined);
+      if (match === -1) {
+        this.#report("parameters-changed", pair.path, problems[0]!);
+      } else {
+        this.#compareSignatureTypes(pair, signature, after[match]!);
+      }
+    }
+  }
+
+  #signatureProblem(
+    before: ts.Signature,
+    after: ts.Signature,
+    pair: Pair,
+  ): string | undefined {
+    const old = this.#arity(before);
+    const now = this.#arity(after);
+    if (now.max < old.max) {
+      return `takes at most ${now.max} arguments, was ${
+        old.max === Infinity ? "any number" : old.max
+      }.`;
+    }
+    if (pair.position === "output" && now.min > old.min) {
+      return `needs ${now.min} arguments, was ${old.min}.`;
+    }
+    if (pair.generic || before.typeParameters || after.typeParameters) return;
+    if (!isBivariant(before) && !isBivariant(after)) return;
+    const [oldTypes, newTypes] = [before, after].map((signature) =>
+      signature.parameters.map((parameter) => this.#typeOf(parameter))
+    ) as [ts.Type[], ts.Type[]];
+    const narrowed = oldTypes.findIndex((type, index) => {
+      const other = newTypes[index];
+      if (!other) return false;
+      // A project passes these arguments, or receives them in its own method.
+      return pair.position === "output"
+        ? !this.checker.isTypeAssignableTo(type, other)
+        : !this.checker.isTypeAssignableTo(other, type);
+    });
+    if (narrowed === -1) return;
+    const { name } = before.parameters[narrowed]!;
+    return `has an incompatible type for parameter \`${name}\`.`;
+  }
+
+  #compareSignatureTypes(
+    pair: Pair,
+    before: ts.Signature,
+    after: ts.Signature,
+  ): void {
+    const generic = pair.generic || !!before.typeParameters ||
+      !!after.typeParameters;
+    const flipped = pair.position === "output" ? "input" : "output";
+    before.parameters.forEach((parameter, index) => {
+      const other = after.parameters[index];
+      if (!other) return;
+      this.#next(
+        { ...pair, generic, position: flipped },
+        this.#typeOf(parameter),
+        this.#typeOf(other),
+        `${pair.path}(${parameter.name})`,
+      );
+    });
+    this.#next(
+      { ...pair, generic },
+      before.getReturnType(),
+      after.getReturnType(),
+      `${pair.path}()`,
+    );
+  }
+
+  #arity(signature: ts.Signature): { min: number; max: number } {
+    let min = 0;
+    let max = 0;
+    for (const parameter of signature.parameters) {
+      const declaration = parameter.valueDeclaration;
+      if (!declaration || !ts.isParameter(declaration)) {
+        // Expanded from a rest tuple.
+        max++;
+      } else if (declaration.dotDotDotToken) {
+        const rest = this.#typeOf(parameter);
+        const length = tupleLength(rest);
+        min += length.min;
+        max += length.max;
+      } else {
+        max++;
+        if (!declaration.questionToken && !declaration.initializer) min = max;
+      }
+    }
+    return { min, max };
+  }
+}
+
+function tupleLength(type: ts.Type): { min: number; max: number } {
+  const target = (type as ts.TypeReference).target as ts.TupleType | undefined;
+  if (!target || !(target.objectFlags & ts.ObjectFlags.Tuple)) {
+    return { min: 0, max: Infinity };
+  }
+  const max = target.combinedFlags & ts.ElementFlags.Variable
+    ? Infinity
+    : target.fixedLength;
+  return { min: target.minLength, max };
+}
+
+/** The generic class or interface that a type fills in. */
+function genericTarget(type: ts.Type): ts.Type | undefined {
+  const { target } = type as ts.TypeReference;
+  return target === type ? undefined : target;
+}
+
+/** The object members of a type, without `undefined` and other primitives. */
+function objectParts(type: ts.Type): ts.Type[] {
+  const members = type.isUnion() ? type.types : [type];
+  return members.filter((member) =>
+    member.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)
+  );
+}
+
+function isAlways(type: ts.Type, flags: ts.TypeFlags): boolean {
+  const members = type.isUnion() ? type.types : [type];
+  return members.every((member) => member.flags & flags);
+}
+
+/** Declared by TypeScript or another package, such as `Promise` or `Map`. */
+function isExternal(type: ts.Type): boolean {
+  if (type.isIntersection()) return false;
+  // `Partial`, `Pick` and `Readonly` come from TypeScript, their members do not.
+  if ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) return false;
+  if (
+    ((type as ts.TypeReference).target?.objectFlags ?? 0) & ts.ObjectFlags.Tuple
+  ) {
+    return true;
+  }
+  // `some`: the package adds methods to globals such as `Array`.
+  return (type.symbol?.declarations ?? []).some((item) =>
+    !/^\/(?:old|new|check)\b/.test(item.getSourceFile().fileName)
+  );
+}
+
+function declaredName(type: ts.Type): string | undefined {
+  const name = (type.aliasSymbol ?? type.symbol)?.name;
+  return name?.startsWith("__") ? undefined : name;
+}
+
+function isReadonly(symbol: ts.Symbol): boolean {
+  // `Readonly<T>` marks its properties here; the compiler has no public API.
+  const { links } = symbol as { links?: { checkFlags?: number } };
+  if ((links?.checkFlags ?? 0) & MAPPED_READONLY) return true;
+  const declarations = symbol.declarations ?? [];
+  if (declarations.length === 0) return false;
+  return declarations.every((declaration) =>
+    (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) !==
+      0 ||
+    (ts.isGetAccessor(declaration) && declarations.length === 1)
+  );
+}
+
+/** TypeScript accepts narrower parameters for methods and constructors. */
+function isBivariant(signature: ts.Signature): boolean {
+  const kind = signature.getDeclaration()?.kind;
+  return kind === ts.SyntaxKind.MethodSignature ||
+    kind === ts.SyntaxKind.MethodDeclaration ||
+    kind === ts.SyntaxKind.Constructor;
+}

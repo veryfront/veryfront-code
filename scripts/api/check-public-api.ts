@@ -8,6 +8,7 @@
  * Usage, after `deno task build:npm`:
  *   deno task public-api:check
  *   deno task public-api:check --approve --reason "..." --migration "..."
+ *   deno task public-api:check --approve --only ./tool#tool --reason ... --migration ...
  *   deno task public-api:check --previous <package directory>
  */
 
@@ -66,8 +67,22 @@ async function mustRun(
   return result.stdout;
 }
 
+/** Retry a registry call, so a short outage does not look like an API break. */
+async function retryNpm(args: string[], cwd: string): Promise<void> {
+  for (let attempt = 1;; attempt++) {
+    try {
+      await mustRun("npm", args, cwd);
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+      console.error(`npm ${args[0]} failed. Trying again.`);
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+    }
+  }
+}
+
 async function downloadLastRelease(directory: string): Promise<string> {
-  await mustRun("npm", [
+  await retryNpm([
     "pack",
     "veryfront@latest",
     "--ignore-scripts",
@@ -90,7 +105,7 @@ async function externalTypes(directory: string): Promise<Map<string, string>> {
       join(directory, file),
     );
   }
-  await mustRun("npm", ["ci", "--ignore-scripts", "--silent"], directory);
+  await retryNpm(["ci", "--ignore-scripts", "--silent"], directory);
   const files = new Map<string, string>();
   for (
     const file of walkSync(join(directory, "node_modules"), {
@@ -170,7 +185,7 @@ function report(title: string, breaks: PublicBreak[]): void {
 async function main(): Promise<number> {
   const args = parseArgs(Deno.args, {
     boolean: ["approve", "compatible"],
-    string: ["previous", "next", "reason", "migration"],
+    string: ["previous", "next", "reason", "migration", "only"],
     default: { next: "npm" },
   });
   const policy: PublicApiPolicy = JSON.parse(
@@ -235,6 +250,15 @@ async function main(): Promise<number> {
       console.error("--approve needs --reason and --migration.");
       return 2;
     }
+    const { only = "" } = args;
+    const keys = [...new Set(verdict.unapproved.map(breakKey))]
+      .filter((item) => item.startsWith(only))
+      .sort((a, b) => a.localeCompare(b));
+    if (keys.length === 0) {
+      console.error(`No unapproved break starts with "${only}".`);
+      return 2;
+    }
+    console.log(`Approving:\n  ${keys.join("\n  ")}`);
     const unused = new Set(verdict.unusedApprovals);
     const kept = approvals
       .map((item) => ({
@@ -246,7 +270,7 @@ async function main(): Promise<number> {
       reason,
       migration,
       ...args.compatible ? { compatible: true } : {},
-      breaks: [...new Set(verdict.unapproved.map(breakKey))].sort(),
+      breaks: keys,
     });
     Deno.writeTextFileSync(
       join(ROOT, APPROVALS_PATH),

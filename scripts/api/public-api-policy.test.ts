@@ -44,6 +44,14 @@ describe("public API policy", () => {
     );
   });
 
+  it("gives a namespace member the status of its namespace", () => {
+    const policy: PublicApiPolicy = {
+      entries: { "./a": { status: "stable", unstableExports: ["n"] } },
+    };
+    assertEquals(isStable(policy, "./a", "n.T"), false);
+    assertEquals(isStable(policy, "./a", "m.T"), true);
+  });
+
   it("refuses to drop stability without an approval", () => {
     const before: PublicApiPolicy = {
       entries: { "./a": { status: "stable" }, "./b": { status: "stable" } },
