@@ -547,7 +547,7 @@ export function recordPreparedChatExecution(
     ...(input.upstreamParentRunId ? { parentRunId: input.upstreamParentRunId } : {}),
     projectId: input.projectId,
     agentId: input.agentId,
-    ...(input.modelId ? { modelId: input.modelId } : {}),
+    ...(input.modelId ? { model: input.modelId } : {}),
   });
 }
 
