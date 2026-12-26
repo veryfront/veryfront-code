@@ -1122,10 +1122,22 @@ jobs:
         .tasks,
       "deno.json tasks",
     );
+    const lintChain = String(tasks["lint:ci"]).split(" && ");
+    const workflowTests = lintChain.find((command) =>
+      command.includes("scripts/ci/setup-deno-workflow.test.ts")
+    );
+    assert(workflowTests, "the lint shard must run the setup workflow tests");
     assertStringIncludes(
-      String(tasks["lint:ci"]),
-      "--allow-read --allow-write --allow-run=bash scripts/ci/setup-deno-workflow.test.ts",
-      "required lint shard must allow temporary workflow fixtures and running the installer under stubbed curl",
+      workflowTests,
+      "--allow-read --allow-write --allow-run=bash,node scripts/ci/setup-deno-workflow.test.ts",
+      "workflow fixtures need temporary files, Bash for the installer and Node for the coverage observer",
+    );
+    assertEquals(
+      workflowTests.split(" ").includes(
+        "tests/integration/ci/merge-quality-gate-workflow.test.ts",
+      ),
+      true,
+      "the coverage observer fixture must run with the workflow test permissions",
     );
     assertStringIncludes(
       String(tasks["lint:ci"]),
@@ -1159,7 +1171,6 @@ jobs:
     );
     // `docs:validate` is a local task. These two of its checks once failed on
     // main for weeks because no CI job ran them.
-    const lintChain = String(tasks["lint:ci"]).split(" && ");
     for (
       const command of [
         "deno run --allow-read scripts/docs/validate-api-reference.ts",

@@ -18,7 +18,8 @@ subscribe("http.client.request.error", ({ request, error }) => {
   const attempts = error instanceof AggregateError ? error.errors : [error];
   if (
     request.method === "POST" &&
-    (request.path === service + "CreateArtifact" || request.path === service + "ListArtifacts") &&
+    (request.path === service + "CreateArtifact" ||
+      request.path === service + "ListArtifacts") &&
     attempts.length > 0 && attempts.every(isConnectTimeout)
   ) {
     connectTimeout = true;
@@ -28,7 +29,9 @@ subscribe("http.client.request.error", ({ request, error }) => {
 // Require a single attempt so a previous response or an internal retry can
 // never authorize another upload. Emit no URL, headers or error details.
 process.on("exit", (code) => {
-  if (code !== 0 && requests === 1 && connectTimeout && process.env.GITHUB_OUTPUT) {
+  if (
+    code !== 0 && requests === 1 && connectTimeout && process.env.GITHUB_OUTPUT
+  ) {
     appendFileSync(process.env.GITHUB_OUTPUT, "connect_timeout=true\n");
   }
 });
