@@ -360,13 +360,15 @@ describe("delegated agent on the project server agent stream", () => {
         assert(!model.toolNames(0).includes("veryfront__create_file"));
       }
       if ("excluded" in scenario) {
+        assertStringIncludes(body, "catalog does not offer the requested tools for this run");
         assertStringIncludes(body, "veryfront__create_file");
         assertEquals(calls.length, 0);
         assertEquals(finalized.body.status, "failed");
       } else if (catalogError) {
         assertStringIncludes(body, "Veryfront platform tool catalog");
         assertStringIncludes(body, String(catalogError));
-        if (catalogError !== 500) assertStringIncludes(body, "refused access");
+        const reason = catalogError === 500 ? "could not be read" : "refused access for this run";
+        assertStringIncludes(body, `${reason} (HTTP ${catalogError})`);
         assertEquals(body.includes("private refusal details"), false);
         assertEquals(body.includes("VERYFRONT_API_KEY"), false);
         assertEquals(calls.length, 0);

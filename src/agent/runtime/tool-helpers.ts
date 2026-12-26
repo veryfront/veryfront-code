@@ -614,6 +614,12 @@ function throwUnloadablePlatformToolsError(toolNames: string[]): never {
   );
 }
 
+function childCatalogErrorReason(failure?: { status?: number }): string {
+  if (!failure) return "does not offer the requested tools for this run";
+  if (failure.status === 401 || failure.status === 403) return "refused access for this run";
+  return "could not be read";
+}
+
 function throwUnknownConfiguredToolsError(
   unknownToolNames: string[],
   availableLocalToolNames: Iterable<string>,
@@ -1808,11 +1814,7 @@ export async function getAvailableTools(
   if (unloadablePlatformToolNames.length > 0) {
     if (hasChildCatalog) {
       const status = childCatalogFailure?.status;
-      const reason = status === 401 || status === 403
-        ? "refused access for this run"
-        : childCatalogFailure
-        ? "could not be read"
-        : "does not offer the requested tools for this run";
+      const reason = childCatalogErrorReason(childCatalogFailure);
       const code = status === undefined ? "" : ` (HTTP ${status})`;
       throw toError(createError({
         type: "agent",
