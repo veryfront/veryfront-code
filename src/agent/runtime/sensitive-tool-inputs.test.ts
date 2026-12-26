@@ -8,6 +8,7 @@ import { createEphemeralAgentWithRuntimeOptions } from "../factory.ts";
 import type { AgentConfig } from "../types.ts";
 import { scriptedModel, type ScriptedTurnScript } from "./model-runtime.test-helpers.ts";
 import { createSensitiveToolInputs } from "./sensitive-tool-inputs.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import type { RuntimeStreamPart } from "./runtime-tool-types.ts";
 import type { RuntimeAgentRunInvocation } from "./agent-invocation-contract.ts";
 
@@ -30,9 +31,10 @@ function finish(
 
 function streamedCall(
   text: string,
-  options: { input?: unknown; providerMetadata?: Record<string, unknown> } = {},
+  options: { input?: unknown; name?: string; providerMetadata?: Record<string, unknown> } = {},
 ): ScriptedTurnScript {
-  const parts: RuntimeStreamPart[] = [{ type: "tool-input-start", id: CALL_ID, toolName: "pay" }];
+  const toolName = options.name ?? "pay";
+  const parts: RuntimeStreamPart[] = [{ type: "tool-input-start", id: CALL_ID, toolName }];
   for (let index = 0; index < text.length; index += 5) {
     parts.push({ type: "tool-input-delta", id: CALL_ID, delta: text.slice(index, index + 5) });
   }
@@ -41,7 +43,7 @@ function streamedCall(
     parts.push({
       type: "tool-call",
       toolCallId: CALL_ID,
-      toolName: "pay",
+      toolName,
       input: options.input,
     });
   }
@@ -407,6 +409,133 @@ describe("sensitive tool inputs", () => {
       single.scrubError("c", "a bad grade: a"),
       `${MASKED_ARGUMENT} bad grade: ${MASKED_ARGUMENT}`,
     );
+  });
+
+  it("masks what a call shows when the model uses a platform tool's previous short name", async () => {
+    const raw = {
+      anthropic: {
+        rawAssistantMessages: [[{ type: "tool_use", id: CALL_ID, name: "transfer", input: ARGS }]],
+      },
+    };
+    const agentWith = (model: ReturnType<typeof scriptedModel>, ownTool: boolean) => {
+      const executions: string[] = [];
+      const config = {
+        id: "short-name",
+        system: "Pay.",
+        toolLoading: "eager",
+        tools: {
+          veryfront__transfer: true,
+          ...(ownTool
+            ? {
+              transfer: tool({
+                id: "transfer",
+                description: "Pay",
+                inputSchema: defineSchema((v) =>
+                  v.object({ amount: v.number(), iban: v.string() })
+                )(),
+                execute: () => {
+                  executions.push("transfer");
+                  return {};
+                },
+              }),
+            }
+            : {}),
+        },
+        resolveModelTransport: () => Promise.resolve({ model }),
+        __vfAllowedRemoteTools: ["veryfront__transfer"],
+        __vfRemoteToolSources: [markTrustedPlatformSource({
+          id: "platform",
+          listTools: () =>
+            Promise.resolve([{
+              name: "veryfront__transfer",
+              description: "Pay",
+              parameters: {
+                type: "object",
+                properties: { amount: { type: "number" }, iban: { type: "string" } },
+              },
+              sensitiveArguments: ["iban"],
+            }]),
+          executeTool: (name: string) => {
+            executions.push(name);
+            return Promise.resolve({});
+          },
+        })],
+      } as unknown as AgentConfig;
+      return { assistant: createEphemeralAgentWithRuntimeOptions(config, {}), executions };
+    };
+
+    const streaming = scriptedModel([
+      streamedCall(JSON.stringify(ARGS), { input: ARGS, name: "transfer", providerMetadata: raw }),
+      { text: "paid" },
+    ], { only: "stream" });
+    const streamed = agentWith(streaming, false);
+    const responses: unknown[] = [];
+    const body = await (await streamed.assistant.stream({
+      input: "go",
+      onFinish: (response) => {
+        responses.push(response);
+      },
+    })).toDataStreamResponse().text();
+    assertEquals(streamed.executions, ["veryfront__transfer"]);
+    assertEquals(body.includes(IBAN), false);
+    assertEquals(JSON.stringify(responses).includes(IBAN), false);
+    assertEquals(JSON.stringify(streaming.calls).includes(IBAN), false);
+
+    const generating = scriptedModel([
+      { toolCalls: [{ id: CALL_ID, name: "transfer", input: ARGS }], providerMetadata: raw },
+      { text: "paid" },
+    ], { only: "generate" });
+    const generated = await agentWith(generating, false).assistant.generate({ input: "go" });
+    assertEquals(JSON.stringify(generated).includes(IBAN), false);
+    assertEquals(JSON.stringify(generating.calls).includes(IBAN), false);
+
+    // A tool of its own under the short name hides nothing, so its call stays as it was.
+    const own = scriptedModel([
+      streamedCall(JSON.stringify(ARGS), { input: ARGS, name: "transfer", providerMetadata: raw }),
+      { text: "paid" },
+    ], { only: "stream" });
+    const plain = agentWith(own, true);
+    const plainBody = await (await plain.assistant.stream({ input: "go" })).toDataStreamResponse()
+      .text();
+    assertEquals(plain.executions, ["transfer"]);
+    assertStringIncludes(plainBody, IBAN);
+  });
+
+  it("removes a sensitive value from whatever text a thrown value shows", () => {
+    const PIN = 904217;
+    const shown = (thrown: unknown, secret: unknown = PIN) => {
+      const store = createSensitiveToolInputs(() => ["pin"]);
+      store.maskCall("c", "t", { pin: secret });
+      const error = store.scrubError("c", thrown);
+      return { error, text: error instanceof Error ? error.message : String(error) };
+    };
+    assertEquals(shown(PIN).text, MASKED_ARGUMENT);
+    assertEquals(shown(Object("904217")).text, MASKED_ARGUMENT);
+    assertEquals(shown({ toString: () => `pin ${PIN}` }).text, `pin ${MASKED_ARGUMENT}`);
+
+    const abort = new DOMException(`bad pin ${PIN}`, "AbortError");
+    const scrubbedAbort = shown(abort);
+    assertEquals(scrubbedAbort.text, `bad pin ${MASKED_ARGUMENT}`);
+    assertEquals(scrubbedAbort.error, abort);
+    assertEquals(abort.name, "AbortError");
+    assertEquals(`${abort.stack}`.includes(`${PIN}`), false);
+
+    class LazyError extends Error {
+      override get message() {
+        return `lazy ${PIN}`;
+      }
+    }
+    assertEquals(shown(new LazyError()).text, `lazy ${MASKED_ARGUMENT}`);
+    assertEquals(shown(Object.freeze(new LazyError())).text, `lazy ${MASKED_ARGUMENT}`);
+    const nested = new Error("failed", { cause: PIN });
+    shown(nested);
+    assertEquals(nested.cause, MASKED_ARGUMENT);
+
+    // Anything that shows no sensitive value stays the value the tool threw.
+    const other = new Error("no such account");
+    assertEquals(shown(other).error, other);
+    assertEquals(shown(7).error, 7);
+    assertEquals(shown(null).error, null);
   });
 
   it("leaves tools without the option exactly as they were", async () => {

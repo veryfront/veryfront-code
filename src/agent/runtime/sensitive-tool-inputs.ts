@@ -36,6 +36,7 @@ const objectKeys = Object.keys;
 const objectGetOwnPropertyNames = Object.getOwnPropertyNames;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const NativeError = Error;
+const NativeString = String;
 const now = Date.now;
 
 /** Text no JSON parser accepts, in place of arguments that cannot be read and so cannot be masked. */
@@ -163,13 +164,25 @@ function scrubText(message: string, values: readonly string[]): string {
   return joinPrivateArray(pieces, MASKED_ARGUMENT);
 }
 
-/**
- * Scrubs an error's own texts, its causes and the errors it collects. In place, so it keeps its
- * identity: the runtime recognizes some failures by it. Other objects on it belong to someone else.
- */
-function scrubThrown(error: unknown, values: readonly string[], depth = 0): unknown {
-  if (typeof error === "string") return scrubText(error, values);
-  if (error === null || typeof error !== "object" || depth > MAX_SCRUB_DEPTH) return error;
+/** The text a value shows once it is turned into one, or nothing when that fails. */
+function shownText(read: () => unknown): string | undefined {
+  try {
+    return text(read());
+  } catch {
+    return undefined;
+  }
+}
+
+/** A thrown value that is no error is shown as text: the value itself, unless that text has to change. */
+function scrubShownAsText(thrown: unknown, values: readonly string[]): unknown {
+  const shown = shownText(() => NativeString(thrown));
+  if (shown === undefined) return thrown;
+  const scrubbed = scrubText(shown, values);
+  return scrubbed === shown ? thrown : scrubbed;
+}
+
+/** Scrubs the texts, causes and collected errors an object holds itself. False when one can't change. */
+function scrubOwnTexts(error: JsonRecord, values: readonly string[], depth: number): boolean {
   const keys = objectGetOwnPropertyNames(error);
   for (let index = 0; index < keys.length; index++) {
     const key = keys[index]!;
@@ -179,16 +192,56 @@ function scrubThrown(error: unknown, values: readonly string[], depth = 0): unkn
     if (typeof descriptor.value !== "string" && !nested) continue;
     const scrubbed = scrubThrown(descriptor.value, values, depth + 1);
     if (scrubbed === descriptor.value) continue;
-    try {
-      objectDefineProperty(error, key, { ...descriptor, value: scrubbed });
-    } catch {
-      const message = objectGetOwnPropertyDescriptor(error, "message")?.value;
-      return new NativeError(
-        typeof message === "string" ? scrubText(message, values) : "The tool failed",
-      );
+    if (!redefine(error, key, { ...descriptor, value: scrubbed })) return false;
+  }
+  return true;
+}
+
+function redefine(target: JsonRecord, key: string, descriptor: PropertyDescriptor): boolean {
+  try {
+    objectDefineProperty(target, key, descriptor);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The texts of an error that a getter may give, its own or its class's, as `DOMException` does. */
+const COMPUTED_ERROR_TEXTS = ["message", "stack"] as const;
+
+/** Replaces the texts an error computes. False when one can't change. */
+function scrubComputedTexts(error: JsonRecord, values: readonly string[]): boolean {
+  for (let index = 0; index < COMPUTED_ERROR_TEXTS.length; index++) {
+    const key = COMPUTED_ERROR_TEXTS[index]!;
+    const shown = shownText(() => error[key]);
+    if (shown === undefined) continue;
+    const value = scrubText(shown, values);
+    if (value === shown) continue;
+    if (!redefine(error, key, { value, enumerable: false, writable: true, configurable: true })) {
+      return false;
     }
   }
-  return error;
+  return true;
+}
+
+/**
+ * Scrubs what a thrown value shows: an error's texts, its causes and the errors it collects. In
+ * place, so it keeps its identity: the runtime recognizes some failures by it. Other objects on it
+ * belong to someone else.
+ */
+function scrubThrown(error: unknown, values: readonly string[], depth = 0): unknown {
+  if (typeof error === "string") return scrubText(error, values);
+  if (error === null || error === undefined) return error;
+  if (typeof error !== "object") return scrubShownAsText(error, values);
+  if (depth > MAX_SCRUB_DEPTH) return error;
+  const thrown = error as JsonRecord;
+  if (!scrubOwnTexts(thrown, values, depth) || !scrubComputedTexts(thrown, values)) {
+    const message = shownText(() => thrown.message);
+    return new NativeError(
+      message === undefined ? "The tool failed" : scrubText(message, values),
+    );
+  }
+  return error instanceof NativeError ? error : scrubShownAsText(error, values);
 }
 
 export interface SensitiveToolInputs {

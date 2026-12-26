@@ -197,6 +197,7 @@ import { StreamLifecycleFailure } from "#veryfront/agent/streaming/lifecycle/ind
 import { createRepeatedToolDiscoveryGuard, rediscoveredTool } from "./repeated-tool-discovery.ts";
 import { repairToolCall } from "./repair-tool-call.ts";
 import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
+import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
@@ -3456,7 +3457,7 @@ function configuredCatalogHasTool(input: {
 }
 
 /** The arguments a tool marks as sensitive, from the step's own definitions, its config and the registry. */
-function stepSensitiveArguments(
+function namedSensitiveArguments(
   toolName: string,
   plan: ToolExposurePlan,
   toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
@@ -3468,6 +3469,27 @@ function stepSensitiveArguments(
     names = concatPrivateArrays(names, readSensitiveArguments(definition, toolName) ?? []);
   }
   return names;
+}
+
+/**
+ * The arguments to hide in a call, by the name the model gave it. A platform tool also answers to
+ * its previous short name when no other tool has it, and provider history keeps the name as given.
+ */
+function stepSensitiveArguments(
+  toolName: string,
+  plan: ToolExposurePlan,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
+): readonly string[] {
+  let platformName: string | undefined;
+  for (let index = 0; index < plan.authorized.length; index++) {
+    const name = plan.authorized[index]!.name;
+    if (name === toolName) return namedSensitiveArguments(toolName, plan, toolsConfig);
+    if (platformMcpLegacyName(name) === toolName) platformName = name;
+  }
+  const names = namedSensitiveArguments(toolName, plan, toolsConfig);
+  return platformName === undefined
+    ? names
+    : concatPrivateArrays(names, namedSensitiveArguments(platformName, plan, toolsConfig));
 }
 
 async function traceConfiguredToolExecution(input: {
