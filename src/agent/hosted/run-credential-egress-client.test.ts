@@ -182,6 +182,24 @@ describe("executor run credential egress client", () => {
       );
       await assertRejects(() => Array.fromAsync(broker.stream("project.run.event-body", 1)));
       assertEquals(requests.length, 5);
+      for (
+        const kind of ["task-child-start", "workflow-node-start", "workflow-node-finish"] as const
+      ) {
+        for (const payload of [small, body]) {
+          const reply = await events.append(
+            "events",
+            payload,
+            owner.signal,
+            observationDigest,
+            kind,
+          );
+          assertEquals(await new Response(reply.body).text(), "hello 世界");
+          const sent = requests.at(-1)!;
+          assertEquals(sent.headers.get("Idempotency-Key"), `${kind}:${observationDigest}`);
+          assertEquals(sent.headers.get("authorization"), "Bearer test-event");
+          assertEquals(await sent.text(), payload);
+        }
+      }
     } finally {
       owner.abort();
       vault.close();

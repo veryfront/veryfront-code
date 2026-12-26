@@ -24,8 +24,10 @@ interface ImportResolutionCapabilities {
   readonly runtime: "node" | "other";
 }
 
-const importMetaResolve = typeof import.meta.resolve === "function"
-  ? import.meta.resolve
+// Bun requires the original receiver, including after DNT rewrites import.meta.
+const moduleMeta = import.meta;
+const importMetaResolve = typeof moduleMeta.resolve === "function"
+  ? moduleMeta.resolve.bind(moduleMeta)
   : undefined;
 const nativeImportResolution: ImportResolutionCapabilities = Object.freeze({
   ...(importMetaResolve === undefined ? {} : { resolver: importMetaResolve }),

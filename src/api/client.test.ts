@@ -17,6 +17,46 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("reads conversation records without a category or responder across the execution API", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    type Conversation =
+      & ApiResult<"createConversation", false>
+      & ApiResult<"listConversations", false>["data"][number]
+      & ApiResult<"getConversation", false>
+      & ApiResult<"updateConversation", false>;
+    const record = {
+      id: "22222222-2222-4222-8222-222222222222",
+      status: "active",
+      message_count: 1,
+      created_by: null,
+      created_at: "2026-01-01T00:00:00.000Z",
+      updated_at: "2026-01-01T00:00:00.000Z",
+      participants: [],
+      project: null,
+      agent: { id: "researcher", name: "Researcher", avatar_url: null, can_run: true },
+      metadata: { type: "ticket" },
+      initial_message_id: null,
+    } satisfies Conversation;
+    const api = createExecutionApi({
+      transport: {
+        request: (path, init) =>
+          Promise.resolve(
+            path === "/conversations" && init?.method === "GET" ? { data: [record] } : record,
+          ),
+      },
+    });
+    const path = { conversation_id: record.id };
+    const created = await api.createConversation({ body: { metadata: record.metadata } });
+    const page = await api.listConversations();
+    const found = await api.getConversation({ path });
+    const updated = await api.updateConversation({ path, body: { title: "Confirmed" } });
+    assert(page.data[0]);
+    for (const result of [created, page.data[0], found, updated]) {
+      assertEquals(result.agent?.id, "researcher");
+      assertEquals(result.metadata?.type, "ticket");
+    }
+  });
+
   it("preserves absent and human requesters in schedule and child run summaries", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Requester = Pick<

@@ -2321,7 +2321,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertMatch(rewritten, /from "file:\/\/.*node_modules\/my-lib\/dist\/index\.js" with/);
   });
 
-  it("rewrites compiled-binary veryfront root and subpath imports to local shims", () => {
+  it("links static imports to local shims and lazy imports to embedded modules", async () => {
     const source = [
       'import { defineConfig } from "veryfront";',
       'const runtime = import("veryfront");',
@@ -2329,12 +2329,17 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       'const tool = import("veryfront/tool");',
     ].join("\n");
 
-    const rewritten = rewriteCompiledBinaryVeryfrontImports(source);
+    const rewritten = await rewriteCompiledBinaryVeryfrontImports(source);
 
-    assertMatch(rewritten, /from "\.\/_vf_runtime\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_runtime\.mjs"\)/);
-    assertMatch(rewritten, /from "\.\/_vf_agent\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_tool\.mjs"\)/);
+    assertEquals(
+      rewritten,
+      [
+        'import { defineConfig } from "./_vf_runtime.mjs";',
+        `const runtime = import("${import.meta.resolve("veryfront")}");`,
+        'import { createAgent } from "./_vf_agent.mjs";',
+        `const tool = import("${import.meta.resolve("veryfront/tool")}");`,
+      ].join("\n"),
+    );
   });
 
   it("leaves compiled-binary CommonJS dependency imports to the native-require bundle", () => {

@@ -34,7 +34,7 @@
  *      in separate installed-package Node processes with cleared environments
  *  12. the canonical artifact on the minimum Node leg creates, typechecks,
  *      renders, builds and serves a starter on the minimum versions of Node,
- *      Deno and Bun
+ *      Deno and Bun, including a non-default extension on Bun
  *
  * This orchestrator never imports the repository's runtime
  * sources into the smoke path. A `deno eval` against the repository config
@@ -1870,13 +1870,21 @@ async function checkMinimumStarter(
     "--skip-install",
     "--skip-env-prompt",
   );
+  // A non-default extension exercises file URL resolution during discovery.
+  const extraSpecs = runtime === "bun"
+    ? await listTarballs(
+      workDir,
+      /^veryfront-ext-llm-anthropic-.*\.tgz$/,
+      "ext-llm-anthropic",
+    )
+    : [];
   await runChecked(`${label} install`, "npm", [
     "install",
     "--no-audit",
     "--no-fund",
     "--ignore-scripts",
     "--save-exact",
-    ...specs.map((spec) => `${workDir}/${spec}`),
+    ...[...specs, ...extraSpecs].map((spec) => `${workDir}/${spec}`),
     `react@${MINIMUM_REACT_VERSION}`,
     `react-dom@${MINIMUM_REACT_VERSION}`,
   ], { cwd, timeoutMs: 180_000 });

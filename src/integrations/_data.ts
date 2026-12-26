@@ -27665,6 +27665,53 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "gmail__get_auto_forwarding",
+      "name": "Get Auto Forwarding",
+      "description": "Get auto-forwarding settings",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/autoForwarding",
+      },
+    }, {
+      "id": "gmail__list_forwarding_addresses",
+      "name": "List Forwarding Addresses",
+      "description": "List forwarding addresses",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["forwardingAddresses"],
+            "collectionName": "forwarding addresses",
+            "itemFields": [{ "name": "verificationStatus" }],
+            "omitted": "forwarding email addresses",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_forwarding_address",
+      "name": "Get Forwarding Address",
+      "description": "Get forwarding address",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url":
+          "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses/{forwardingEmail}",
+        "params": {
+          "forwardingEmail": {
+            "type": "string",
+            "in": "path",
+            "description": "Forwarding email address from List Forwarding Addresses",
+            "required": true,
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "summarize_emails",
@@ -54887,6 +54934,129 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__add_inquiry_tag",
+      "name": "Add Inquiry Tag",
+      "description": "Add an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/add-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to add",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__remove_inquiry_tag",
+      "name": "Remove Inquiry Tag",
+      "description": "Remove an inquiry tag",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/remove-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to remove",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": { "tag-name": { "type": "string", "minLength": 1 } },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "persona__set_inquiry_tags",
+      "name": "Set Inquiry Tags",
+      "description": "Replace all inquiry tags",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/set-tags",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$",
+          },
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description":
+              "Set tag-name to the full list of tags to keep. Persona removes omitted tags. An empty list requests removal of all tags.",
+            "inputSchema": {
+              "type": "object",
+              "required": ["tag-name"],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
       "id": "persona__approve_inquiry",
       "name": "Approve Inquiry",
       "description": "Approve inquiry after compliance review",
@@ -54979,7 +55149,8 @@ export const connectors: IntegrationConfig[] = [
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
         "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
         "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
-        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
+        "Approve Inquiry and Decline Inquiry are marked as writes and need write authority.",
+        "To add, remove, or replace inquiry tags, use a key with Inquiry write permission (inquiry.write) and enable writes for the connection.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",
     },
