@@ -83,36 +83,61 @@ describe("external-import-rewriter", () => {
   });
 
   describe("rewriteCompiledBinaryVeryfrontImports", () => {
-    it("rewrites bare veryfront static imports to the runtime mjs", () => {
-      const out = rewriteCompiledBinaryVeryfrontImports(`import { x } from "veryfront";`);
+    it("retains exact specifiers for distinct host shims, including repeated imports", async () => {
+      const shims = new Map<string, string>();
+      const out = await rewriteCompiledBinaryVeryfrontImports(
+        [
+          'import * as events from "veryfront/run-events";',
+          'import "veryfront/index.client";',
+          'import "veryfront/a_b";',
+          'import "veryfront/a/b";',
+          'import * as again from "veryfront/run-events";',
+          '// import "veryfront/example";',
+        ].join("\n"),
+        shims,
+      );
+      assertEquals([...shims.keys()].sort(), [
+        "veryfront/a/b",
+        "veryfront/a_b",
+        "veryfront/index.client",
+        "veryfront/run-events",
+      ]);
+      assertEquals(new Set(shims.values()).size, 4);
+      for (const file of shims.values()) assertStringIncludes(out, `"./${file}"`);
+      assertStringIncludes(out, `import * as again from "./${shims.get("veryfront/run-events")}"`);
+      assertStringIncludes(out, '// import "veryfront/example";');
+    });
+
+    it("rewrites bare veryfront static imports to the runtime mjs", async () => {
+      const out = await rewriteCompiledBinaryVeryfrontImports(`import { x } from "veryfront";`);
       assertStringIncludes(out, `from "./_vf_runtime.mjs"`);
     });
 
-    it("rewrites bare veryfront dynamic imports", () => {
-      const out = rewriteCompiledBinaryVeryfrontImports(`const m = import("veryfront");`);
-      assertStringIncludes(out, `import("./_vf_runtime.mjs")`);
+    it("rewrites bare veryfront dynamic imports", async () => {
+      const out = await rewriteCompiledBinaryVeryfrontImports(`const m = import("veryfront");`);
+      assertStringIncludes(out, `import("${import.meta.resolve("veryfront")}")`);
     });
 
-    it("rewrites veryfront subpath imports flattening slashes to underscores", () => {
-      const out = rewriteCompiledBinaryVeryfrontImports(
+    it("rewrites veryfront subpath imports flattening slashes to underscores", async () => {
+      const out = await rewriteCompiledBinaryVeryfrontImports(
         `import { Head } from "veryfront/react/head";`,
       );
       assertStringIncludes(out, `from "./_vf_react_head.mjs"`);
     });
 
-    it("rewrites veryfront subpath dynamic imports", () => {
-      const out = rewriteCompiledBinaryVeryfrontImports(`import("veryfront/agent");`);
-      assertStringIncludes(out, `import("./_vf_agent.mjs")`);
+    it("rewrites veryfront subpath dynamic imports", async () => {
+      const out = await rewriteCompiledBinaryVeryfrontImports(`import("veryfront/agent");`);
+      assertStringIncludes(out, `import("${import.meta.resolve("veryfront/agent")}")`);
     });
 
-    it("leaves non-veryfront imports untouched", () => {
+    it("leaves non-veryfront imports untouched", async () => {
       const code = `import React from "react";\nimport x from "./local.ts";`;
-      assertEquals(rewriteCompiledBinaryVeryfrontImports(code), code);
+      assertEquals(await rewriteCompiledBinaryVeryfrontImports(code), code);
     });
 
-    it("does not rewrite package names that merely start with 'veryfront'", () => {
+    it("does not rewrite package names that merely start with 'veryfront'", async () => {
       const code = `import x from "veryfront-plugin";`;
-      assertEquals(rewriteCompiledBinaryVeryfrontImports(code), code);
+      assertEquals(await rewriteCompiledBinaryVeryfrontImports(code), code);
     });
   });
 
@@ -133,7 +158,7 @@ describe("external-import-rewriter", () => {
 
       assertStringIncludes(out, `from "./_vf_agent.mjs"`);
       assertStringIncludes(out, `from "./_vf_runtime.mjs"`);
-      assertStringIncludes(out, `import("./_vf_tool.mjs")`);
+      assertStringIncludes(out, `import("${import.meta.resolve("veryfront/tool")}")`);
     });
 
     it("links worker source to embedded framework modules, never to sidecars", async () => {

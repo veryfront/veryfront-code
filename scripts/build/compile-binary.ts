@@ -5,6 +5,7 @@
 
 import { parseArgs } from "#std/flags";
 import { fromFileUrl, isAbsolute, join } from "#std/path.ts";
+import denoConfig from "../../deno.json" with { type: "json" };
 
 const PROJECT_ROOT = fromFileUrl(new URL("../..", import.meta.url));
 
@@ -71,10 +72,12 @@ export const DEFAULT_INCLUDES = [
   "extensions/ext-sandbox-shell-tools/src/index.ts",
   "src/rendering/rsc",
   "src/utils/clsx.ts",
-  // Project tasks value-import `veryfront/task` (RetryableError) and are loaded
-  // as real modules at discovery. No CLI module imports it, so compile cannot
-  // discover it.
-  "src/task/index.ts",
+  // Project imports are resolved at runtime. Embed every library entry,
+  // even when nothing in the CLI imports it. The framework-src copies below
+  // are data assets and cannot satisfy an import.
+  ...Object.values(denoConfig.exports)
+    .filter((path) => path.startsWith("./src/"))
+    .map((path) => path.slice(2)),
   "dist/framework-src",
 ];
 

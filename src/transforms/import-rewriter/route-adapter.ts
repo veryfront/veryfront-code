@@ -170,27 +170,30 @@ export async function resolveEsmUserDependenciesForRoute(
   return esmDeps;
 }
 
-export function rewriteCompiledVeryfrontImportsForRoute(code: string): string {
-  let transformed = code;
-
-  transformed = transformed.replace(
-    /from\s+["']veryfront["']/g,
-    'from "./_vf_runtime.mjs"',
-  );
-  transformed = transformed.replace(
-    /import\s*\(\s*["']veryfront["']\s*\)/g,
-    'import("./_vf_runtime.mjs")',
-  );
-  transformed = transformed.replace(
-    /from\s+["']veryfront\/([^"']+)["']/g,
-    (_match, subpath: string) => `from "./_vf_${subpath.replace(/\//g, "_")}.mjs"`,
-  );
-  transformed = transformed.replace(
-    /import\s*\(\s*["']veryfront\/([^"']+)["']\s*\)/g,
-    (_match, subpath: string) => `import("./_vf_${subpath.replace(/\//g, "_")}.mjs")`,
-  );
-
-  return transformed;
+/** Keep the exact specifier with its sidecar. A filename is never a module identity. */
+export function rewriteCompiledVeryfrontImportsForRoute(
+  code: string,
+  shims = new Map<string, string>(),
+): Promise<string> {
+  return replaceSpecifiers(code, (specifier, dynamic) => {
+    if (specifier !== "veryfront" && !specifier.startsWith("veryfront/")) return;
+    // A handler can first call import() after its temporary directory is gone.
+    if (dynamic) return import.meta.resolve(specifier);
+    let file = shims.get(specifier);
+    if (!file) {
+      const subpath = specifier.slice("veryfront/".length);
+      // Preserve familiar names for simple subpaths. Reserve a separate
+      // namespace for ambiguous names and never put arbitrary text in a path.
+      const name = specifier === "veryfront"
+        ? "runtime"
+        : subpath !== "runtime" && /^[a-z0-9.-]+(\/[a-z0-9.-]+)*$/.test(subpath)
+        ? subpath.replaceAll("/", "_")
+        : `$${shims.size}`;
+      file = `_vf_${name}.mjs`;
+      shims.set(specifier, file);
+    }
+    return `./${file}`;
+  });
 }
 
 export function rewriteCompiledUserDependencyImportsForRoute(
