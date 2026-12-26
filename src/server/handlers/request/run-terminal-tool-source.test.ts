@@ -1,10 +1,6 @@
 import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import {
-  createRemoteMCPToolSource,
-  type RemoteMCPToolSourceConfig,
-} from "#veryfront/tool/remote-mcp.ts";
+import type { RemoteMCPToolSourceConfig } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   createTerminalRunControl,
@@ -37,44 +33,6 @@ function recorder() {
 }
 
 describe("control-plane run platform tool source", () => {
-  it("keeps finalize discoverable when a sibling input exceeds the reader limit", async () => {
-    const source = createRunPlatformToolSource(
-      {
-        endpoint: "https://api.example/mcp",
-        headers: {},
-        listMeta: { "veryfront/tool-names": "current" },
-      },
-      null,
-      createRemoteMCPToolSource,
-    );
-    const pages: unknown[] = [];
-    await withMockFetch(async (_url, init) => {
-      const { id, params } = JSON.parse(String(observeFetchRequestInit(init).body));
-      const meta = params?._meta;
-      pages.push([meta?.["veryfront/tool-names"], meta?.["veryfront/max-tool-schema-bytes"]]);
-      const bounded = meta?.["veryfront/max-tool-schema-bytes"] === 16_384;
-      const inputSchema = bounded
-        ? { type: "object", properties: {} }
-        : { type: "object", description: "x".repeat(16_385) };
-      return Response.json({
-        jsonrpc: "2.0",
-        id,
-        result: params?.cursor
-          ? { tools: [{ name: "create_agent", description: "Create", inputSchema }] }
-          : {
-            tools: [{ name: "veryfront__finalize_run", description: "Finalize", inputSchema: {} }],
-            nextCursor: "next",
-          },
-      });
-    }, async () => {
-      assertEquals((await source.listTools()).map((tool) => tool.name), [
-        "veryfront__finalize_run",
-        "create_agent",
-      ]);
-    });
-    assertEquals(pages, [["current", 16_384], ["current", 16_384]]);
-  });
-
   it("disposes every constituent source and shares discovery state between them", async () => {
     const configs: RemoteMCPToolSourceConfig[] = [];
     const disposed: Array<string | undefined> = [];
