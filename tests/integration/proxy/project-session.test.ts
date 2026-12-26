@@ -238,7 +238,7 @@ describe("HTML navigation", () => {
         new Request(origin + path, {
           headers: { cookie, accept: "text/html,application/xhtml+xml" },
         });
-      const start = await projectSessionResponse(html("/page", shared), context, exchange);
+      const start = await projectSessionResponse(html("/page", ""), context, exchange);
       assertEquals(start?.status, 302);
       const challenge = new URL(start!.headers.get("location")!).searchParams.get(
         "code_challenge",
@@ -255,7 +255,7 @@ describe("HTML navigation", () => {
       const success = await projectSessionResponse(
         request,
         context,
-        () => Promise.resolve({ token: "proof", expires_in: 30 }),
+        () => Promise.resolve({ token: "proof", sessionDigest: "d".repeat(43), expires_in: 30 }),
       );
       assertEquals(success?.headers.get("location"), origin + "/page");
     } finally {

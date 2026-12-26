@@ -9,7 +9,7 @@ import {
 import type { ProxyContext } from "./handler.ts";
 import { isBrowserNavigation } from "./error-response.ts";
 import { buildProxyAuthRedirectUrl, verifyProjectSession } from "./proxy-access-control.ts";
-import { sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
+import { matchingSession, sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
 import { normalizeProxyOriginFormPath } from "./request-path.ts";
 import { readProxyResponseJson } from "./response-body.ts";
 
@@ -17,7 +17,9 @@ const callback = "/_vf/project-session";
 const attributes = "Path=/; Secure; HttpOnly; SameSite=None";
 const valuePattern = /^[A-Za-z0-9_-]{43}$/;
 type ExchangeInput = { host: string; project_id: string; code: string; code_verifier: string };
-type Exchange = (input: ExchangeInput) => Promise<{ token: string; expires_in: number } | null>;
+type Exchange = (
+  input: ExchangeInput,
+) => Promise<{ token: string; expires_in: number; sessionDigest: string } | null>;
 
 export function createProjectExchange(
   base: string,
@@ -59,7 +61,11 @@ export function createProjectExchange(
     ) {
       throw new Error("Unverifiable project session");
     }
-    return { token: result.token, expires_in: result.expires_in };
+    return {
+      token: result.token,
+      expires_in: result.expires_in,
+      sessionDigest: proof.sessionDigest,
+    };
   };
 }
 
@@ -85,9 +91,10 @@ function flowState(cookie: string, origin: string, name: string) {
   if (!value) return;
   try {
     const state: unknown = JSON.parse(value);
-    if (!Array.isArray(state) || state.length !== 3) return;
-    const [verifier, returnPath, projectId] = state;
+    if (!Array.isArray(state) || state.length !== 4) return;
+    const [verifier, returnPath, projectId, marker] = state;
     if (
+      typeof marker !== "string" || !valuePattern.test(marker) ||
       typeof verifier !== "string" || !valuePattern.test(verifier) ||
       typeof returnPath !== "string" || !returnPath.startsWith("/") || typeof projectId !== "string"
     ) return;
@@ -96,7 +103,7 @@ function flowState(cookie: string, origin: string, name: string) {
       destination.origin !== origin || destination.pathname === callback || destination.username ||
       destination.password
     ) return;
-    return { verifier, destination, projectId };
+    return { verifier, destination, projectId, marker };
   } catch {
     return;
   }
@@ -127,8 +134,8 @@ export async function projectSessionResponse(
     const codes = url.searchParams.getAll("code");
     if (!state || state.projectId !== ctx.projectId || codes.length > 1) return refuse(400);
     const clear = name + "=; " + attributes + "; Max-Age=0";
+    if (ctx.hasProjectSession) return redirect(state.destination.href, clear);
     if (!codes.length) {
-      if (ctx.hasProjectSession) return redirect(state.destination.href, clear);
       if (protectedRedirect) {
         return redirect(buildProxyAuthRedirectUrl(state.destination, ctx.host), clear);
       }
@@ -136,7 +143,7 @@ export async function projectSessionResponse(
       return redirect(
         state.destination.href,
         clear,
-        HOST_SESSION + "=anonymous~" + await sessionChangeMarker(cookie) + "; " + attributes +
+        HOST_SESSION + "=anonymous~" + state.marker + "; " + attributes +
           "; Max-Age=60",
       );
     }
@@ -149,10 +156,16 @@ export async function projectSessionResponse(
         code_verifier: state.verifier,
       });
       if (!result) return refuse(401);
+      // A newer login or sign-out wins. A path-scoped extra cookie is harmless
+      // when the API-signed session is still present on the callback.
+      if (
+        state.marker !== await sessionChangeMarker(cookie) &&
+        !await matchingSession(cookie, result.sessionDigest)
+      ) return refuse(409);
       return redirect(
         state.destination.href,
         clear,
-        HOST_SESSION + "=" + result.token + "~" + await sessionChangeMarker(cookie) + "; " +
+        HOST_SESSION + "=" + result.token + "~" + state.marker + "; " +
           attributes + "; Max-Age=" + result.expires_in,
       );
     } catch {
@@ -172,6 +185,7 @@ export async function projectSessionResponse(
       verifier,
       normalizeProxyOriginFormPath(url.pathname) + url.search,
       ctx.projectId,
+      await sessionChangeMarker(cookie),
     ]),
   );
   if (state.length > 3800) return refuse(414);

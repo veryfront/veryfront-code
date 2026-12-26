@@ -94,7 +94,7 @@ export function sessionChangeMarker(header: string) {
   return sessionDigest(JSON.stringify(legacyValues(header)));
 }
 
-async function matchingSession(header: string, digest: string) {
+export async function matchingSession(header: string, digest: string) {
   for (const token of legacyValues(header)) {
     if (await sessionDigest(token) === digest) return token;
   }
