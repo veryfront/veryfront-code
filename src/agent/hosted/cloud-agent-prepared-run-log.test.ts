@@ -88,7 +88,7 @@ describe("agent/hosted/recordPreparedChatExecution", () => {
 });
 
 describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
-  it("logs the model and sets it on the span when it prepares a run", async () => {
+  async function prepareRun(model: string) {
     using _catalog = useServedCatalogForTests();
     const infoLogs: Array<{ message: string; metadata?: Record<string, unknown> }> = [];
     const spanAttributes: Array<Record<string, unknown>> = [];
@@ -127,12 +127,14 @@ describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
       scope: () => ({ active: () => span }),
     } as unknown as typeof context.infrastructure.tracer;
     clearModelProviders();
-    registerModelProvider("test", () => ({
-      provider: "test",
-      modelId: "test/prepared-run",
-      doGenerate: () => Promise.reject(new Error("unused")),
-      doStream: () => Promise.reject(new Error("unused")),
-    }));
+    if (model.startsWith("test/")) {
+      registerModelProvider("test", () => ({
+        provider: "test",
+        modelId: model,
+        doGenerate: () => Promise.reject(new Error("unused")),
+        doStream: () => Promise.reject(new Error("unused")),
+      }));
+    }
 
     const request = {
       agentId: "root-agent",
@@ -154,7 +156,7 @@ describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
       persistLatestUserMessageBeforeDurableRun: false,
       agentConfig: {
         id: "root-agent",
-        model: "test/prepared-run",
+        model,
         instructions: "Answer briefly.",
       },
     } as unknown as ParsedHostedChatRequest;
@@ -178,7 +180,15 @@ describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
       clearModelProviders();
     }
 
-    const logged = infoLogs.find((entry) => entry.message === "Prepared agent run");
+    return {
+      logged: infoLogs.find((entry) => entry.message === "Prepared agent run"),
+      spanAttributes,
+    };
+  }
+
+  it("logs the model and sets it on the span when it prepares a run", async () => {
+    const { logged, spanAttributes } = await prepareRun("test/prepared-run");
+
     assertEquals(logged?.metadata?.model, "test/prepared-run");
     assertEquals(logged?.metadata?.agentId, "root-agent");
     assertEquals(
@@ -187,5 +197,11 @@ describe("agent/hosted/prepareChatExecutionWithinProjectRuntime", () => {
       ),
       true,
     );
+  });
+
+  it("logs a gateway-routed model without the gateway prefix, as child forks do", async () => {
+    const { logged } = await prepareRun("anthropic/claude-haiku-4-5");
+
+    assertEquals(logged?.metadata?.model, "anthropic/claude-haiku-4-5");
   });
 });

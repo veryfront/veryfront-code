@@ -1,3 +1,4 @@
+import { VERYFRONT_CLOUD_MODEL_PREFIX } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { inheritHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { fetchHostedProjectAgentDefinition } from "./project-agent-definition-resolver.ts";
 import {
@@ -547,7 +548,14 @@ export function recordPreparedChatExecution(
     ...(input.upstreamParentRunId ? { parentRunId: input.upstreamParentRunId } : {}),
     projectId: input.projectId,
     agentId: input.agentId,
-    ...(input.modelId ? { model: input.modelId } : {}),
+    // Without the gateway prefix, so the value matches the child fork log line.
+    ...(input.modelId
+      ? {
+        model: input.modelId.startsWith(VERYFRONT_CLOUD_MODEL_PREFIX)
+          ? input.modelId.slice(VERYFRONT_CLOUD_MODEL_PREFIX.length)
+          : input.modelId,
+      }
+      : {}),
   });
 }
 
