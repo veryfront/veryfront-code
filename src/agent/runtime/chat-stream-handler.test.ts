@@ -3039,6 +3039,35 @@ describe("chat-stream-handler", () => {
       assertEquals(JSON.stringify(events).includes("provider-private-diagnostic"), false);
     });
 
+    it("sends the provider spend kind alongside the curated spend-limit SSE error", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const error = await buildProviderError(
+        "openai",
+        new Response(
+          JSON.stringify({
+            slug: "insufficient-credits",
+            error: "AI provider spend limit exceeded for the monthly window.",
+            limit: { kind: "provider_spend" },
+          }),
+          { status: 402, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const result = createMockResult([
+        { type: "error", error },
+        { type: "finish", finishReason: "error", totalUsage: null },
+      ]);
+
+      await processStream(result, createStreamState(), controller, encoder, "t", undefined);
+
+      assertEquals(events, [{
+        type: "error",
+        code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
+        error:
+          "The AI provider spend limit has been reached. Try again later or ask an administrator to raise the AI provider spend limit.",
+        limit: { kind: "provider_spend" },
+      }]);
+    });
+
     it("preserves provider account and spend-limit classifications at the runtime boundary", () => {
       const cases = [
         {

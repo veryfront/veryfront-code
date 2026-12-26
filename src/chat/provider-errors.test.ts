@@ -1398,6 +1398,29 @@ describe("chat/provider-errors", () => {
       });
     }
 
+    it("keeps the gateway kind when the spend guard names its window", async () => {
+      const problem = {
+        ...creditProblem,
+        error: "AI provider spend limit exceeded for the daily window.",
+        suggestion: "Try again later or ask an administrator to raise the AI provider spend limit.",
+      };
+      const legacy = parseProviderError(await gatewayCreditError(problem));
+      assertEquals(legacy.code, "AI_PROVIDER_SPEND_LIMIT_EXCEEDED");
+      assertEquals(Object.hasOwn(legacy, "limit"), false);
+
+      const error = await gatewayCreditError({
+        ...problem,
+        limit: { kind: "provider_spend", privateDetail: "discard" },
+      });
+      const expected = { ...legacy, limit: { kind: "provider_spend" } };
+      assertEquals(parseProviderError(error), expected);
+      assertEquals(parseProviderError(createRuntimeProviderStreamFailure(error)), expected);
+      assertEquals(
+        parseProviderError(await gatewayCreditError({ ...problem, limit: { kind: "unknown" } })),
+        legacy,
+      );
+    });
+
     it("leaves a 402 without limit exactly as before", async () => {
       const parsed = parseProviderError(await gatewayCreditError(creditProblem));
 
