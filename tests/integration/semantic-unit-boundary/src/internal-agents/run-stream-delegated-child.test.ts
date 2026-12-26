@@ -50,6 +50,7 @@ const CHILD_TERMINAL = encode({
 });
 
 type Recorded = { url: string; headers: Headers; body: Record<string, unknown> };
+type ListParams = { cursor?: string; _meta?: Record<string, unknown> };
 
 function record(input: URL | Request | string, init?: Parameters<typeof fetch>[1]): Recorded {
   const observed = observeFetchRequestInit(init);
@@ -66,7 +67,9 @@ function record(input: URL | Request | string, init?: Parameters<typeof fetch>[1
  * `toolStartPending` admissions as it does while the delegating run's tool call
  * is not recorded yet.
  */
-function platformApi(options: { toolStartPending?: number; catalogError?: number } = {}) {
+function platformApi(
+  options: { toolStartPending?: number; catalogError?: number; largeCatalog?: boolean } = {},
+) {
   const requests: Recorded[] = [];
   let eventId = 0;
   let externalSequence = 0;
@@ -81,10 +84,23 @@ function platformApi(options: { toolStartPending?: number; catalogError?: number
           new Response("private refusal details", { status: options.catalogError }),
         );
       }
+      const params = request.body.params as ListParams | undefined;
+      if (options.largeCatalog && params?.cursor === "next") {
+        const bounded = params._meta?.["veryfront/max-tool-schema-bytes"] === 16_384;
+        const inputSchema = bounded
+          ? { type: "object", properties: {} }
+          : { type: "object", description: "x".repeat(23_000) };
+        return Promise.resolve(Response.json({
+          jsonrpc: "2.0",
+          id: request.body.id,
+          result: { tools: [{ name: "create_agent", description: "Create", inputSchema }] },
+        }));
+      }
       return Promise.resolve(Response.json({
         jsonrpc: "2.0",
         id: request.body.id,
         result: {
+          ...(options.largeCatalog ? { nextCursor: "next" } : {}),
           tools: ["create_file", "delete_file"].map((name) => ({
             name,
             description: name,
@@ -279,6 +295,10 @@ describe("delegated agent on the project server agent stream", () => {
     const scenario of [
       { name: "loads the specialist's declared platform tool when the coordinator has none" },
       {
+        name: "keeps the specialist's file tool when a later page has an oversized input schema",
+        largeCatalog: true,
+      },
+      {
         name: "uses the specialist's selection independently of the coordinator's",
         coordinatorTool: true,
       },
@@ -315,7 +335,7 @@ describe("delegated agent on the project server agent stream", () => {
       deleteEnv("VERYFRONT_API_TOKEN");
       deleteEnv("VERYFRONT_PROJECT_SLUG");
       const catalogError = "catalogError" in scenario ? scenario.catalogError : undefined;
-      const api = platformApi({ catalogError });
+      const api = platformApi({ catalogError, largeCatalog: "largeCatalog" in scenario });
       const calls = installModelService();
       const coordinatorTool = "coordinatorTool" in scenario;
       const { support, input, model } = delegatingRun({ platform: true, coordinatorTool });
@@ -382,6 +402,13 @@ describe("delegated agent on the project server agent stream", () => {
       }
       const listings = api.requests.filter((r) => r.body.method === "tools/list");
       assert(listings.length > 0);
+      if ("largeCatalog" in scenario) {
+        const pages = listings.map((listing) => listing.body.params as ListParams | undefined);
+        assert(pages.some((page) => page?.cursor === "next"));
+        for (const page of pages) {
+          assertEquals(page?._meta?.["veryfront/max-tool-schema-bytes"], 16_384);
+        }
+      }
       for (const listing of listings) {
         assertEquals(listing.url, `${API_URL}/projects/${PROJECT_ID}/mcp`);
         assert(listing.headers.get("Authorization") === "Bearer child-invocation");
