@@ -21,6 +21,17 @@ describe("first-party extension compatibility", () => {
     }
   });
 
+  it("rejects pre-1.0 patch skew in both directions", () => {
+    assertCompatibleExtensionVersion(name, "0.1.1295", "0.1.1295");
+    for (const version of ["0.1.999", "0.1.1296"]) {
+      assertThrows(
+        () => assertCompatibleExtensionVersion(name, version, "0.1.1295"),
+        Error,
+        version,
+      );
+    }
+  });
+
   it("only accepts the identical release candidate", () => {
     const rc = "1.2.4-rc.2";
     assertCompatibleExtensionVersion(name, rc, rc);

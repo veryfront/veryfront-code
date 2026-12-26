@@ -42,7 +42,7 @@
  * Requires: `deno task build:npm` output in ./npm, node + npm on PATH.
  */
 
-import { firstPartyVersions } from "../build/first-party-versions.ts";
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
 import { fromFileUrl } from "#std/path";
 import {
   installedCredentialProbeProfile,
@@ -1081,28 +1081,51 @@ for (const name of ['@veryfront/ext-document-kreuzberg', '@veryfront/ext-content
   }
 }
 
-async function checkIncompatibleExtension(workDir: string): Promise<void> {
-  await runChecked("incompatible extension", "node", [
+async function checkExtensionVersions(workDir: string): Promise<void> {
+  await runChecked("extension versions", "node", [
     "--input-type=module",
     "-e",
     `
 import { mkdir, writeFile } from "node:fs/promises";
-import { rejects } from "node:assert/strict";
+import { equal, rejects } from "node:assert/strict";
 import { importFirstPartyExtensionModule } from "veryfront/extensions/first-party-import";
 import { createRequire } from "node:module";
 const { version } = createRequire(import.meta.url)("veryfront/package.json");
+async function fixture(name, installed, source) {
+  // Keep fixtures private to the packed framework even if the registry
+  // smoke installed a real Sentry extension in the consumer.
+  const dir = "node_modules/veryfront/node_modules/" + name;
+  await mkdir(dir + "/esm", { recursive: true });
+  await writeFile(dir + "/package.json", JSON.stringify({
+    name, version: installed,
+    exports: { ".": { import: "./esm/index.js" }, "./node": { import: "./esm/node.js" } },
+  }), { flag: "wx" });
+  await writeFile(dir + "/esm/package.json", '{"type":"module"}');
+  await writeFile(dir + "/esm/index.js", source);
+  await writeFile(dir + "/esm/node.js", source);
+}
 const name = "@veryfront/ext-version-check";
-const dir = "node_modules/" + name;
-await mkdir(dir + "/esm", { recursive: true });
-await writeFile(dir + "/package.json", JSON.stringify({
-  name, version: "99.9.9", type: "module", exports: { ".": { import: "./esm/index.js" } },
-}));
-await writeFile(dir + "/esm/index.js", "throw Error('incompatible package executed')");
-await rejects(
-  importFirstPartyExtensionModule("ext-version-check", name),
-  (error) => error.message.includes("veryfront@" + version) &&
-    error.message.includes(name + "@99.9.9") &&
-    error.message.includes("Run ") && error.message.includes(name + "@" + version),
+await fixture(name, version, "export const loaded = true");
+for (const options of [{}, { sourceEntry: "node", packageSubpath: "node" }]) {
+  const extension = await importFirstPartyExtensionModule("ext-version-check", name, options);
+  equal(extension.loaded, true);
+}
+async function checkMismatch(name, load) {
+  await fixture(name, "99.9.9", "throw Error('incompatible package executed')");
+  await rejects(load,
+    (error) => error.message.includes("veryfront@" + version) &&
+      error.message.includes(name + "@99.9.9") &&
+      error.message.includes("Run ") && error.message.includes(name + "@" + version),
+  );
+}
+const mismatch = "@veryfront/ext-version-mismatch";
+await checkMismatch(mismatch, () => importFirstPartyExtensionModule("ext-version-mismatch", mismatch));
+const { initializeNodeAgentServiceSentryApplicationErrors } =
+  await import("./node_modules/veryfront/esm/src/agent/service/node-sentry.js");
+await checkMismatch("@veryfront/ext-observability-sentry", () =>
+  initializeNodeAgentServiceSentryApplicationErrors({
+    env: { SENTRY_ENABLED: "true", SENTRY_DSN: "fixture" },
+  }),
 );
 `,
   ], { cwd: workDir, timeoutMs: 120_000 });
@@ -2242,7 +2265,7 @@ async function runSmoke(workDir: string): Promise<void> {
 
     await checkRootInstall(workDir);
     await checkOptionalPeer(workDir, plan.registryVersion);
-    await checkIncompatibleExtension(workDir);
+    await checkExtensionVersions(workDir);
     await checkMissingExtension(workDir);
     await checkAuthExtensionLoads(workDir, plan);
     await checkBrokenTransitiveDependency(workDir);

@@ -1,4 +1,4 @@
-import { firstPartyVersions } from "./first-party-versions.ts";
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
 import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeBrowserModule } from "./browser-package.ts";
 import { assertRejects, assertThrows } from "#std/assert";
@@ -295,6 +295,10 @@ it("keeps the starter patch floor and isolates release candidates", () => {
   assertEquals(firstPartyVersions("1.2.4"), {
     peer: "~1.2.0",
     starter: "~1.2.4",
+  });
+  assertEquals(firstPartyVersions("0.1.1295"), {
+    peer: "0.1.1295",
+    starter: "0.1.1295",
   });
   const rc = "1.2.4-rc.7";
   assertEquals(firstPartyVersions(rc), { peer: rc, starter: rc });
@@ -788,7 +792,7 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.optionalDependencies, undefined);
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
-      "~0.1.0",
+      "0.1.1239",
     );
     assertEquals(pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"], {
       optional: true,
@@ -797,10 +801,10 @@ describe("normalizeNpmPackageMetadata", () => {
 
   // `veryfront knowledge ingest` loads @veryfront/ext-document-kreuzberg at
   // runtime, so dnt never sees it. The npm package must still declare it as an
-  // optional peer in the compatible minor: the parser stays out of the default
+  // optional peer at the framework version: the parser stays out of the default
   // install (supply-chain boundary), but npm users get a declared, compatible
   // remedy instead of an undeclared runtime lookup.
-  it("declares the Kreuzberg document extension as an optional peer in the compatible minor", () => {
+  it("declares the Kreuzberg document extension as an optional peer at the framework version", () => {
     const pkg = normalizeNpmPackageMetadata({
       name: "veryfront",
       version: "0.1.1300",
@@ -811,7 +815,7 @@ describe("normalizeNpmPackageMetadata", () => {
     assertEquals(pkg.optionalDependencies, undefined);
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
-      "~0.1.0",
+      "0.1.1300",
     );
     assertEquals(
       pkg.peerDependenciesMeta?.["@veryfront/ext-document-kreuzberg"],
@@ -820,7 +824,7 @@ describe("normalizeNpmPackageMetadata", () => {
     // An untraced MDX extension follows the same policy.
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
-      "~0.1.0",
+      "0.1.1300",
     );
     assertEquals(
       pkg.peerDependenciesMeta?.["@veryfront/ext-content-mdx"],

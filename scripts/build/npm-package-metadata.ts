@@ -14,7 +14,7 @@ type PackageJson = {
 	browser?: Record<string, string | false>;
 };
 
-import { firstPartyVersions } from "./first-party-versions.ts";
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
 import { normalizeReactPeerDependencies } from "./npm-react-peers.ts";
 
 import { OPAQUE_DEPENDENCY_VERSIONS } from "../../src/platform/compat/opaque-dependency-versions.ts";

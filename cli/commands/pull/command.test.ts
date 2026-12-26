@@ -14,7 +14,7 @@ import {
 import { VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { cliLogger, VERSION } from "#cli/utils";
-import { firstPartyVersions } from "../../../scripts/build/first-party-versions.ts";
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   buildFileContentUrl,

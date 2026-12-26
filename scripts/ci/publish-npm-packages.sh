@@ -121,7 +121,7 @@ update_package_version() {
   PACKAGE_DIR="$1"
   local peer
   peer="$(deno eval --no-config '
-    import { firstPartyVersions } from "./scripts/build/first-party-versions.ts";
+    import { firstPartyVersions } from "./src/extensions/first-party-versions.ts";
     console.log(firstPartyVersions(Deno.args[0]).peer);
   ' "$VERSION")" || return 1
   jq --arg v "$VERSION" --arg peer "$peer" '

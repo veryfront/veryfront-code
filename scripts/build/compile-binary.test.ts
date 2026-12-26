@@ -197,6 +197,15 @@ it("compiled CLI embeds the auto-loaded Sentry reporter", () => {
   );
 });
 
+it("compiled CLI embeds the dynamically loaded Node Sentry subpath", () => {
+  assertEquals(
+    DEFAULT_INCLUDES.includes(
+      "extensions/ext-observability-sentry/src/node.ts",
+    ),
+    true,
+  );
+});
+
 it("proxy binary embeds only the runtime-resolved proxy entrypoint", async () => {
   const args = createCompileArgs({
     entrypoint: "cli/proxy-main.ts",

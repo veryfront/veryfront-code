@@ -1,4 +1,4 @@
-import { firstPartyVersions } from "../../../scripts/build/first-party-versions.ts";
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { VERSION } from "#cli/utils";
 import { join } from "veryfront/platform/path";
 import { createFileSystem, type FileSystem } from "veryfront/platform";

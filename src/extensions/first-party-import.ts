@@ -7,6 +7,8 @@
  * the consuming service or app.
  */
 
+export { firstPartyVersions } from "./first-party-versions.ts";
+
 const SOURCE_EXTENSION_ROOT = "../../extensions";
 
 const FIRST_PARTY_ENTRY_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
@@ -121,8 +123,8 @@ export async function importFirstPartyExtensionModule<TModule>(
   }
 
   try {
-    // Check the actual package selected by the importer, including subpaths.
-    // Workspace sources above are part of the running framework itself.
+    // Supported Node versions have synchronous ESM resolution, which DNT
+    // preserves. require.resolve would miss import-only extension exports.
     if (typeof import.meta.resolve === "function") {
       const resolved = import.meta.resolve(packageSpecifier);
       const { checkResolvedExtensionVersion } = await import("./package-version.ts");

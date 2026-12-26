@@ -1,6 +1,6 @@
 import { basename, dirname, fromFileUrl, isAbsolute, join } from "#veryfront/compat/path";
 import { readExtensionManifest } from "./manifest-reader.ts";
-import { firstPartyVersions } from "../../scripts/build/first-party-versions.ts";
+import { firstPartyVersions } from "./first-party-versions.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { quoteDiagnosticString } from "./diagnostic-string.ts";
 import { EXTENSION_VALIDATION_ERROR } from "./errors.ts";

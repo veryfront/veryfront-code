@@ -2,7 +2,7 @@ import {
   IMPORT_FROM,
   IMPORT_TRIVIA,
 } from "../../src/modules/loader-shared/import-syntax.mjs";
-import { firstPartyVersions } from "./first-party-versions.ts";
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
 import { normalizeReactPeerDependencies } from "./npm-react-peers.ts";
 import {
   dirname,

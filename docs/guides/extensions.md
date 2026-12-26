@@ -20,10 +20,11 @@ see [Framework extensions](../concepts/framework-extensions.md).
 
 ## Choose compatible versions
 
-While extension contracts are in beta, use the same major and minor versions of
-`veryfront` and its first-party extensions. Patch versions can differ. For
-example, `veryfront@1.2.4` accepts `@veryfront/ext-content-mdx@1.2.3`. A new
-project created with CLI 1.2.4 requests `~1.2.4` for both packages.
+Use matching versions of `veryfront` and its first-party extensions for 0.x
+releases. Starting with 1.0, beta extension contracts allow different patches
+within the same minor version. For example, `veryfront@1.2.4` accepts
+`@veryfront/ext-content-mdx@1.2.3`. A new project created with CLI 1.2.4
+requests `~1.2.4` for both packages.
 
 For a release candidate, match the full version, including the `-rc` suffix
 and build number. If Veryfront reports a version mismatch, run the install

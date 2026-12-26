@@ -3,7 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VERSION } from "#cli/utils";
-import { firstPartyVersions } from "../../../scripts/build/first-party-versions.ts";
+import { firstPartyVersions } from "veryfront/extensions/first-party-import";
 import { join } from "veryfront/platform/path";
 
 import { createDenoConfig } from "./deno-config-generator.ts";
