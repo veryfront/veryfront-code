@@ -29,7 +29,7 @@ function manualClock() {
     /** Move to `at`, firing every timer due by then. */
     advanceTo(at: number) {
       now = at;
-      for (const [id, timer] of [...timers]) {
+      for (const [id, timer] of timers) {
         if (timer.at <= now) {
           timers.delete(id);
           timer.callback();
@@ -64,7 +64,10 @@ function pendingGate() {
             ? { approved: true, outcome: "approved" }
             : { approved: false, outcome: "denied" },
         );
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      signal?.addEventListener("abort", () => {
+        const reason: Error = signal.reason instanceof Error ? signal.reason : new Error("aborted");
+        reject(reason);
+      }, { once: true });
     });
   };
   return { gate, seen, decide: (approved: boolean) => decide!(approved) };

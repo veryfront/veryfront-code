@@ -233,7 +233,7 @@ export function waitForDelegatedApproval(
   expiresAtMs: number | undefined,
   abortSignal: AbortSignal | undefined,
   clock: DelegatedApprovalClock,
-  options?: DelegatedApprovalWaitOptions & { stopWhenApproved?: undefined },
+  options?: DelegatedApprovalWaitOptions & { stopWhenApproved?: never },
 ): Promise<DelegatedApprovalOutcome>;
 export function waitForDelegatedApproval(
   read: DelegatedApprovalStatusRead,
