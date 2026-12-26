@@ -13,6 +13,11 @@
  * hard deadline, at most the budget plus one such window and never past the run's own deadline,
  * bounds the total.
  *
+ * A wait never runs into the session's own stop: when the session would stop first (a run deadline
+ * shorter than the budget plus a wait, or an allowance already spent), the wait ends
+ * {@link APPROVAL_WAIT_REPORT_MARGIN_MS} before it, so the tool answers that the approval did not
+ * settle in time and the run can say so, rather than being cut off mid-wait.
+ *
  * These constants are the wait's own: `delegated-user-approval.ts` waits by them, so the wait
  * and its hold cannot drift apart.
  *
@@ -35,6 +40,32 @@ export const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
  */
 export const APPROVAL_WAIT_ALLOWANCE_MS = APPROVAL_WAIT_MAX_MS + APPROVAL_WAIT_GRACE_MS +
   APPROVAL_EXECUTION_WAIT_MS;
+
+/**
+ * How long before its session stops a wait gives up, so the run still has time to tell the
+ * person the approval did not settle: one more model turn.
+ */
+export const APPROVAL_WAIT_REPORT_MARGIN_MS = 60_000;
+
+/**
+ * When the session running a wait stops for certain, in epoch milliseconds: every wait held now
+ * counted as settling now (another wait settling can never bring the stop closer than this), plus,
+ * given `ownWaitEndsAt`, the caller's own wait held from now until then.
+ */
+export type SessionStopsAt = (ownWaitEndsAt?: number) => number;
+
+/**
+ * The latest a wait that began at `at` may run. `stopsBefore` is when the session stops for certain
+ * without the wait, `stopsAfter` with it held to its window's end (see {@link SessionStopsAt}).
+ * Settling a wait shortens its pause, so the time the run has left to report is then the budget it
+ * had left when the wait began: a wait begun with less than the margin left ends at once. Otherwise
+ * it ends the margin before the session's stop.
+ */
+export function approvalWaitEndsBy(at: number, stopsBefore: number, stopsAfter: number): number {
+  return stopsBefore - at < APPROVAL_WAIT_REPORT_MARGIN_MS
+    ? at
+    : stopsAfter - APPROVAL_WAIT_REPORT_MARGIN_MS;
+}
 
 /** What a held wait waits for, beyond the person's decision. */
 export type ApprovalWaitScope = {
@@ -72,10 +103,17 @@ export function approvalWaitWindowEnd(
 export interface ApprovalWaitBudget {
   /** When the budget ends as things stand, in epoch milliseconds; never past the hard deadline. */
   deadlineAt(): number;
+  /**
+   * When the budget ends for certain, whatever the waits held now do: each counted as settling
+   * now, plus, given `ownWaitEndsAt`, one more wait held from now until then. A held wait can only
+   * move the budget's end past this, never before it.
+   */
+  certainDeadlineAt(ownWaitEndsAt?: number): number;
   hold: HoldApprovalWait;
 }
 
 type Interval = { start: number; end: number };
+type Pause = Interval & { held: boolean };
 
 /** The time an interval list covers, overlaps counted once. */
 function coveredMs(intervals: readonly Interval[]): number {
@@ -120,21 +158,42 @@ export function createApprovalWaitBudget(input: {
    * Every wait's pause: a held wait's runs to its window's end, a settled wait's to when it
    * settled, if sooner. Never longer than the allowance, since the hard deadline caps the total.
    */
-  const pauses: Interval[] = [];
+  const pauses: Pause[] = [];
 
   const deadlineAt = () => Math.min(hardDeadlineAt, budgetDeadlineAt + coveredMs(pauses));
+
+  const certainDeadlineAt = (ownWaitEndsAt?: number) => {
+    const at = now();
+    const settledNow = pauses.map((pause) =>
+      pause.held
+        ? { start: pause.start, end: Math.max(pause.start, Math.min(pause.end, at)) }
+        : pause
+    );
+    const end = budgetDeadlineAt + coveredMs(settledNow);
+    // A budget already spent leaves no wait to add.
+    if (end <= at) return Math.min(hardDeadlineAt, end);
+    const own = ownWaitEndsAt !== undefined && Number.isFinite(ownWaitEndsAt)
+      ? Math.max(0, ownWaitEndsAt - at)
+      : 0;
+    return Math.min(hardDeadlineAt, end + own);
+  };
 
   const hold: HoldApprovalWait = (expiresAtMs, scope) => {
     const at = now();
     // The budget already ended: the session stops on its own, and nothing pauses it now.
     if (at >= deadlineAt()) return () => {};
-    const pause: Interval = { start: at, end: approvalWaitWindowEnd(at, expiresAtMs, scope) };
+    const pause: Pause = {
+      start: at,
+      end: approvalWaitWindowEnd(at, expiresAtMs, scope),
+      held: true,
+    };
     pauses.push(pause);
     onChange();
     let released = false;
     return () => {
       if (released) return;
       released = true;
+      pause.held = false;
       const settledAt = now();
       if (settledAt < pause.end) {
         pause.end = Math.max(pause.start, settledAt);
@@ -143,5 +202,5 @@ export function createApprovalWaitBudget(input: {
     };
   };
 
-  return Object.freeze({ deadlineAt, hold });
+  return Object.freeze({ deadlineAt, certainDeadlineAt, hold });
 }

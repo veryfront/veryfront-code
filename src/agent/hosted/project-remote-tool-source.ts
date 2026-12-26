@@ -20,6 +20,7 @@ import {
   type ProjectScopedRemoteToolCatalogOptions,
   type ProjectScopedRemoteToolDefaultProjectId,
   type ProjectScopedRemoteToolOptions,
+  withProjectNameReader,
 } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import {
   createRemoteMCPToolSource,
@@ -529,7 +530,7 @@ function createRunCachedHostedProjectRemoteToolSource(
     }
   }
 
-  return inheritTrustedPlatformSource(input.source, {
+  const hosted: RemoteToolSource = inheritTrustedPlatformSource(input.source, {
     id: input.source.id,
     ...forwardDispose(catalogSource),
     listTools: (context) =>
@@ -657,6 +658,12 @@ function createRunCachedHostedProjectRemoteToolSource(
       return result;
     },
   });
+  return withProjectNameReader(
+    toolCatalog,
+    hosted,
+    (read) => (context) =>
+      trace ? trace("chat.listRemoteTools", () => read(context)) : read(context),
+  );
 }
 
 /** Input payload for create hosted project remote tool sources. */
@@ -800,7 +807,7 @@ function createHostedProjectRemoteToolSourceFromConfig(
   );
   if (!isPlatform) return hostedSource;
   const platformSource = createLivePlatformMcpSource(hostedSource);
-  return inheritTrustedPlatformSource(platformSource, {
+  const filtered: RemoteToolSource = inheritTrustedPlatformSource(platformSource, {
     id: platformSource.id,
     ...forwardDispose(platformSource),
     listTools: async (context) =>
@@ -812,6 +819,11 @@ function createHostedProjectRemoteToolSourceFromConfig(
       return platformSource.executeTool(name, args, context);
     },
   });
+  return withProjectNameReader(
+    platformSource,
+    filtered,
+    (read) => async (context) => (await read(context)).filter(({ name }) => isAllowedName(name)),
+  );
 }
 
 export function createHostedMcpToolPolicySource(

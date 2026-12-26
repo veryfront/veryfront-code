@@ -2,6 +2,7 @@
 title: "veryfront/head"
 description: "React head exports for document metadata rendering."
 order: 15
+status: stable
 ---
 
 ## Import

@@ -2,6 +2,7 @@
 title: "veryfront/cli"
 description: "Veryfront CLI entry point."
 order: 5
+status: stable
 ---
 
 ## Examples

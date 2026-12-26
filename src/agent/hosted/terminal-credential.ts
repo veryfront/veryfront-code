@@ -41,7 +41,7 @@ import {
   isCanonicalFileMutationTool,
   isRunEventWriterTool,
 } from "#veryfront/tool/platform-tool-policy.ts";
-import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
+import { createSharedPlatformMCPConfig } from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
@@ -271,7 +271,7 @@ export function hostedTerminalToolSourceFactory(
     };
     // Only the ordinary source runs discovery; the credential-specialized
     // sources reuse the protocol and header annotations it records.
-    const shared = shareRemoteMCPProtocolState(config);
+    const shared = createSharedPlatformMCPConfig(config);
     const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
     // Project calls by the verified current run, reads included, carry its exact-run
     // event authority so that project mutations are accepted. Run event log tools

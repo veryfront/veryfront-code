@@ -1493,6 +1493,12 @@ export const historicalToolSummaries: Record<string, IntegrationEndpointHistoric
     "outputFields": [{ "name": "nextPageToken" }, { "name": "resultSizeEstimate" }],
     "omitted": "large email bodies and provider-specific payload fields",
   },
+  "gmail__list_filters": {
+    "collectionKeys": ["filter", "data"],
+    "collectionName": "filters",
+    "itemFields": [{ "name": "id" }],
+    "omitted": "filter criteria and actions",
+  },
   "gmail__list_history": {
     "collectionKeys": ["history", "data"],
     "collectionName": "history",

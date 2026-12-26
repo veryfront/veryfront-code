@@ -26812,6 +26812,7 @@ export const connectors: IntegrationConfig[] = [
       "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
       "tokenUrl": "https://oauth2.googleapis.com/token",
       "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "optionalScopes": ["https://www.googleapis.com/auth/gmail.settings.basic"],
       "requiredApis": [{
         "name": "Gmail API",
         "enableUrl": "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
@@ -27552,6 +27553,118 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "gmail__list_filters",
+      "name": "List Filters",
+      "description": "List filters",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["filter", "data"],
+            "collectionName": "filters",
+            "itemFields": [{ "name": "id" }],
+            "omitted": "filter criteria and actions",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_filter",
+      "name": "Get Filter",
+      "description": "Get filter",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__create_filter",
+      "name": "Create Filter",
+      "description": "Create filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "body": {
+          "criteria": {
+            "type": "object",
+            "description":
+              "Match incoming mail by sender, recipient, subject, Gmail search query, attachments or size in bytes",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "from": { "type": "string", "minLength": 1 },
+                "to": { "type": "string", "minLength": 1 },
+                "subject": { "type": "string", "minLength": 1 },
+                "query": { "type": "string", "minLength": 1 },
+                "negatedQuery": { "type": "string", "minLength": 1 },
+                "hasAttachment": { "type": "boolean" },
+                "excludeChats": { "type": "boolean" },
+                "size": { "type": "integer", "minimum": 0 },
+                "sizeComparison": { "type": "string", "enum": ["larger", "smaller"] },
+              },
+            },
+            "required": true,
+          },
+          "action": {
+            "type": "object",
+            "description": "Add or remove label IDs on matching mail. Remove INBOX to archive.",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "addLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+                "removeLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gmail__delete_filter",
+      "name": "Delete Filter",
+      "description": "Delete filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "summarize_emails",
@@ -27611,6 +27724,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests gmail.modify for reading, drafts, sending, labels, and reversible Trash. Permanent message and thread deletion is not exposed.",
         "Every list, get and search tool is read-only. Tools that send, draft, label, archive, trash or delete mail are marked as writes and need write authority.",
         "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only.",
+        "List Filters and Get Filter use gmail.modify. Create Filter and Delete Filter require gmail.settings.basic. Reconnect with this scope before changing filters.",
       ],
       "documentation": "https://developers.google.com/workspace/gmail/api/guides",
     },
@@ -54516,6 +54630,145 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_importers",
+      "name": "List Importers",
+      "description": "List importers with status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_importer",
+      "name": "Get Importer",
+      "description": "Get importer status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers/{importerId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "importerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Importer ID from List Importers (mprt_...)",
+            "required": true,
+            "pattern": "^mprt_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_batch_job",
+      "name": "Get Batch Job",
+      "description": "Get batch job status and counts",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_batch_job_errors",
+      "name": "List Batch Job Errors",
+      "description": "List batch errors (possible personal data)",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}/errors",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description":
+              "Batch job ID (mprtpr_...) from data.id in Persona's job creation response. Error rows may include personal data from the original submission.",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of row errors per page (1 to 100, default 50)",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the last row-number for the next page. Omit pageBefore.",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "number",
+            "in": "query",
+            "description": "Use the first row-number for the previous page. Omit pageAfter.",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
       "id": "persona__list_lists",
       "name": "List Lists",
       "description": "List block and allow lists",
@@ -54796,6 +55049,7 @@ export const connectors: IntegrationConfig[] = [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
         "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+        "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
         "List Lists and Get List require the list.read permission on your Persona API key.",
         "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",

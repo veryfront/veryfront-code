@@ -1,7 +1,8 @@
 ---
 title: "veryfront/security"
 description: "Security layer for input validation with size limits, application authentication, CORS configuration, CSP and security headers, path traversal prevention, and secure filesystem access."
-order: 39
+order: 37
+status: stable
 ---
 
 ## Import

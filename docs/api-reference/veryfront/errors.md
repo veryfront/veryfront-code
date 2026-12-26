@@ -2,6 +2,7 @@
 title: "veryfront/errors"
 description: "Structured error system with slug-based registry, RFC 9457 HTTP problem details, error boundaries for HTTP and CLI, and user-friendly formatting."
 order: 9
+status: stable
 ---
 
 ## Import
@@ -283,6 +284,8 @@ These import paths group focused functionality under this module. Each is a sepa
 
 ### `veryfront/errors/general`
 
+**Deprecated:** this import path repeats another one and will be removed.
+
 ```ts
 import { ALREADY_EXISTS, AUTHENTICATION_REQUIRED, FILE_NOT_FOUND } from "veryfront/errors/general";
 ```
@@ -309,6 +312,8 @@ import { ALREADY_EXISTS, AUTHENTICATION_REQUIRED, FILE_NOT_FOUND } from "veryfro
 | `UNKNOWN_ERROR`           |                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/errors/error-registry/general.ts) |
 
 ### `veryfront/errors/module`
+
+**Deprecated:** this import path repeats another one and will be removed.
 
 ```ts
 import {
