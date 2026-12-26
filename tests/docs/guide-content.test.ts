@@ -515,6 +515,17 @@ describe("guide content contracts", () => {
     assertEquals(guide.includes("skips the browser readiness probe"), false);
   });
 
+  it("keeps host-only broker and executor entry points out of the guides", async () => {
+    const hostOnly =
+      /veryfront\/(internal\/|agent\/(managed-broker|trusted-broker|executor-runtime)|server\/http-)/;
+    const guides = new URL("docs/guides/", repoRoot);
+    for await (const file of Deno.readDir(guides)) {
+      if (!file.name.endsWith(".md")) continue;
+      const guide = await Deno.readTextFile(new URL(file.name, guides));
+      assertEquals(hostOnly.exec(guide)?.[0], undefined, file.name);
+    }
+  });
+
   it("keeps self-hosting independent from Veryfront Cloud", async () => {
     const guide = await Deno.readTextFile(
       new URL("docs/guides/self-hosting.md", repoRoot),
