@@ -209,15 +209,18 @@ export async function projectSessionResponse(
       const current = await sessionChangeMarker(cookie);
       const paired = await matchingSession(cookie, result.sessionDigest);
       if (!paired && current !== state.callbackMarker) return refuse(409);
-      // Without a pair, the page and its subrequests can see different paths.
-      // Neither marker can authorize a different legacy token.
-      const markers = state.callbackMarker !== current || state.marker === current
-        ? current
-        : state.marker + "~" + current;
+      // When the page and callback demonstrably have different cookie
+      // scopes, an asset may see neither. Only an independently authenticated
+      // flow with no paired session to lose may add the empty-cookie case.
+      const markers = new Set([current]);
+      if (state.callbackMarker === current && state.marker !== current) {
+        markers.add(state.marker);
+        if (!paired) markers.add(await sessionChangeMarker(""));
+      }
       return redirect(
         state.destination.href,
         clear,
-        HOST_SESSION + "=" + result.token + "~" + markers + "; " +
+        HOST_SESSION + "=" + result.token + "~" + [...markers].join("~") + "; " +
           attributes + "; Max-Age=" + result.expires_in,
       );
     } catch {

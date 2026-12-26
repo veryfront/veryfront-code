@@ -186,7 +186,7 @@ export async function resolveProxyRequestToken(
   if (
     hosted && (config.projectSessions || hostCookie !== undefined)
   ) {
-    const [proof, marker, callbackMarker] = hostCookie?.split("~") ?? [];
+    const [proof, ...markers] = hostCookie?.split("~") ?? [];
     projectSession = proof && config.apiBaseUrl
       ? await verifyProjectSession(proof, config.apiBaseUrl, host)
       : undefined;
@@ -205,7 +205,7 @@ export async function resolveProxyRequestToken(
         const current = await sessionChangeMarker(cookies);
         if (
           projectSession.independentUntil <= Date.now() / 1000 ||
-          (marker !== undefined && marker !== current && callbackMarker !== current)
+          (markers.length > 0 && !markers.includes(current))
         ) {
           projectSession = undefined;
         }

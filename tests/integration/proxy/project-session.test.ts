@@ -215,6 +215,42 @@ describe("project session across proxy, API and CLI", () => {
             v.startsWith("__Host-authToken=")
           )!.split(";")[0]!;
           assertEquals(await visit("/dashboard", shared + "; " + completed), undefined);
+          const atPage = await visit("/dashboard", shared);
+          const redirect = new URL(atPage.headers.get("location")!);
+          const atCallback = await visit(
+            redirect.pathname + redirect.search,
+            atPage.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=path-specific",
+          );
+          const challenge2 = new URL(atCallback.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const done = await visit(
+            "/_vf/project-session?code=" + "a".repeat(43) + "&state=" +
+              await sessionDigest(challenge2),
+            atCallback.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=path-specific",
+          );
+          const independent = done.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          assertEquals(
+            (await handler.processRequest(resource("/assets/page.js", independent))).error,
+            undefined,
+          );
+          assertEquals(
+            await handler.getTokenForApi(resource("/_vf/api/project", independent)),
+            token,
+          );
+          assertEquals(
+            (await handler.processRequest(request(independent + "; authToken=new-login"))).error
+              ?.status,
+            302,
+          );
+          claims.independentUntil -= 301;
+          assertEquals(
+            await handler.getTokenForApi(resource("/_vf/api/project", independent)),
+            undefined,
+          );
+          claims.independentUntil += 301;
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);
