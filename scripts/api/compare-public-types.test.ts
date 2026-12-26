@@ -247,6 +247,24 @@ describe("comparePublicTypes", () => {
       ["f member-removed"],
     ],
     [
+      "a property that a readonly index signature replaced",
+      "export declare function f(): { x?: string };",
+      "export declare function f(): { readonly [k: string]: string | undefined };",
+      ["f became-readonly"],
+    ],
+    [
+      "another default type of a generic function",
+      "export declare function f<T = string>(): T;",
+      "export declare function f<T = number>(): T;",
+      ["f default-changed"],
+    ],
+    [
+      "a removed default type of a generic method",
+      "export interface A { f<T = string>(): T }",
+      "export interface A { f<T>(): T }",
+      ["A default-changed"],
+    ],
+    [
       "a removed index signature",
       "export declare function f(): { x: 1; [k: string]: number };",
       "export declare function f(): { x: 1 };",
@@ -381,6 +399,23 @@ describe("comparePublicTypes", () => {
     );
   });
 
+  it("compares the module in a module type", () => {
+    const entry = 'export declare function f(): typeof import("./private.js");';
+    const compare = (before: string, after: string) =>
+      comparePublicTypes(
+        tree({ a: entry, private: before }),
+        tree({ a: entry, private: after }),
+        { entries: ["./a"] },
+      ).breaks.map(({ name, kind }) => `${name} ${kind}`);
+    const old = "export declare const x: string;";
+    assertEquals(compare(old, old), []);
+    assertEquals(compare(old, old + "\nexport declare const y: 1;"), []);
+    assertEquals(
+      compare(old, "export declare const x: number;"),
+      ["f value-changed"],
+    );
+  });
+
   it("compares the exports of a re-exported module", () => {
     const compare = (after: string) =>
       comparePublicTypes(
@@ -428,6 +463,10 @@ describe("comparePublicTypes", () => {
         [
           "export type A = { x: string } | { z: string };",
           "export type A = { z: string; w?: 1 } | { x: string; y?: 1 };",
+        ],
+        [
+          "export declare function f<T = { a: 1 }, U = T>(): U;",
+          "export declare function f<T = { a: 1; b: 2 }, U = T>(x?: 1): U;",
         ],
         // Nobody can pass a forbidden key.
         [

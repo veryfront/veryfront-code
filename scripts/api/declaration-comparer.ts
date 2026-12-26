@@ -47,7 +47,8 @@ export function createDeclarationComparer(
     const visit = (node: ts.Node): void => {
       result.computes ||= ts.isConditionalTypeNode(node) ||
         ts.isIndexedAccessTypeNode(node) || ts.isMappedTypeNode(node);
-      if (ts.isIdentifier(node)) {
+      // `typeof import("./a.js")` depends on everything that module exports.
+      if (ts.isIdentifier(node) || isModuleType(node)) {
         const found = checker.getSymbolAtLocation(node);
         const target = found && resolveAlias(checker, found);
         if (target && target !== symbol && isPackageDeclaration(target)) {
@@ -62,10 +63,23 @@ export function createDeclarationComparer(
         ? declaration.parent.parent
         : declaration;
       const file = node.getSourceFile();
-      result.text += ts.isSourceFile(node)
-        ? file.fileName.replace(/^\/(?:old|new)/, "")
-        : printer.printNode(ts.EmitHint.Unspecified, node, file) + "\n";
-      if (!ts.isSourceFile(node)) visit(declaration);
+      if (ts.isSourceFile(node)) {
+        const exports = isPackageDeclaration(symbol)
+          ? checker.getExportsOfModule(symbol)
+          : [];
+        exports.sort((a, b) => a.name < b.name ? -1 : 1);
+        const names = exports.map(({ name }) => name).join();
+        const path = file.fileName.replace(/^\/(?:old|new)/, "");
+        result.text += `${path} ${names}\n`;
+        result.refs.push(
+          ...exports.map((item) => resolveAlias(checker, item))
+            .filter(isPackageDeclaration),
+        );
+        continue;
+      }
+      result.text += printer.printNode(ts.EmitHint.Unspecified, node, file) +
+        "\n";
+      visit(declaration);
     }
     return result;
   };
@@ -131,6 +145,13 @@ export function createDeclarationComparer(
   const sameText = (before: ts.Symbol, after: ts.Symbol): boolean =>
     describe(before).text === describe(after).text;
   return { same, sameText, computes };
+}
+
+/** The path in `import("./a.js")` when the type is the module itself. */
+function isModuleType(node: ts.Node): node is ts.StringLiteral {
+  const type = node.parent?.parent;
+  return ts.isStringLiteral(node) && type !== undefined &&
+    ts.isImportTypeNode(type) && !type.qualifier;
 }
 
 /** A top-level declaration inside one of the two packages. */

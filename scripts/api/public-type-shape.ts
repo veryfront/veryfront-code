@@ -18,6 +18,7 @@ import { ts } from "#ts-morph/bootstrap";
 export type ShapeBreakKind =
   | "became-any"
   | "became-readonly"
+  | "default-changed"
   | "assertion-changed"
   | "member-removed"
   | "not-compared"
@@ -301,8 +302,14 @@ class ShapeWalk {
       const other = others.get(property.escapedName);
       if (!other) {
         const index = this.#indexFor(after, property);
-        if (index) this.#next(pair, type, index, name);
-        // `key?: never` only forbids the key, so nobody can be using it.
+        if (index) {
+          if (
+            position === "output" && index.isReadonly && !isReadonly(property)
+          ) {
+            this.#report("became-readonly", name, "is now `readonly`.");
+          }
+          this.#next(pair, type, index.type, name);
+        } // `key?: never` only forbids the key, so nobody can be using it.
         else if (!isAlways(type, NO_VALUE)) {
           this.#report("member-removed", name, "is gone.");
         }
@@ -319,8 +326,8 @@ class ShapeWalk {
     }
   }
 
-  /** The type of the index signature that still covers a removed property. */
-  #indexFor(type: ts.Type, property: ts.Symbol): ts.Type | undefined {
+  /** The index signature that still covers a removed property. */
+  #indexFor(type: ts.Type, property: ts.Symbol): ts.IndexInfo | undefined {
     let covering = ts.TypeFlags.String;
     if (String(property.escapedName).startsWith("__@")) {
       covering = ts.TypeFlags.ESSymbol;
@@ -328,7 +335,7 @@ class ShapeWalk {
       covering |= ts.TypeFlags.Number;
     }
     return this.checker.getIndexInfosOfType(type)
-      .find((info) => (info.keyType.flags & covering) !== 0)?.type;
+      .find((info) => (info.keyType.flags & covering) !== 0);
   }
 
   /** A project can set a public property of a class instance. */
@@ -454,6 +461,7 @@ class ShapeWalk {
     }
     if (pair.position === "output") {
       this.#compareAssertions({ ...pair, generic }, before, after);
+      this.#compareTypeDefaults({ ...pair, generic }, before, after);
     }
     this.#next(
       { ...pair, generic },
@@ -461,6 +469,37 @@ class ShapeWalk {
       after.getReturnType(),
       `${pair.path}()`,
     );
+  }
+
+  /** `f<T = string>(): T` returns the default when a call gives no `T`. */
+  #compareTypeDefaults(
+    pair: Pair,
+    before: ts.Signature,
+    after: ts.Signature,
+  ): void {
+    const params = before.typeParameters ?? [];
+    for (const [index, param] of params.entries()) {
+      const old = param.getDefault();
+      const other = after.typeParameters?.[index];
+      // Without type parameters, the result has one type that is compared.
+      if (!old || !after.typeParameters) continue;
+      const now = other?.getDefault();
+      const isSame = now !== undefined &&
+        (this.checker.isTypeAssignableTo(now, old) ||
+          // `U = T`: two copies of `T` are never assignable.
+          (params.includes(old as ts.TypeParameter) &&
+            params.indexOf(old as ts.TypeParameter) ===
+              after.typeParameters.indexOf(now as ts.TypeParameter)));
+      if (isSame) this.#next(pair, old, now, `${pair.path}<${index}>`);
+      else {
+        const label = param.symbol.name;
+        this.#report(
+          "default-changed",
+          pair.path,
+          `has another default for type parameter \`${label}\`.`,
+        );
+      }
+    }
   }
 
   /** `asserts x is T` returns `void`, so its return type says nothing. */
