@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { finalizeConversationAgentRun } from "../conversation/durable.ts";
 import { terminalRoute } from "../conversation/terminal-route.ts";
@@ -116,17 +117,57 @@ function externalAgentWorkerRequestMessage(
   });
 }
 
+// These aliases belong to the REST envelope. Nested values use their native protocol keys.
+const snapshotAliases = {
+  task_id: "taskId",
+  task_input: "taskInput",
+  agent_service_id: "agentServiceId",
+  agent_source: "agentSource",
+  managed_runtime_source: "managedRuntimeSource",
+  allow_delegation: "allowDelegation",
+  agent_config: "agentConfig",
+  required_tools: "requiredTools",
+  agent_identity: "agentIdentity",
+  server_resolved_platform_tools: "serverResolvedPlatformTools",
+  server_resolved_client_tool_catalog: "serverResolvedClientToolCatalog",
+  local_noncharge_admission: "localNonchargeAdmission",
+  forwarded_props: "forwardedProps",
+  integration_connection_bindings: "integrationConnectionBindings",
+  trace_context: "traceContext",
+  trigger_principal: "triggerPrincipal",
+} as const;
+
 function externalAgentWorkerRequestSnapshot(
   v: SchemaValidator,
 ): Schema<ExternalAgentWorkerRequestSnapshot> {
-  return v.object({
+  const snapshot = v.record(v.string(), v.unknown()).superRefine((input, ctx) => {
+    for (const [canonical, legacy] of Object.entries(snapshotAliases)) {
+      if (
+        input[canonical] !== undefined && input[legacy] !== undefined &&
+        !isDeepStrictEqual(input[canonical], input[legacy])
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: [canonical],
+          message: `${canonical} conflicts with ${legacy}`,
+        });
+      }
+    }
+  }).transform((input) => {
+    const normalized = { ...input };
+    for (const [canonical, legacy] of Object.entries(snapshotAliases)) {
+      if (input[canonical] !== undefined) normalized[legacy] = input[canonical];
+    }
+    return normalized;
+  });
+  return snapshot.pipe(v.object({
     taskId: v.string().optional(),
     messages: v.array(externalAgentWorkerRequestMessage(v)),
     tools: v.array(v.unknown()).default([]),
     context: v.array(v.unknown()).default([]),
     forwardedProps: v.record(v.string(), v.unknown()).optional(),
     traceContext: v.unknown().optional(),
-  });
+  }));
 }
 
 /** Zod schema for external agent worker request snapshot. */

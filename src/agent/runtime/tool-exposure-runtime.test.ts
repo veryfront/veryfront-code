@@ -662,6 +662,7 @@ for (const mode of ["generate", "stream"] as const) {
     const browseContext = JSON.stringify(model.calls[1]);
     assert(browseContext.includes("read_release_marker"));
     assertEquals(browseContext.includes("denied_tool"), false);
+    assertEquals(browseContext.includes('"signature":'), false);
     assertEquals(model.toolNames(0), ["veryfront__tool_search"]);
     assertEquals(model.toolNames(1), ["veryfront__tool_search"]);
     assertEquals(model.toolNames(2), ["read_release_marker"]);
@@ -741,6 +742,9 @@ for (const mode of ["generate", "stream"] as const) {
     assert(JSON.stringify(model.calls[3]).includes("cursor, and limit as top-level fields"));
     const searchContext = JSON.stringify(model.calls[4]);
     assert(searchContext.includes("read_release_marker"));
+    assert(searchContext.includes('"signature":"()"'));
+    assert(searchContext.includes("pass its exact name as query"));
+    assertEquals(searchContext.includes("use schema with one exact deferred name"), false);
     assertEquals(model.toolNames(4), ["veryfront__tool_search"]);
     assert(JSON.stringify(model.calls[5]).includes("inputSchema"));
     assert(JSON.stringify(model.calls[5]).includes("outputSchema"));
@@ -1183,4 +1187,83 @@ it("offers the same explicit group retry for metadata and loading misses", async
     ["veryfront__tool_search"],
     ["list_people"],
   ]);
+});
+
+it("previews signatures for available and deferred group members without loading schemas", async () => {
+  const model = scriptedModel([
+    {
+      toolCalls: [{ id: "load", name: "veryfront__tool_search", input: { query: "outlook__get" } }],
+    },
+    {
+      toolCalls: [{
+        id: "preview",
+        name: "veryfront__tool_search",
+        input: { search: "outlook__" },
+      }],
+    },
+    { text: "done" },
+  ], { modelId: "hosted/group-preview", only: "generate" });
+  const assistant = agent(
+    {
+      id: "group-preview",
+      model: "hosted/group-preview",
+      system: "Compare the mail tools.",
+      skills: false,
+      tools: { outlook__get: true, outlook__list: true },
+      toolLoading: "deferred",
+      __vfAllowedRemoteTools: ["outlook__get", "outlook__list"],
+      __vfRemoteToolSources: [{
+        id: "outlook",
+        listTools: () =>
+          Promise.resolve<ToolDefinition[]>([
+            {
+              name: "outlook__get",
+              description: "Read a message",
+              parameters: {
+                type: "object",
+                properties: { id: { type: "string" } },
+                required: ["id"],
+              },
+            },
+            {
+              name: "outlook__list",
+              description: "List messages",
+              parameters: {
+                type: "object",
+                properties: { limit: { type: "integer", default: 10 } },
+              },
+            },
+          ]),
+        executeTool: () => {
+          throw new Error("Unexpected execution");
+        },
+      }],
+      maxSteps: 3,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "Compare the mail tools." });
+  const preview = response.toolCalls[1]!.result as {
+    loadedCount: number;
+    matches: unknown[];
+    nextStep: string;
+  };
+  assertEquals(preview.loadedCount, 0);
+  assertEquals(model.toolNames(1), ["outlook__get", "veryfront__tool_search"]);
+  assertEquals(model.toolNames(2), model.toolNames(1));
+  assertEquals(preview.matches, [
+    {
+      name: "outlook__get",
+      description: "Read a message",
+      status: "available",
+      signature: "(id: string)",
+    },
+    {
+      name: "outlook__list",
+      description: "List messages",
+      status: "deferred",
+      signature: "(limit?: integer)",
+    },
+  ]);
+  assert(preview.nextStep.includes("query"));
 });

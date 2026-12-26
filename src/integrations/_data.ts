@@ -26812,6 +26812,7 @@ export const connectors: IntegrationConfig[] = [
       "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
       "tokenUrl": "https://oauth2.googleapis.com/token",
       "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "optionalScopes": ["https://www.googleapis.com/auth/gmail.settings.basic"],
       "requiredApis": [{
         "name": "Gmail API",
         "enableUrl": "https://console.cloud.google.com/apis/library/gmail.googleapis.com",
@@ -27552,6 +27553,118 @@ export const connectors: IntegrationConfig[] = [
           },
         },
       },
+    }, {
+      "id": "gmail__list_filters",
+      "name": "List Filters",
+      "description": "List filters",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["filter", "data"],
+            "collectionName": "filters",
+            "itemFields": [{ "name": "id" }],
+            "omitted": "filter criteria and actions",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__get_filter",
+      "name": "Get Filter",
+      "description": "Get filter",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "gmail__create_filter",
+      "name": "Create Filter",
+      "description": "Create filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "body": {
+          "criteria": {
+            "type": "object",
+            "description":
+              "Match incoming mail by sender, recipient, subject, Gmail search query, attachments or size in bytes",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "from": { "type": "string", "minLength": 1 },
+                "to": { "type": "string", "minLength": 1 },
+                "subject": { "type": "string", "minLength": 1 },
+                "query": { "type": "string", "minLength": 1 },
+                "negatedQuery": { "type": "string", "minLength": 1 },
+                "hasAttachment": { "type": "boolean" },
+                "excludeChats": { "type": "boolean" },
+                "size": { "type": "integer", "minimum": 0 },
+                "sizeComparison": { "type": "string", "enum": ["larger", "smaller"] },
+              },
+            },
+            "required": true,
+          },
+          "action": {
+            "type": "object",
+            "description": "Add or remove label IDs on matching mail. Remove INBOX to archive.",
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "addLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+                "removeLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": { "type": "string", "minLength": 1 },
+                },
+              },
+            },
+            "required": true,
+          },
+        },
+      },
+    }, {
+      "id": "gmail__delete_filter",
+      "name": "Delete Filter",
+      "description": "Delete filter",
+      "requiresWrite": true,
+      "kind": "write",
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$",
+          },
+        },
+      },
     }],
     "prompts": [{
       "id": "summarize_emails",
@@ -27611,6 +27724,7 @@ export const connectors: IntegrationConfig[] = [
         "The connection requests gmail.modify for reading, drafts, sending, labels, and reversible Trash. Permanent message and thread deletion is not exposed.",
         "Every list, get and search tool is read-only. Tools that send, draft, label, archive, trash or delete mail are marked as writes and need write authority.",
         "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only.",
+        "List Filters and Get Filter use gmail.modify. Create Filter and Delete Filter require gmail.settings.basic. Reconnect with this scope before changing filters.",
       ],
       "documentation": "https://developers.google.com/workspace/gmail/api/guides",
     },
@@ -54304,6 +54418,107 @@ export const connectors: IntegrationConfig[] = [
         },
       },
     }, {
+      "id": "persona__list_user_audit_logs",
+      "name": "List User Audit Logs",
+      "description": "List user audit logs",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_user_audit_log",
+      "name": "Get User Audit Log",
+      "description": "Get a user audit log",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs/{userAuditLogId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "userAuditLogId": {
+            "type": "string",
+            "in": "path",
+            "description": "User audit log ID from List User Audit Logs (ual_...)",
+            "required": true,
+            "pattern": "^ual_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__search_webhook_events",
+      "name": "Search Webhook Events",
+      "description": "Search webhook delivery events",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/webhook-events/search",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description":
+              'Persona search predicate or boolean query. For failed deliveries use {"attribute":"status","operator":"eq","value":"failed"}. Other attributes include webhook_id, event_id, event_name and updated_at. Only updated_at supports range operators.',
+          },
+          "sort": {
+            "type": "object",
+            "description": 'Sort order, for example {"attribute":"updated_at","direction":"desc"}.',
+          },
+          "page": {
+            "type": "object",
+            "description":
+              "Page size and optional after or before cursor. Use the decoded page[after] value from links.next as after with the same query and sort.",
+          },
+        },
+      },
+    }, {
       "id": "persona__list_inquiry_templates",
       "name": "List Inquiry Templates",
       "description": "List inquiry templates",
@@ -54393,6 +54608,124 @@ export const connectors: IntegrationConfig[] = [
             "required": true,
             "pattern": "^itmpl_[A-Za-z0-9_-]+$",
             "queryName": "filter[inquiry-template-id]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_workflow_runs",
+      "name": "List Workflow Runs",
+      "description": "List workflow runs, most recent first",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "description": "Workflow run status to filter by, such as in_progress",
+            "queryName": "filter[status]",
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "Number of results per page",
+            "queryName": "page[size]",
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[after] value from links.next to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+        },
+      },
+    }, {
+      "id": "persona__get_workflow_run",
+      "name": "Get Workflow Run",
+      "description": "Get a workflow run by ID",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs/{workflowRunId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowRunId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow run ID from List Workflow Runs (wfr_...)",
+            "required": true,
+            "pattern": "^wfr_[A-Za-z0-9_-]+$",
+          },
+        },
+      },
+    }, {
+      "id": "persona__list_workflow_versions",
+      "name": "List Workflow Versions",
+      "description": "List workflow versions",
+      "requiresWrite": false,
+      "kind": "read",
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$",
+          },
+          "workflowId": {
+            "type": "string",
+            "in": "query",
+            "description":
+              "Workflow ID from a run’s workflow relationship or the Persona dashboard (wfl_...)",
+            "required": true,
+            "pattern": "^wfl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[workflow-id]",
           },
           "pageSize": {
             "type": "number",
@@ -54583,7 +54916,9 @@ export const connectors: IntegrationConfig[] = [
       }],
       "notes": [
         "PERSONA_API_KEY is required; without it every tool fails closed.",
+        "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
         "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+        "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
         "Approve Inquiry and Decline Inquiry are marked as writes and need write authority; the other tools are read-only.",
       ],
       "documentation": "https://docs.withpersona.com/api-reference",

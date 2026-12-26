@@ -52,6 +52,23 @@ grants remain active until the user revokes access and reconnects. Update the
 Google Cloud consent configuration to match the runtime scopes before recording
 verification evidence.
 
+List and get Gmail filters with `gmail.modify`. Creating and deleting filters
+require the additional `gmail.settings.basic` scope. Add it to the Google Cloud
+consent screen. In a scaffolded app, set `GMAIL_FILTER_WRITES_ENABLED=true`
+and restart the app. The option defaults to `false`. Hosted projects request
+the scope when their tool policy allows either filter write. Reconnect Gmail
+to grant the additional scope before using either tool.
+
+To archive incoming newsletters, call
+`gmail__create_filter` with these arguments.
+
+```json
+{
+  "criteria": { "from": "news@example.com" },
+  "action": { "removeLabelIds": ["INBOX"] }
+}
+```
+
 ## Calendar result pages
 
 The endpoints for `calendar__list_events` and `calendar__list_calendars` return

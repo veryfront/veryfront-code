@@ -2,6 +2,7 @@
 title: "veryfront/embedding"
 description: "RAG primitives for chunking, embedding, and similarity search."
 order: 8
+status: stable
 ---
 
 ## Import

@@ -2,6 +2,7 @@
 title: "veryfront/conversations"
 description: "Conversations: the durable threads of messages, branches, participants and read state between people and agents. Runs and input requests of a conversation are in `veryfront/runs/target`."
 order: 7
+status: stable
 ---
 
 ## Import
