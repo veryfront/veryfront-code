@@ -96,6 +96,17 @@ function parseSummary(summary: string): SummaryPart[] {
   return parts;
 }
 
+/** @internal The arguments a summary names, in order. */
+export function summaryArgumentNames(summary: string): string[] {
+  const parts = parseSummary(summary);
+  const names: string[] = [];
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index]!;
+    if ("name" in part) names[names.length] = part.name;
+  }
+  return names;
+}
+
 /** The argument names a JSON input schema declares, or undefined when it declares none. */
 function declaredArguments(schema: JsonSchema | undefined): Record<string, unknown> | undefined {
   if (schema === null || typeof schema !== "object" || isArray(schema)) return undefined;

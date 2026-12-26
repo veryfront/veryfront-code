@@ -1,4 +1,5 @@
 import { normalizeToolDisplay } from "./display.ts";
+import { snapshotSensitiveArguments } from "./sensitive-arguments.ts";
 import {
   askToolCallApproval,
   type NamedToolApprovalPolicy,
@@ -131,6 +132,11 @@ export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T 
   const dependencies = createdTool.delegatedPlatformTools;
   // A copy made outside `tool()` is checked here too, so every registered tool holds a valid list.
   const actsForPerson = snapshotActsForPerson(createdTool.actsForPerson, createdTool.id);
+  const sensitiveArguments = snapshotSensitiveArguments(
+    createdTool.sensitiveArguments,
+    createdTool.id,
+    createdTool.inputSchemaJson,
+  );
   objectDefineProperty(createdTool, "id", {
     value: createdTool.id,
     enumerable: true,
@@ -146,6 +152,12 @@ export function sealToolPlatformDependencies<T extends Tool>(createdTool: T): T 
   objectDefineProperty(createdTool, "actsForPerson", {
     value: actsForPerson,
     enumerable: actsForPerson !== undefined,
+    writable: false,
+    configurable: false,
+  });
+  objectDefineProperty(createdTool, "sensitiveArguments", {
+    value: sensitiveArguments,
+    enumerable: sensitiveArguments !== undefined,
     writable: false,
     configurable: false,
   });
@@ -391,6 +403,12 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const discovery = readToolDiscoveryMetadata(config);
   const display = normalizeToolDisplay(config.display);
   const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
+  const sensitiveArguments = snapshotSensitiveArguments(
+    config.sensitiveArguments,
+    id,
+    inputSchemaJson,
+    approval?.summary,
+  );
   const output = approval
     ? withToolApprovalRefusalOutput(outputSchema as Schema<TOutput> | undefined, outputSchemaJson)
     : {
@@ -423,6 +441,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
     ...(actsForPerson ? { actsForPerson } : {}),
     ...(approval ? { approval } : {}),
+    ...(sensitiveArguments ? { sensitiveArguments } : {}),
     inputSchema: inputSchema as Schema<TInput>,
     inputSchemaJson,
     outputSchema: output.outputSchema,
@@ -461,6 +480,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
         const refusal = await askToolCallApproval(this, toolName, resolved.policy, args, context, {
           title: ownToolTitle(mcp),
           inputSchema: inputSchemaJson,
+          sensitiveArguments,
         });
         if (refusal) return refusal;
       }
@@ -512,6 +532,8 @@ export interface DynamicToolConfig {
    * approval channel; without one the call fails. A refused call returns a `not_approved` result.
    */
   approval?: ToolApproval;
+  /** Arguments whose values only the tool and a call's approvers read, as on `tool()`. */
+  sensitiveArguments?: ToolConfig["sensitiveArguments"];
 }
 
 /** Create a dynamic tool definition. */
@@ -550,6 +572,12 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     : undefined;
   const actsForPerson = snapshotActsForPerson(config.actsForPerson, id);
   const { policy: approval, decide } = snapshotToolApproval(config.approval, id, inputSchemaJson);
+  const sensitiveArguments = snapshotSensitiveArguments(
+    config.sensitiveArguments,
+    id,
+    inputSchemaJson,
+    approval?.summary,
+  );
   const declaredOutputSchemaJson = approval
     ? withToolApprovalRefusal(outputSchemaJson)
     : outputSchemaJson;
@@ -586,6 +614,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     return await askToolCallApproval(self, toolName, resolved.policy, args, context, {
       title: ownToolTitle(mcp),
       inputSchema: inputSchemaJson,
+      sensitiveArguments,
     });
   };
 
@@ -595,6 +624,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
     ...(delegatedPlatformTools ? { delegatedPlatformTools } : {}),
     ...(actsForPerson ? { actsForPerson } : {}),
     ...(approval ? { approval } : {}),
+    ...(sensitiveArguments ? { sensitiveArguments } : {}),
     description: config.description,
     ...(discovery ? { discovery } : {}),
     ...(display ? { display } : {}),

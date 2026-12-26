@@ -53,6 +53,27 @@ describe("createWorkflowApprovalGate", () => {
     assertEquals(await backend.listApprovalDecisionClaims(), []);
   });
 
+  it("tells the approver page which arguments only approvers may read", async () => {
+    const approvals = createWorkflowApprovalGate({
+      backend: new MemoryBackend(),
+      pollIntervalMs: 1,
+    });
+    const decision = approvals.forRun({ requester: ALICE })({
+      ...call({ approvers: [user(BOB)] }),
+      sensitiveArguments: ["amount"],
+    });
+    const pending = await firstPending(approvals);
+    assertEquals(pending.call.input, { amount: 10 });
+    assertEquals(pending.call.sensitiveArguments, ["amount"]);
+    await approvals.decide({
+      runId: pending.runId,
+      approvalId: pending.approvalId,
+      responder: BOB,
+      approved: false,
+    });
+    await decision;
+  });
+
   it("refuses the person who started the run and keeps the call waiting", async () => {
     const backend = new MemoryBackend();
     const approvals = createWorkflowApprovalGate({
