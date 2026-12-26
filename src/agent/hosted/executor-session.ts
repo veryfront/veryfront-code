@@ -35,6 +35,7 @@ import {
   type ApprovalWaitBudget,
   createApprovalWaitBudget,
   type HoldApprovalWait,
+  type SessionStopsAt,
 } from "#veryfront/agent/hosted/approval-wait-budget.ts";
 
 /** Trusted authenticated client. No HTTP envelopes, service credentials, or endpoint selection. */
@@ -137,6 +138,12 @@ export interface HostedExecutorSession {
    * Without a budget it pauses nothing. Never extends the hard deadline.
    */
   holdApprovalWait?: HoldApprovalWait;
+  /**
+   * When the session stops as things stand: its budget's current end, or its hard deadline when
+   * it has no budget. An approval wait ends before this, so the run can report that it did not
+   * settle instead of stopping mid-wait.
+   */
+  stopsAt?: SessionStopsAt;
 }
 
 /** Anchor once to UTC; later wall-clock adjustments cannot move an active session's clock backward. */
@@ -356,6 +363,9 @@ class Session implements HostedExecutorSession {
     if (!this.#budget || this.#stopped) return () => {};
     return this.#budget.hold(expiresAtMs, scope);
   };
+
+  readonly stopsAt: SessionStopsAt = () =>
+    this.#budget ? this.#budget.deadlineAt() : this.#request.hardDeadlineAt;
 
   /** Stop at the budget's current end; a pause moves it, a settled wait may bring it closer. */
   #armBudget(): void {

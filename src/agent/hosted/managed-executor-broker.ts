@@ -4,6 +4,8 @@ import {
 } from "./person-action-capability.ts";
 import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
 import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
+import { holdToolApprovalWaits } from "./tool-approval-wait.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
   getHostedToolApprovalCapability,
   inheritHostedToolApprovalCapability,
@@ -542,14 +544,22 @@ export function createManagedExecutorBroker(
         ) throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
         definition = description.value.definition;
       }
+      /** Every route to the run's approval gate waits on this session's budget hold. */
+      const holdSessionApprovalWaits = (approvalGate: ToolApprovalGate) =>
+        holdToolApprovalWaits(approvalGate, session, {
+          now: () => clock.now(),
+          setTimeout: (callback, ms) => setTimeout(callback, ms),
+          clearTimeout: (handle) => clearTimeout(handle as number),
+        });
       if (trusted) {
         activateHostedAgentPauseCapability(input, session.signal);
         // Opened by the broker only for a bound publication run; keyed by its admission writer.
         // A wait on the person's approval card pauses this session's run budget, within its
-        // hard deadline, so an approval the person gives in time is not lost to the budget.
+        // hard deadline, so an approval the person gives in time is not lost to the budget; a
+        // wait the session cannot outlast ends before it stops, so the run can report it.
         const personActions = lendApprovalWaitHold(
           getHostedPersonActionCapability(operationInput.tools.admitToolCall),
-          session.holdApprovalWait,
+          session,
         );
         const runtimeOptions: Parameters<TrustedManagedRuntimeFactory>[0] = {
           binding: channelBinding,
@@ -563,9 +573,13 @@ export function createManagedExecutorBroker(
           hostedKnowledgeContext: trusted.hostedKnowledgeContext,
           ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
-            const approvalGate = installation.grant.execution.kind === "canonical"
+            const grantedApprovalGate = installation.grant.execution.kind === "canonical"
               ? getHostedToolApprovalCapability(input, installation.grant.execution.runId)
               : undefined;
+            // A project tool's own approval wait pauses the run budget as a person's card does,
+            // and ends before the session stops.
+            const approvalGate = grantedApprovalGate &&
+              holdSessionApprovalWaits(grantedApprovalGate);
             const localOperations = buildBrokerOperations(
               channelBinding,
               session.signal,
@@ -614,7 +628,9 @@ export function createManagedExecutorBroker(
           },
         };
         inheritHostedAgentPauseCapability(runtimeOptions, input);
-        inheritHostedToolApprovalCapability(runtimeOptions, input);
+        // Approvals the runtime asks itself (agent `toolApproval` rules, registered MCP servers)
+        // hold the run budget the same way.
+        inheritHostedToolApprovalCapability(runtimeOptions, input, holdSessionApprovalWaits);
         localRuntime = await session.runOwned(() => trustedRuntimeFactory!(runtimeOptions));
         gate = localRuntime.gate;
       }
@@ -677,7 +693,7 @@ export function createManagedExecutorBroker(
         },
       } as ManagedExecutorRuntime;
       inheritHostedAgentPauseCapability(runtime, input);
-      inheritHostedToolApprovalCapability(runtime, input);
+      inheritHostedToolApprovalCapability(runtime, input, holdSessionApprovalWaits);
       return runtime;
     } catch (error) {
       gate?.revoke();

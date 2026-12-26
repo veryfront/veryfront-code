@@ -13,6 +13,11 @@
  * hard deadline, at most the budget plus one such window and never past the run's own deadline,
  * bounds the total.
  *
+ * A wait never runs into the session's own stop: when the session would stop first (a run deadline
+ * shorter than the budget plus a wait, or an allowance already spent), the wait ends
+ * {@link APPROVAL_WAIT_REPORT_MARGIN_MS} before it, so the tool answers that the approval did not
+ * settle in time and the run can say so, rather than being cut off mid-wait.
+ *
  * These constants are the wait's own: `delegated-user-approval.ts` waits by them, so the wait
  * and its hold cannot drift apart.
  *
@@ -35,6 +40,27 @@ export const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
  */
 export const APPROVAL_WAIT_ALLOWANCE_MS = APPROVAL_WAIT_MAX_MS + APPROVAL_WAIT_GRACE_MS +
   APPROVAL_EXECUTION_WAIT_MS;
+
+/**
+ * How long before its session stops a wait gives up, so the run still has time to tell the
+ * person the approval did not settle: one more model turn.
+ */
+export const APPROVAL_WAIT_REPORT_MARGIN_MS = 60_000;
+
+/** When the session running a wait stops as things stand, in epoch milliseconds. */
+export type SessionStopsAt = () => number;
+
+/**
+ * The latest a wait that began at `at` may run. `stopsBefore` is when the session stopped before
+ * the wait was held, `stopsAfter` once it was. Settling a wait shortens its pause, so the time the
+ * run has left to report is then the budget it had left when the wait began: a wait begun with less
+ * than the margin left ends at once. Otherwise it ends the margin before the session's stop.
+ */
+export function approvalWaitEndsBy(at: number, stopsBefore: number, stopsAfter: number): number {
+  return stopsBefore - at < APPROVAL_WAIT_REPORT_MARGIN_MS
+    ? at
+    : stopsAfter - APPROVAL_WAIT_REPORT_MARGIN_MS;
+}
 
 /** What a held wait waits for, beyond the person's decision. */
 export type ApprovalWaitScope = {

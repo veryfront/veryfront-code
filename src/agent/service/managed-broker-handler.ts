@@ -204,6 +204,17 @@ function brokerOwnedApprovalCredential(
     : undefined;
 }
 
+/**
+ * Whether the broker opens a tool approval channel for this run: a project tool declared with
+ * `approval` may then wait on a checker, and the run's allocation makes room for that wait.
+ */
+export function hasBrokerOwnedToolApproval(
+  ingress: ApprovalBrokerIngress,
+  runId: string,
+): boolean {
+  return brokerOwnedApprovalCredential(ingress, runId) !== undefined;
+}
+
 function brokerOwnedKnowledgeAuthToken(ingress: unknown): string | undefined {
   if (ingress === null || typeof ingress !== "object") return undefined;
   const privateAuthorityDescriptor = Object.getOwnPropertyDescriptor(ingress, "privateAuthority");

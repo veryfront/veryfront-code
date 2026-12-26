@@ -50,7 +50,7 @@ import {
   waitForDelegatedApproval,
 } from "../hosted/delegated-user-approval.ts";
 import { ownValue } from "../hosted/delegated-user-http.ts";
-import type { ApprovalWaitScope } from "../hosted/approval-wait-budget.ts";
+import { approvalWaitEndsBy, type ApprovalWaitScope } from "../hosted/approval-wait-budget.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import { brokerCredential, type ReadBrokerCredential } from "./runtime-admission-transport.ts";
 
@@ -372,6 +372,15 @@ function approvalToolOutcome(outcome: DelegatedApprovalOutcome): PersonActionOut
         }. ${CHECK_FIRST}`,
       );
     case "timed_out":
+      if (outcome.runEnding && !outcome.approved) {
+        // The card may still be open: an approval given after the run stops still runs it.
+        return unavailable(
+          "This run reached its time limit before the person decided, so it stopped waiting. " +
+            "The approval card may still be open, and if the person approves it, Veryfront " +
+            "still runs the request. Tell the person, and check whether it happened before " +
+            "trying again.",
+        );
+      }
       return unavailable(
         outcome.approved
           ? `The person approved this request, but it did not finish in time. ${CHECK_FIRST}`
@@ -407,8 +416,13 @@ function approvalReader(
   waitSignal: AbortSignal,
 ): DelegatedApprovalStatusRead {
   const statusUrl = `${scope.endpoint}/approvals/${encode(approvalId)}`;
-  return async () => {
-    const signal = AbortSignal.any([waitSignal, AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS)]);
+  return async (readSignal) => {
+    // The wait's own signal ends a read too: the run's reporting deadline among others.
+    const signal = AbortSignal.any([
+      waitSignal,
+      ...(readSignal ? [readSignal] : []),
+      AbortSignal.timeout(APPROVAL_READ_TIMEOUT_MS),
+    ]);
     const credential = await brokerCredential(scope.read, signal);
     const response = await scope.transport(statusUrl, {
       method: "GET",
@@ -456,11 +470,21 @@ async function holdingApprovalWait<T>(
   approval: OpenedApproval,
   options: HostedPersonActionOptions | undefined,
   scope: ApprovalWaitScope,
-  wait: () => Promise<T>,
+  now: () => number,
+  wait: (endsByMs: number | undefined) => Promise<T>,
 ): Promise<T> {
+  const at = now();
+  const stopsBefore = options?.sessionStopsAt?.();
   const release = options?.holdApprovalWait?.(approval.expiresAtMs, scope);
   try {
-    return await wait();
+    // Read again once the hold moved the session's stop: the wait never runs into it, and the
+    // run keeps time to report once it settles.
+    const stopsAfter = options?.sessionStopsAt?.();
+    return await wait(
+      stopsBefore === undefined || stopsAfter === undefined
+        ? undefined
+        : approvalWaitEndsBy(at, stopsBefore, stopsAfter),
+    );
   } finally {
     release?.();
   }
@@ -487,12 +511,14 @@ async function settleApproval(
         approval,
         options,
         { includesExecution: true },
-        () =>
+        scope.clock.now,
+        (endsByMs) =>
           waitForDelegatedApproval(
             approvalReader(scope, approval.approvalId, waitSignal),
             approval.expiresAtMs,
             waitSignal,
             scope.clock,
+            endsByMs === undefined ? undefined : { endsByMs },
           ),
       ),
     );
@@ -522,14 +548,20 @@ async function settleDelegatedApproval(
   let outcome: DelegatedApprovalClaimOutcome;
   try {
     // Only the wait pauses the budget; the resend after an approval counts as usual.
-    outcome = await holdingApprovalWait(approval, options, {}, () =>
-      waitForDelegatedApproval(
-        approvalReader(scope, approval.approvalId, waitSignal),
-        approval.expiresAtMs,
-        waitSignal,
-        scope.clock,
-        { stopWhenApproved: true },
-      ));
+    outcome = await holdingApprovalWait(
+      approval,
+      options,
+      {},
+      scope.clock.now,
+      (endsByMs) =>
+        waitForDelegatedApproval(
+          approvalReader(scope, approval.approvalId, waitSignal),
+          approval.expiresAtMs,
+          waitSignal,
+          scope.clock,
+          { stopWhenApproved: true, ...(endsByMs === undefined ? {} : { endsByMs }) },
+        ),
+    );
   } catch {
     callSignal.throwIfAborted();
     scope.lifetime.throwIfAborted();
@@ -564,8 +596,20 @@ async function settleDelegatedApproval(
       return unavailable(
         `The person approved this request and Veryfront already sent it, but its answer is not known here. ${CHECK_FIRST}`,
       );
-    case "lost":
     case "timed_out":
+      if (outcome.runEnding && !outcome.approved) {
+        // Only this run sends the approved request, so an approval given after it stops lapses.
+        return {
+          ok: false,
+          code: "refused",
+          status: 403,
+          reason: "This run reached its time limit before the person decided, so it stopped " +
+            "waiting. Nothing was sent, and an approval given now will not send it. " +
+            "Tell the person; ask again only if they ask you to.",
+        };
+      }
+      return approvalToolOutcome(outcome);
+    case "lost":
       return approvalToolOutcome(outcome);
   }
 }

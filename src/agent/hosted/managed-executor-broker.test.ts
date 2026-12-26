@@ -1809,17 +1809,21 @@ function trustedFixture(
   agentOptions: {
     knowledge?: true;
     approval?: true;
+    /** The agent asks approval for the project tool by its own `toolApproval` rule instead. */
+    agentApproval?: true;
     executionProfile?: "project-tools";
     sourceIntegrationPolicy?:
       import("#veryfront/integrations/source-policy.ts").SourceIntegrationPolicyManifest;
     withoutSourcePolicy?: boolean;
+    /** The allocation's lifetime and hard deadline; two minutes by default. */
+    hardDeadlineMs?: number;
   } = {},
 ) {
   const f = fixture({
     owner: scope.owner,
     executionProfile: agentOptions.executionProfile,
-    allocationLifetimeMs: 120_000,
-    hardDeadlineMs: 120_000,
+    allocationLifetimeMs: agentOptions.hardDeadlineMs ?? 120_000,
+    hardDeadlineMs: agentOptions.hardDeadlineMs ?? 120_000,
   });
   const privateMarker = "synthetic-private-broker-runtime";
   const steeringEntered = Promise.withResolvers<void>();
@@ -1942,6 +1946,9 @@ function trustedFixture(
                     system: "Use the project tool",
                     tools: includeHost ? { inspect: true, "host-private": true } : true,
                     skills: false,
+                    ...(agentOptions.agentApproval
+                      ? { toolApproval: [{ tools: ["inspect"], approvers: [role("admin")] }] }
+                      : {}),
                     ...(agentOptions.knowledge === undefined
                       ? {}
                       : { knowledge: agentOptions.knowledge }),
@@ -2248,6 +2255,30 @@ describe("broker-local trusted runtime", () => {
       assertEquals(f.executions, approved ? 1 : 0);
       assertEquals(f.projectWire.includes("synthetic-private-approval-token"), false);
       assertEquals(f.projectWire.includes("requestToolApproval"), false);
+    });
+  }
+
+  for (const route of ["tool", "agent"] as const) {
+    it(`asks no checker when the session stops too soon to wait for one, and says nobody approved in time (${route} approval)`, async () => {
+      // A minute less a second of session left: less than the minute a wait leaves for the report.
+      const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+        ...(route === "tool" ? { approval: true as const } : { agentApproval: true as const }),
+        hardDeadlineMs: 59_000,
+      });
+      let requests = 0;
+      registerHostedToolApprovalCapability(f.input, {
+        runId: "run-1",
+        apiUrl: "https://approval.example.test",
+        authToken: "synthetic-private-approval-token",
+        fetch: (() => {
+          requests++;
+          return Promise.reject(new Error("no checker is asked"));
+        }) as typeof fetch,
+      });
+      const chunks = await drainTrustedFixture(f);
+      assertEquals(requests, 0);
+      assertEquals(f.executions, 0);
+      assertStringIncludes(JSON.stringify(chunks), "Nobody approved the inspect call in time.");
     });
   }
 
