@@ -4,6 +4,8 @@ import {
   appToolGroups,
   isPlatformResourceGroup,
   parseAppGroup,
+  parsePlatformRange,
+  platformToolRanges,
   toolGroupPrefix,
 } from "./tool-group.ts";
 
@@ -69,4 +71,27 @@ it("keeps case-sensitive server tool IDs on opposite sides of a range boundary",
     const matches = parseAppGroup(group.prefix)!;
     assertEquals(ids.filter((id) => matches(`docsportal__${id}`)).length, group.count);
   }
+});
+
+it("keeps local names, case and platform names distinct at range boundaries", () => {
+  const discovery = { version: 1, type: "platform", domain: "projects", resource: "Files" };
+  const names = [
+    ...Array.from({ length: 8 }, (_, i) => `A${i}`),
+    "Read",
+    "read",
+    "veryfront__read",
+  ];
+  const ranges = platformToolRanges("veryfront__projects__files__", names);
+  assertEquals(ranges.map((r) => r.count), [9, 2]);
+  for (const range of ranges) {
+    const matches = parsePlatformRange(range.prefix)!;
+    assertEquals(names.filter((name) => matches({ name, discovery })).length, range.count);
+    assertEquals(matches({ name: "outlook__read", discovery }), false);
+  }
+  assertEquals(parsePlatformRange("other__projects__files__#Read..read"), undefined);
+  assertEquals(platformToolRanges("veryfront__projects__files__", [...names, "not a tool"]), []);
+  assertEquals(
+    platformToolRanges("veryfront__projects__files__", names.map((n) => n.repeat(128))),
+    [],
+  );
 });

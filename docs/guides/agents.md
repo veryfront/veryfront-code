@@ -213,8 +213,11 @@ map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
 the existing defaults above.
 
-If you defer up to 20 tools, the startup inventory lists each tool with its
-description when available. For larger catalogs, it shows groups and reserves
+With `tools: true`, standalone agents receive the group map for deferred tools
+when `veryfront__tool_search` is available. The map updates after each search.
+
+In hosted chats, the startup inventory also lists each deferred tool with its
+description when you defer up to 20 tools. For larger catalogs, it reserves
 up to 20 individual summaries for tools whose namespace or resource query is
 missing from the map. Use `veryfront__tool_search` to find authorized tools
 omitted from the inventory.
@@ -227,6 +230,13 @@ helps you find the right resource. Copy the listed prefix exactly as `query` to
 count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
+
+For platform resources with ten or more deferred tools, look for a range
+after the resource prefix, such as
+`veryfront__projects__files__#veryfront__get_file..veryfront__list_files`.
+Copy the entire query to load up to nine deferred tools in that resource.
+The endpoints are inclusive and case-sensitive. If the inventory omits a
+range, use the whole resource prefix. The model's schema limit still applies.
 
 When an app has ten or more deferred tools, the inventory also lists smaller
 queries such as `outlook__#calendar`. Each covers up to nine deferred tools.

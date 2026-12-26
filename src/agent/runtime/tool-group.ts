@@ -39,7 +39,7 @@ export function toolGroupPrefix(
   return identity ? `${identity.integration}__` : undefined;
 }
 
-const APP_GROUP_SIZE = 9;
+const GROUP_SIZE = 9;
 const sort = Array.prototype.sort;
 const apply = Reflect.apply;
 
@@ -74,10 +74,43 @@ export function parseAppGroup(query: string) {
   };
 }
 
+type GroupEntry = { prefix: string; count: number };
+
+function appendRanges(groups: GroupEntry[], base: string, members: string[]) {
+  apply(sort, members, []);
+  for (let start = 0; start < members.length; start += GROUP_SIZE) {
+    const count = Math.min(GROUP_SIZE, members.length - start);
+    const prefix = `${base}${members[start]}..${members[start + count - 1]}`;
+    if (prefix.length <= 256) groups[groups.length] = { prefix, count };
+  }
+}
+
+/** Use full names so a local id and its platform counterpart stay distinct. */
+export function platformToolRanges(prefix: string, names: string[]) {
+  const groups: GroupEntry[] = [];
+  if (names.length <= GROUP_SIZE) return groups;
+  for (let i = 0; i < names.length; i++) {
+    if (!testPrivateRegExp(/^[a-zA-Z0-9_-]+$/, names[i]!)) return groups;
+  }
+  appendRanges(groups, `${prefix}#`, names);
+  return groups;
+}
+
+export function parsePlatformRange(query: string) {
+  const match = execPrivateRegExp(/^([^#]+)#([a-zA-Z0-9_-]+)\.\.([a-zA-Z0-9_-]+)$/, query);
+  if (!match) return;
+  const prefix = privateTextToLowerCase(match[1]!);
+  if (!isPlatformResourceGroup(prefix)) return;
+  const first = match[2]!;
+  const last = match[3]!;
+  return (tool: { readonly name: string; readonly discovery?: unknown }) =>
+    tool.name >= first && tool.name <= last && toolGroupPrefix(tool) === prefix;
+}
+
 /** Split a large deferred namespace into copyable, bounded queries. */
 export function appToolGroups(namespace: string, ids: readonly string[]) {
-  const groups: { prefix: string; count: number }[] = [];
-  if (ids.length <= APP_GROUP_SIZE || namespace === "veryfront") return groups;
+  const groups: GroupEntry[] = [];
+  if (ids.length <= GROUP_SIZE || namespace === "veryfront") return groups;
   const resources = createPrivateMap<string, string[]>();
   for (let index = 0; index < ids.length; index++) {
     const id = ids[index]!;
@@ -87,14 +120,11 @@ export function appToolGroups(namespace: string, ids: readonly string[]) {
     resources.set(resource, members);
   }
   for (const [resource, members] of resources) {
-    apply(sort, members, []);
     const base = `${namespace}__#${resource}`;
-    for (let start = 0; start < members.length; start += APP_GROUP_SIZE) {
-      const count = Math.min(APP_GROUP_SIZE, members.length - start);
-      const prefix = members.length <= APP_GROUP_SIZE
-        ? base
-        : `${base}:${members[start]}..${members[start + count - 1]}`;
-      if (prefix.length <= 256) groups[groups.length] = { prefix, count };
+    if (members.length > GROUP_SIZE) {
+      appendRanges(groups, `${base}:`, members);
+    } else if (base.length <= 256) {
+      groups[groups.length] = { prefix: base, count: members.length };
     }
   }
   return groups;

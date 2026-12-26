@@ -627,3 +627,28 @@ it("bounds app subgroups independently from the namespace and platform lists", (
   assertStringIncludes(content, "additional app groups are omitted.");
   assertEquals(content.includes("veryfront__#"), false);
 });
+
+it("offers bounded ranges for large platform resources alongside whole-resource queries", () => {
+  const members = Array.from({ length: 10 }, (_, index) => ({
+    name: `veryfront__member_${9 - index}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: "Members",
+    },
+  }));
+  const render = (tools: typeof members) =>
+    withRuntimeToolInventory("", ["veryfront__tool_search"], tools)[0]!.content;
+  const content = render(members);
+  assertStringIncludes(content, 'query: "veryfront__projects__members__" (10 tools)');
+  assertStringIncludes(
+    content,
+    'query: "veryfront__projects__members__#veryfront__member_0..veryfront__member_8" (9 tools)',
+  );
+  assertStringIncludes(
+    content,
+    'query: "veryfront__projects__members__#veryfront__member_9..veryfront__member_9" (1 tool)',
+  );
+  assertEquals(render(members.slice(1)).includes("members__#"), false);
+});

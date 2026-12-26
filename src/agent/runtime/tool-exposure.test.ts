@@ -2784,3 +2784,57 @@ it("keeps deferred app tools in the first batch when earlier names are already l
   assertEquals(loaded.loadedCount, 1);
   assertEquals(loaded.remaining, 0);
 });
+
+it("loads only authorized platform range members in the requested domain and resource", () => {
+  const query = "veryfront__projects__members__#veryfront__member_1..veryfront__member_9";
+  const discovery = platform("projects", "Members");
+  const authorized = [
+    ...Array.from(
+      { length: 10 },
+      (_, i) => ({ ...definition(`veryfront__member_${i}`, "Member"), discovery }),
+    ),
+    Object.assign(hiddenDefinition("veryfront__member_2_hidden", "Hidden"), { discovery }),
+    {
+      ...definition("veryfront__member_2_other", "Other"),
+      discovery: platform("users", "Members"),
+    },
+    {
+      ...definition("veryfront__member_3_other", "Other"),
+      discovery: platform("projects", "Files"),
+    },
+    definition("veryfront__member_4_other", "No metadata"),
+  ];
+  const expected = authorized.slice(1, 10).map((t) => t.name);
+  const metadata = searchToolExposureMetadata({ query, authorized });
+  assertEquals(metadata.matches.map((m) => m.name), expected);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals([...state.loadedToolNames], expected);
+  assertEquals(result.remaining, 0);
+  const limited = searchToolExposure({
+    query,
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 3,
+  });
+  assertEquals(limited.loadedCount, 3);
+  assertEquals(limited.remaining, 6);
+});
+
+it("keeps all deferred platform range members ahead of visible siblings", () => {
+  const member = (name: string) => ({
+    ...definition(name, "Member"),
+    discovery: platform("projects", "Members"),
+  });
+  const available = Array.from({ length: 10 }, (_, i) => member(`veryfront__member_${i}`));
+  const pending = member("veryfront__member_z");
+  const input = {
+    query: "veryfront__projects__members__#veryfront__member_0..veryfront__member_z",
+    authorized: [...available, pending],
+    available,
+  };
+  assertEquals(searchToolExposureMetadata(input).matches[0]?.name, pending.name);
+  const state = createToolExposureState();
+  assertEquals(searchToolExposure({ ...input, state }).remaining, 0);
+  assertEquals([...state.loadedToolNames], [pending.name]);
+});

@@ -2,7 +2,12 @@ import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
-import { appToolGroups, isPlatformResourceGroup, toolGroupPrefix } from "./tool-group.ts";
+import {
+  appToolGroups,
+  isPlatformResourceGroup,
+  platformToolRanges,
+  toolGroupPrefix,
+} from "./tool-group.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -100,7 +105,7 @@ function countToolGroup(
 
 function renderToolGroups(
   groups: readonly ToolGroupSummary[],
-  kind: "namespace" | "resource" | "app",
+  kind: "namespace" | "resource" | "app" | "platform range",
 ): string {
   if (groups.length === 0) return "";
   let entries = "";
@@ -124,10 +129,26 @@ function renderToolGroups(
   }${remaining}`;
 }
 
+function renderSubgroups(
+  catalogs: Map<string, string[]>,
+  kind: "app" | "platform range",
+) {
+  const subgroups: ToolGroupSummary[] = [];
+  const split = kind === "app" ? appToolGroups : platformToolRanges;
+  for (const [prefix, names] of catalogs) {
+    const groups = split(prefix, names);
+    for (let i = 0; i < groups.length; i++) {
+      subgroups[subgroups.length] = { ...groups[i]!, subgroup: undefined, displayed: false };
+    }
+  }
+  return renderToolGroups(subgroups, kind);
+}
+
 function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
   const toolGroups: (ToolGroupSummary | undefined)[] = [];
   const namespaces: ToolGroupSummary[] = [];
   const resources: ToolGroupSummary[] = [];
+  const platform = createPrivateMap<string, string[]>();
   const apps = createPrivateMap<string, string[]>();
   for (let index = 0; index < deferredTools.length; index++) {
     const tool = deferredTools[index]!;
@@ -142,6 +163,9 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
     }
     const prefix = toolGroupPrefix(tool);
     if (prefix && isPlatformResourceGroup(prefix)) {
+      const names = platform.get(prefix) ?? [];
+      names[names.length] = tool.name;
+      platform.set(prefix, names);
       const subgroup = readToolDiscoveryMetadata(tool)?.subgroup;
       // Only include short, plain catalog labels on the same line as the query.
       const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
@@ -150,21 +174,26 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
       toolGroups[index] = countToolGroup(resources, prefix, label);
     }
   }
-  const subgroups: ToolGroupSummary[] = [];
-  for (const [namespace, ids] of apps) {
-    const groups = appToolGroups(namespace, ids);
-    for (let i = 0; i < groups.length; i++) {
-      subgroups[subgroups.length] = { ...groups[i]!, subgroup: undefined, displayed: false };
-    }
-  }
   const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource") +
-    renderToolGroups(subgroups, "app");
+    renderSubgroups(apps, "app") + renderSubgroups(platform, "platform range");
   // For broad catalogs, reserve descriptions for tools without a displayed
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES
     ? deferredTools
     : filterPrivateArray(deferredTools, (_, index) => !toolGroups[index]?.displayed);
   return { map, summaries };
+}
+
+/** Standalone discovery advertises group queries without copying tool descriptions. */
+export function withDeferredToolGroups(
+  instructions: string | ChatSystemMessage[],
+  deferredTools: readonly DeferredToolSummary[],
+): string | ChatSystemMessage[] {
+  const { map } = createToolGroupMap(deferredTools);
+  if (!map) return instructions;
+  const guidance = "Use veryfront__tool_search with a listed query before calling a deferred tool.";
+  if (typeof instructions === "string") return `${instructions}\n\n${guidance}${map}`;
+  return concatPrivateArrays(instructions, [{ role: "system", content: guidance + map }]);
 }
 
 /**

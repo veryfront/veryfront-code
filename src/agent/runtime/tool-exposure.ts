@@ -29,7 +29,12 @@ import { type BoundedJsonValue, snapshotBoundedJsonValue } from "#veryfront/sche
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
-import { isPlatformResourceGroup, parseAppGroup, toolGroupPrefix } from "./tool-group.ts";
+import {
+  isPlatformResourceGroup,
+  parseAppGroup,
+  parsePlatformRange,
+  toolGroupPrefix,
+} from "./tool-group.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import {
@@ -1144,7 +1149,7 @@ function rankCanonicalToolMatches(
 }
 
 interface ToolGroupQuery {
-  kind: "namespace" | "resource" | "app";
+  kind: "namespace" | "resource" | "subgroup";
   matches: (candidate: SearchableTool) => boolean;
 }
 
@@ -1155,8 +1160,10 @@ function toolGroupQuery(query: string): ToolGroupQuery | undefined {
   if (isPlatformResourceGroup(trimmed)) {
     return { kind: "resource", matches: (candidate) => toolGroupPrefix(candidate) === trimmed };
   }
+  const range = parsePlatformRange(privateTextTrim(query));
+  if (range) return { kind: "subgroup", matches: range };
   const app = parseAppGroup(privateTextTrim(query));
-  if (app) return { kind: "app", matches: (candidate) => app(candidate.name) };
+  if (app) return { kind: "subgroup", matches: (candidate) => app(candidate.name) };
   const canonical = parseCanonicalIntegrationQuery(query);
   if (!canonical || trimmed !== `${canonical.namespace}__`) return;
   return {
@@ -1197,8 +1204,8 @@ function rankToolExposureMatches(input: {
         ),
         toSearchMatch,
       ),
-      // App ranges describe deferred tools. Keep those ahead of already visible siblings.
-      group.kind === "app"
+      // Subgroups describe deferred tools. Keep those ahead of already visible siblings.
+      group.kind === "subgroup"
         ? compareToolSearchMatches
         : (left, right) => compareAscii(left.name, right.name),
     );

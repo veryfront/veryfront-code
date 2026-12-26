@@ -356,6 +356,7 @@ import {
   type DeferredToolSummary,
   flattenSystemInstructions,
   hasRuntimeToolInventory,
+  withDeferredToolGroups,
   withRuntimeToolInventory,
 } from "./tool-inventory.ts";
 import {
@@ -2699,6 +2700,7 @@ type RuntimeStepRequestInput = {
   languageModel: ModelRuntime;
   /** Provider tool-schema rules for this step's model and wire surface. */
   toolSchemaOptions: ReturnType<typeof resolveStepToolSchemaOptions>;
+  broadCatalog: boolean;
   baseSystemPrompt: Parameters<typeof synchronizeRuntimeToolInventory>[0];
   integrationToolDiscovery: Parameters<typeof withIntegrationToolDiscoveryStatus>[1];
   runRuntimeContext: Parameters<typeof withAgentRunRuntimeContext>[1];
@@ -2728,24 +2730,28 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       input.bootstrapToolNames,
     ),
   });
+  const deferred = input.agentWriteFinalResponseToolGuardEnabled
+    ? filterPrivateArray(
+      input.plan.deferred,
+      (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
+    )
+    : input.plan.deferred;
   const systemPrompt = withIntegrationToolDiscoveryStatus(
-    synchronizeRuntimeToolInventory(
-      input.baseSystemPrompt,
-      runtimeTools,
-      input.agentWriteFinalResponseToolGuardEnabled
-        ? filterPrivateArray(
-          input.plan.deferred,
-          (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
-        )
-        : input.plan.deferred,
-    ),
+    synchronizeRuntimeToolInventory(input.baseSystemPrompt, runtimeTools, deferred),
     input.integrationToolDiscovery,
   );
+  // A standalone agent has no hosted inventory. Add its map to this request only
+  // so the next step rebuilds it from the tools that are still deferred.
+  const providerPrompt = input.broadCatalog && runtimeTools &&
+      ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
+      !hasRuntimeToolInventory(input.baseSystemPrompt)
+    ? withDeferredToolGroups(systemPrompt, deferred)
+    : systemPrompt;
   return {
     tools,
     runtimeTools,
     systemPrompt,
-    providerSystemPrompt: withAgentRunRuntimeContext(systemPrompt, input.runRuntimeContext),
+    providerSystemPrompt: withAgentRunRuntimeContext(providerPrompt, input.runRuntimeContext),
     // A server-local runtime fetches attachments from this machine, where a
     // loopback or private-network URL resolves; only a remote provider needs
     // the URL to be reachable from the internet.
@@ -5286,6 +5292,7 @@ export class AgentRuntime {
               languageModel,
               effectiveModel,
             ),
+            broadCatalog: this.config.tools === true,
             baseSystemPrompt,
             integrationToolDiscovery: preparedStep.integrationToolDiscovery,
             runRuntimeContext,
@@ -6857,6 +6864,7 @@ export class AgentRuntime {
             languageModel,
             effectiveModel,
           ),
+          broadCatalog: this.config.tools === true,
           baseSystemPrompt,
           integrationToolDiscovery: preparedStep.integrationToolDiscovery,
           runRuntimeContext,
