@@ -135,3 +135,81 @@ describe("Persona inquiry templates", () => {
     }
   });
 });
+
+describe("Persona lists", () => {
+  // Persona's response examples with synthetic IDs and names.
+  // https://docs.withpersona.com/api-reference/lists/list-all-lists
+  // https://docs.withpersona.com/api-reference/lists/retrieve-a-list
+  const list = {
+    type: "list/phone-number",
+    id: "lst_ABC123",
+    attributes: {
+      name: "Blocked numbers",
+      status: "active",
+      "archived-at": null,
+      "created-at": "2023-08-30T21:31:06.000Z",
+      "updated-at": "2023-08-30T21:31:06.000Z",
+    },
+    relationships: { "list-items": { data: [] } },
+  };
+
+  it("lists without filters and preserves the links for paging", async () => {
+    const next = "/api/v1/lists?page%5Bafter%5D=lst_XYZ789";
+    await read("persona__list_lists", {}, "lists", {
+      data: [list],
+      links: { prev: null, next },
+    });
+    await read(
+      "persona__list_lists",
+      { pageSize: 1, pageAfter: "lst_XYZ789" },
+      "lists?page%5Bsize%5D=1&page%5Bafter%5D=lst_XYZ789",
+      { data: [], links: { prev: "/api/v1/lists?page%5Bbefore%5D=lst_XYZ789", next: null } },
+    );
+  });
+
+  it("filters by status when paging backwards", async () => {
+    await read(
+      "persona__list_lists",
+      { status: "active", pageBefore: "lst_XYZ789" },
+      "lists?filter%5Bstatus%5D=active&page%5Bbefore%5D=lst_XYZ789",
+      { data: [list], links: { prev: null, next: null } },
+    );
+  });
+
+  it("finds archived lists and retrieves their details by ID", async () => {
+    const archived = {
+      ...list,
+      attributes: {
+        ...list.attributes,
+        status: "archived",
+        "archived-at": "2023-09-01T00:00:00.000Z",
+        "updated-at": "2023-09-01T00:00:00.000Z",
+      },
+    };
+    await read(
+      "persona__list_lists",
+      { status: "archived" },
+      "lists?filter%5Bstatus%5D=archived",
+      { data: [archived], links: { prev: null, next: null } },
+    );
+    await read("persona__get_list", { listId: archived.id }, "lists/lst_ABC123", {
+      data: archived,
+    });
+  });
+
+  it("rejects missing or malformed list IDs and unknown statuses before sending a request", async () => {
+    await assertRejects(() => read("persona__get_list", {}, "", {}), Error, '"listId" is required');
+    for (const listId of ["inq_ABC123", "lst_ABC123/items", "lst_ABC123?include=list-items"]) {
+      await assertRejects(
+        () => read("persona__get_list", { listId }, "", {}),
+        Error,
+        '"listId" does not match',
+      );
+    }
+    await assertRejects(
+      () => read("persona__list_lists", { status: "deleted" }, "", {}),
+      Error,
+      '"status" does not match',
+    );
+  });
+});
