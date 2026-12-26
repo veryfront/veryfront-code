@@ -94,11 +94,17 @@ function probeWithDeno(deno: typeof Deno, hostname: string, port: number): Probe
   }
 }
 
-async function probeWithNode(hostname: string, port: number): Promise<ProbeOutcome> {
+export async function createNodePortProbe() {
   const net = await import("node:net");
+  // A readiness check can connect between bind and close. Close waits for
+  // accepted sockets, but the client is waiting for the real server to start.
+  // Keep the probe referenced through shutdown and drop any such connection.
+  return net.createServer((socket) => socket.destroy());
+}
+
+async function probeWithNode(hostname: string, port: number): Promise<ProbeOutcome> {
+  const server = await createNodePortProbe();
   return await new Promise<ProbeOutcome>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref?.();
     server.once("error", (error: unknown) => {
       if (isPortInUseError(error)) resolve("in-use");
       else if (isAddressFamilyUnavailableError(error)) resolve("no-such-family");
@@ -154,10 +160,8 @@ async function allocateEphemeralPort(): Promise<number> {
     return port;
   }
 
-  const net = await import("node:net");
+  const server = await createNodePortProbe();
   return await new Promise<number>((resolve, reject) => {
-    const server = net.createServer();
-    server.unref?.();
     server.once("error", reject);
     server.listen({ port: 0, host: LOCALHOST.IPV4, exclusive: true }, () => {
       const address = server.address();
