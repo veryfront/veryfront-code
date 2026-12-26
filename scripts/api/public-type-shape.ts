@@ -7,10 +7,10 @@
  * walks the previous and the new type side by side and reports them.
  *
  * What it cannot compare is reported as `not-compared`, so it needs an approval
- * instead of passing. Known gaps: a wider parameter of a method on an exported
- * interface that projects write themselves, a narrower property of a result
- * object that projects write to, and a type alias that got narrower inside a
- * method with type parameters.
+ * instead of passing. The walk checks implementations of direct methods on
+ * exported interfaces and scalar writes on non-generic results and classes.
+ * Parameter types that depend on an open type parameter still rely on their
+ * declaration text, which can hide changes behind a generic alias.
  */
 
 import { ts } from "#ts-morph/bootstrap";
@@ -37,6 +37,8 @@ interface Pair {
   position: Position;
   /** Inside a generic signature, whose type parameters cannot be compared. */
   generic: boolean;
+  /** Part of a value returned to the project. */
+  result?: boolean;
   depth: number;
 }
 
@@ -101,13 +103,13 @@ class ShapeWalk {
   #isNew(
     before: ts.Type,
     after: ts.Type,
-    { position, generic }: Pair,
+    { position, generic, result }: Pair,
   ): boolean {
     const byAfter = this.#seen.get(before) ?? new Map<ts.Type, Set<string>>();
     this.#seen.set(before, byAfter);
     const visits = byAfter.get(after) ?? new Set<string>();
     byAfter.set(after, visits);
-    const visit = `${position} ${generic}`;
+    const visit = `${position} ${generic} ${!!result}`;
     if (visits.has(visit)) return false;
     visits.add(visit);
     return true;
@@ -331,12 +333,15 @@ class ShapeWalk {
       .find((info) => (info.keyType.flags & covering) !== 0)?.type;
   }
 
-  /** A project can set a public property of a class instance. */
+  /** A project can write to mutable fields on class instances and results. */
   #acceptsLess(pair: Pair, before: ts.Symbol, after: ts.Symbol): boolean {
     const isInstance = pair.before.symbol &&
       (pair.before.symbol.flags & ts.SymbolFlags.Class) !== 0;
     const isMethod = (before.flags & ts.SymbolFlags.Method) !== 0;
-    if (!isInstance || isMethod || pair.generic || isReadonly(before)) {
+    if (
+      (!isInstance && !pair.result) || isMethod || pair.generic ||
+      isReadonly(before)
+    ) {
       return false;
     }
     const type = this.#typeOf(before);
@@ -420,19 +425,33 @@ class ShapeWalk {
     if (!isBivariant(before) && !isBivariant(after)) return;
     const generic = pair.generic || before.typeParameters ||
       after.typeParameters;
-    const narrowed = this.#pairParameters(before, after).find((
+    // A project can both call and implement an exported interface. A method
+    // reached only through a returned object is called by the project.
+    const declaration = before.getDeclaration();
+    const implemented = pair.depth === 1 && declaration &&
+      ts.isMethodSignature(declaration) &&
+      ts.isInterfaceDeclaration(declaration.parent);
+    const incompatible = this.#pairParameters(before, after).find((
       [type, other],
       index,
     ) => {
-      // Two copies of `T` are never assignable, so go by the declaration.
-      if (generic && sameParameter(before, after, index)) return false;
+      // Two copies of `T` are never assignable. A closed alias, however,
+      // can change even when its name in the signature stays the same.
+      if (generic && sameOpenParameter(this.checker, before, after, index)) {
+        return false;
+      }
       // A project passes these arguments, or receives them in its own method.
-      return pair.position === "output"
-        ? !this.checker.isTypeAssignableTo(type, other)
-        : !this.checker.isTypeAssignableTo(other, type);
+      if (
+        pair.position === "output" &&
+        !this.checker.isTypeAssignableTo(type, other)
+      ) {
+        return true;
+      }
+      return (pair.position === "input" || !!implemented) &&
+        !this.checker.isTypeAssignableTo(other, type);
     });
-    if (!narrowed) return;
-    const [, , name] = narrowed;
+    if (!incompatible) return;
+    const [, , name] = incompatible;
     return `has an incompatible type for parameter \`${name}\`.`;
   }
 
@@ -446,7 +465,7 @@ class ShapeWalk {
     const flipped = pair.position === "output" ? "input" : "output";
     for (const [type, other, name] of this.#pairParameters(before, after)) {
       this.#next(
-        { ...pair, generic, position: flipped },
+        { ...pair, generic, position: flipped, result: false },
         type,
         other,
         `${pair.path}(${name})`,
@@ -456,7 +475,7 @@ class ShapeWalk {
       this.#compareAssertions({ ...pair, generic }, before, after);
     }
     this.#next(
-      { ...pair, generic },
+      { ...pair, generic, result: pair.position === "output" },
       before.getReturnType(),
       after.getReturnType(),
       `${pair.path}()`,
@@ -543,15 +562,24 @@ class ShapeWalk {
   }
 }
 
-function sameParameter(
+function sameOpenParameter(
+  checker: ts.TypeChecker,
   before: ts.Signature,
   after: ts.Signature,
   index: number,
 ): boolean {
   const [old, now] = [before, after].map((signature) =>
-    signature.getDeclaration()?.parameters[index]?.type?.getText()
+    signature.getDeclaration()?.parameters[index]?.type
   );
-  return old !== undefined && old === now;
+  if (!old || !now || old.getText() !== now.getText()) return false;
+  function usesTypeParameter(node: ts.Node): boolean {
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      return !!symbol && (symbol.flags & ts.SymbolFlags.TypeParameter) !== 0;
+    }
+    return !!ts.forEachChild(node, usesTypeParameter);
+  }
+  return usesTypeParameter(old) && usesTypeParameter(now);
 }
 
 function isTuple(type: ts.Type): boolean {
