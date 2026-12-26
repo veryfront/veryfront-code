@@ -224,6 +224,7 @@ export function comparePublicTypes(
     );
   }
   judgeChecks(project, program, rootNames, pairs);
+  judgeValues(project, rootNames, pairs);
 
   const broken = new Set(breaks.map(({ entry, name }) => `${entry}#${name}`));
   const sortKey = ({ entry, name, kind }: PublicBreak) =>
@@ -328,6 +329,13 @@ interface Check {
   onlyConstraints?: boolean;
 }
 
+/** An export that is a value, and its reference in both packages. */
+interface ValueCheck {
+  entry: string;
+  name: string;
+  refs: [string, string];
+}
+
 /** Pairs the exports of two modules and collects what the compiler must judge. */
 class ExportPairs {
   readonly checks: Check[] = [];
@@ -335,6 +343,7 @@ class ExportPairs {
   /** Declarations to add to an old module, by path. */
   readonly additions = new Map<string, string[]>();
   readonly changed = new Set<string>();
+  readonly values: ValueCheck[] = [];
   compared = 0;
   readonly #same: (before: ts.Symbol, after: ts.Symbol) => boolean;
   readonly #computes: (symbol: ts.Symbol) => boolean;
@@ -375,6 +384,10 @@ class ExportPairs {
           ...parents,
           before,
         ]);
+      }
+      const isValue = VALUE_FLAGS | ts.SymbolFlags.ValueModule;
+      if ((oldSymbol.flags & newSymbol.flags & isValue) !== 0) {
+        this.values.push({ entry, name, refs });
       }
       if (this.#same(oldSymbol, newSymbol)) continue;
       this.changed.add(`${entry}#${name}`);
@@ -590,6 +603,44 @@ function judgeChecks(
       const detail = details.slice(0, 3).join(" ") + more;
       breaks.push({ entry, name, kind, detail });
     }
+  });
+}
+
+/**
+ * `export type { C }` keeps the declaration of a class but not its value, and
+ * `typeof` accepts it. So use every value the way a project does.
+ */
+function judgeValues(
+  project: Project,
+  rootNames: string[],
+  { values, breaks }: ExportPairs,
+): void {
+  const modules = new Map<string, string>();
+  const expression = (reference: string): string => {
+    const [, path, rest] = /^import\("([^"]+)"\)(.*)$/.exec(reference)!;
+    const alias = modules.get(path!) ?? `m${modules.size}`;
+    modules.set(path!, alias);
+    return `${alias}${rest};`;
+  };
+  const uses = values.flatMap(({ refs }) => refs.map(expression));
+  const imports = [...modules].map(([path, alias]) =>
+    `import * as ${alias} from "${path}";`
+  );
+  project.createSourceFile("/values.ts", [...imports, ...uses, ""].join("\n"));
+  const program = project.createProgram({
+    rootNames: ["/values.ts", ...rootNames],
+    options: COMPILER_OPTIONS,
+  });
+  const file = program.getSourceFile("/values.ts")!;
+  const unusable = new Set(
+    program.getSemanticDiagnostics(file).map(({ start = 0 }) =>
+      file.getLineAndCharacterOfPosition(start).line - imports.length
+    ),
+  );
+  values.forEach(({ entry, name }, index) => {
+    if (unusable.has(2 * index) || !unusable.has(2 * index + 1)) return;
+    const detail = "The export is now only a type.";
+    breaks.push({ entry, name, kind: "export-removed", detail });
   });
 }
 

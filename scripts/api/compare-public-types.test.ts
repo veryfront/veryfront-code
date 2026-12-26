@@ -235,6 +235,12 @@ describe("comparePublicTypes", () => {
       ["A member-removed"],
     ],
     [
+      "a removed optional tuple element",
+      "export declare function f(): [x?: string, y?: number];",
+      "export declare function f(): [x?: string];",
+      ["f member-removed"],
+    ],
+    [
       "a result that became any",
       "export declare function f(): string;",
       "export declare function f(): any;",
@@ -271,6 +277,32 @@ describe("comparePublicTypes", () => {
     });
   }
 
+  it("reports a class that is only exported as a type", () => {
+    const privateFile = "export declare class C { x: 1 }";
+    const compare = (before: string, after: string) =>
+      comparePublicTypes(
+        tree({ a: before, private: privateFile }),
+        tree({ a: after, private: privateFile }),
+        { entries: ["./a"] },
+      ).breaks.map(({ name, kind }) => `${name} ${kind}`);
+    const values = 'export { C } from "./private.js";';
+    const types = 'export type { C } from "./private.js";';
+    assertEquals(compare(values, types), ["C export-removed"]);
+    assertEquals(compare(types, values), []);
+    assertEquals(compare(types, types + "\nexport type D = 1;"), []);
+    assertEquals(
+      compare(values, 'export type * from "./private.js";'),
+      ["C export-removed"],
+    );
+    assertEquals(
+      compare(
+        'export * as n from "./private.js";',
+        'export type * as n from "./private.js";',
+      ),
+      ["n.C export-removed", "n export-removed"],
+    );
+  });
+
   it("compares the exports of a re-exported module", () => {
     const compare = (after: string) =>
       comparePublicTypes(
@@ -288,6 +320,11 @@ describe("comparePublicTypes", () => {
   it("accepts compatible changes to options, methods and generics", () => {
     for (
       const [before, after] of [
+        // A new overload does not change the ones after it.
+        [
+          "export declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
+          "export declare function f(x: boolean): { b?: 1 };\nexport declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
+        ],
         // Nobody can pass a forbidden key.
         [
           "export interface A { x: 1; y?: never }",

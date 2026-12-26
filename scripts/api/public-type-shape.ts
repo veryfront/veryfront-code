@@ -200,9 +200,27 @@ class ShapeWalk {
   #compareTypeArguments(pair: Pair): void {
     const before = this.#typeArguments(pair.before);
     const after = this.#typeArguments(pair.after);
+    if (isTuple(pair.before) && isTuple(pair.after)) {
+      this.#compareElements(pair, before, after);
+      return;
+    }
     if (before.length !== after.length) return;
     before.forEach((type, index) =>
       this.#next(pair, type, after[index]!, pair.path)
+    );
+  }
+
+  #compareElements(
+    pair: Pair,
+    before: readonly ts.Type[],
+    after: readonly ts.Type[],
+  ): void {
+    const { max } = tupleLength(pair.after);
+    if (max < tupleLength(pair.before).max) {
+      this.#report("member-removed", `${pair.path}[${max}]`, "is gone.");
+    }
+    before.slice(0, after.length).forEach((type, index) =>
+      this.#next(pair, type, after[index]!, `${pair.path}[${index}]`)
     );
   }
 
@@ -261,15 +279,37 @@ class ShapeWalk {
       const problems = after.map((item) =>
         this.#signatureProblem(signature, item, pair)
       );
-      // Overloads usually keep their order.
-      const sameIndex = index < after.length && problems[index] === undefined;
-      const match = sameIndex ? index : problems.indexOf(undefined);
-      if (match === -1) {
+      const usable = after.filter((_, at) => problems[at] === undefined);
+      const match = usable.length > 1
+        ? this.#closestOverload(signature, usable, after[index])
+        : usable[0];
+      if (!match) {
         this.#report("parameters-changed", pair.path, problems[0]!);
       } else {
-        this.#compareSignatureTypes(pair, signature, after[match]!);
+        this.#compareSignatureTypes(pair, signature, match);
       }
     }
+  }
+
+  /** Overloads can move, so pair them by what they accept. */
+  #closestOverload(
+    signature: ts.Signature,
+    usable: ts.Signature[],
+    sameIndex: ts.Signature | undefined,
+  ): ts.Signature {
+    const accepts = (from: ts.Signature, to: ts.Signature): boolean =>
+      from.parameters.every((parameter, index) => {
+        const other = to.parameters[index];
+        return !!other &&
+          this.checker.isTypeAssignableTo(
+            this.#typeOf(parameter),
+            this.#typeOf(other),
+          );
+      });
+    const wider = usable.filter((item) => accepts(signature, item));
+    const equal = wider.filter((item) => accepts(item, signature));
+    const best = [equal, wider, usable].find((items) => items.length > 0)!;
+    return sameIndex && best.includes(sameIndex) ? sameIndex : best[0]!;
   }
 
   #signatureProblem(
@@ -351,6 +391,11 @@ class ShapeWalk {
     }
     return { min, max };
   }
+}
+
+function isTuple(type: ts.Type): boolean {
+  const { target } = type as ts.TypeReference;
+  return ((target?.objectFlags ?? 0) & ts.ObjectFlags.Tuple) !== 0;
 }
 
 function tupleLength(type: ts.Type): { min: number; max: number } {
