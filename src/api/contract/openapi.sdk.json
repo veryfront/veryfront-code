@@ -130108,10 +130108,19 @@
                         "run_event_token",
                         "run_terminal_token"
                       ]
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "idle",
+                        "claimed"
+                      ],
+                      "description": "Idle returns a null run. Claimed returns the assigned run."
                     }
                   },
                   "required": [
-                    "run"
+                    "run",
+                    "outcome"
                   ]
                 }
               }
@@ -135405,10 +135414,20 @@
                         "run_event_token",
                         "run_terminal_token"
                       ]
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "renewed",
+                        "lease_lost",
+                        "run_terminal"
+                      ],
+                      "description": "Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned."
                     }
                   },
                   "required": [
-                    "run"
+                    "run",
+                    "outcome"
                   ]
                 }
               }

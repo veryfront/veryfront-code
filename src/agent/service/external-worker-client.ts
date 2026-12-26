@@ -266,7 +266,16 @@ function isOwnershipProbeCursorFailure(error: unknown): boolean {
     errorMessageIncludes(error, "ownership probe stale generation outcome is ambiguous");
 }
 
-type WorkerClaimResponse<R> = { run: R | null; credentials?: RunCredentials };
+type WorkerClaimResponse<R> = {
+  run: R | null;
+  credentials?: RunCredentials;
+  outcome?: "idle" | "claimed";
+};
+type WorkerLeaseResponse<R> = {
+  run: R | null;
+  credentials?: RunCredentials;
+  outcome?: "renewed" | "lease_lost" | "run_terminal";
+};
 
 function runCredentials(v: SchemaValidator): Schema<RunCredentials> {
   return v.object({
@@ -283,6 +292,7 @@ const WorkerClaimSchema = lazySchema(
     v.object({
       run: externalAgentWorkerRun(v).nullable(),
       credentials: runCredentials(v).optional(),
+      outcome: v.enum(["idle", "claimed"]).optional(),
     })
   ),
 );
@@ -292,6 +302,27 @@ const ExactWorkerClaimSchema = lazySchema(
     v.object({
       run: externalAgentWorkerExactRun(v).nullable(),
       credentials: runCredentials(v).optional(),
+      outcome: v.enum(["idle", "claimed"]).optional(),
+    })
+  ),
+);
+
+const WorkerLeaseSchema = lazySchema(
+  defineSchema<WorkerLeaseResponse<ExternalAgentWorkerRun>>((v) =>
+    v.object({
+      run: externalAgentWorkerRun(v).nullable(),
+      credentials: runCredentials(v).optional(),
+      outcome: v.enum(["renewed", "lease_lost", "run_terminal"]).optional(),
+    })
+  ),
+);
+
+const ExactWorkerLeaseSchema = lazySchema(
+  defineSchema<WorkerLeaseResponse<ExternalAgentWorkerExactRun>>((v) =>
+    v.object({
+      run: externalAgentWorkerExactRun(v).nullable(),
+      credentials: runCredentials(v).optional(),
+      outcome: v.enum(["renewed", "lease_lost", "run_terminal"]).optional(),
     })
   ),
 );
@@ -300,14 +331,17 @@ const ExactWorkerClaimSchema = lazySchema(
 type WorkerRouteFamily<R extends ExternalAgentWorkerClaimedRun> = {
   suffix: "" | "/exact";
   schema: Schema<WorkerClaimResponse<R>>;
+  leaseSchema: Schema<WorkerLeaseResponse<R>>;
 };
 const NUMERIC_ROUTES: WorkerRouteFamily<ExternalAgentWorkerRun> = {
   suffix: "",
   schema: WorkerClaimSchema,
+  leaseSchema: WorkerLeaseSchema,
 };
 const EXACT_ROUTES: WorkerRouteFamily<ExternalAgentWorkerExactRun> = {
   suffix: "/exact",
   schema: ExactWorkerClaimSchema,
+  leaseSchema: ExactWorkerLeaseSchema,
 };
 
 /** Options accepted by external agent worker client. */
@@ -656,14 +690,17 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${
         encodeURIComponent(input.runId)
       }/lease${routes.suffix}`,
-      routes.schema,
+      routes.leaseSchema,
       {
         method: "POST",
         body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
       },
       { workerId: input.workerId },
     );
-    if (response.run && response.credentials) {
+    if (
+      response.outcome !== "lease_lost" && response.outcome !== "run_terminal" &&
+      response.run && response.credentials
+    ) {
       // The lease route names one run. A response for any other run proves nothing about
       // the requested one and must not install credentials under either id.
       if (response.run.run_id !== input.runId) {
@@ -710,6 +747,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       },
       { workerId: input.workerId },
     );
+    if (response.outcome === "idle") return null;
     if (response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
@@ -780,13 +818,16 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       `/agent-workers/workers/${encodeURIComponent(input.workerId)}/runs/${
         encodeURIComponent(input.runId)
       }/lease${routes.suffix}`,
-      routes.schema,
+      routes.leaseSchema,
       {
         method: "POST",
         body: JSON.stringify({ lease_duration_seconds: input.leaseDurationSeconds }),
       },
       { workerId: input.workerId },
     );
+    if (response.outcome === "lease_lost" || response.outcome === "run_terminal") {
+      response.run = null;
+    }
     if (response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);

@@ -58035,6 +58035,11 @@ export interface operations {
               /** @description Send in the X-Veryfront-Run-Terminal-Token header, never as Bearer, beside auth_token on finalize, succeed, fail, cancel (REST, GraphQL cancelRun or MCP cancel_run) and inherited child creation (POST /runs with X-Veryfront-Run-Execution-Mode: inherited). */
               run_terminal_token: string;
             };
+            /**
+             * @description Idle returns a null run. Claimed returns the assigned run.
+             * @enum {string}
+             */
+            outcome: "idle" | "claimed";
           };
         };
       };
@@ -59624,6 +59629,11 @@ export interface operations {
               /** @description Send in the X-Veryfront-Run-Terminal-Token header, never as Bearer, beside auth_token on finalize, succeed, fail, cancel (REST, GraphQL cancelRun or MCP cancel_run) and inherited child creation (POST /runs with X-Veryfront-Run-Execution-Mode: inherited). */
               run_terminal_token: string;
             };
+            /**
+             * @description Continue only on renewed. Stop on lease_lost or run_terminal, even when a terminal run is returned.
+             * @enum {string}
+             */
+            outcome: "renewed" | "lease_lost" | "run_terminal";
           };
         };
       };

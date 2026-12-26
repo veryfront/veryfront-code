@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "2e6fb37cfb8ad186aff4ff3c3ef82188a4a133729794b924fcc61b31628d3ee3",
+  "sha256": "ef045aa02eea26d5f8eaf7cf3b53dd6b37b6166f9b4e63530646e7a4e829d9ba",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -19,5 +19,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "0611fc5a4073977ff454393b2884746fab2937e1085f945a09cba017628110c6",
     "change": "Apply only the nullable requested_by_user_id field on ExactAgentRunSummary."
+  },
+  "agentWorkerOutcomes": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10077,
+    "commit": "27589fefd630f7c15b549caa1b643333ab4c0cef",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "c206a3d3bc219bbdd7b5d1b8195f3a017d549497278a0cb460f4f44843664330",
+    "change": "Apply only the typed outcome fields on numeric worker claim and lease renewal responses."
   }
 }
