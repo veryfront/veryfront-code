@@ -1,3 +1,9 @@
+/**
+ * AG-UI event schemas, decoding and message conversion for chat.
+ *
+ * @module chat/ag-ui
+ * @beta
+ */
 import { toolApprovalStreamEvent } from "./tool-approval.ts";
 import {
   mergeToolInputDelta,

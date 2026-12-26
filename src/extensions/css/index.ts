@@ -1,6 +1,7 @@
 /**
  * CSS category barrel — CSS compilation and optimization contracts.
  *
+ * @beta
  * @module extensions/css
  */
 

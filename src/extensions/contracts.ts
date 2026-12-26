@@ -1,6 +1,7 @@
 /**
  * Contract registry — runtime resolution of extension-provided implementations.
  *
+ * @beta
  * @module extensions/contracts
  */
 

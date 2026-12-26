@@ -1182,6 +1182,7 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "9999",
   "9999,",
   "@[5rem]:inline",
+  "@beta",
   "@container",
   "@default",
   "@example",

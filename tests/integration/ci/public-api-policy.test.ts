@@ -62,4 +62,45 @@ describe("public API statuses", () => {
     assert(scanned > 100, `only ${scanned} extension files scanned`);
     assertEquals(found, []);
   });
+
+  it("marks exactly the beta entry points with @beta in their module docs", async () => {
+    const policy = JSON.parse(
+      await Deno.readTextFile(new URL("scripts/api/public-api.json", root)),
+    );
+    const { exports } = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));
+    const statuses = Object.entries<{ status: string }>(policy.entries);
+    for (const [entry, { status }] of statuses) {
+      // Internal and leaving paths can point at the same file as another path.
+      if (status !== "beta" && status !== "stable") continue;
+      const source = await Deno.readTextFile(new URL(exports[entry], root));
+      const start = source.indexOf("/**");
+      const moduleDoc = source.slice(start, source.indexOf("*/", start));
+      const marked = start === 0 && /^ \* @beta$/m.test(moduleDoc);
+      assertEquals(marked, status === "beta", `${entry} (${exports[entry]})`);
+    }
+  });
+
+  it("tags every beta name on a stable entry point with @beta where it is declared", async () => {
+    const policy = JSON.parse(
+      await Deno.readTextFile(new URL("scripts/api/public-api.json", root)),
+    );
+    const untagged = new Set(
+      Object.values<{ unstableExports?: string[] }>(policy.entries)
+        .flatMap(({ unstableExports }) => unstableExports ?? []),
+    );
+    const declaration =
+      /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\nexport (?:async )?(?:function|const|type|interface|class) (\w+)/g;
+    for await (
+      const file of walk(new URL("src/", root), {
+        exts: [".ts", ".tsx"],
+        includeDirs: false,
+        skip: [/\.test\./, /\.generated\./],
+      })
+    ) {
+      for (const [, doc, name] of (await Deno.readTextFile(file.path)).matchAll(declaration)) {
+        if (doc && name && /@beta\b/.test(doc)) untagged.delete(name);
+      }
+    }
+    assertEquals([...untagged], []);
+  });
 });

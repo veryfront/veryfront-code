@@ -1,6 +1,7 @@
 /**
  * Content category barrel for the MDX/Markdown content processor contract.
  *
+ * @beta
  * @module extensions/content
  */
 

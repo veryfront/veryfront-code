@@ -1,6 +1,7 @@
 /**
  * Extension authoring types and runtime helpers.
  *
+ * @beta
  * @module extensions
  * @example
  * ```ts

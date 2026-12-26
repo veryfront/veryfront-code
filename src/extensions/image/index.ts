@@ -1,6 +1,7 @@
 /**
  * Image extension contracts.
  *
+ * @beta
  * @module extensions/image
  */
 

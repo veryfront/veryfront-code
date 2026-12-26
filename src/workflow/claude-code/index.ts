@@ -4,6 +4,7 @@
  * Provides Claude Code agentic capabilities within Veryfront workflows.
  * Uses your local Claude Code installation — no separate API key needed.
  *
+ * @beta
  * @example
  * ```typescript
  * import { workflow, step } from "veryfront/workflow";

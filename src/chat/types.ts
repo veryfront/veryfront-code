@@ -1,3 +1,9 @@
+/**
+ * Chat message, upload and component types.
+ *
+ * @module chat/types
+ * @beta
+ */
 import { joinPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type {
   ChatMessageMetadata,

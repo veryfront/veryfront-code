@@ -3,6 +3,8 @@
  *
  * These types describe the framework-owned message parts and stream events used
  * by AG-UI-aligned chat clients, hooks, and adapters.
+ *
+ * @beta
  */
 
 import type { ToolDisplay } from "#veryfront/tool/display.ts";

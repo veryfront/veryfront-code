@@ -1,6 +1,7 @@
 /**
  * Provider-neutral blob storage contracts and built-in first-party storage.
  *
+ * @beta
  * @module workflow/blob
  * @example Store a blob with the local implementation
  * ```ts
