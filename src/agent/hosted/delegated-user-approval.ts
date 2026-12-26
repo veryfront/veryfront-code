@@ -166,6 +166,25 @@ export type DelegatedApprovalOutcome =
   /** The wait ran out while the action had been approved, or the card's state never settled. */
   | { status: "timed_out"; approved: boolean };
 
+/**
+ * How the wait for an approval ended when the caller sends the approved request itself
+ * (`stopWhenApproved`): it also ends once the person approved (`approved`), or once another call
+ * already claimed and sent it (`executing`).
+ */
+export type DelegatedApprovalClaimOutcome =
+  | DelegatedApprovalOutcome
+  | { status: "approved" | "executing" };
+
+/** Options of {@link waitForDelegatedApproval}. */
+export type DelegatedApprovalWaitOptions = {
+  /**
+   * End the wait as soon as the person approved, rather than when the API ran the approved
+   * request: the caller sends it itself. A delegated request's approval runs nothing at decision
+   * time, so its broker claims it by sending the same request again.
+   */
+  stopWhenApproved: true;
+};
+
 /** An ISO instant as epoch milliseconds, or undefined for anything else. */
 export function parseInstantMs(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
@@ -196,12 +215,26 @@ export type DelegatedApprovalStatusRead = (
  * managed executor broker: each reads its own status route with its own
  * credentials, and both wait the same way.
  */
+export function waitForDelegatedApproval(
+  read: DelegatedApprovalStatusRead,
+  expiresAtMs: number | undefined,
+  abortSignal: AbortSignal | undefined,
+  clock: DelegatedApprovalClock,
+): Promise<DelegatedApprovalOutcome>;
+export function waitForDelegatedApproval(
+  read: DelegatedApprovalStatusRead,
+  expiresAtMs: number | undefined,
+  abortSignal: AbortSignal | undefined,
+  clock: DelegatedApprovalClock,
+  options: DelegatedApprovalWaitOptions,
+): Promise<DelegatedApprovalClaimOutcome>;
 export async function waitForDelegatedApproval(
   read: DelegatedApprovalStatusRead,
   expiresAtMs: number | undefined,
   abortSignal: AbortSignal | undefined,
   clock: DelegatedApprovalClock,
-): Promise<DelegatedApprovalOutcome> {
+  options?: DelegatedApprovalWaitOptions,
+): Promise<DelegatedApprovalClaimOutcome> {
   // A card never keeps the wait past the API's own lifetime, so the tool ends
   // before the run's tool cap above.
   const latestDecisionEndsAtMs = clock.now() + APPROVAL_DEFAULT_DECISION_MS;
@@ -211,7 +244,10 @@ export async function waitForDelegatedApproval(
   for (;;) {
     await clock.sleep(delayMs, abortSignal);
     delayMs = Math.min(delayMs * 2, APPROVAL_POLL_MAX_MS);
-    const step = classifyApprovalRead(await readApprovalOnce(read, abortSignal));
+    const step = classifyApprovalRead(
+      await readApprovalOnce(read, abortSignal),
+      options?.stopWhenApproved === true,
+    );
     switch (step.kind) {
       case "settled":
         return step.outcome;
@@ -264,7 +300,7 @@ async function readApprovalOnce(
 
 /** What one status read says about the wait. */
 type ApprovalReadStep =
-  | { kind: "settled"; outcome: DelegatedApprovalOutcome }
+  | { kind: "settled"; outcome: DelegatedApprovalClaimOutcome }
   | { kind: "open"; approved: boolean; expiresAtMs: number | undefined }
   | { kind: "rate_limited" }
   /** The grant ended, lost approvals.read, or the approval is not this run's. */
@@ -273,6 +309,7 @@ type ApprovalReadStep =
 
 function classifyApprovalRead(
   answer: { status: number; body: unknown } | undefined,
+  stopWhenApproved: boolean,
 ): ApprovalReadStep {
   if (answer === undefined) return { kind: "retry" };
   if (answer.status === 429) return { kind: "rate_limited" };
@@ -287,6 +324,9 @@ function classifyApprovalRead(
         result: ownValue(answer.body, "result"),
       },
     };
+  }
+  if (stopWhenApproved && (status === "approved" || status === "executing")) {
+    return { kind: "settled", outcome: { status } };
   }
   return {
     kind: "open",
