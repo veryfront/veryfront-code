@@ -4395,7 +4395,7 @@ export function GET() {
             assertEquals(result[context][name], expected[name], `${context} importing ${name}`);
           }
         }
-      }, "production");
+      }, "production", { DENO_TESTING: "0" });
     } finally {
       await cleanupBinaryTestCache();
     }
