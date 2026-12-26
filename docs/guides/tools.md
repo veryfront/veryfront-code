@@ -583,8 +583,8 @@ top-level strings, integers, or a list of strings:
 - `schema: "<exact name>"` returns one exact tool's input schema and declared
   output schema, then loads it for the next model step. A `null` output schema
   means the tool source did not declare an output contract.
-- `search: "<phrase>"` finds tools by a short capability phrase without loading
-  schemas.
+- `search: "<phrase>"` previews matches for a short capability phrase or group
+  prefix. To load a deferred match, pass its exact name as `query`.
 - `inventory: "all" | "platform"` browses tool metadata pages. `platform` lists
   only Veryfront platform tools. The inventory-only fields `domain` and
   `resource` match a tool's `discovery` metadata exactly, and `cursor` and
@@ -611,12 +611,14 @@ catalog reader with integration guidance, or report a miss.
 
 Equal-rank matches use ASCII tool-name order. A phrase query returns up to five
 matches. A group query returns up to ten and reports how many remain.
-The `query` and `names` modes return the tool name, description, loading status
-and, when available, a `signature` such as `(id: string, limit?: integer)`.
+The `search`, `query` and `names` modes return the tool name, description,
+loading status and, when available, a `signature` such as
+`(id: string, limit?: integer)`.
 The signature lists required inputs first and marks optional inputs with `?`.
 A field with no single declared type appears as `unknown`. Use the loaded
-definition for nested fields and validation rules. The `search` and `inventory`
-modes return metadata only.
+definition for nested fields and validation rules. Neither `search` nor `inventory`
+loads schemas. Inventory pages omit signatures.
+
 For multi-term queries, search suppresses filler that only matches a query's
 least selective term unless the candidate also matches a more selective term or
 every query term.

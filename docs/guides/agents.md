@@ -205,8 +205,8 @@ The `tools` selector controls both authorization and initial schema exposure:
 - Use `tools: true` to authorize every tool in the current scope while initially
   exposing only bootstrap tools and `veryfront__tool_search`.
 
-A successful search makes matching authorized schemas visible on the next model
-step.
+Use `query` to load matching authorized tools for the next model step. Use
+`search` to preview matches without loading any new tools.
 
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
@@ -424,9 +424,9 @@ the next model step.
 
 Search ranks an exact tool name first, followed by normalized substrings in the
 tool name, description, and input parameter descriptions. A phrase query returns
-up to five matches. A group query returns up to ten. The `query` and `names`
-modes include a compact input signature when the runtime can summarize the
-tool's arguments. For example, `(user_id: string, project_reference?: string)`
+up to five matches. A group query returns up to ten. The `search`, `query`
+and `names` modes include a compact signature when the runtime can summarize
+the inputs. For example, `(user_id: string, project_reference?: string)`
 means you must supply `user_id` and can omit `project_reference`. Use the loaded
 tool definition on the next step for the full input constraints.
 

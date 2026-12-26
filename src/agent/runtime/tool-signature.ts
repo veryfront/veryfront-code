@@ -9,7 +9,7 @@ import type { ToolDefinition } from "#veryfront/tool";
 import { readOwnDataProperty } from "./data-property-descriptor.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import { isProviderNativeToolExposureDefinition } from "./provider-native-tool-inventory.ts";
-import type { ToolSearchMatch } from "./tool-exposure.ts";
+import type { ToolMetadataMatch, ToolSearchMatch } from "./tool-exposure.ts";
 
 const MAX_SIGNATURE_LENGTH = 256;
 const MAX_INPUT_BYTES = 65_536;
@@ -133,11 +133,11 @@ function signatureFor(name: string, tools: readonly ToolDefinition[]): string | 
 }
 
 /** Enrich only reported matches, after ranking and the step's loading limits. */
-export function withToolSignatures(
-  matches: readonly ToolSearchMatch[],
+export function withToolSignatures<T extends ToolSearchMatch | ToolMetadataMatch>(
+  matches: readonly T[],
   available: readonly ToolDefinition[],
   deferred: readonly ToolDefinition[],
-): ToolSearchMatch[] {
+): (T & { signature?: string })[] {
   return mapPrivateArray(matches, (match) => {
     const signature = signatureFor(match.name, match.status === "available" ? available : deferred);
     return signature ? { ...match, signature } : match;
