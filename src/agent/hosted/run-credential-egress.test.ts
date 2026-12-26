@@ -38,6 +38,14 @@ function setup(transport?: typeof fetch, expiresAtMs = Date.now() + 60_000) {
     url: "https://api.example.test/runs/fixed/cancellation-status",
     credential: "stopToken" as const,
     method: "GET" as const,
+  }, {
+    id: "run.events",
+    url: "https://api.example.test/runs/fixed/events",
+    credential: "eventToken" as const,
+  }, {
+    id: "run.embedding-contexts",
+    url: "https://api.example.test/runs/fixed/embedding-contexts",
+    credential: "eventToken" as const,
   }];
   const operation = createRunCredentialEgressOperation({
     vault,
@@ -122,6 +130,23 @@ describe("host run credential egress", () => {
     for (const value of invalid) await assertRejects(() => collect(operation, value, context));
     assertEquals(requests.length, 0);
   });
+  it("rejects malformed or misplaced observation keys before fetch", async () => {
+    const { operation, context, requests } = setup();
+    const observationDigest = "ab".repeat(32);
+    const append = { routeId: "run.events", body: "{}", observationDigest };
+    const invalid: JsonValue[] = [
+      { ...append, observationDigest: "a".repeat(63) },
+      { ...append, observationDigest: "g".repeat(64) },
+      { ...append, observationDigest: observationDigest + "\r\nx-other: value" },
+      { ...append, headers: { "Idempotency-Key": "other" } },
+      { ...append, routeId: "events" },
+      { routeId: "status", observationDigest },
+      { routeId: "run.embedding-contexts", body: "{}" },
+      { routeId: "run.events", observationDigest },
+    ];
+    for (const value of invalid) await assertRejects(() => collect(operation, value, context));
+    assertEquals(requests.length, 0);
+  });
   it("budgets request bodies by encoded channel-frame bytes, not UTF-16 units", async () => {
     // Worst-case envelope: binding strings at their length limit that JSON-escape to six
     // bytes per character, maximal numeric identities and the longest operation name.
@@ -171,6 +196,10 @@ describe("host run credential egress", () => {
     );
     await collect(operation, { routeId: "events", body: atLimit }, context);
     assertEquals(requests.length, 1);
+    const unkeyed = { routeId: "run.events", body: "" };
+    unkeyed.body = "a".repeat(RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES - requestBytes(unkeyed));
+    const keyed = { ...unkeyed, observationDigest: "a".repeat(64) };
+    await assertRejects(() => collect(operation, keyed, context));
     await assertRejects(() =>
       collect(operation, { routeId: "events", body: `${atLimit}a` }, context)
     );

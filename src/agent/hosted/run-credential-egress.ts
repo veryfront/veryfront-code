@@ -23,9 +23,10 @@ const requestSchema = defineSchema((v) =>
   v.object({
     routeId: v.string().min(1).max(128),
     body: v.string().max(RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES).optional(),
+    observationDigest: v.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict()
 );
-const exceedsFrameBudget = (request: { routeId: string; body?: string }) =>
+const exceedsFrameBudget = (request: JsonValue) =>
   utf8ByteLength(privateJsonStringify(request), RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES) >
     RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES;
 type Credential = "invocationToken" | "eventToken" | "inferenceToken" | "stopToken";
@@ -36,6 +37,23 @@ interface HostRoute {
   method?: "GET" | "POST";
 }
 const unavailable = () => new Error("Run credential egress unavailable");
+
+// Schema snapshots share run.events but do not use an observation retry key.
+function resolveObservationKey(
+  route: HostRoute,
+  request: { body?: string; observationDigest?: string },
+): string | undefined {
+  if (request.observationDigest === undefined) {
+    if (route.id === "run.embedding-contexts") throw unavailable();
+    return undefined;
+  }
+  if (
+    route.method !== "POST" || route.credential !== "eventToken" ||
+    (route.id !== "run.events" && route.id !== "run.embedding-contexts") ||
+    request.body === undefined
+  ) throw unavailable();
+  return `project-runtime-observation:${request.observationDigest}`;
+}
 
 /**
  * Host-only reverse operation for fixed GET and JSON POST destinations. The authenticated
@@ -79,6 +97,7 @@ export function createRunCredentialEgressOperation(options: {
       const route = request.success ? routes.get(request.data.routeId) : undefined;
       if (!request.success || !route || exceedsFrameBudget(request.data)) throw unavailable();
       if (route.method === "GET" && request.data.body !== undefined) throw unavailable();
+      const observationKey = resolveObservationKey(route, request.data);
       const remaining = context.deadline - Date.now();
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 86_400_000) {
         throw unavailable();
@@ -107,6 +126,7 @@ export function createRunCredentialEgressOperation(options: {
           if (!token) throw unavailable();
           const headers = new Headers({ authorization: `Bearer ${token}` });
           if (route.method === "POST") headers.set("content-type", "application/json");
+          if (observationKey !== undefined) headers.set("Idempotency-Key", observationKey);
           return new Request(route.url, {
             method: route.method,
             headers,

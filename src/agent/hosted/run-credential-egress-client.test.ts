@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
-import { createExecutorChannel } from "../executor/channel.ts";
+import { createExecutorChannel, type ExecutorChannel } from "../executor/channel.ts";
 import { createRunCredentialVault } from "./run-credential-vault.ts";
 import { createRunCredentialEgressOperation } from "./run-credential-egress.ts";
 import {
@@ -70,6 +70,19 @@ describe("executor run credential egress client", () => {
       ["vf.egress", { routeId: "run.pause-ack" }],
     ]);
   });
+  it("uses only explicit egress options for cancellation and deadlines", async () => {
+    const timeouts: (number | undefined)[] = [];
+    const channel = {
+      async *stream(_name, _input, options): AsyncGenerator<JsonValue> {
+        timeouts.push(options?.timeoutMs);
+        yield { type: "head", status: 204, contentType: null };
+      },
+    } satisfies Pick<ExecutorChannel, "stream">;
+    const inherited = Object.create({ signal: AbortSignal.abort(), timeoutMs: 1 });
+    await requestRunCredentialEgress(channel, "run.events", inherited);
+    await requestRunCredentialEgress(channel, "run.events", { timeoutMs: 5000 });
+    assertEquals(timeouts, [undefined, 5000]);
+  });
   it("round trips through the channel with credentials held only by the host", async () => {
     const binding = {
       allocationId: "allocation-test",
@@ -93,7 +106,7 @@ describe("executor run credential egress client", () => {
       signal: owner.signal,
       allowedOrigins: ["https://api.example.test"],
       routes: [{
-        id: "events",
+        id: "run.events",
         url: "https://api.example.test/runs/fixed/events",
         credential: "eventToken",
       }],
@@ -127,7 +140,7 @@ describe("executor run credential egress client", () => {
             return caller.stream(name, input, options);
           },
         },
-        "events",
+        "run.events",
         { body: '{"event":"done"}' },
       );
       assertEquals(response.status, 201);
@@ -136,7 +149,22 @@ describe("executor run credential egress client", () => {
       assertEquals(await response.text(), "hello 世界");
       assertEquals(requests[0]!.headers.get("authorization"), "Bearer test-event");
       assertEquals(await requests[0]!.text(), '{"event":"done"}');
-      assertEquals(wire, [{ routeId: "events", body: '{"event":"done"}' }]);
+      assertEquals(wire, [{ routeId: "run.events", body: '{"event":"done"}' }]);
+      assertEquals(requests[0]!.headers.has("Idempotency-Key"), false);
+
+      const observationDigest = "ab".repeat(32);
+      const body = '{"events":[{"type":"STEP_STARTED","stepId":"first"}]}';
+      const options = { body, observationDigest };
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const reply = await requestRunCredentialEgress(caller, "run.events", options);
+        assertEquals(await reply.text(), "hello 世界");
+        const sent = requests[attempt]!;
+        assertEquals(
+          sent.headers.get("Idempotency-Key"),
+          `project-runtime-observation:${observationDigest}`,
+        );
+        assertEquals(await sent.text(), body);
+      }
     } finally {
       owner.abort();
       vault.close();
