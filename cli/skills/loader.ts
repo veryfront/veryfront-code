@@ -1,6 +1,6 @@
-import { createFileSystem } from "veryfront/platform";
-import { cwd } from "veryfront/platform";
-import { basename } from "veryfront/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
+import { cwd } from "veryfront/internal/platform";
+import { basename } from "veryfront/internal/platform/path";
 import { parseSkillFrontmatter, validateSkillMetadata } from "veryfront/skill";
 import type { LoadedSkill } from "./types.ts";
 

@@ -7,8 +7,8 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { basename, join } from "veryfront/platform/path";
-import { createFileSystem, cwd, getEnv } from "veryfront/platform";
+import { basename, join } from "veryfront/internal/platform/path";
+import { createFileSystem, cwd, getEnv } from "veryfront/internal/platform";
 import { type EnvironmentConfig, getApiTokenEnv, getEnvironmentConfig } from "veryfront/config";
 import {
   type EnvFileDefinition,

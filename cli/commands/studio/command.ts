@@ -5,9 +5,9 @@
 
 import { canOpenBrowser, openBrowser } from "../../auth/browser.ts";
 import { readConfigFile, readConfigJsonFile } from "#cli/shared/config";
-import { cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
-import { createFileSystem } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
 import { brand, dim, muted } from "#cli/ui";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { getCloudDomain, resolveCliApiUrl } from "#cli/shared/constants";

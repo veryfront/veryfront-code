@@ -10,7 +10,7 @@
  * from a test without a real terminal or a real wait.
  */
 
-import { writeStdout } from "veryfront/platform";
+import { writeStdout } from "veryfront/internal/platform";
 import { cursor, screen } from "../ui/ansi.ts";
 import {
   createStartupState,

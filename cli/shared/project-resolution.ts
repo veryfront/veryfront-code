@@ -12,8 +12,8 @@
  * @module cli/shared/project-resolution
  */
 
-import { createFileSystem } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
 import type { ProjectReferenceSource, ResolvedConfig } from "./config.ts";
 import { readProjectLink, writeProjectLink } from "./project-link.ts";

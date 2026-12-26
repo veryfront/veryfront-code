@@ -4,7 +4,7 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import type { MCPTool } from "../tools.ts";
 import {
   AUTH_PRESETS,

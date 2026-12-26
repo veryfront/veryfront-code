@@ -1,7 +1,7 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { createApiClient, resolveConfigForProjectRelink } from "#cli/shared/config";

@@ -1,7 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { ProviderRateLimitError, ProviderRequestError } from "veryfront/provider/shared";
+import { ProviderRateLimitError, ProviderRequestError } from "veryfront/internal/provider/shared";
 import { streamOpenAICompatibleParts } from "../../../extensions/ext-llm-openai/src/openai-chat-stream.ts";
 
 // These cases replace process-wide intrinsics, so they run outside unit suites.

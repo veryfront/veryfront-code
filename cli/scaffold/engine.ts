@@ -7,8 +7,8 @@ import {
   normalize,
   relative,
   resolve,
-} from "veryfront/platform/path";
-import { createFileSystem } from "veryfront/platform";
+} from "veryfront/internal/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
 import { type RuntimeKind, runtimeKind } from "#cli/platform-runtime";
 import { ensureDir, fileExists } from "../utils/fs.ts";
 import { toComponentName, toSlug } from "../utils/string.ts";

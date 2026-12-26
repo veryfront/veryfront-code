@@ -202,7 +202,7 @@ const config = await getConfig(projectDir, await runtime.get());
 
 These `#veryfront/*` aliases are internal source boundaries. The published
 package intentionally does not export `veryfront/config` or
-`veryfront/platform`.
+`veryfront/internal/platform`.
 
 Do not substitute the process-wide `RuntimeConfig` singleton for
 request-scoped hosted project state.

@@ -9,7 +9,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { VeryfrontError } from "veryfront/errors";
 import { initCommand } from "../../../../cli/commands/init/init-command.ts";
 import { loadRemoteTemplate } from "../../../../cli/shared/remote-template.ts";

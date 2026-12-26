@@ -1,7 +1,7 @@
-import { firstPartyVersions } from "veryfront/extensions/first-party-import";
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { cliLogger as logger, VERSION } from "#cli/utils";
-import { join } from "veryfront/platform/path";
-import { createFileSystem, type FileSystem } from "veryfront/platform";
+import { join } from "veryfront/internal/platform/path";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
 
 // Keep init scaffold aligned with current framework default React major/minor.
 const DEFAULT_INIT_REACT_VERSION = "19.2.4";

@@ -18,9 +18,9 @@ import {
   guardedExactHttpLoopbackOutboundFetch,
   guardedOutboundFetch,
 } from "#cli/outbound-fetch";
-import { cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { randomSuffix } from "#cli/shared/slug";
 
 import {

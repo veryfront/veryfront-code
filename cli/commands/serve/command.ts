@@ -1,4 +1,4 @@
-import { cwd, getEnv } from "veryfront/platform";
+import { cwd, getEnv } from "veryfront/internal/platform";
 import {
   gracefullyShutdownProductionServer,
   parseShutdownCleanupTimeoutMs,
@@ -296,7 +296,7 @@ export async function runProductionServer(
             await clearProductionStartupCaches();
 
             const { initializeOTLPWithApis } = await import(
-              "veryfront/observability/otlp-setup"
+              "veryfront/internal/observability/otlp-setup"
             );
             const { initializeDistributedCaches } = await import(
               "veryfront/cache"

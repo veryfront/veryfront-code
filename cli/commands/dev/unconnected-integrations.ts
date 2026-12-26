@@ -21,7 +21,7 @@ import {
   parseIntegrationToolIdentity,
   type SourceIntegrationPolicyManifest,
 } from "../../../src/integrations/source-policy.ts";
-import { serverLogger } from "veryfront/utils";
+import { serverLogger } from "veryfront/internal/utils";
 import {
   getRemoteIntegrationProjectTarget,
   getRemoteIntegrationToolDiscoveryWithEvidence,

@@ -1,6 +1,6 @@
 import { muted } from "#cli/ui";
 import { isCiEnv, isDenoTestingEnv } from "veryfront/config";
-import { isInteractive as checkIsInteractive } from "veryfront/platform";
+import { isInteractive as checkIsInteractive } from "veryfront/internal/platform";
 import { isInteractive as isCliInteractive } from "../../shared/interactive.ts";
 import { validateProjectName } from "../../shared/project-name.ts";
 import { select, textInput } from "../../utils/terminal-select.ts";

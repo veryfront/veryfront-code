@@ -1,7 +1,7 @@
 /**
  * Scaffold export contract.
  *
- * `veryfront/scaffold` is the whole point of the parity work: a service that
+ * `veryfront/internal/scaffold` is the whole point of the parity work: a service that
  * creates projects on a user's behalf calls `materializeScaffold()` instead of
  * keeping its own copy of a starter. That only holds while the subpath is
  * actually declared, and a declared export with nothing asserting it is how

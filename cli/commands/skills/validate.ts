@@ -7,8 +7,8 @@
 import type { ParsedArgs } from "#cli/shared/types";
 import { createSuccessEnvelope, isJsonMode, outputJson } from "../../shared/json-output.ts";
 import { exitProcessAfterOutput, logError, logSuccess, logWarning } from "#cli/utils";
-import { createFileSystem } from "veryfront/platform";
-import { basename, resolve } from "veryfront/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
+import { basename, resolve } from "veryfront/internal/platform/path";
 import {
   isValidStrictSkillName,
   parseSkillFrontmatter,

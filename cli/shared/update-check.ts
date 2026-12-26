@@ -7,9 +7,9 @@
  * @module cli/shared/update-check
  */
 
-import { createFileSystem, type FileSystem } from "veryfront/platform";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
 import { type HostRuntime, liveHostRuntime } from "#cli/host-runtime";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { getEnvironmentConfig } from "veryfront/config";
 import { isJsonMode } from "./json-output.ts";
 import { brand, dim, warning as warningColor } from "../ui/colors.ts";

@@ -2,9 +2,9 @@
  * AI Tool Detection - Detects which AI coding tools are in use
  */
 
-import { join } from "veryfront/platform/path";
-import { cwd as getCwd } from "veryfront/platform";
-import { exists } from "veryfront/platform";
+import { join } from "veryfront/internal/platform/path";
+import { cwd as getCwd } from "veryfront/internal/platform";
+import { exists } from "veryfront/internal/platform";
 import { type AIToolId, type DetectOptions, DetectOptionsSchema } from "./types.ts";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 

@@ -1,7 +1,7 @@
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { getConfig } from "veryfront/config";
 import { runtime } from "#cli/runtime-adapter";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import { cliLogger } from "#cli/utils";
 import { DEFAULT_CACHE_DIR } from "veryfront/utils/constants/server";
 import { getProjectCacheDir } from "veryfront/utils/cache-dir";
@@ -12,8 +12,8 @@ import {
   MemoryCacheStore,
   RedisCacheStore,
 } from "veryfront/rendering";
-import type { RuntimeAdapter } from "veryfront/platform";
-import { createFileSystem } from "veryfront/platform";
+import type { RuntimeAdapter } from "veryfront/internal/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 import { confirmPrompt, logSuccess, logWarning } from "#cli/utils";
 import { createSpinner } from "#cli/ui";
 

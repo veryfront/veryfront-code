@@ -116,13 +116,13 @@ describe("public diagnostics startup graph", () => {
 
   it("detects the barrel regression in an isolated router copy", async () => {
     const source = await Deno.readTextFile(router);
-    assert(source.includes('from "veryfront/integrations/diagnostics"'));
+    assert(source.includes('from "veryfront/internal/integrations/diagnostics"'));
     let copy: { readonly url: URL; readonly cleanup: () => Promise<void> } | undefined;
     try {
       copy = await createIsolatedCliCopy(
         basename(fileURLToPath(router)),
         source.replace(
-          'from "veryfront/integrations/diagnostics"',
+          'from "veryfront/internal/integrations/diagnostics"',
           'from "veryfront/integrations"',
         ),
       );

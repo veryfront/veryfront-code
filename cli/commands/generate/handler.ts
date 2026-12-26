@@ -8,7 +8,7 @@ import { generateCommand } from "./index.ts";
 import { showHeader } from "#cli/utils";
 import { createArgParser } from "#cli/shared/args";
 import type { ParsedArgs } from "#cli/shared/types";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { AUTH_PRESETS, isAuthPreset, SCAFFOLD_TYPES } from "../../scaffold/engine.ts";
 
 const VALID_TYPES = [...SCAFFOLD_TYPES, "auth", "integration"] as const;

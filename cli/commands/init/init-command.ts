@@ -9,7 +9,7 @@ import { brand, dim } from "#cli/ui";
 import { createTransientSpinner } from "../../ui/progress.ts";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import type { InitOptions, InitRuntime, InitTemplate } from "./types.ts";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { getDlxCommand, getInstallCommand, getRunCommand } from "../../utils/package-manager.ts";
 import {
   createProject,

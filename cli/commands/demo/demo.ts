@@ -5,8 +5,8 @@
  */
 
 import { chdir } from "#cli/process-lifecycle";
-import { cwd, promptSync, writeStdout } from "veryfront/platform";
-import { getStdinReader, setRawMode } from "veryfront/platform";
+import { cwd, promptSync, writeStdout } from "veryfront/internal/platform";
+import { getStdinReader, setRawMode } from "veryfront/internal/platform";
 import {
   AnimatedDotMatrix,
   bold,

@@ -6,8 +6,8 @@
  * Falls back gracefully when the dev server is not running.
  */
 
-import { getEnv, readTextFile } from "veryfront/platform";
-import type { StdinReader } from "veryfront/platform";
+import { getEnv, readTextFile } from "veryfront/internal/platform";
+import type { StdinReader } from "veryfront/internal/platform";
 import {
   AUTH_PRESETS,
   isAuthPreset,

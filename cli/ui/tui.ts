@@ -3,8 +3,8 @@
  * Shared UI for new/dev commands with collapsible logs
  **************************/
 
-import { getTerminalSize, writeStdout } from "veryfront/platform";
-import { getStdinReader, setRawMode } from "veryfront/platform";
+import { getTerminalSize, writeStdout } from "veryfront/internal/platform";
+import { getStdinReader, setRawMode } from "veryfront/internal/platform";
 import { brand, dim, error, muted, success } from "./colors.ts";
 import { ANSI_REGEX, cursor, getSpinnerFrame, screen, SPINNER_FRAMES } from "./ansi.ts";
 import {

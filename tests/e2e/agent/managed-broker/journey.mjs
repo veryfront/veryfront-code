@@ -107,7 +107,7 @@ after(async () => {
 
 const { assert, assertEquals } = await import("veryfront/testing/assert");
 const { it } = await import("veryfront/testing/bdd");
-const { initializeExecutorRuntimeContracts } = await import("veryfront/agent/executor-runtime");
+const { initializeExecutorRuntimeContracts } = await import("veryfront/internal/agent/executor-runtime");
 const {
   connectExecutorTransport,
   createManagedAgUiBrokerHandler,
@@ -116,9 +116,9 @@ const {
   createManagedDurableBrokerHandler,
   createManagedExecutorBroker,
   startNodeManagedAgentBroker,
-} = await import("veryfront/agent/managed-broker");
+} = await import("veryfront/internal/agent/managed-broker");
 
-const { createTrustedManagedExecutorBroker } = await import("veryfront/agent/trusted-broker");
+const { createTrustedManagedExecutorBroker } = await import("veryfront/internal/agent/trusted-broker");
 
 await initializeExecutorRuntimeContracts();
 const modelId = "veryfront-cloud/openai/synthetic";

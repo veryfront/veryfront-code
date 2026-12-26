@@ -31,7 +31,7 @@ describe("public API statuses", () => {
     }
   });
 
-  it("keeps extensions off entry points that are leaving the public package", async () => {
+  it("keeps extensions, the CLI and templates off entry points that are leaving the public package", async () => {
     const policy = JSON.parse(
       await Deno.readTextFile(new URL("scripts/api/public-api.json", root)),
     );
@@ -43,23 +43,24 @@ describe("public API statuses", () => {
         .map(([entry]) => entry.replace("./", "veryfront/")),
     );
     const found: string[] = [];
-    let scanned = 0;
-    for await (
-      const file of walk(new URL("extensions/", root), {
-        exts: [".ts", ".tsx", ".json"],
-        includeDirs: false,
-        skip: [/node_modules/, /\/npm\//],
-      })
-    ) {
-      scanned++;
-      for (
-        const match of (await Deno.readTextFile(file.path)).matchAll(/["'](veryfront\/[^"']+)["']/g)
+    for (const directory of ["extensions/", "cli/", "templates/"]) {
+      let scanned = 0;
+      for await (
+        const file of walk(new URL(directory, root), {
+          exts: [".ts", ".tsx", ".json"],
+          includeDirs: false,
+          skip: [/node_modules/, /\/npm\//, /\.generated\./],
+        })
       ) {
-        const specifier = match[1];
-        if (specifier && leaving.has(specifier)) found.push(`${file.path}: ${specifier}`);
+        scanned++;
+        const source = await Deno.readTextFile(file.path);
+        for (const match of source.matchAll(/["'](veryfront\/[^"']+)["']/g)) {
+          const specifier = match[1];
+          if (specifier && leaving.has(specifier)) found.push(`${file.path}: ${specifier}`);
+        }
       }
+      assert(scanned > 20, `only ${scanned} files scanned in ${directory}`);
     }
-    assert(scanned > 100, `only ${scanned} extension files scanned`);
     assertEquals(found, []);
   });
 

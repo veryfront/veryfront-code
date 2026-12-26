@@ -4,12 +4,12 @@
  * Handles argument parsing and config file loading for the init command.
  */
 
-import { createFileSystem, cwd } from "veryfront/platform";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { cliLogger, exitProcess } from "#cli/utils";
 import { CommonArgs, createArgParser, parseArgsOrThrow } from "#cli/shared/args";
 import { resolvePath } from "./path-utils.ts";
-import { relative } from "veryfront/platform/path";
+import { relative } from "veryfront/internal/platform/path";
 import { initCommand, type InitCommandResult } from "#cli/commands/init/init-command";
 import type { ParsedArgs } from "#cli/shared/types";
 import type { InitRuntime, InitTemplate } from "./types.ts";

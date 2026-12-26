@@ -12,7 +12,7 @@ import {
 } from "veryfront/observability";
 import { getErrorCollector } from "#cli/observability/error-collector";
 import { getLogBuffer } from "#cli/observability/log-buffer";
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import type { MCPTool } from "veryfront/mcp";
 import { advancedTools } from "./advanced-tools.ts";

@@ -15,7 +15,7 @@ import {
   markEnvFileSource,
   markProcessEnvSource,
 } from "veryfront/utils/env-loader";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import {
   DEFAULT_API_URL,
   getApiUrl,

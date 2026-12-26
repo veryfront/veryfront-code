@@ -1,4 +1,4 @@
-import { basename, extname, normalize } from "veryfront/platform/path";
+import { basename, extname, normalize } from "veryfront/internal/platform/path";
 import type { KnowledgeIngestSkipReason } from "./result.ts";
 
 const RICH_FILE_EXTENSIONS = new Set([

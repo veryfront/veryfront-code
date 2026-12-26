@@ -1,5 +1,5 @@
 import type { DiagnosticResult } from "./types.ts";
-import { getRuntimeVersion } from "veryfront/platform";
+import { getRuntimeVersion } from "veryfront/internal/platform";
 
 function createRuntimeResult(
   status: DiagnosticResult["status"],

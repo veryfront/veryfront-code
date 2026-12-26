@@ -5,8 +5,8 @@
  * Uses platform abstractions for Deno, Node.js, and Bun runtimes.
  */
 
-import { isStdoutTTY } from "veryfront/platform";
-import { getStdinReader, setRawMode } from "veryfront/platform";
+import { isStdoutTTY } from "veryfront/internal/platform";
+import { getStdinReader, setRawMode } from "veryfront/internal/platform";
 
 export interface KeyboardHandler {
   /** Start listening for keyboard input */

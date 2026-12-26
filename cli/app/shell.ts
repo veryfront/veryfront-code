@@ -9,8 +9,8 @@
  */
 
 import { exit } from "#cli/process-lifecycle";
-import { isInteractive, isStdoutTTY, writeStdout } from "veryfront/platform";
-import { createEscapeBuffer, getStdinReader, setRawMode } from "veryfront/platform";
+import { isInteractive, isStdoutTTY, writeStdout } from "veryfront/internal/platform";
+import { createEscapeBuffer, getStdinReader, setRawMode } from "veryfront/internal/platform";
 import { cursor, screen } from "../ui/ansi.ts";
 import { dim } from "../ui/colors.ts";
 import { getTerminalWidth } from "../ui/layout.ts";

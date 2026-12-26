@@ -8,7 +8,7 @@ import {
   isIntegrationErrorContext,
   readIntegrationErrorContext,
   readIntegrationThrowableContext,
-} from "veryfront/integrations/diagnostics";
+} from "veryfront/internal/integrations/diagnostics";
 
 import { cliErrorBoundary, type VeryfrontError } from "veryfront/errors";
 import { cliLogger, isVerbose, VERSION } from "#cli/utils";
@@ -32,7 +32,7 @@ import {
 } from "#cli/shared/json-output";
 import { detectCI, setAutoConfirm, setNonInteractive } from "./shared/interactive.ts";
 import type { ParsedArgs } from "./shared/types.ts";
-import { redactForSerialization } from "veryfront/utils";
+import { redactForSerialization } from "veryfront/internal/utils";
 
 type CommandHandler = (args: ParsedArgs) => Promise<void>;
 type CommandLoader = () => Promise<CommandHandler>;
