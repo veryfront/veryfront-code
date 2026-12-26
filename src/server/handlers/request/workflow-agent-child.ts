@@ -1,3 +1,4 @@
+import type { RunEventAppend } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { instrumentConversationRunFetch } from "#veryfront/agent/conversation/durable.ts";
 import type { StepExecutorConfig } from "#veryfront/workflow/executor/step-executor.ts";
 import {
@@ -6,7 +7,7 @@ import {
 } from "#veryfront/agent/hosted/terminal-credential.ts";
 import { runInheritedLocalAgent } from "./inherited-local-agent.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import { readProjectExecutionParent } from "./project-run-parent.ts";
+import { appendParentStep, readProjectExecutionParent } from "./project-run-parent.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { serverLogger } from "#veryfront/utils";
 import { telemetryErrorType } from "#veryfront/observability/telemetry-error.ts";
@@ -59,6 +60,7 @@ export function createWorkflowAgentNodeRunner(binding: {
   projectId: string;
   apiUrl: string;
   eventToken?: string;
+  hostAppend?: RunEventAppend;
   authToken: string;
   fetch?: typeof globalThis.fetch;
 }): NonNullable<StepExecutorConfig["runAgentNode"]> {
@@ -79,38 +81,34 @@ export function createWorkflowAgentNodeRunner(binding: {
     const signal = invocation.signal
       ? AbortSignal.any([invocation.signal, AbortSignal.timeout(STEP_EVENT_TIMEOUT_MS)])
       : AbortSignal.timeout(STEP_EVENT_TIMEOUT_MS);
-    const started = await send(`${binding.apiUrl}/runs/${parentId}/events`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${binding.eventToken}`,
-        "Content-Type": "application/json",
-        "Idempotency-Key": `workflow-node-start:${startKey}`,
-      },
-      body: stringify({ events: [{ type: "STEP_STARTED", ...step }] }),
+    const started = await appendParentStep(
+      binding,
+      send,
+      parentId,
+      "workflow-node-start",
+      startKey,
+      stringify({ events: [{ type: "STEP_STARTED", ...step }] }),
       signal,
-    });
+    );
     if (!started.ok) {
       throw ORCHESTRATION_ERROR.create({
         detail: `Workflow node start failed (${started.status})`,
       });
     }
-    await started.body?.cancel();
     // The start is on the run from here, so every way out of the node records its end.
     // The end is evidence only: losing it must not change how the step itself settled.
     const finish = async (outcome: WorkflowStepOutcome) => {
       try {
-        const finished = await send(`${binding.apiUrl}/runs/${parentId}/events`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${binding.eventToken}`,
-            "Content-Type": "application/json",
-            "Idempotency-Key": `workflow-node-finish:${startKey}`,
-          },
-          body: stringify({ events: [workflowStepFinishedEvent(step, outcome)] }),
-          // Not the invocation's signal: a cancelled node still records that it ended.
-          signal: AbortSignal.timeout(STEP_EVENT_TIMEOUT_MS),
-        });
-        await finished.body?.cancel();
+        const finished = await appendParentStep(
+          binding,
+          send,
+          parentId,
+          "workflow-node-finish",
+          startKey,
+          stringify({ events: [workflowStepFinishedEvent(step, outcome)] }),
+          // A cancelled node still records that it ended.
+          AbortSignal.timeout(STEP_EVENT_TIMEOUT_MS),
+        );
         if (!finished.ok) {
           serverLogger.warn("[workflow-agent-child] Workflow node finish was not recorded", {
             runId: binding.runId,
