@@ -265,6 +265,30 @@ describe("comparePublicTypes", () => {
       ["A default-changed"],
     ],
     [
+      "a removed type parameter of a function",
+      "export declare function f<T>(): void;",
+      "export declare function f(): void;",
+      ["f parameters-changed"],
+    ],
+    [
+      "a new required type parameter of a method",
+      "export interface A { f<T>(): void }",
+      "export interface A { f<T, U>(): void }",
+      ["A parameters-changed"],
+    ],
+    [
+      "a removed protected member",
+      "export declare class A {\n    protected x: 1;\n    y: 1;\n}",
+      "export declare class A {\n    y: 1;\n}",
+      ["A member-removed", "A type-changed", "A value-changed"],
+    ],
+    [
+      "a removed property that is always null",
+      "export declare function f(): { x?: null };",
+      "export declare function f(): {};",
+      ["f member-removed"],
+    ],
+    [
       "a removed index signature",
       "export declare function f(): { x: 1; [k: string]: number };",
       "export declare function f(): { x: 1 };",
@@ -467,6 +491,10 @@ describe("comparePublicTypes", () => {
         [
           "export declare function f<T = { a: 1 }, U = T>(): U;",
           "export declare function f<T = { a: 1; b: 2 }, U = T>(x?: 1): U;",
+        ],
+        [
+          "export declare function f<T>(x: T): T;",
+          "export declare function f<T, U = 1>(x: T, y?: U): T;",
         ],
         // Nobody can pass a forbidden key.
         [

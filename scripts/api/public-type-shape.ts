@@ -53,9 +53,6 @@ const MAPPED_READONLY = 8;
 const INDEX_KEYS = ts.TypeFlags.String | ts.TypeFlags.Number |
   ts.TypeFlags.ESSymbol | ts.TypeFlags.TemplateLiteral;
 
-const NO_VALUE = ts.TypeFlags.Undefined | ts.TypeFlags.Null |
-  ts.TypeFlags.Void | ts.TypeFlags.Never;
-
 export function compareShapes(
   checker: ts.TypeChecker,
   before: ts.Type,
@@ -324,8 +321,10 @@ class ShapeWalk {
   ): void {
     const index = this.#indexFor(pair.after, property);
     if (!index) {
-      // `key?: never` only forbids the key, so nobody can be using it.
-      if (!isAlways(type, NO_VALUE)) {
+      // A protected member that became public loses only its marker.
+      const isPublicNow = property.name.startsWith(PROTECTED_MARKER) &&
+        pair.after.getProperty(property.name.slice(PROTECTED_MARKER.length));
+      if (!isForbidden(property) && !isPublicNow) {
         this.#report("member-removed", name, "is gone.");
       }
       return;
@@ -434,6 +433,14 @@ class ShapeWalk {
     }
     if (pair.position === "output" && now.min > old.min) {
       return `needs ${now.min} arguments, was ${old.min}.`;
+    }
+    const types = typeArity(before);
+    const newTypes = typeArity(after);
+    if (
+      pair.position === "output" && types.max > 0 &&
+      (newTypes.max < types.max || newTypes.min > types.min)
+    ) {
+      return "takes another number of type arguments.";
     }
     if (!isBivariant(before) && !isBivariant(after)) return;
     const generic = pair.generic || before.typeParameters ||
@@ -634,9 +641,20 @@ function objectParts(type: ts.Type): ts.Type[] {
   );
 }
 
-function isAlways(type: ts.Type, flags: ts.TypeFlags): boolean {
-  const members = type.isUnion() ? type.types : [type];
-  return members.every((member) => member.flags & flags);
+/** `key?: never` only forbids the key, so nobody can be using it. */
+function isForbidden({ declarations = [] }: ts.Symbol): boolean {
+  return declarations.length > 0 &&
+    declarations.every((declaration) =>
+      ts.isPropertySignature(declaration) &&
+      declaration.type?.kind === ts.SyntaxKind.NeverKeyword
+    );
+}
+
+function typeArity(signature: ts.Signature): { min: number; max: number } {
+  const params = signature.typeParameters ?? [];
+  const required = params.filter((param) => !param.getDefault()).length;
+  // A call can always leave out every type argument.
+  return { min: Math.max(required, 1), max: params.length };
 }
 
 /** Declared by TypeScript or another package, such as `Promise` or `Map`. */
