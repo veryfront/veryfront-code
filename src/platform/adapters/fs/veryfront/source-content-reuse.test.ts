@@ -2,6 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
+import {
+  enablePrivateVeryfrontApiClientSourceContext,
+  VeryfrontApiClient,
+} from "../../veryfront-api-client/client.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { fetchSourceListingForContext } from "./adapter-content-context.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
@@ -163,6 +168,53 @@ function asCredential<T>(token: string, operation: () => Promise<T>): Promise<T>
 describe("source content reuse across fresh credentials", () => {
   beforeEach(() => resetSourceContentStore());
   afterEach(() => resetSourceContentStore());
+
+  it("keeps visitor reuse across project listings that cannot report checksums", async () => {
+    const projectId = "project-123";
+    const context = { sourceType: "branch", projectSlug: "demo", branch: "main" } as const;
+    const projectToken = createTestServiceToken({ projectId });
+    const [source] = await sourceFiles({ "page.ts": "export {}" });
+    const reads: string[] = [];
+    async function read(apiToken: string) {
+      const client = new VeryfrontApiClient({
+        apiBaseUrl: "https://api.example.com",
+        apiToken,
+        projectId,
+        projectSlug: context.projectSlug,
+        proxyMode: true,
+      });
+      enablePrivateVeryfrontApiClientSourceContext(client);
+      const operations = (client as unknown as { operations: object }).operations;
+      Object.defineProperty(operations, "request", {
+        value: (endpoint: string) => {
+          const url = new URL(endpoint, "https://api.example.com");
+          const project = url.pathname.includes("/branches/");
+          const metadata = url.searchParams.has("fields");
+          reads.push([project ? "project" : "visitor", metadata ? "metadata" : "full"].join(" "));
+          const file = {
+            path: source!.path,
+            type: "file",
+            size: source!.content.length,
+            updated_at: "2026-10-02T00:00:00.000Z",
+            ...(!metadata && { content: source!.content }),
+            ...(!project && { checksum: source!.checksum }),
+          };
+          return Promise.resolve({
+            data: [file],
+            page_info: { self: null, first: null, next: null, prev: null },
+          });
+        },
+      });
+      const result = await fetchSourceListingForContext(client, context, "demo/main");
+      assertEquals(result.files[0]?.content, source!.content);
+      return result.contentReused;
+    }
+
+    assertEquals(await read("visitor-one"), false);
+    assertEquals(await read(projectToken), false);
+    assertEquals(await read("visitor-two"), true);
+    assertEquals(reads, ["visitor full", "project full", "visitor metadata"]);
+  });
 
   it("fills a fresh credential's listing from verified contents without a second full listing", async () => {
     const files = await sourceFiles({

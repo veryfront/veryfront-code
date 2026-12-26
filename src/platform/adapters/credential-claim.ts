@@ -1,4 +1,7 @@
-const MAX_CREDENTIAL_CLAIMS_LENGTH = 8_192;
+const MAX_EXPIRY_PAYLOAD_LENGTH = 8_192;
+// Match the proxy's service-token-project limits for project routing.
+const MAX_PROJECT_PAYLOAD_LENGTH = 64 * 1024;
+const MAX_PROJECT_ID_LENGTH = 512;
 const IntrinsicReflectApply = Reflect.apply;
 const StringPrototypeSplit = String.prototype.split;
 const StringPrototypeReplaceAll = String.prototype.replaceAll;
@@ -11,7 +14,8 @@ const IntrinsicObjectHasOwn = Object.hasOwn;
 export function readCredentialClaim(token: string, name: "exp" | "projectId"): unknown {
   const segments = IntrinsicReflectApply(StringPrototypeSplit, token, ["."]) as string[];
   const claimsSegment = segments.length === 3 ? segments[1]! : "";
-  if (claimsSegment.length === 0 || claimsSegment.length > MAX_CREDENTIAL_CLAIMS_LENGTH) {
+  const limit = name === "projectId" ? MAX_PROJECT_PAYLOAD_LENGTH : MAX_EXPIRY_PAYLOAD_LENGTH;
+  if (claimsSegment.length === 0 || claimsSegment.length > limit) {
     return undefined;
   }
   let claims: unknown;
@@ -26,7 +30,10 @@ export function readCredentialClaim(token: string, name: "exp" | "projectId"): u
   if (claims === null || typeof claims !== "object" || IntrinsicArrayIsArray(claims)) {
     return undefined;
   }
-  return IntrinsicObjectHasOwn(claims, name)
-    ? (claims as Record<string, unknown>)[name]
+  if (!IntrinsicObjectHasOwn(claims, name)) return undefined;
+  const value = (claims as Record<string, unknown>)[name];
+  if (name === "exp") return value;
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_PROJECT_ID_LENGTH
+    ? value
     : undefined;
 }

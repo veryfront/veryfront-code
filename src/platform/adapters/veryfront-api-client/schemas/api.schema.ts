@@ -443,11 +443,13 @@ export const API_ENDPOINTS = {
   listBranchFiles: {
     method: "GET" as const,
     path: "/projects/{projectRef}/files?ref=branch:{branchRef}",
+    projectCredentialPath: "/projects/{projectRef}/branches/{branchRef}/files",
     description: "List files for a branch ID or name (ref=main for the main branch)",
   },
   getBranchFile: {
     method: "GET" as const,
     path: "/projects/{projectRef}/files/{pathOrId}?ref=branch:{branchRef}",
+    projectCredentialPath: "/projects/{projectRef}/branches/{branchRef}/files/{pathOrId}",
     description: "Get file from a branch ID or name by path or UUID",
   },
   listEnvironmentFiles: {
