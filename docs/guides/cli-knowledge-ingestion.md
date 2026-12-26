@@ -92,8 +92,7 @@ veryfront knowledge ingest uploads/contracts/a.pdf uploads/contracts/b.pdf uploa
 ```
 
 Studio knowledge-ingest runs write generated files to their admitted preview branch.
-Main-branch runs keep writing to main. The destination comes from the signed run
-target, not ingestion task configuration. Select main or a preview branch for
+Main-branch runs keep writing to main. Select main or a preview branch for
 knowledge ingestion. Environment-target runs fail before ingestion starts.
 
 ## Select the destination branch
@@ -180,7 +179,7 @@ Project pull writes referenced UTF-8 companions returned for a branch proof with
 Referenced non-text binary companions use immutable raw-byte asset storage. Each asset is limited to 8 MiB.
 Publication resolves the selected branch name or UUID, then sends a SHA-256 digest and an absent-file precondition.
 A retry reuses an existing binary asset only after verifying its exact scoped path, immutable version, digest and bytes. Different content produces a conflict; ingestion does not overwrite it or blindly repeat an ambiguous write.
-Asset edits require the expected current version UUID. This capability requires a compatible API release.
+Asset edits require the expected current version UUID.
 Referenced Markdown companions preserve their bytes even when their contents resemble
 malformed YAML frontmatter. Successfully parsed OKF type or version declarations and reserved index/log
 files retain document validation and classification. Unreferenced Markdown remains subject to document
@@ -292,7 +291,8 @@ the reservation in place.
 ## What the JSON output looks like
 
 With `--json`, the command returns a machine-readable run result with
-`ingested`, `skipped`, and `failed` arrays:
+`ingested`, `skipped`, and `failed` arrays. This excerpt shows the fields used
+to inspect imported documents; additional status fields can be present:
 
 ```json
 {
@@ -302,8 +302,7 @@ With `--json`, the command returns a machine-readable run result with
     "requested_count": 1,
     "source_mode": "explicit_sources",
     "knowledge_path": "knowledge",
-    "okf_bundle": false,
-    "pending_acceptance": []
+    "okf_bundle": false
   },
   "summary": {
     "requested_count": 1,
@@ -332,8 +331,7 @@ With `--json`, the command returns a machine-readable run result with
 }
 ```
 
-The exact `stats` shape varies by source type, but the top-level result fields
-are stable.
+The exact `stats` shape varies by source type.
 
 The command exits `1` when `failed` has at least one entry, with or without
 `--json`, including when other sources in the same run were ingested. It prints
@@ -341,12 +339,7 @@ the result first, so the output still names every source. Skipped sources do not
 change the exit code. A failed entry with a `published` receipt means the
 document was written before a later step failed.
 
-`metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is
-`false`. `metadata.pending_acceptance` lists acceptance checks that the command
-does not verify. It is empty for ordinary ingestion. In bundle mode, it contains
-`job_retry_idempotence`, `derived_link_index`, `provider_file_flow`, and
-`full_okf_import_export_roundtrip`. A successful ingestion result does not prove
-that those checks passed.
+`metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is `false`.
 
 ## Path rules
 
@@ -369,6 +362,8 @@ download step, while local paths skip it.
 - `csv`
 - `tsv`
 - `docx`
+- `epub`
+- `rtf`
 - `xlsx`
 - `xls`
 - `pptx`

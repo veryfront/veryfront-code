@@ -314,12 +314,7 @@ ownership. A malformed or cross-namespace legacy key cannot be attributed
 safely, so deletion writes a current-format tombstone without deleting those
 ambiguous bytes.
 
-Treat this storage-format change as a coordinated rollout. Once a
-current-format index is written, it is authoritative for that logical store;
-older open tabs that continue writing legacy keys no longer update the view
-seen by the new version, and an older rollback build does not understand the
-new records. Require a reload or close older tabs before migration, and do not
-roll back without an explicit data migration or export path.
+Reload or close older tabs before upgrading an app that uses local conversation storage. Older app versions cannot read the current storage format. Export conversations before reverting to an older version.
 
 ### Use memory for ephemeral sessions
 

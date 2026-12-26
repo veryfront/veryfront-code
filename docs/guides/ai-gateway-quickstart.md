@@ -222,13 +222,6 @@ Add a custom OpenAI-compatible provider to `opencode.json`:
 With a personal key, add `"headers": { "x-veryfront-project-slug": "<PROJECT_SLUG>" }`
 to `options`. See [OpenCode providers](https://opencode.ai/docs/providers/).
 
-### Cursor
-
-Cursor's documentation describes its own API keys for OpenAI, Anthropic,
-Google, Azure OpenAI, and AWS Bedrock, and routes requests through Cursor's
-servers. It does not document a custom OpenAI-compatible base URL, so this
-guide does not cover Cursor. See [Cursor API keys](https://cursor.com/docs/settings/api-keys).
-
 ## SDKs
 
 Use the snippets as written with a project key. With a personal key, uncomment

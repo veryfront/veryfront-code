@@ -94,18 +94,9 @@ Response-cache middleware skips stateful agents. Each turn must use the current
 conversation and persist its assistant reply. Stateless agents can reuse cached
 responses.
 
-### Replay trust boundary
+### Validate conversation history
 
-Input validation checks caller-supplied `user` and `system` messages. It does not
-scan `assistant` replay or `tool` results as new caller instructions. This keeps
-existing conversations replayable, but message roles do not prove their origin.
-
-Your host must load assistant replay and tool results from trusted storage or
-trusted model execution and ensure they belong to the authorized conversation.
-Do not forward client-supplied assistant or tool messages directly as trusted
-replay. The input-validation middleware does not authenticate replay provenance.
-Direct writes through `getMemory().add()` also cross this host-owned trust
-boundary; validate untrusted input before adding it.
+Load conversation history on the server for the signed-in user. Validate new input before adding it with `getMemory().add()`, and keep user input separate from stored assistant and tool messages.
 
 For violations detected in assembled provider instructions, `onViolation`
 receives `[REDACTED]` as `content`. This keeps trusted system and historical text
@@ -389,9 +380,7 @@ What the module exports:
   `parseTypedRunEventRow` for the row itself. The conversation-scoped surfaces
   (GraphQL, MCP, and the conversation events route) serve the same
   `payload`-keyed row. `getConversationTypedRunEventRowSchema` reads `payload`
-  as canonical and still accepts the pre-cutover `event` key as an alias; its
-  parsed row exposes the payload as `payload` and, until Phase F removes the
-  alias, as the deprecated `event`. Read `payload`.
+  as canonical. Read `payload` rather than the deprecated `event` alias.
 - One payload schema per type, such as `getUrlCitedPayloadSchema`, plus
   `RUN_EVENT_PAYLOAD_SCHEMAS` to look one up by type at runtime. The exception
   is the sixteen control-plane `AGENT_RUN_*` types: the API owns their shape

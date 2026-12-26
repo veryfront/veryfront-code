@@ -51,7 +51,7 @@ Two directives are served enforced by default, in a second `Content-Security-Pol
 
 Both close injection routes, and neither can be widened: they are required directives, so `security.csp` cannot add sources to them or drop them.
 
-On hosted `*.veryfront.com` and `*.veryfront.org` addresses, that enforced header also contains `frame-ancestors 'self' https://veryfront.com https://veryfront.org`. This explicit allowlist lets Studio embed the project while `X-Frame-Options: DENY` remains the fallback for older browsers. Custom domains do not receive this exception.
+On Veryfront-hosted addresses, the enforced `frame-ancestors` directive permits Studio to embed your project. `X-Frame-Options: DENY` remains the fallback for older browsers. Custom domains do not receive this exception.
 
 `VERYFRONT_CSP` replaces the entire policy with an enforced policy. It also
 replaces the default report-only policy and required directives.

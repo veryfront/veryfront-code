@@ -464,3 +464,148 @@ admission. Retire the composed service with `close()` and await `settled` during
 shutdown. The API's publication and audience checks remain required; exposing this
 entry point alone does not enable account agents or prove a deployed image's
 isolation. Qualify matching source images and the real deployment before activation.
+
+## Migrate custom durable child event writers
+
+This migration applies to custom hosted runtimes that call the lower-level
+durable child helpers. Framework-managed
+`startNodeVeryfrontCloudAgentService()` runtimes create and scope writer
+capabilities internally.
+
+Raw `authToken`, `apiUrl`, and `runEventAppendToken` fields no longer grant
+durable child event-writer authority. The parsed hosted request also excludes
+the writer credential. Keep the credential inside trusted ingress and replace
+the removed fields with an opaque `HostedRunEventWriterCapability`.
+
+Apply the change at every integration point your custom runtime implements:
+
+| Integration point                                                                                     | Migration action                                                                                   |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `ParsedHostedChatRequest` / `ParsedAgentServiceChatRequest`                                           | Stop reading `runEventAppendToken`; verified ingress retains it privately.                         |
+| `PrepareHostedConversationRootRunContextInput` / `PrepareAgentServiceConversationRootRunContextInput` | Remove `runEventAppendToken`; keep the exact-root capability in trusted host composition.          |
+| `ExecuteHostedDurableChildForkInput`                                                                  | Pass the exact-parent capability; this helper mints the exact-child capability after persistence.  |
+| `DefaultHostedInvokeAgentToolOptions`                                                                 | Pass the current run's exact-parent capability.                                                    |
+| `ExecuteHostedChildForkWithPreparedToolsInput` / `ExecuteHostedChildForkToolInputOptions`             | Pass a capability bound to `durableChildRun.childRunId`.                                           |
+| `HostedDurableChildForkRunContextInput`                                                               | Remove `authToken` and `apiUrl`; pass the exact-child capability.                                  |
+| `HostedDurableRunStartExecutionInput`                                                                 | Accept the required application-facing `rawRequest` in the starter callback.                       |
+| `HostedAgentServiceDetachedExecutionInput` / `AgentServiceDetachedExecutionInput`                     | Accept the required application-facing `rawRequest`; internal control headers are already removed. |
+
+The generated [`veryfront/agent` reference](../api-reference/veryfront/agent.md#type-reference)
+lists the complete properties for these contracts.
+
+1. After trusted ingress verifies an exact root-run append credential, create
+   the root capability. Do not pass a general user API token.
+
+   ```ts
+   import {
+     createHostedRunEventWriterCapability,
+     executeHostedChildForkWithPreparedTools,
+     executeHostedDurableChildFork,
+   } from "veryfront/agent";
+
+   const rootWriter = createHostedRunEventWriterCapability({
+     apiUrl,
+     runId: durableRootRun.runId,
+     runEventAppendToken: verifiedRunEventAppendToken,
+   });
+   ```
+
+2. Pass that exact-parent capability to helpers that own child persistence and
+   capability delegation. Do not pre-mint for these helpers.
+
+   ```ts
+   const result = await executeHostedDurableChildFork({
+     ...input,
+     runEventWriterCapability: rootWriter,
+   });
+   ```
+
+3. For lower-level helpers that receive an already-persisted `durableChildRun`,
+   mint and pass an exact-child capability:
+
+   ```ts
+   const childWriter = await rootWriter.mintChildRunEventWriterCapability(
+     durableChildRun.childRunId,
+     abortSignal,
+   );
+
+   const result = await executeHostedChildForkWithPreparedTools({
+     ...input,
+     durableChildRun,
+     runEventWriterCapability: childWriter,
+   });
+   ```
+
+4. Update detached starter callbacks to accept the isolated request:
+
+   ```ts
+   const startDetachedExecution = async ({
+     execution,
+     abortSignal,
+     rawRequest,
+   }: HostedAgentServiceDetachedExecutionInput<Execution>) => {
+     await host.start({ execution, abortSignal, request: rawRequest });
+   };
+   ```
+
+A durable execution without authority bound to the expected run fails before
+provider dispatch. Token exchange failures are bounded, sanitized, and fail
+closed; callers must not retry by falling back to a user API token.
+
+## Hosted workflow child-run startup
+
+Every listed run must be a direct child of the waiting workflow run. When the child runs are
+created, set their `parentRunId` to that workflow run's ID and `nodeId` to
+the parent node that starts them. The request requires that parent's scoped
+execution credential; a project API token cannot assert parent authority.
+
+Run the following script only within the trusted parent execution. Its runtime
+must supply the current parent credential as `PARENT_WORKFLOW_EXECUTION_TOKEN`
+and replace the project and workflow-run placeholders. This application-defined
+environment variable is not a credential the SDK creates or discovers:
+
+```ts title="scripts/start-release-check.ts"
+import { createRunsClient } from "veryfront/runs";
+
+const parentToken = process.env.PARENT_WORKFLOW_EXECUTION_TOKEN;
+if (!parentToken) throw new Error("Set the current parent execution credential");
+const runs = createRunsClient({ authToken: parentToken });
+const workflowRunId = "<WORKFLOW_RUN_ID>"; // ID of the waiting parent workflow run
+const child = await runs.createTaskRun({
+  projectId: "<PROJECT_ID>",
+  parentRunId: workflowRunId,
+  nodeId: "start-children", // Must match the executing parent node
+  target: "task:release-check",
+});
+```
+
+## Accept detached dispatch once
+
+Executors accept a detached dispatch once through the HTTP heartbeat endpoint.
+Configure the SDK transport to use the issued execution renewal credential,
+and disable retries for this one-shot request:
+
+```ts
+import { createRunsApiTransport, createRunsSdk } from "veryfront/runs/target";
+
+const executionRenewalToken = process.env.EXECUTION_RENEWAL_TOKEN!;
+const executorSdk = createRunsSdk({
+  transport: createRunsApiTransport({
+    baseUrl: "<RUNS_API_ORIGIN>",
+    getToken: () => executionRenewalToken,
+    retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+  }),
+});
+
+await executorSdk.createRunHeartbeat({
+  path: { run_id: "11111111-1111-4111-8111-111111111111" },
+  headers: { "x-veryfront-run-dispatch-acceptance": "true" },
+  body: { lease_duration_seconds: 60 },
+});
+```
+
+A lost response leaves acceptance uncertain. Do not retry the acceptance request.
+A duplicate acceptance returns 409. Ordinary heartbeats omit this header.
+User tokens and project API keys do not grant heartbeat execution authority.
+Dispatch acceptance is HTTP bootstrap metadata; GraphQL and MCP retain ordinary
+heartbeat behavior.

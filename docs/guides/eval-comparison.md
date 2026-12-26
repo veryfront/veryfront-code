@@ -14,12 +14,14 @@ Use JSON mode for automation:
 veryfront eval deep-research --json
 ```
 
+Commit the reviewed baseline at `evals/baselines/deep-research.json` so CI can read it. Keep generated reports in the ignored `.veryfront/evals/` directory.
+
 Use a saved report as a CI baseline. The command exits with status `1` when the
 current run introduces a regression against the baseline:
 
 ```bash
 veryfront eval deep-research \
-  --baseline .veryfront/evals/baseline.json \
+  --baseline evals/baselines/deep-research.json \
   --report .veryfront/evals/current.json \
   --json
 ```
@@ -30,7 +32,7 @@ flags only for intentional tolerance:
 
 ```bash
 veryfront eval deep-research \
-  --baseline .veryfront/evals/baseline.json \
+  --baseline evals/baselines/deep-research.json \
   --baseline-pass-rate-drop-threshold 0.02 \
   --baseline-metric-pass-rate-drop-threshold 0.02 \
   --baseline-usage-increase-threshold 0.15 \
@@ -48,7 +50,7 @@ Update the baseline explicitly after reviewing the current report:
 
 ```bash
 veryfront eval deep-research \
-  --write-baseline .veryfront/evals/baseline.json \
+  --write-baseline evals/baselines/deep-research.json \
   --json
 ```
 

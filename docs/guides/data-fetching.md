@@ -158,29 +158,25 @@ requests. Use it for content that does not depend on request headers, cookies,
 or request bodies:
 
 ```tsx
-// app/blog/[slug]/page.tsx
-const posts = [
-  { slug: "hello", title: "Hello" },
-  { slug: "workflow", title: "Workflow notes" },
-];
+// app/blog/page.tsx
+type Post = { slug: string; title: string };
 
-export async function getStaticData({ params }: { params: { slug: string } }) {
-  const post = posts.find((item) => item.slug === params.slug);
-  return { props: { post } };
+export async function getStaticData() {
+  const posts: Post[] = [
+    { slug: "hello", title: "Hello" },
+    { slug: "workflow", title: "Workflow notes" },
+  ];
+  return { props: { posts } };
 }
 
-export async function getStaticPaths() {
-  return {
-    paths: posts.map((p) => ({ params: { slug: p.slug } })),
-  };
-}
-
-export default function BlogPost({ post }: { post: { title: string } }) {
-  return <article>{post.title}</article>;
+export default function Blog({ posts }: { posts: Post[] }) {
+  return <ul>{posts.map((post) => <li key={post.slug}>{post.title}</li>)}</ul>;
 }
 ```
 
-For dynamic routes, pair `getStaticData` with `getStaticPaths` to tell the framework which pages to generate.
+The static build skips dynamic route segments such as `[slug]`. Exporting
+`getStaticPaths` does not generate those routes. Use a fixed route for static
+output, or serve dynamic routes at request time with `getServerData`.
 
 `getStaticData` receives `params`, `url`, and the optional `signal`. It does not receive `request`,
 request headers, cookies, a body, or a separate `query` property. Read query

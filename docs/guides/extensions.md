@@ -270,7 +270,7 @@ extension:
 
 ```ts
 import { defineConfig } from "veryfront";
-import extRedis from "@veryfront/ext-redis";
+import extRedis from "@veryfront/ext-cache-redis";
 
 export default defineConfig({
   extensions: [extRedis()],
