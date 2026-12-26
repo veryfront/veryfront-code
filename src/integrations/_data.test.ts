@@ -1081,7 +1081,18 @@ describe("integration endpoint specs", () => {
       time_report_by_team: ["GET", `${base}/reports/time/team`, false],
       list_invoices: ["GET", `${base}/invoices`, false],
       get_invoice: ["GET", `${base}/invoices/{invoiceId}`, false],
+      create_invoice: ["POST", `${base}/invoices`, true],
+      record_invoice_payment: ["POST", `${base}/invoices/{invoiceId}/payments`, true],
     });
+
+    const create = getTool("keito", "create_invoice");
+    const payment = getTool("keito", "record_invoice_payment");
+    assertEquals(create.kind, "write");
+    assertEquals(payment.kind, "write");
+    assertEquals(create.endpoint?.body?.client_id?.required, true);
+    assertEquals(payment.endpoint?.params?.invoiceId?.in, "path");
+    assertEquals(payment.endpoint?.params?.invoiceId?.required, true);
+    assertEquals(payment.endpoint?.body?.amount?.required, true);
 
     // Account scope comes from the connection's Keito-Account-Id header, never
     // from a model-supplied argument.
