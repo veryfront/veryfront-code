@@ -207,10 +207,15 @@ export async function projectSessionResponse(
         state.callbackMarker !== await sessionChangeMarker(cookie) &&
         !await matchingSession(cookie, result.sessionDigest)
       ) return refuse(409);
+      // Subrequests outside the page's cookie path see the callback's
+      // cookie set. Neither marker can authorize a different legacy token.
+      const markers = state.marker === state.callbackMarker
+        ? state.marker
+        : state.marker + "~" + state.callbackMarker;
       return redirect(
         state.destination.href,
         clear,
-        HOST_SESSION + "=" + result.token + "~" + state.marker + "; " +
+        HOST_SESSION + "=" + result.token + "~" + markers + "; " +
           attributes + "; Max-Age=" + result.expires_in,
       );
     } catch {

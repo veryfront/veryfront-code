@@ -129,6 +129,51 @@ describe("project session across proxy, API and CLI", () => {
             assertEquals(await handler.getTokenForApi(browser), token);
             return;
           }
+          const api = "http://127.0.0.1:" + port;
+          const exchange = createProjectExchange(api, "test", "test", api);
+          const visit = async (path: string, cookie: string) => {
+            const req = new Request("https://" + host + path, {
+              headers: { cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
+            });
+            return (await projectSessionResponse(
+              req,
+              await handler.processRequest(req),
+              exchange,
+            ))!;
+          };
+          const first = await visit("/dashboard", shared);
+          const before = new URL(first.headers.get("location")!);
+          const start = await visit(
+            before.pathname + before.search,
+            first.headers.getSetCookie()[0]!.split(";")[0]!,
+          );
+          const challenge = new URL(start.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const result = await visit(
+            "/_vf/project-session?code=" + "s".repeat(43) + "&state=" +
+              await sessionDigest(challenge),
+            start.headers.getSetCookie()[0]!.split(";")[0]!,
+          );
+          const installed = result.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!.split(";")[0]!;
+          const resource = (path: string, cookie = installed) =>
+            new Request("https://" + host + path, { headers: { cookie } });
+          assertEquals(
+            (await handler.processRequest(resource("/dashboard", shared + "; " + installed))).error,
+            undefined,
+          );
+          assertEquals(
+            (await handler.processRequest(resource("/assets/page.js"))).error,
+            undefined,
+          );
+          assertEquals(await handler.getTokenForApi(resource("/_vf/api/project")), token);
+          assertEquals(
+            (await handler.processRequest(resource("/dashboard", "authToken=next; " + installed)))
+              .error?.status,
+            302,
+          );
           const previous = await sessionDigest(JSON.stringify(["previous"]));
           const switched = request("authToken=next; " + local + "~" + previous);
           assertEquals((await handler.processRequest(switched)).error?.status, 302);

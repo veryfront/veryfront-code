@@ -178,7 +178,7 @@ export async function resolveProxyRequestToken(
   if (
     projectHost(host) && (config.projectSessions || hostCookie !== undefined)
   ) {
-    const [proof, marker] = hostCookie?.split("~") ?? [];
+    const [proof, marker, callbackMarker] = hostCookie?.split("~") ?? [];
     projectSession = proof && config.apiBaseUrl
       ? await verifyProjectSession(proof, config.apiBaseUrl, host)
       : undefined;
@@ -193,11 +193,14 @@ export async function resolveProxyRequestToken(
         req.headers.get("sec-veryfront-probe") === await sessionDigest(userToken));
     if (!probe) {
       const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
-      if (
-        projectSession && !paired && (projectSession.independentUntil <= Date.now() / 1000 ||
-          (marker !== undefined && marker !== await sessionChangeMarker(cookies)))
-      ) {
-        projectSession = undefined;
+      if (projectSession && !paired) {
+        const current = await sessionChangeMarker(cookies);
+        if (
+          projectSession.independentUntil <= Date.now() / 1000 ||
+          (marker !== undefined && marker !== current && callbackMarker !== current)
+        ) {
+          projectSession = undefined;
+        }
       }
       userToken = scope === "preview" ? paired : undefined;
     }
