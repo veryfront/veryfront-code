@@ -9,6 +9,7 @@ import {
   createBundleManifest,
   storeBundleManifest,
 } from "#veryfront/transforms/esm/bundle-manifest.ts";
+import { flushDistributedWrites } from "#veryfront/transforms/esm/http-cache-batcher.ts";
 
 // The manifest branch only runs when a distributed cache backend is available,
 // and the only way to configure one is the VF_DISK_CACHE_DIR host variable.
@@ -35,6 +36,7 @@ describe("validateCachedBundlesByManifestOrCode manifest branch", () => {
   });
 
   afterAll(async () => {
+    await flushDistributedWrites();
     for (const name of managedVars) {
       const original = originalEnv.get(name);
       if (original === undefined) deleteEnv(name);
