@@ -578,3 +578,34 @@ const child = await runs.createTaskRun({
   target: "task:release-check",
 });
 ```
+
+## Accept detached dispatch once
+
+Executors accept a detached dispatch once through the HTTP heartbeat endpoint.
+Configure the SDK transport to use the issued execution renewal credential,
+and disable retries for this one-shot request:
+
+```ts
+import { createRunsApiTransport, createRunsSdk } from "veryfront/runs/target";
+
+const executionRenewalToken = process.env.EXECUTION_RENEWAL_TOKEN!;
+const executorSdk = createRunsSdk({
+  transport: createRunsApiTransport({
+    baseUrl: "<RUNS_API_ORIGIN>",
+    getToken: () => executionRenewalToken,
+    retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
+  }),
+});
+
+await executorSdk.createRunHeartbeat({
+  path: { run_id: "11111111-1111-4111-8111-111111111111" },
+  headers: { "x-veryfront-run-dispatch-acceptance": "true" },
+  body: { lease_duration_seconds: 60 },
+});
+```
+
+A lost response leaves acceptance uncertain. Do not retry the acceptance request.
+A duplicate acceptance returns 409. Ordinary heartbeats omit this header.
+User tokens and project API keys do not grant heartbeat execution authority.
+Dispatch acceptance is HTTP bootstrap metadata; GraphQL and MCP retain ordinary
+heartbeat behavior.
