@@ -69,7 +69,7 @@ export function enablePrivateVeryfrontApiClientSourceContext(client: VeryfrontAp
 }
 
 /** @internal The project branch route omits checksums, so it cannot reuse source contents. */
-export function usesProjectBranchRoute(client: object): boolean {
+export function usesProjectBranchRoute(client: Pick<VeryfrontApiClient, "listAllFiles">): boolean {
   const select = IntrinsicReflectApply(WeakMapPrototypeGet, projectBranchReaders, [client]) as
     | (() => boolean)
     | undefined;
