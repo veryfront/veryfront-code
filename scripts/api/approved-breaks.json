@@ -104,5 +104,15 @@
       "./workflow#WorkflowToolApprovalCall changed": "1a44a3dea4fe",
       "src/tool/approval#ToolApprovalOrigin changed": "418969efbb6a"
     }
+  },
+  {
+    "reason": "Worker claim and lease responses now expose the required typed outcome returned by the API.",
+    "migration": "Include outcome when constructing typed claimAgentWorkerRun and renewAgentWorkerRunLease response fixtures: idle or claimed for claims; renewed, lease_lost or run_terminal for renewals. External worker client method return types are unchanged, and responses without outcome retain their previous behavior.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "b2f0c9e78c38"
+    }
   }
 ]
