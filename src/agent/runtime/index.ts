@@ -284,6 +284,7 @@ import {
 } from "./empty-response-recovery.ts";
 import {
   closeAgentConfigToolSelector,
+  getChildToolBoundary,
   getProviderReplayInvokeAgentToolCallsSchema,
   getRuntimeAllowedRemoteTools,
   getRuntimeForwardedIntegrationToolDefs,
@@ -3503,6 +3504,7 @@ async function traceConfiguredToolExecution(input: {
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
             input.allowedRemoteToolNames,
+            getChildToolBoundary(input.allowedRemoteToolNames, input.toolName),
           ),
           input.context,
         );

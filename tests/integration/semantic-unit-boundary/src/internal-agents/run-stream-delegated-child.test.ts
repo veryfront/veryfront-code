@@ -5,6 +5,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { agent as createAgent } from "#veryfront/agent";
 import { buildAgentDelegateTools } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import { withVeryfrontPlatformRemoteTools } from "#veryfront/server/handlers/request/agent-stream.handler.ts";
 import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { AgentRunSessionManager } from "#veryfront/internal-agents/session-manager.ts";
 import {
@@ -65,7 +66,7 @@ function record(input: URL | Request | string, init?: Parameters<typeof fetch>[1
  * `toolStartPending` admissions as it does while the delegating run's tool call
  * is not recorded yet.
  */
-function platformApi(options: { toolStartPending?: number } = {}) {
+function platformApi(options: { toolStartPending?: number; catalogError?: number } = {}) {
   const requests: Recorded[] = [];
   let eventId = 0;
   let externalSequence = 0;
@@ -74,6 +75,24 @@ function platformApi(options: { toolStartPending?: number } = {}) {
     const request = record(input, init);
     requests.push(request);
     const path = request.url.slice(API_URL.length);
+    if (path === `/projects/${PROJECT_ID}/mcp` && request.body.method === "tools/list") {
+      if (options.catalogError) {
+        return Promise.resolve(
+          new Response("private refusal details", { status: options.catalogError }),
+        );
+      }
+      return Promise.resolve(Response.json({
+        jsonrpc: "2.0",
+        id: request.body.id,
+        result: {
+          tools: ["create_file", "delete_file"].map((name) => ({
+            name,
+            description: name,
+            inputSchema: { type: "object", properties: { path: { type: "string" } } },
+          })),
+        },
+      }));
+    }
     if (path === "/runs" && toolStartPending > 0) {
       toolStartPending--;
       return Promise.resolve(Response.json({
@@ -144,9 +163,14 @@ function installModelService(): Recorded[] {
   const requests: Recorded[] = [];
   const encoder = new TextEncoder();
   installMockFetch(
-    ((input: URL | Request | string, init?: Parameters<typeof fetch>[1]) => {
+    (async (input: URL | Request | string, init?: Parameters<typeof fetch>[1]) => {
       const request = record(input, init);
-      if (new URL(request.url).pathname.startsWith("/ai/")) requests.push(request);
+      if (new URL(request.url).pathname.startsWith("/ai/")) {
+        const payload = input instanceof Request
+          ? await input.clone().text()
+          : await new Response(observeFetchRequestInit(init).body).text();
+        requests.push({ ...request, body: JSON.parse(payload) });
+      }
       if (request.headers.get("Authorization") !== "Bearer child-inference") {
         return Promise.resolve(Response.json({ error: "unauthorized" }, { status: 401 }));
       }
@@ -172,11 +196,14 @@ function installModelService(): Recorded[] {
   return requests;
 }
 
-function delegatingRun(options: { resumeDelegateCall?: boolean } = {}) {
+function delegatingRun(
+  options: { resumeDelegateCall?: boolean; platform?: boolean; coordinatorTool?: boolean } = {},
+) {
   const billing = createAgent({
     id: "billing",
     model: "veryfront-cloud/openai/gpt-test",
     system: "Answer billing questions.",
+    ...(options.platform ? { tools: { veryfront__create_file: true as const } } : {}),
     skills: false,
   });
   const modelId = `anthropic/delegating-run-${crypto.randomUUID()}`;
@@ -194,10 +221,13 @@ function delegatingRun(options: { resumeDelegateCall?: boolean } = {}) {
     model: modelId,
     system: "Delegate billing questions.",
     skills: false,
-    tools: buildAgentDelegateTools({
-      delegates: ["billing"],
-      resolveAgent: (id) => id === "billing" ? billing : undefined,
-    }),
+    tools: {
+      ...(options.coordinatorTool ? { veryfront__list_files: true as const } : {}),
+      ...buildAgentDelegateTools({
+        delegates: ["billing"],
+        resolveAgent: (id) => id === "billing" ? billing : undefined,
+      }),
+    },
     maxSteps: 2,
     resolveModelTransport: () => ({ model }),
   });
@@ -244,6 +274,122 @@ describe("delegated agent on the project server agent stream", () => {
     deleteEnv("VERYFRONT_API_TOKEN");
     deleteEnv("VERYFRONT_PROJECT_SLUG");
   });
+
+  for (
+    const scenario of [
+      { name: "loads the specialist's declared platform tool when the coordinator has none" },
+      {
+        name: "uses the specialist's selection independently of the coordinator's",
+        coordinatorTool: true,
+      },
+      {
+        name: "keeps additive integration grants separate from the specialist's selection",
+        overrides: { allowedTools: ["outlook__get_email"] },
+      },
+      {
+        name: "reports a tool excluded by the run allowlist",
+        overrides: { toolAllowlist: ["agent_billing"] },
+        excluded: true,
+      },
+      {
+        name: "admits an allowlisted child tool the coordinator does not select",
+        coordinatorTool: true,
+        overrides: {
+          toolAllowlist: ["agent_billing", "veryfront__list_files", "veryfront__create_file"],
+        },
+      },
+      {
+        name: "preserves an existing remote cap across coordinator discovery and additive grants",
+        coordinatorTool: true,
+        existingCap: true,
+        overrides: { allowedTools: ["veryfront__create_file"] },
+        excluded: true,
+      },
+      ...[401, 403, 500].map((catalogError) => ({
+        name: `reports child catalog HTTP ${catalogError} without exposing response details`,
+        catalogError,
+      })),
+    ] as const
+  ) {
+    it(scenario.name, async () => {
+      deleteEnv("VERYFRONT_API_TOKEN");
+      deleteEnv("VERYFRONT_PROJECT_SLUG");
+      const catalogError = "catalogError" in scenario ? scenario.catalogError : undefined;
+      const api = platformApi({ catalogError });
+      const calls = installModelService();
+      const coordinatorTool = "coordinatorTool" in scenario;
+      const { support, input, model } = delegatingRun({ platform: true, coordinatorTool });
+      if ("overrides" in scenario) input.forwardedProps = { runtimeOverrides: scenario.overrides };
+      if ("existingCap" in scenario) {
+        Object.assign(support.config, { __vfAllowedRemoteTools: ["veryfront__list_files"] });
+      }
+      const coordinator = coordinatorTool
+        ? await withVeryfrontPlatformRemoteTools({
+          agent: support,
+          token: "parent-invocation",
+          projectId: PROJECT_ID,
+          ownRemoteToolSource: () => ({
+            id: "veryfront-platform-mcp",
+            listTools: async () => [{
+              name: "list_files",
+              description: "List files",
+              parameters: { type: "object", properties: {} },
+            }],
+            executeTool: async () => ({}),
+          }),
+        })
+        : support;
+      registerRuntimeChildRunAuthority(input, {
+        apiUrl: API_URL,
+        inferenceApiUrl: INFERENCE_URL,
+        projectId: PROJECT_ID,
+        parentRunId: PARENT_ID,
+        authToken: "parent-invocation",
+        terminalToken: PARENT_TERMINAL,
+        fetch: api.send,
+      });
+
+      const response = await createRuntimeAgentStreamResponse(input, coordinator, {
+        sessionManager: new AgentRunSessionManager(),
+      });
+      const body = await response.text();
+      const finalized = api.requests.find((r) => r.url.endsWith("/finalize"));
+      assert(finalized);
+      if (coordinatorTool) {
+        assert(model.toolNames(0).includes("veryfront__list_files"));
+        assert(!model.toolNames(0).includes("veryfront__create_file"));
+      }
+      if ("excluded" in scenario) {
+        assertStringIncludes(body, "catalog does not offer the requested tools for this run");
+        assertStringIncludes(body, "veryfront__create_file");
+        assertEquals(calls.length, 0);
+        assertEquals(finalized.body.status, "failed");
+      } else if (catalogError) {
+        assertStringIncludes(body, "Veryfront platform tool catalog");
+        assertStringIncludes(body, String(catalogError));
+        const reason = catalogError === 500 ? "could not be read" : "refused access for this run";
+        assertStringIncludes(body, `${reason} (HTTP ${catalogError})`);
+        assertEquals(body.includes("private refusal details"), false);
+        assertEquals(body.includes("VERYFRONT_API_KEY"), false);
+        assertEquals(calls.length, 0);
+        assertEquals(finalized.body.status, "failed");
+      } else {
+        assertEquals(finalized.body.status, "completed", JSON.stringify(finalized.body.error));
+        assertStringIncludes(body, CHILD_ANSWER);
+        const tools = JSON.stringify(calls[0]?.body.tools ?? []);
+        assertStringIncludes(tools, "veryfront__create_file");
+        assertEquals(tools.includes("delete_file"), false);
+      }
+      const listings = api.requests.filter((r) => r.body.method === "tools/list");
+      assert(listings.length > 0);
+      for (const listing of listings) {
+        assertEquals(listing.url, `${API_URL}/projects/${PROJECT_ID}/mcp`);
+        assert(listing.headers.get("Authorization") === "Bearer child-invocation");
+        assert(!listing.headers.has("X-Veryfront-Run-Terminal-Token"));
+        assert(!listing.headers.has("X-Veryfront-Run-Event-Token"));
+      }
+    });
+  }
 
   it("runs the delegate as a child run with the child's own model access", async () => {
     setEnv("VERYFRONT_API_TOKEN", "ambient-project-token");

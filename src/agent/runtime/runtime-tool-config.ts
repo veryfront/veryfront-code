@@ -1,3 +1,4 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
@@ -217,13 +218,59 @@ export function resolveRuntimeToolLoading(
   );
 }
 
+// A project server builds the coordinator's selection from declarations and
+// additive grants. A filter from any other origin remains a run restriction.
+type ProjectToolSelection = {
+  sourceLimit?: readonly string[];
+  delegates?: ReadonlySet<string>;
+  allowlist?: readonly string[];
+};
+const projectSelections = createPrivateWeakStore<string[], ProjectToolSelection>();
+
+function originalSourceLimit(names: string[] | undefined): readonly string[] | undefined {
+  if (names === undefined) return undefined;
+  const selection = projectSelections.get(names);
+  return selection ? selection.sourceLimit : snapshotStringArray(names) ?? [];
+}
+
+/** Remember the limit in force before the handler added API and Studio tools. */
+export function markProjectToolSelection(names: string[], previous?: string[]): string[] {
+  projectSelections.set(names, { sourceLimit: originalSourceLimit(previous) });
+  return names;
+}
+
+/** Bind the run restrictions to this invocation's filter, never the reusable agent. */
+export function projectRunToolFilter(
+  names: string[],
+  previous: string[] | undefined,
+  delegates: ReadonlySet<string>,
+  allowlist: ReadonlySet<string> | null,
+): string[] {
+  const selection = [...names];
+  projectSelections.set(selection, {
+    sourceLimit: originalSourceLimit(previous),
+    delegates,
+    allowlist: allowlist ? [...allowlist] : undefined,
+  });
+  return selection;
+}
+
+export function getChildToolBoundary(names: string[] | undefined, toolName: string) {
+  const boundary = names && projectSelections.get(names);
+  return boundary?.delegates?.has(toolName) ? boundary : undefined;
+}
+
 export function getRuntimeAllowedRemoteTools(config: AgentConfig): string[] | undefined {
   const configWithRuntimeFilters = config as RuntimeToolFilterConfig;
   if (!Object.hasOwn(configWithRuntimeFilters, "__vfAllowedRemoteTools")) {
     return undefined;
   }
   const raw = configWithRuntimeFilters.__vfAllowedRemoteTools;
-  return snapshotStringArray(raw) ?? [];
+  const snapshot = snapshotStringArray(raw);
+  if (!snapshot) return [];
+  const boundary = projectSelections.get(raw as string[]);
+  if (boundary) projectSelections.set(snapshot, boundary);
+  return snapshot;
 }
 
 /** Maximum number of authored startup tool schemas. */

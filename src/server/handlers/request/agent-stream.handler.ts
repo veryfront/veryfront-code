@@ -56,6 +56,7 @@ import {
 import { clearRegistryScope } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { clearTranspileCacheForNamespace } from "#veryfront/discovery/transpiler.ts";
 import { withResponseCleanup } from "./response-cleanup.ts";
+import { markProjectToolSelection } from "#veryfront/agent/runtime/runtime-tool-config.ts";
 import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { clearProjectDiscoveryCacheForScope } from "./api/project-discovery.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
@@ -372,7 +373,7 @@ function mergeAllowedRemoteTools(
   for (const toolName of requestedToolNames) {
     allowed.add(toolName);
   }
-  return [...allowed].sort(compareStrings);
+  return markProjectToolSelection([...allowed].sort(compareStrings), current);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

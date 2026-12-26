@@ -24,6 +24,7 @@ import type {
 import {
   bindRuntimeRemoteToolSourcesToCredentialOwner,
   constrainRuntimeRemoteToolSources,
+  delegatedRuntimeRemoteToolSources,
   getRequestedUnresolvedBooleanToolNames,
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
@@ -1533,6 +1534,33 @@ it("keeps bootstrap provenance across a retained intermediate delegation", async
     .flat()
     .map((tool) => tool.name);
   assertEquals(names, ["veryfront__create_file"]);
+});
+
+it("keeps the run ceiling when a delegate establishes its own API source", async () => {
+  const child = markTrustedPlatformSource({
+    id: VERYFRONT_API_MCP_SOURCE_ID,
+    listTools: async () =>
+      ["veryfront__list_files", "veryfront__create_file"].map((name) => ({
+        name,
+        description: name,
+        parameters: { type: "object" as const, properties: {} },
+      })),
+    executeTool: async () => "child",
+  });
+  const parent = { ...child, executeTool: async () => "parent" };
+  for (const active of [[], [parent]]) {
+    const ceiling = constrainRuntimeRemoteToolSources(active, ["list_files"])!;
+    const sources = runWithExactRuntimeRemoteToolSources(
+      ceiling,
+      () => delegatedRuntimeRemoteToolSources(child),
+    );
+    assertEquals(sources.length, 1);
+    assertEquals((await sources[0]!.listTools()).map((tool) => tool.name), [
+      "veryfront__list_files",
+    ]);
+    assertEquals(await sources[0]!.executeTool("veryfront__list_files", {}), "child");
+    await assertRejects(async () => await sources[0]!.executeTool("veryfront__create_file", {}));
+  }
 });
 
 it("keeps a trusted remote-tool ceiling authoritative for an invoked child", async () => {
