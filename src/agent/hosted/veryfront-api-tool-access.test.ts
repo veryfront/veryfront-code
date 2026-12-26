@@ -182,11 +182,13 @@ function collaborationProfile(
 }
 
 describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
-  it("gates create_project_invitation and its create_invite alias by the create_invite action", () => {
+  it("gates upsert_project_member and its previous names by the create_invite action", () => {
     const toolDefinitions = [
       remoteTool("create_invite"),
       remoteTool("create_project_invitation"),
       remoteTool("veryfront__create_project_invitation"),
+      remoteTool("upsert_project_member"),
+      remoteTool("veryfront__upsert_project_member"),
       remoteTool("update_file"),
     ];
 
@@ -196,7 +198,7 @@ describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
         profile: parseVeryfrontApiToolAccessProfile(collaborationProfile("hidden")),
       }).map((tool) => tool.name),
       ["update_file"],
-      "a hidden create_invite action must hide the canonical invitation tool as well as the alias",
+      "a hidden create_invite action must hide the tool under its current and previous names",
     );
     assertEquals(
       filterVeryfrontApiToolDefinitionsByAccessProfile({
@@ -207,6 +209,8 @@ describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
         "create_invite",
         "create_project_invitation",
         "veryfront__create_project_invitation",
+        "upsert_project_member",
+        "veryfront__upsert_project_member",
         "update_file",
       ],
     );
