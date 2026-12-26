@@ -54232,6 +54232,42 @@ export const connectors: IntegrationConfig[] = [
             "in": "query",
             "description": "Optional inquiry status filter",
           },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextCursor from the previous result to get the next page",
+            "queryName": "page[after]",
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "description": "Use the page[before] value from links.prev to get the previous page",
+            "queryName": "page[before]",
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "description": "Reference ID associated with the inquiry's account",
+            "queryName": "filter[reference-id]",
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "description": "Persona account ID (act_...)",
+            "queryName": "filter[account-id]",
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp",
+            "queryName": "filter[created-at-start]",
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp",
+            "queryName": "filter[created-at-end]",
+          },
         },
       },
     }, {

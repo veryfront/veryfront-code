@@ -93,6 +93,8 @@ const textEncoderEncode = TextEncoder.prototype.encode;
 const URLConstructor = URL;
 const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
+const urlUsername = Object.getOwnPropertyDescriptor(URL.prototype, "username")?.get;
+const urlPassword = Object.getOwnPropertyDescriptor(URL.prototype, "password")?.get;
 const urlPathname = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
@@ -113,6 +115,8 @@ if (
   typeof responseStatus !== "function" ||
   typeof typedArrayByteLength !== "function" ||
   typeof urlOrigin !== "function" ||
+  typeof urlUsername !== "function" ||
+  typeof urlPassword !== "function" ||
   typeof urlPathname !== "function" ||
   typeof urlSearchParams !== "function"
 ) {
@@ -1239,13 +1243,46 @@ function linkParameters(rest: string): Record<string, string> | undefined {
   return parameters;
 }
 
-/** Extract a continuation token without exposing or following a provider URL. */
+// Persona puts the continuation in a JSON:API link, usually a relative path.
+// Accept only the inquiry list itself and never follow a provider-supplied link.
+function preserveInquiryCursor(value: unknown, endpoint: string): unknown {
+  if (!isRecord(value) || ownValue(value, "nextCursor").present) return value;
+  const links = ownValue(value, "links").value;
+  if (!isRecord(links)) return value;
+  const next = ownValue(links, "next").value;
+  if (
+    typeof next !== "string" || next.length > 8192 || callStringBoolean(stringIncludes, next, "#")
+  ) return value;
+  let url: URL;
+  try {
+    url = new URLConstructor(next, endpoint);
+  } catch {
+    return value;
+  }
+  if (
+    urlValue(urlOrigin, url) + urlValue(urlPathname, url) !== endpoint ||
+    urlValue(urlUsername, url) || urlValue(urlPassword, url)
+  ) {
+    return value;
+  }
+  const params = apply(urlSearchParams!, url, []) as URLSearchParams;
+  const cursors = apply(urlSearchParamsGetAll, params, ["page[after]"]) as string[];
+  if (cursors.length !== 1 || !apply(stringTrim, cursors[0], [])) return value;
+  return freeze({ ...value, nextCursor: cursors[0] });
+}
+
+/** Extract a continuation token without following a provider URL. */
 function preserveLinkCursor(
   value: unknown,
   endpoint: IntegrationEndpoint,
   requestUrl: URL,
   link?: string | null,
 ): unknown {
+  if (
+    endpoint.method === "GET" && endpoint.url === "https://api.withpersona.com/api/v1/inquiries"
+  ) {
+    return preserveInquiryCursor(value, endpoint.url);
+  }
   const name = endpoint.response?.linkCursor;
   if (!name || !link || link.length > 8192) return value;
   // Arrays become { data, cursor }; objects (Sentry event search returns
