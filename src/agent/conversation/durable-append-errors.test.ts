@@ -6,6 +6,8 @@ import {
   isCursorMismatchConversationRunAppendError,
   isIgnorableConversationRunAppendError,
   isPayloadTooLargeConversationRunAppendError,
+  isPermanentAuthConversationRunAppendError,
+  isSupersededGenerationConversationRunAppendError,
   isTerminalRunConversationRunAppendError,
   parseAppendConversationRunEventsError,
   parseAppendConversationRunEventsErrorBody,
@@ -207,5 +209,33 @@ describe("agent/durable-append-errors", () => {
     assertEquals(isPayloadTooLargeConversationRunAppendError(upstreamFailure), false);
     // A permanent oversize rejection must NOT be retried as a transient failure.
     assertEquals(isIgnorableConversationRunAppendError(oversizedEvent), false);
+  });
+
+  // The API fences a worker whose execution generation is no longer current (the run parked,
+  // was handed to a newer worker, or is being cancelled) with a 403 that names it. That is an
+  // expected hand-off, not a bad credential, so it must be told apart from every other 401/403.
+  it("classifies only the superseded-generation fence as a superseded generation", () => {
+    const superseded = new AppendConversationRunEventsError({
+      status: 403,
+      detail: "Worker event credential belongs to a superseded execution generation",
+      slug: "authorization-denied",
+    });
+    const deniedOtherwise = new AppendConversationRunEventsError({
+      status: 403,
+      detail: "Insufficient permissions",
+      slug: "authorization-denied",
+    });
+    const invalidToken = new AppendConversationRunEventsError({
+      status: 401,
+      detail: "Worker event credential belongs to a superseded execution generation",
+    });
+
+    assertEquals(isSupersededGenerationConversationRunAppendError(superseded), true);
+    assertEquals(isSupersededGenerationConversationRunAppendError(deniedOtherwise), false);
+    assertEquals(isSupersededGenerationConversationRunAppendError(invalidToken), false);
+    assertEquals(isSupersededGenerationConversationRunAppendError(new Error("superseded")), false);
+    // Every other auth rejection still reads as a permanent auth failure.
+    assertEquals(isPermanentAuthConversationRunAppendError(deniedOtherwise), true);
+    assertEquals(isPermanentAuthConversationRunAppendError(invalidToken), true);
   });
 });

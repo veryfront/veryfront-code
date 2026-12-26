@@ -67,6 +67,11 @@ export const RENAMED_PLATFORM_TOOL_NAMES: ReadonlyArray<readonly [string, string
   ],
   ["list_schedule_agent_run_summaries", "list_schedule_run_summaries"],
   ["search_project_definitions", "list_project_definitions"],
+  ["update_sandbox_lifetime", "update_sandbox"],
+  ["list_eval_runs", "list_eval_platform_runs"],
+  ["set_account_member_status", "update_account_member_status"],
+  ["create_project_invitation", "upsert_project_member"],
+  ["delete_account_invitation_access", "revoke_account_invitation_access"],
 ];
 
 // Selection, policy and dispatch read these translations, so they use captured

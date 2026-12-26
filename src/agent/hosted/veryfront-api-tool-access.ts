@@ -53,6 +53,9 @@ const TOOL_ACCESS_PROFILE_TOOL_NAME = "get_tool_access_profile";
 const CANONICAL_TOOL_ACCESS_PROFILE_TOOL_NAME = `veryfront__${TOOL_ACCESS_PROFILE_TOOL_NAME}`;
 
 const toolAccessRules = new Map<string, VeryfrontApiToolAccessRule>([
+  ["upsert_project_member", { family: "collaboration", action: "create_invite" }],
+  // The previous name of upsert_project_member. Gate it like its replacement so a hidden
+  // create_invite action cannot leak through either name. Inert once the API drops it.
   ["create_project_invitation", { family: "collaboration", action: "create_invite" }],
   // The API still lists the deprecated create_invite tool. Gate it like its replacement so a
   // hidden create_invite action cannot leak through the alias. Inert once the API drops it.

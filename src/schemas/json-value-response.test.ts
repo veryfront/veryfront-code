@@ -113,6 +113,25 @@ describe("snapshots that report their own serialized size", () => {
     }
   });
 
+  it("keeps decoded and escaped budgets separate for schema keys and values", () => {
+    const key = 'field"\\\u0000\ud800';
+    const text = '\b\t\n\f\r\u001f"\\é中😀\udc00';
+    const schema = { [key]: text };
+    const exact = encoder.encode(JSON.stringify(schema)).length;
+    const raw = encoder.encode(text).length;
+    const decoded = encoder.encode(key).length + raw + 7;
+    const failure = { success: false, path: [key] } as const;
+    assertEquals(snapshotBoundedJsonValueWithByteLength(schema, raw, exact), {
+      success: true,
+      value: schema,
+      serializedBytes: exact,
+    });
+    assertEquals(snapshotBoundedJsonValue(schema, raw - 1, exact), failure);
+    assertEquals(snapshotBoundedJsonValue(schema, raw, exact - 1), failure);
+    assertEquals(snapshotBoundedParsedJsonValue(schema, decoded).success, true);
+    assertEquals(snapshotBoundedParsedJsonValue(schema, decoded - 1), failure);
+  });
+
   it("rejects exactly what the plain snapshot rejects, with the same path", () => {
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;

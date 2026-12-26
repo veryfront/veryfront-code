@@ -107,44 +107,43 @@ function invalidJsonSnapshot(
   return { success: false, path: segments };
 }
 
-function utf8LengthWithin(value: string, limit: number): number | undefined {
+function asciiEscapeOverhead(code: number): number {
+  if (code === 0x22 || code === 0x5c) return 1;
+  if (code >= 0x20) return 0;
+  // Backspace, tab, newline, form feed and carriage return use two
+  // bytes. Other control characters use a six-byte Unicode escape.
+  return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 1 : 5;
+}
+
+// The limit applies to decoded UTF-8 bytes. The returned size includes both
+// quotes, plus escape overhead unless the source was already bounded.
+function snapshotStringBytes(value: string, limit: number, decoded: boolean): number | undefined {
   if (value.length > limit) return undefined;
-  const byteLength = encodedByteLength(value);
-  return byteLength <= limit ? byteLength : undefined;
-}
-
-function serializedByteLength(value: string | number | boolean | null): number | undefined {
-  const serialized = jsonStringify(value);
-  return serialized === undefined ? undefined : encodedByteLength(serialized);
-}
-
-function snapshotPrimitiveBytes(
-  value: string | number | boolean | null,
-  decoded: boolean,
-): number | undefined {
-  if (!decoded) return serializedByteLength(value);
-  // Numeric source spellings may be shorter than JSON.stringify's spelling.
-  // Their source bytes were already bounded; the node ceiling bounds storage.
-  return typeof value === "string" ? encodedByteLength(value) + 2 : 0;
-}
-
-// Count UTF-8 without allocating an encoded array for every primitive and key.
-// Unpaired UTF-16 surrogates encode as the three-byte replacement character.
-function encodedByteLength(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
+  let bytes = value.length;
+  let escapes = 0;
+  let index = 0;
+  while (index < value.length) {
     const code = stringCharCodeAt(value, index);
-    if (code < 0x80) bytes++;
-    else if (code < 0x800) bytes += 2;
-    else if (
-      code >= 0xd800 && code <= 0xdbff && index + 1 < value.length &&
-      stringCharCodeAt(value, index + 1) >= 0xdc00 && stringCharCodeAt(value, index + 1) <= 0xdfff
-    ) {
-      bytes += 4;
-      index++;
-    } else bytes += 3;
+    index++;
+    if (code < 0x80) {
+      escapes += asciiEscapeOverhead(code);
+      continue;
+    }
+    if (code < 0x800) {
+      bytes++;
+      continue;
+    }
+    bytes += 2;
+    if (code < 0xd800 || code > 0xdfff) continue;
+    const next = stringCharCodeAt(value, index);
+    if (code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      index++; // Four UTF-8 bytes for two code units.
+    } else {
+      escapes += 3; // Six JSON bytes instead of three for the replacement character.
+    }
   }
-  return bytes;
+  if (bytes > limit) return undefined;
+  return bytes + 2 + (decoded ? 0 : escapes);
 }
 
 /**
@@ -288,16 +287,23 @@ function snapshotBoundedJsonWithSize(
       frame: SnapshotVisitFrame,
       current: unknown,
     ): "assigned" | "invalid" | undefined => {
+      let bytes: number | undefined;
       if (typeof current === "string") {
-        if (utf8LengthWithin(current, maxSourceBytes ?? maxStringBytes) === undefined) {
-          return "invalid";
+        bytes = snapshotStringBytes(
+          current,
+          maxSourceBytes ?? maxStringBytes,
+          maxSourceBytes !== undefined,
+        );
+      } else {
+        if (typeof current === "number") {
+          if (!numberIsFinite(current)) return "invalid";
+        } else if (current !== null && typeof current !== "boolean") {
+          return undefined;
         }
-      } else if (typeof current === "number") {
-        if (!numberIsFinite(current)) return "invalid";
-      } else if (current !== null && typeof current !== "boolean") {
-        return undefined;
+        // These primitives serialize as ASCII. A number's source spelling
+        // may be shorter, so keep charging only strings for parsed inputs.
+        bytes = maxSourceBytes === undefined ? jsonStringify(current).length : 0;
       }
-      const bytes = snapshotPrimitiveBytes(current, maxSourceBytes !== undefined);
       if (bytes === undefined || !addSerializedBytes(bytes)) return "invalid";
       assign(frame, current);
       return "assigned";
@@ -454,10 +460,7 @@ function snapshotObject(
   for (let index = 0; index < ownKeys.length; index++) {
     const key = ownKeys[index] as string;
     const childPath = appendSnapshotPath(frame.path, key);
-    if (utf8LengthWithin(key, maxKeyBytes) === undefined) {
-      return invalidSnapshotPath(childPath);
-    }
-    const keyBytes = decodedBytes ? encodedByteLength(key) + 2 : serializedByteLength(key);
+    const keyBytes = snapshotStringBytes(key, maxKeyBytes, decodedBytes);
     if (keyBytes === undefined || !addSerializedBytes(keyBytes + 1)) {
       return invalidSnapshotPath(childPath);
     }

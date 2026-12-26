@@ -16,6 +16,11 @@ import type { ToolExecutionContext } from "#veryfront/tool";
 import { createToolApprovalRefusal, type ToolApprovalRefusal } from "#veryfront/tool/approval.ts";
 import { DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME } from "#veryfront/agent/ag-ui/native-run-events.ts";
 
+import {
+  APPROVAL_EXECUTION_WAIT_MS as APPROVAL_EXECUTION_WAIT_ALLOWANCE_MS,
+  APPROVAL_WAIT_GRACE_MS,
+  APPROVAL_WAIT_MAX_MS,
+} from "./approval-wait-budget.ts";
 import { delegatedResponseStatus, isToolCallIdHeaderValue } from "./delegated-user-credential.ts";
 import {
   forbiddenWriteFailure,
@@ -36,14 +41,14 @@ import {
  * runs past this long after the card opened, whatever `expires_at` says, so
  * the run's tool deadline below stays bounded.
  */
-const APPROVAL_DEFAULT_DECISION_MS = 10 * 60_000;
+const APPROVAL_DEFAULT_DECISION_MS = APPROVAL_WAIT_MAX_MS;
 /** Reads past the card's expiry, so the API can write `expired` on read and clocks may differ. */
-const APPROVAL_EXPIRY_GRACE_MS = 15_000;
+const APPROVAL_EXPIRY_GRACE_MS = APPROVAL_WAIT_GRACE_MS;
 /**
  * Once the person approved, the action runs. The API reports an execution it
  * never recorded as `unknown` after 5 minutes, so the wait ends after that.
  */
-const APPROVAL_EXECUTION_WAIT_MS = 6 * 60_000;
+const APPROVAL_EXECUTION_WAIT_MS = APPROVAL_EXECUTION_WAIT_ALLOWANCE_MS;
 /** Room for the create request and the last status read around the wait. */
 const APPROVAL_REQUEST_ALLOWANCE_MS = 2 * 60_000;
 

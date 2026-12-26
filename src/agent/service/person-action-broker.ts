@@ -34,6 +34,7 @@ import {
 import {
   type DelegatedRequestWireRequest,
   type HostedPersonAction,
+  type HostedPersonActionOptions,
   PERSON_ACTION_MAX_REASON_LENGTH,
   PERSON_ACTION_MAX_RESULT_BYTES,
   type PersonActionOutcome,
@@ -49,6 +50,7 @@ import {
   waitForDelegatedApproval,
 } from "../hosted/delegated-user-approval.ts";
 import { ownValue } from "../hosted/delegated-user-http.ts";
+import type { ApprovalWaitScope } from "../hosted/approval-wait-budget.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import { brokerCredential, type ReadBrokerCredential } from "./runtime-admission-transport.ts";
 
@@ -447,6 +449,24 @@ function discardBody(response: Response): void {
 }
 
 /**
+ * Wait on an approval card with the session's run budget paused for the wait, if the session
+ * lends a hold: the budget resumes once the wait settles or its window ends.
+ */
+async function holdingApprovalWait<T>(
+  approval: OpenedApproval,
+  options: HostedPersonActionOptions | undefined,
+  scope: ApprovalWaitScope,
+  wait: () => Promise<T>,
+): Promise<T> {
+  const release = options?.holdApprovalWait?.(approval.expiresAtMs, scope);
+  try {
+    return await wait();
+  } finally {
+    release?.();
+  }
+}
+
+/**
  * A sensitive request opens the person's approval card and runs nothing yet. Wait, as the
  * built-in agent does, until the person decides and the approved request ran, or the card
  * lapses; only then does the tool get its answer.
@@ -455,17 +475,25 @@ async function settleApproval(
   scope: ApprovalReadScope,
   outcome: PersonActionOutcome,
   callSignal: AbortSignal,
+  options?: HostedPersonActionOptions,
 ): Promise<PersonActionOutcome> {
   const approval = openedApproval(outcome);
   if (!approval) return outcome;
   const waitSignal = AbortSignal.any([scope.lifetime, callSignal]);
   try {
     return approvalToolOutcome(
-      await waitForDelegatedApproval(
-        approvalReader(scope, approval.approvalId, waitSignal),
-        approval.expiresAtMs,
-        waitSignal,
-        scope.clock,
+      // The wait goes on while the API runs the approved action, so the hold covers that too.
+      await holdingApprovalWait(
+        approval,
+        options,
+        { includesExecution: true },
+        () =>
+          waitForDelegatedApproval(
+            approvalReader(scope, approval.approvalId, waitSignal),
+            approval.expiresAtMs,
+            waitSignal,
+            scope.clock,
+          ),
       ),
     );
   } catch {
@@ -488,17 +516,20 @@ async function settleDelegatedApproval(
   approval: OpenedApproval,
   resend: () => Promise<PersonActionOutcome>,
   callSignal: AbortSignal,
+  options?: HostedPersonActionOptions,
 ): Promise<PersonActionOutcome> {
   const waitSignal = AbortSignal.any([scope.lifetime, callSignal]);
   let outcome: DelegatedApprovalClaimOutcome;
   try {
-    outcome = await waitForDelegatedApproval(
-      approvalReader(scope, approval.approvalId, waitSignal),
-      approval.expiresAtMs,
-      waitSignal,
-      scope.clock,
-      { stopWhenApproved: true },
-    );
+    // Only the wait pauses the budget; the resend after an approval counts as usual.
+    outcome = await holdingApprovalWait(approval, options, {}, () =>
+      waitForDelegatedApproval(
+        approvalReader(scope, approval.approvalId, waitSignal),
+        approval.expiresAtMs,
+        waitSignal,
+        scope.clock,
+        { stopWhenApproved: true },
+      ));
   } catch {
     callSignal.throwIfAborted();
     scope.lifetime.throwIfAborted();
@@ -634,7 +665,7 @@ export function registerHostedPersonActionCapability(
     }
   };
 
-  const act: HostedPersonAction = async (input, callSignal) => {
+  const act: HostedPersonAction = async (input, callSignal, options) => {
     const { toolCallId } = input;
     const delegated = "delegatedRequest" in input ? input.delegatedRequest : undefined;
     // The receipt of the tool call asking, as this run's own admission writer recorded it.
@@ -695,6 +726,7 @@ export function registerHostedPersonActionCapability(
           answer.approval,
           () => resendDelegated(body, callSignal),
           callSignal,
+          options,
         );
       }
       const action = (input as Extract<typeof input, { action: unknown }>).action;
@@ -715,7 +747,7 @@ export function registerHostedPersonActionCapability(
       });
       const outcome = await readOutcome(response, signal);
       clearTimeout(timer);
-      return await settleApproval(approvals, outcome, callSignal);
+      return await settleApproval(approvals, outcome, callSignal, options);
     } catch {
       // A transport error can quote the request; only a fixed reason reaches the tool.
       callSignal.throwIfAborted();

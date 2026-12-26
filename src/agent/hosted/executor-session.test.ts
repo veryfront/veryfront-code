@@ -33,6 +33,7 @@ import {
 } from "../service/broker-ingress.test-helpers.ts";
 import { managedStart } from "../../../tests/fixtures/managed-executor-start.ts";
 import { createManagedBrokerPersistence } from "./managed-broker-persistence.ts";
+import { APPROVAL_WAIT_ALLOWANCE_MS } from "./approval-wait-budget.ts";
 
 const request = {
   allocationId: "11111111-1111-4111-8111-111111111111",
@@ -106,7 +107,7 @@ function fixture(overrides: Partial<HostedExecutorSessionOptions> = {}) {
     renew(input) {
       calls.push("renew");
       assertEquals(input, expectedBinding);
-      returned.expiresAt = Math.min(clock.now() + 1000, request.hardDeadlineAt);
+      returned.expiresAt = Math.min(clock.now() + 1000, expectedRequest.hardDeadlineAt);
       return Promise.resolve(structuredClone(returned));
     },
     release(input, reason) {
@@ -137,7 +138,7 @@ function fixture(overrides: Partial<HostedExecutorSessionOptions> = {}) {
         invocationId: binding.invocationId,
       });
       assertEquals(input.podIp, returned.endpoint!.address);
-      assertEquals(input.timeoutMs, request.hardDeadlineAt - clock.now());
+      assertEquals(input.timeoutMs, expectedRequest.hardDeadlineAt - clock.now());
       connectedKey = input.key;
       assertEquals(connectedKey, allocatedKeyCopy);
       transportSignal = input.signal;
@@ -757,6 +758,124 @@ describe("hosted executor session", () => {
       await f.peerClosed();
       assertEquals(f.time.pendingWaitCount, 0);
     }
+  });
+
+  describe("a run budget that pauses while a person's approval card is waited on", () => {
+    const MINUTE = 60_000;
+    // The installed default: a five-minute budget, and one card wait more for the allocation.
+    const budgetDeadlineAt = request.requestedAt + 5 * MINUTE;
+    const budgeted = {
+      ...request,
+      prepareDeadlineAt: request.requestedAt + 30_000,
+      hardDeadlineAt: budgetDeadlineAt + APPROVAL_WAIT_ALLOWANCE_MS,
+    };
+    async function running() {
+      const f = fixture({ request: budgeted, budgetDeadlineAt });
+      f.returned.expiresAt = budgeted.hardDeadlineAt;
+      const session = f.start();
+      await session.ready;
+      session.accept({ kind: "execution" });
+      return { f, session };
+    }
+
+    it("lets work without an approval wait end at the budget, as before", async () => {
+      const { f, session } = await running();
+      f.time.advanceBy(budgetDeadlineAt - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      f.time.advanceBy(1);
+      assertEquals((await session.closed).reason, "expired");
+      // Well before the hard deadline the allocation allows.
+      assert(f.clock.now() < budgeted.hardDeadlineAt);
+      await f.peerClosed();
+      assertEquals(f.time.pendingWaitCount, 0);
+    });
+
+    it("completes an approval the person gives after six minutes", async () => {
+      const { f, session } = await running();
+      f.time.advanceBy(10_000);
+      const openedAt = f.clock.now();
+      const release = session.holdApprovalWait!(openedAt + 10 * MINUTE);
+      // The person decides about six minutes into the run, past the five-minute budget.
+      f.time.advanceBy(6 * MINUTE - 10_000);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      const waited = f.clock.now() - openedAt;
+      release();
+      // The tool gets its answer and the run finishes with the budget it had left.
+      f.time.advanceBy(budgetDeadlineAt + waited - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      assertEquals((await session.close("completed")).reason, "completed");
+      await f.peerClosed();
+    });
+
+    it("still stops at the budget, less the time waited, when the run does not finish", async () => {
+      const { f, session } = await running();
+      const release = session.holdApprovalWait!(f.clock.now() + 10 * MINUTE);
+      f.time.advanceBy(6 * MINUTE);
+      release();
+      f.time.advanceBy(budgetDeadlineAt + 6 * MINUTE - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      f.time.advanceBy(1);
+      assertEquals((await session.closed).reason, "expired");
+      await f.peerClosed();
+    });
+
+    it("ends cleanly when the card lapses unanswered", async () => {
+      const { f, session } = await running();
+      f.time.advanceBy(4 * MINUTE);
+      const openedAt = f.clock.now();
+      const release = session.holdApprovalWait!(openedAt + 10 * MINUTE);
+      // The card lapses; the broker reads `expired` within the grace and the tool is refused.
+      f.time.advanceBy(10 * MINUTE + 5_000);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      const waited = f.clock.now() - openedAt;
+      release();
+      // The minute of budget left then runs as usual, and the session ends cleanly.
+      f.time.advanceBy(budgetDeadlineAt + waited - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      f.time.advanceBy(1);
+      assertEquals(await session.closed, { reason: "expired", release: "released" });
+      await f.peerClosed();
+      assertEquals(f.time.pendingWaitCount, 0);
+    });
+
+    it("never runs past the hard deadline, even while a wait is still held", async () => {
+      const { f, session } = await running();
+      f.time.advanceBy(4 * MINUTE);
+      session.holdApprovalWait!(undefined, { includesExecution: true });
+      f.time.advanceBy(budgeted.hardDeadlineAt - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      f.time.advanceBy(1);
+      assertEquals((await session.closed).reason, "expired");
+      await f.peerClosed();
+    });
+
+    it("pauses nothing without a budget", async () => {
+      const f = fixture();
+      f.returned.expiresAt = request.hardDeadlineAt;
+      const session = f.start();
+      await session.ready;
+      session.accept({ kind: "execution" });
+      session.holdApprovalWait!(f.clock.now() + 10 * MINUTE)();
+      f.time.advanceBy(request.hardDeadlineAt - f.clock.now());
+      assertEquals((await session.closed).reason, "expired");
+      await f.peerClosed();
+    });
+
+    it("refuses a budget outside its hard deadline", () => {
+      for (const at of [request.requestedAt, budgeted.hardDeadlineAt + 1]) {
+        assertThrows(
+          () => fixture({ request: budgeted, budgetDeadlineAt: at }).start(),
+          TypeError,
+        );
+      }
+    });
   });
 
   it("keeps service ownership and the hard deadline after detached acceptance", async () => {

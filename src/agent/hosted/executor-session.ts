@@ -31,6 +31,11 @@ import {
   readHostedExecutorBinding,
   sameHostedExecutorBinding,
 } from "#veryfront/agent/hosted/executor-session-schema.ts";
+import {
+  type ApprovalWaitBudget,
+  createApprovalWaitBudget,
+  type HoldApprovalWait,
+} from "#veryfront/agent/hosted/approval-wait-budget.ts";
 
 /** Trusted authenticated client. No HTTP envelopes, service credentials, or endpoint selection. */
 export interface HostedExecutorAllocatorClient {
@@ -56,6 +61,13 @@ export interface HostedExecutorSessionClock extends AbsoluteDeadlineTimer {
 
 export interface HostedExecutorSessionOptions {
   request: HostedExecutorAllocationRequest;
+  /**
+   * The session's run budget, when it may wait on a person's approval card: the session stops
+   * here as it would at `request.hardDeadlineAt`, except that time held by `holdApprovalWait`
+   * does not count. Past `request.requestedAt` and at most `request.hardDeadlineAt`, which bounds
+   * every pause. Absent, the session runs to its hard deadline and holds pause nothing.
+   */
+  budgetDeadlineAt?: number;
   /** Authenticated broker Pod UID, independently known by the trusted caller. */
   expectedBrokerInstanceId: string;
   /** Digest-pinned image independently resolved for request.owner and source by the trusted caller. */
@@ -120,6 +132,11 @@ export interface HostedExecutorSession {
    */
   runOwned<T>(operation: () => Promise<T>): Promise<T>;
   close(reason?: "completed" | "canceled"): Promise<HostedExecutorSessionCloseResult>;
+  /**
+   * Pause the run budget while a person's approval card is waited on; see `budgetDeadlineAt`.
+   * Without a budget it pauses nothing. Never extends the hard deadline.
+   */
+  holdApprovalWait?: HoldApprovalWait;
 }
 
 /** Anchor once to UTC; later wall-clock adjustments cannot move an active session's clock backward. */
@@ -175,6 +192,7 @@ class Session implements HostedExecutorSession {
   readonly #ownerSignal?: AbortSignal;
   readonly #preparationAbort = () => this.#stop("canceled");
   readonly #ownerAbort = () => this.#stop("canceled");
+  readonly #budget?: ApprovalWaitBudget;
   #executionSignal?: AbortSignal;
   #binding?: HostedExecutorBinding;
   #endpoint?: NonNullable<HostedExecutorAllocation["endpoint"]>;
@@ -245,11 +263,27 @@ class Session implements HostedExecutorSession {
     ) {
       throw new TypeError("Executor session deadline is expired or unbounded");
     }
+    const budgetDeadlineAt = options.budgetDeadlineAt;
+    if (budgetDeadlineAt !== undefined) {
+      if (
+        !Number.isSafeInteger(budgetDeadlineAt) || budgetDeadlineAt <= request.requestedAt ||
+        budgetDeadlineAt > request.hardDeadlineAt || budgetDeadlineAt <= now
+      ) {
+        throw new TypeError("Executor session budget is expired or outside its hard deadline");
+      }
+      this.#budget = createApprovalWaitBudget({
+        budgetDeadlineAt,
+        hardDeadlineAt: request.hardDeadlineAt,
+        now: () => this.#clock.now(),
+        onChange: () => this.#armBudget(),
+      });
+    }
     this.#preparationSignal = options.preparationSignal;
     this.#ownerSignal = options.ownerSignal;
     this.#key = crypto.getRandomValues(new Uint8Array(32));
     void this.ready.catch(() => {});
     this.#schedule("hard", request.hardDeadlineAt - now, () => this.#stop("expired"));
+    this.#armBudget();
     this.#schedule(
       "preparation",
       request.prepareDeadlineAt - now,
@@ -318,6 +352,21 @@ class Session implements HostedExecutorSession {
     return this.closed;
   }
 
+  readonly holdApprovalWait: HoldApprovalWait = (expiresAtMs, scope) => {
+    if (!this.#budget || this.#stopped) return () => {};
+    return this.#budget.hold(expiresAtMs, scope);
+  };
+
+  /** Stop at the budget's current end; a pause moves it, a settled wait may bring it closer. */
+  #armBudget(): void {
+    if (!this.#budget || this.#stopped) return;
+    const delay = Math.max(0, this.#budget.deadlineAt() - this.#clock.now());
+    this.#schedule("budget", delay, () => {
+      if (this.#clock.now() >= this.#budget!.deadlineAt()) this.#stop("expired");
+      else this.#armBudget();
+    });
+  }
+
   #now(): number {
     const now = this.#clock.now();
     if (!Number.isSafeInteger(now) || now < this.#lastNow) {
@@ -330,7 +379,10 @@ class Session implements HostedExecutorSession {
   #assertActive(): void {
     if (this.#stopped) throw this.#failure;
     const now = this.#now();
-    if (now >= this.#request.hardDeadlineAt || (this.#expiresAt && now >= this.#expiresAt)) {
+    if (
+      now >= this.#request.hardDeadlineAt || (this.#expiresAt && now >= this.#expiresAt) ||
+      (this.#budget && now >= this.#budget.deadlineAt())
+    ) {
       this.#stop("expired");
     } else if (!this.#accepted && now >= this.#request.prepareDeadlineAt) {
       this.#stop("preparation-timeout");

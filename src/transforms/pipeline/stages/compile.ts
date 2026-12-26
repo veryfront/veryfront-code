@@ -8,15 +8,10 @@ import {
   getLoaderFromPath,
   isGeneratedContentOutput,
 } from "../../esm/transform-utils.ts";
+import { isEsbuildSourceDiagnostic } from "../../shared/source-diagnostics.ts";
 import { type TransformContext, type TransformPlugin, TransformStage } from "../types.ts";
 
 const logger = rendererLogger.component("esm-transform");
-const ESBUILD_SOURCE_DIAGNOSTIC = Symbol.for(
-  "veryfront.bundler.esbuild-source-diagnostic",
-);
-const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
-const ReflectApply = Reflect.apply;
-const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 const SOURCE_MAP_SUFFIX =
   /(^|\r?\n)[\t ]*\/\/[#@][\t ]*sourceMappingURL=[^"'`\s]+[\t ]*(?:\r?\n)?$/;
 
@@ -24,31 +19,6 @@ function appendBeforeSourceMap(code: string, addition: string): string {
   const match = SOURCE_MAP_SUFFIX.exec(code);
   if (match?.index === undefined) return code + addition;
   return code.slice(0, match.index) + addition + match[0].slice((match[1] ?? "").length);
-}
-
-function readOwnDataProperty(value: unknown, key: PropertyKey): unknown {
-  if (
-    value === null ||
-    (typeof value !== "object" && typeof value !== "function")
-  ) {
-    return undefined;
-  }
-  try {
-    const descriptor = ReflectGetOwnPropertyDescriptor(value, key);
-    if (
-      descriptor !== undefined &&
-      ReflectApply(ObjectPrototypeHasOwnProperty, descriptor, ["value"]) === true
-    ) {
-      return descriptor.value;
-    }
-  } catch {
-    // A hostile proxy cannot provide trusted source-diagnostic evidence.
-  }
-  return undefined;
-}
-
-function isEsbuildSourceDiagnostic(error: unknown): boolean {
-  return readOwnDataProperty(error, ESBUILD_SOURCE_DIAGNOSTIC) === true;
 }
 
 export const compilePlugin: TransformPlugin = {
