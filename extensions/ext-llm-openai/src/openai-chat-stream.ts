@@ -9,8 +9,8 @@ import {
   readGatewayUsageCosts,
   readRecord,
   recordProviderErrorDiagnostic,
+  type RuntimeUsage,
 } from "veryfront/internal/provider/shared";
-import type { RuntimeUsage } from "veryfront/internal/provider/shared";
 import {
   appendOpenAIStreamToolArgument,
   isJsonObjectText,

@@ -2,6 +2,8 @@ import {
   fileInputBaseName,
   isImageFileInput,
   jsonValuesEqual,
+  type ModelRuntimePromptMessage,
+  type ModelRuntimeToolDefinition,
   readInlineFileData,
   readRemoteFileUrl,
   type RemoteFileUrlPolicy,
@@ -9,10 +11,6 @@ import {
   stringifyToolResultValue,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/internal/provider/shared";
-import type {
-  ModelRuntimePromptMessage,
-  ModelRuntimeToolDefinition,
 } from "veryfront/internal/provider/shared";
 import type { OpenAICompatibleLanguageOptions } from "./openai-chat-request-builder.ts";
 import {

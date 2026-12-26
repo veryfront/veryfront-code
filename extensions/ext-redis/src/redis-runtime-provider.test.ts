@@ -1,10 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { RedisClient } from "veryfront/internal/extensions/distributed";
+import type { NodeRedisClient, RedisClient } from "veryfront/internal/extensions/distributed";
 import { openRedisClient } from "./redis-client-manager.ts";
 import { createRedisRuntimeProvider, withNumericScanCursor } from "./redis-runtime-provider.ts";
-import type { NodeRedisClient } from "veryfront/internal/extensions/distributed";
 
 interface FakeRedisClient extends RedisClient {
   disconnectCalls: number;

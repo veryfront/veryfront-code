@@ -8,8 +8,8 @@ import {
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
+  type RuntimeAssistantContentPart,
 } from "veryfront/internal/provider/shared";
-import type { RuntimeAssistantContentPart } from "veryfront/internal/provider/shared";
 import {
   createOpenAIEmbeddingRuntime,
   createOpenAIModelRuntime,

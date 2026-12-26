@@ -1,17 +1,15 @@
 import { createClient } from "redis";
-import { createRoutingRedisClient } from "veryfront/internal/extensions/distributed/routing-invalidation-support";
-import { getEnv } from "veryfront/platform/env";
-import { getErrorMessage } from "veryfront/errors";
 import {
+  createRoutingRedisClient,
   hasProjectIdentityControlCharacters,
   isCanonicalOpaqueProjectIdentifier,
+  parseProxyRoutingInvalidationEvent,
+  type ProxyRoutingInvalidationEvent,
+  type ProxyRoutingInvalidationPublisher,
+  type ProxyRoutingInvalidationPublishResult,
 } from "veryfront/internal/extensions/distributed/routing-invalidation-support";
-import type {
-  ProxyRoutingInvalidationEvent,
-  ProxyRoutingInvalidationPublisher,
-  ProxyRoutingInvalidationPublishResult,
-} from "veryfront/internal/extensions/distributed/routing-invalidation-support";
-import { parseProxyRoutingInvalidationEvent } from "veryfront/internal/extensions/distributed/routing-invalidation-support";
+import { getEnv } from "veryfront/platform/env";
+import { getErrorMessage } from "veryfront/errors";
 
 const ROUTING_INVALIDATION_CHANNEL = "vf-proxy-routing-invalidations-v1";
 const ROUTING_INVALIDATION_ACK_PREFIX = `${ROUTING_INVALIDATION_CHANNEL}:ack:`;
