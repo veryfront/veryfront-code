@@ -1,6 +1,6 @@
 #!/usr/bin/env -S deno run -A
 
-import { MAX_DEV_UI_BUNDLE_BYTES } from "veryfront/extensions/dev-ui";
+import { MAX_DEV_UI_BUNDLE_BYTES } from "veryfront/internal/extensions/dev-ui";
 
 const checkOnly = Deno.args.length === 1 && Deno.args[0] === "--check";
 if (Deno.args.length !== (checkOnly ? 1 : 0)) {

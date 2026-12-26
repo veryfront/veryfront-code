@@ -10,7 +10,7 @@ import {
   ProviderOverloadedError,
   ProviderRequestError,
   ProviderStreamProtocolError,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   addAnthropicUsage,
   extractAnthropicUsage,

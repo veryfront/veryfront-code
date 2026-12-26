@@ -127,7 +127,7 @@ accepted by the upstream endpoint, including very large inline images.
 
 OpenAI currently supports `gpt-6-luna` on this endpoint. The capability is
 available as optional `LLMProvider.createDecisions`, returning `DecisionRuntime`
-from `veryfront/provider/types`. OpenAI Decisions and TypeSafe's Jev System One
+from `veryfront/internal/provider/types`. OpenAI Decisions and TypeSafe's Jev System One
 API require separate adapters: their endpoints, input fields, question maps,
 and predicate representations differ.
 

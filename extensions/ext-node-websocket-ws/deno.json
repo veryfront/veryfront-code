@@ -27,7 +27,7 @@
     "@std/assert": "jsr:@std/assert@1.0.19",
     "@types/ws": "npm:@types/ws@8.18.1",
     "veryfront/extensions": "../../src/extensions/index.ts",
-    "veryfront/extensions/websocket": "../../src/extensions/websocket/index.ts",
+    "veryfront/internal/extensions/websocket": "../../src/extensions/websocket/index.ts",
     "ws": "npm:ws@8.23.0"
   },
   "tasks": {

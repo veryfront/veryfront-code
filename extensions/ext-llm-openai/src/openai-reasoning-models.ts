@@ -5,10 +5,10 @@ export {
   resolveOpenAIReasoningConfig,
   shouldRequestOpenAIReasoningSummary,
   supportsDefaultReasoningParams,
-} from "veryfront/provider/openai-reasoning";
+} from "veryfront/internal/provider/openai-reasoning";
 export type {
   OpenAIProviderReasoningEffort,
   OpenAIProviderReasoningOption,
   OpenAIReasoningEffort,
   ResolvedOpenAIReasoning,
-} from "veryfront/provider/openai-reasoning";
+} from "veryfront/internal/provider/openai-reasoning";

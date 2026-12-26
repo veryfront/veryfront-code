@@ -81,23 +81,31 @@ export type {
 export type {
   // Bidirectional types
   ApprovalRequestEvent,
+  // Extended client commands and events
+  ApproveCommand,
   BidirectionalPublisher,
   CancelCommand,
   CancelledEvent,
   // Streaming event types
   ClaudeCodeEvent,
   ClaudeCodeEventBase,
+  ClaudeCodeEventBaseExtended,
+  ClaudeCodeEventExtended,
   ClaudeCodeEventHandler,
   ClaudeCodeEventPublisher,
   ClaudeCodeEventSubscriber,
   ClaudeCodeEventType,
+  ClaudeCodeEventTypeExtended,
   // Core types
   ClaudeCodeMode,
   ClaudeCodeResult,
   ClaudeCodeToolInput,
   ClientCommand,
+  ClientCommandDisposition,
   ClientCommandHandler,
+  ClientCommandObserver,
   ClientCommandType,
+  CommandAckEvent,
   CompleteEvent,
   ErrorEvent,
   InputCommand,
@@ -106,6 +114,7 @@ export type {
   IterationStartEvent,
   PingCommand,
   PongEvent,
+  RejectCommand,
   TextCompleteEvent,
   TextDeltaEvent,
   ThinkingCompleteEvent,
@@ -116,4 +125,16 @@ export type {
   ToolCallInputEvent,
   ToolCallStartEvent,
   ToolResultEvent,
+} from "./types.ts";
+
+// Wire limits
+export {
+  MAX_CLAUDE_CODE_WIRE_ARRAY_ITEMS,
+  MAX_CLAUDE_CODE_WIRE_FIELD_LENGTH,
+  MAX_CLAUDE_CODE_WIRE_IDENTIFIER_LENGTH,
+  MAX_CLAUDE_CODE_WIRE_JSON_DEPTH,
+  MAX_CLAUDE_CODE_WIRE_JSON_NODES,
+  MAX_CLAUDE_CODE_WIRE_KEY_LENGTH,
+  MAX_CLAUDE_CODE_WIRE_MESSAGE_BYTES,
+  MAX_CLAUDE_CODE_WIRE_OBJECT_FIELDS,
 } from "./types.ts";

@@ -2,7 +2,7 @@ import { assertEquals, assertInstanceOf } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import { runWithProviderRequestObserver } from "#veryfront/provider/runtime-loader/provider-request-observer.ts";
-import { ProviderQuotaError, ProviderRateLimitError } from "veryfront/provider/shared";
+import { ProviderQuotaError, ProviderRateLimitError } from "veryfront/internal/provider/shared";
 import {
   createOpenAIResponsesRuntime,
   MAX_OPENAI_RESPONSES_RATE_LIMIT_REPLAYS,

@@ -5,7 +5,7 @@ import {
   type RoutingInvalidationRedisClient,
   startProxyRoutingInvalidationBus,
 } from "./routing-invalidation-bus.ts";
-import type { ProxyRoutingInvalidationEvent } from "veryfront/extensions/distributed/routing-invalidation-support";
+import type { ProxyRoutingInvalidationEvent } from "veryfront/internal/extensions/distributed/routing-invalidation-support";
 
 type RedisListener = (message: string, channel: string) => void;
 

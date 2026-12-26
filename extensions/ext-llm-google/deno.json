@@ -15,8 +15,8 @@
     "@std/testing/bdd": "jsr:@std/testing@1.0.17/bdd",
     "veryfront/extensions": "../../src/extensions/index.ts",
     "veryfront/extensions/llm": "../../src/extensions/llm/index.ts",
-    "veryfront/provider/shared": "../../src/provider/shared/index.ts",
-    "veryfront/provider/types": "../../src/provider/types.ts"
+    "veryfront/internal/provider/shared": "../../src/provider/shared/index.ts",
+    "veryfront/internal/provider/types": "../../src/provider/types.ts"
   },
   "tasks": {
     "test": "deno test --no-check --allow-all src/"

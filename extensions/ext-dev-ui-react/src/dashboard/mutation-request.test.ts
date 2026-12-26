@@ -4,7 +4,7 @@ import { dashboardMutationHeaders } from "./mutation-request.ts";
 import {
   DASHBOARD_CSRF_HEADER_NAME,
   DASHBOARD_CSRF_META_NAME,
-} from "veryfront/extensions/dev-ui/protocol";
+} from "veryfront/internal/extensions/dev-ui/protocol";
 
 function metaRoot(token: string | null) {
   return {

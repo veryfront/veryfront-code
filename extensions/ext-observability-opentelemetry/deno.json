@@ -74,7 +74,7 @@
     "protobufjs": "npm:protobufjs@7.6.6",
     "veryfront/extensions": "../../src/extensions/index.ts",
     "veryfront/extensions/observability": "../../src/extensions/observability/index.ts",
-    "veryfront/utils": "../../src/utils/index.ts"
+    "veryfront/internal/utils": "../../src/utils/index.ts"
   },
   "tasks": {
     "test": "deno test --no-check --allow-all src/"

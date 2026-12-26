@@ -27,6 +27,7 @@ export type {
   ExtensionFactory,
   ExtensionLogger,
   ExtensionSource,
+  PackageContractMetadata,
   ResolvedExtension,
 } from "./types.ts";
 
