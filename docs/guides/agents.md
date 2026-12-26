@@ -231,6 +231,13 @@ count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
 
+When a group lookup misses, `query` and `search` can return a `suggestedGroup`.
+For example, `veryfront__identity-access__usres__` can suggest
+`veryfront__identity-access__users__`. The hint requires a single typo with
+one possible correction among authorized groups. A miss loads nothing.
+Pass the suggested group as `query` to load its tools. Range endpoints and
+exact tool names stay literal.
+
 For platform resources with ten or more deferred tools, look for a range
 after the resource prefix, such as
 `veryfront__projects__files__#veryfront__get_file..veryfront__list_files`.

@@ -1141,3 +1141,46 @@ it("reaches a platform tool past the first ten with one listed range query", asy
   ]);
   assertEquals(executed, [name]);
 });
+
+it("offers the same explicit group retry for metadata and loading misses", async () => {
+  const typo = "veryfront__identity-access__usres__";
+  const group = "veryfront__identity-access__users__";
+  const model = scriptedModel([
+    ...[{ search: typo }, { query: typo }, { query: group }].map((input, i) => ({
+      toolCalls: [{ id: `lookup-${i}`, name: "veryfront__tool_search", input }],
+    })),
+    { text: "done" },
+  ], { modelId: "hosted/group-retry", only: "generate" });
+  const assistant = agent({
+    id: "group-retry",
+    model: "hosted/group-retry",
+    system: "Find the users group.",
+    skills: false,
+    tools: {
+      list_people: tool({
+        id: "list_people",
+        description: "List people",
+        discovery: { version: 1, type: "platform", domain: "identity-access", resource: "Users" },
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: () => ({}),
+      }),
+    },
+    maxSteps: 4,
+    toolLoading: "deferred",
+    resolveModelTransport: () => ({ model }),
+  });
+  const response = await assistant.generate({ input: "Find the users group." });
+  for (const call of response.toolCalls.slice(0, 2)) {
+    assertEquals(call.status, "completed");
+    assertEquals(
+      (call.result as { nextStep: string }).nextStep,
+      `No executable tool matched. Try veryfront__tool_search with query: "${group}".`,
+    );
+  }
+  assertEquals(observedToolNames(model), [
+    ["veryfront__tool_search"],
+    ["veryfront__tool_search"],
+    ["veryfront__tool_search"],
+    ["list_people"],
+  ]);
+});

@@ -1923,6 +1923,15 @@ function buildGeneratedAssistantMessage(
 
 const TOOL_SEARCH_NEXT_STEP_NAME_LIMIT = 5;
 
+function toolSearchMissNextStep(
+  result: ToolSearchResult | ToolMetadataSearchResult,
+  fallback: string,
+): string {
+  return ObjectHasOwn(result, "suggestedGroup")
+    ? `No executable tool matched. Try veryfront__tool_search with query: "${result.suggestedGroup}".`
+    : fallback;
+}
+
 function toolSearchLoadedNextStep(matches: readonly ToolSearchMatch[]): string {
   let names = "";
   let listed = 0;
@@ -2069,7 +2078,10 @@ function executeFrameworkToolSearch(input: {
     });
     reserveAvailable(result.matches);
     let nextStep = result.miss
-      ? "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name."
+      ? toolSearchMissNextStep(
+        result,
+        "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name.",
+      )
       : "These are metadata matches, not input contracts. Call an available tool directly, or use schema with one exact deferred name to read its input schema and load it for the next step.";
     if (result.remaining !== undefined && result.remaining > 0) {
       nextStep +=
@@ -2216,8 +2228,10 @@ function executeFrameworkToolSearch(input: {
       (tool) => !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
     )
   ) {
-    nextStep =
-      "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name.";
+    nextStep = toolSearchMissNextStep(
+      result,
+      "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name.",
+    );
   } else {
     nextStep = "Continue with the available tools or answer without a tool.";
   }

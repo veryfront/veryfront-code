@@ -33,6 +33,7 @@ import {
   isPlatformResourceGroup,
   parseAppGroup,
   parsePlatformRange,
+  suggestToolGroup,
   toolGroupPrefix,
 } from "./tool-group.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
@@ -261,6 +262,8 @@ export type ToolSearchMatch = {
 
 /** Search output plus bounded observability counters. */
 export type ToolSearchResult = {
+  /** Retry hint only. The caller must explicitly search this group. */
+  suggestedGroup?: string;
   matches: ToolSearchMatch[];
   resultCount: number;
   /**
@@ -759,6 +762,8 @@ export type ToolInventoryPage = {
 
 /** Ranked capability metadata that does not activate execution schemas. */
 export type ToolMetadataSearchResult = {
+  /** Retry hint only. The caller must explicitly search this group. */
+  suggestedGroup?: string;
   matches: ToolMetadataMatch[];
   resultCount: number;
   loadedCount: 0;
@@ -1174,62 +1179,81 @@ function toolGroupQuery(query: string): ToolGroupQuery | undefined {
   };
 }
 
+function groupCandidates(candidates: SearchableTool[]): SearchableTool[] {
+  const availableNames = createPrivateSet(mapPrivateArray(
+    filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
+    (candidate) => candidate.name,
+  ));
+  return filterPrivateArray(
+    candidates,
+    (candidate) => candidate.status === "available" || !setHas(availableNames, candidate.name),
+  );
+}
+
 function rankToolExposureMatches(input: {
   group: ToolGroupQuery | undefined;
   query: string;
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
-}): ToolSearchMatch[] {
-  if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) return [];
+}): { ranked: ToolSearchMatch[]; hint: { suggestedGroup?: string } } {
+  if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) {
+    return { ranked: [], hint: {} };
+  }
   // Strip question marks only from search text. Group, canonical and literal
   // tool names below must still be classified from the original input.
   const query = privateTextTrim(
     replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
   );
-  if (!query) return [];
+  if (!query) return { ranked: [], hint: {} };
   const candidates = collectSearchCandidates(input);
   const { group } = input;
-  if (group !== undefined) {
-    const availableNames = createPrivateSet(mapPrivateArray(
-      filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
-      (candidate) => candidate.name,
-    ));
-    const members = sortSearchItems(
-      mapPrivateArray(
-        filterPrivateArray(
-          candidates,
-          (candidate) =>
-            (candidate.status === "available" || !setHas(availableNames, candidate.name)) &&
-            group.matches(candidate),
-        ),
-        toSearchMatch,
-      ),
-      // Subgroups describe deferred tools. Keep those ahead of already visible siblings.
-      group.kind === "subgroup"
-        ? compareToolSearchMatches
-        : (left, right) => compareAscii(left.name, right.name),
-    );
-    if (members.length > 0 || group.kind !== "namespace") return members;
-  }
+  if (!group) return { ranked: rankCandidates(input.query, query, candidates), hint: {} };
 
+  // A deferred tool shadowed by a visible name cannot answer a retry either.
+  const eligible = groupCandidates(candidates);
+  const members = sortSearchItems(
+    mapPrivateArray(filterPrivateArray(eligible, group.matches), toSearchMatch),
+    // Subgroups describe deferred tools. Keep those ahead of already visible siblings.
+    group.kind === "subgroup"
+      ? compareToolSearchMatches
+      : (left, right) => compareAscii(left.name, right.name),
+  );
+  // Preserve catalog reader guidance for an unknown namespace.
+  const ranked = members.length === 0 && group.kind === "namespace"
+    ? rankCandidates(input.query, query, candidates)
+    : members;
+  if (ranked.length) return { ranked, hint: {} };
+  const suggestedGroup = suggestToolGroup(
+    privateTextToLowerCase(privateTextTrim(input.query)),
+    group.kind,
+    eligible,
+  );
+  return { ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
+}
+
+function rankCandidates(
+  rawQuery: string,
+  query: string,
+  candidates: SearchableTool[],
+): ToolSearchMatch[] {
   // Canonical integration ids are classified before any normalized matching.
   // Normalization maps `jira__list_projects` and the *local* id `jira_list_projects`
   // onto the same text, so a phrase pass here would hand back a same-named local
   // tool instead of the namespace the caller actually asked for. Only the real
   // canonical name satisfies a canonical query; catalog readers can provide guidance.
-  const canonical = parseCanonicalIntegrationQuery(input.query);
+  const canonical = parseCanonicalIntegrationQuery(rawQuery);
   if (canonical !== null) {
     const canonicalMatches = rankCanonicalToolMatches(canonical, candidates);
     // A query for either name of a renamed platform tool finds the platform
     // tool the catalog lists under the other name.
     return canonicalMatches.length > 0
       ? canonicalMatches
-      : findRenamedPlatformToolMatches(privateTextTrim(input.query), candidates);
+      : findRenamedPlatformToolMatches(privateTextTrim(rawQuery), candidates);
   }
 
   // A literal local id identifies one capability, not every tool whose schema
   // mentions it. Keep phrase searches broad while exact calls load only that schema.
-  const literalName = privateTextToLowerCase(privateTextTrim(input.query));
+  const literalName = privateTextToLowerCase(privateTextTrim(rawQuery));
   const exactLocalMatches = sortSearchItems(
     mapPrivateArray(
       filterPrivateArray(
@@ -1714,16 +1738,13 @@ export function searchToolExposure(input: {
   const group = toolGroupQuery(input.query);
   const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
-  let ranked = reconcileEvictedMatches(
-    rankToolExposureMatches({
-      group,
-      query: input.query,
-      available: input.available ?? [],
-      authorized: input.authorized,
-    }),
-    input.state,
-    reservation,
-  );
+  const search = rankToolExposureMatches({
+    group,
+    query: input.query,
+    available: input.available ?? [],
+    authorized: input.authorized,
+  });
+  let ranked = reconcileEvictedMatches(search.ranked, input.state, reservation);
   // Deferred members get the bounded batch before already callable members.
   // Repeating the group query in the next model step can then reach every member.
   if (group !== undefined && ranked.length > resultLimit) {
@@ -1823,6 +1844,7 @@ export function searchToolExposure(input: {
     resultCount: loadedMatches.length,
     loadedCount: filterPrivateArray(loadedMatches, (match) => match.status === "loaded").length,
     miss: loadedMatches.length === 0,
+    ...search.hint,
     ...limited,
     ...(group === undefined ? {} : {
       remaining: createPrivateSet(mapPrivateArray(
@@ -2095,7 +2117,7 @@ export function searchToolExposureMetadata(input: {
   available?: readonly ToolDefinition[];
 }): ToolMetadataSearchResult {
   const group = toolGroupQuery(input.query);
-  const ranked = rankToolExposureMatches({
+  const { ranked, hint } = rankToolExposureMatches({
     group,
     query: input.query,
     available: input.available ?? [],
@@ -2116,6 +2138,7 @@ export function searchToolExposureMetadata(input: {
     resultCount: matches.length,
     loadedCount: 0,
     miss: matches.length === 0,
+    ...hint,
     ...(group === undefined ? {} : {
       remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
         matches.length,
