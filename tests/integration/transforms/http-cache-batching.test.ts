@@ -221,6 +221,66 @@ describe("transforms/esm/http-cache-batcher cold render", () => {
     assertEquals(trips.get + trips.getBatch - before, 6);
   });
 
+  for (const source of ["disk", "distributed"]) {
+    it(`rebuilds missing root hints on a ${source} cache hit`, async () => {
+      const { backend, entries } = createCountingBackend();
+      let graphKey = "";
+      await renderGraph(backend, async (render) => {
+        const { code } = await render();
+        const hash = /http-([a-f0-9]+)\.mjs/.exec(code)![1]!;
+        graphKey = `${VERSION}:graph:${hash}`;
+        await flushHttpBundleCacheWrites();
+        assert(entries.delete(graphKey));
+        if (source === "disk") {
+          __injectCachesForTests({ cachedPaths: new Map() });
+          await render();
+        }
+      });
+      if (source === "distributed") {
+        await renderGraph(backend, async (render) => {
+          await render();
+        });
+      }
+      assertEquals(entries.get(graphKey)?.split(":").length, GRAPH_MODULES - 1);
+    });
+  }
+
+  for (const mode of ["validation", "recovery"]) {
+    it(`reads only the missing subtree during ${mode}`, async () => {
+      const { backend, entries } = createCountingBackend();
+      await renderGraph(backend, async (render, cacheDir) => {
+        await render();
+        await flushHttpBundleCacheWrites();
+        const expected: string[] = [];
+        let root = "";
+        for (const [key, url] of entries) {
+          if (!key.startsWith(`${VERSION}:hash:`)) continue;
+          const hash = key.split(":").at(-1)!;
+          if (url.endsWith("/root.js")) root = hash;
+          else if (!/\/(child-0|leaf-0-\d+)\.js$/.test(url)) continue;
+          await remove(`${cacheDir}/http-${hash}.mjs`);
+          if (hash !== root || mode === "recovery") expected.push(`${VERSION}:code:${hash}`);
+        }
+        assert(root);
+        assertEquals(expected.length, mode === "recovery" ? 5 : 4);
+        __injectCachesForTests({ cachedPaths: new Map() });
+        const reads: string[] = [];
+        const getBatch = backend.getBatch!;
+        backend.getBatch = (keys, options) => {
+          reads.push(...keys.filter((key) => key.startsWith(`${VERSION}:code:`)));
+          return getBatch(keys, options);
+        };
+        if (mode === "recovery") {
+          const path = `${cacheDir}/http-${root}.mjs`;
+          assertEquals(await ensureHttpBundlesExist([{ hash: root, path }], cacheDir), []);
+        } else {
+          assert((await render()).code.includes(cacheDir));
+        }
+        assertEquals(reads.toSorted(), expected.toSorted());
+      });
+    });
+  }
+
   it("does not wait for a slow distributed write before returning", async () => {
     const gate = Promise.withResolvers<void>();
     const { backend, entries } = createCountingBackend({ writeGate: gate.promise });

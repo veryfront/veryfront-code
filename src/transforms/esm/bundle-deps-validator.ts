@@ -66,8 +66,8 @@ export async function validateBundleDepsExist(
   cacheDir: string,
   hints?: string[],
 ): Promise<boolean> {
-  const reader = new BundleGraphReader(hints);
   const absoluteCacheDir = ensureAbsoluteDir(cacheDir);
+  const reader = new BundleGraphReader(absoluteCacheDir, hints);
   const fs = createFileSystem();
 
   const seen = new Set<string>();

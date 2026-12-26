@@ -583,7 +583,7 @@ export async function ensureHttpBundlesExist(
   const fs = createFileSystem();
   const absoluteCacheDir = ensureAbsoluteDir(cacheDir);
 
-  const reader = new BundleGraphReader();
+  const reader = new BundleGraphReader(absoluteCacheDir);
   const pending: Array<{ hash: string }> = [];
   const seen = new Set<string>();
   const failed = new Set<string>();

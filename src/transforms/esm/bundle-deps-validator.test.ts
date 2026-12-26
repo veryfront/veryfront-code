@@ -217,6 +217,31 @@ describe("transforms/esm/bundle-deps-validator", () => {
       }
     });
 
+    for (const failure of ["AbortError", "CircuitBreakerOpen", "miss"]) {
+      it(`does not repeat a speculative read after ${failure}`, async () => {
+        const cacheDir = await makeTempDir();
+        const backend = createBundleCacheBackend({}, []);
+        let calls = 0;
+        backend.getBatch = (_keys, options) => {
+          calls++;
+          if (options?.rejectOnBatchFailure && failure !== "miss") {
+            return Promise.reject(Object.assign(new Error(failure), { name: failure }));
+          }
+          return Promise.resolve(new Map());
+        };
+        __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+        try {
+          assertEquals(
+            await validateBundleDepsExist([{ path: depPath, hash: depHash }], cacheDir, ["cc"]),
+            false,
+          );
+          assertEquals(calls, 1);
+        } finally {
+          await remove(cacheDir, { recursive: true });
+        }
+      });
+    }
+
     it("keeps a recoverable dependency when a speculative batch is too large", async () => {
       const cacheDir = await makeTempDir();
       const reads: string[] = [];

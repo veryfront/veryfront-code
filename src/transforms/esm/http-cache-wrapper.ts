@@ -11,6 +11,8 @@
  * @module transforms/esm/http-cache-wrapper
  */
 
+import { join } from "#veryfront/compat/path/index.ts";
+import { exists } from "#veryfront/platform/compat/fs.ts";
 import { isValidHttpBundleHash } from "./http-bundle-file.ts";
 import { gunzipSync } from "node:zlib";
 import { rendererLogger } from "#veryfront/utils";
@@ -400,6 +402,27 @@ function parseHints(value: string | null | undefined): string[] {
     : [];
 }
 
+function graphEntry(hash: string, hints: string[], ttl: number) {
+  return {
+    key: distributedKey("graph", hash),
+    value: hints.slice(0, BATCH_FETCH_CHUNK_SIZE).join(":"),
+    ttl,
+  };
+}
+
+function collectHints(
+  hints: Set<string>,
+  codes: ReadonlyMap<string, LocalModuleCode>,
+  values: ReadonlyMap<string, string | null>,
+): void {
+  for (const hash of codes.keys()) {
+    for (const child of parseHints(values.get(distributedKey("graph", hash)))) {
+      if (hints.size >= BATCH_FETCH_CHUNK_SIZE) return;
+      if (!codes.has(child)) hints.add(child);
+    }
+  }
+}
+
 function appendRecoveredBatchCodes(
   chunkResults: ReadonlyMap<string, string | null>,
   keyToHash: Map<string | undefined, string>,
@@ -589,11 +612,7 @@ class HttpBundleCache {
         { key: distributedKey("hash", hashStr), value: urlStr, ttl },
       ];
       if (hints.length && distributed.getBatch) {
-        writes.push({
-          key: distributedKey("graph", hashStr),
-          value: hints.slice(0, BATCH_FETCH_CHUNK_SIZE).join(":"),
-          ttl,
-        });
+        writes.push(graphEntry(hashStr, hints, ttl));
       }
       if (identityMetadata) {
         const importMapFingerprint = identityMetadata.importMapFingerprint ??
@@ -628,6 +647,21 @@ class HttpBundleCache {
     }
   }
 
+  /** Backfill a missing index without rewriting the cached module or its metadata. */
+  async backfillGraph(hash: string, hints: string[]): Promise<void> {
+    if (!hints.length) return;
+    try {
+      const distributed = await resolveDistributedCache();
+      if (distributed?.getBatch) {
+        enqueueDistributedWrites(distributed, [
+          graphEntry(hash, hints, HTTP_MODULE_DISTRIBUTED_TTL_SEC),
+        ]);
+      }
+    } catch (error) {
+      logger.debug("Could not backfill bundle graph", { error });
+    }
+  }
+
   /**
    * Batch get multiple bundle codes from distributed cache.
    * ALWAYS returns LocalModuleCode (detokenized) for each successful fetch.
@@ -638,12 +672,14 @@ class HttpBundleCache {
   async getBatchCodes(
     hashes: Array<BundleHash | string>,
     hints?: Set<string>,
+    prefetch: string[] = [],
   ): Promise<Map<string, LocalModuleCode>> {
     const distributed = await resolveDistributedCache();
     if (!distributed) return new Map();
 
     const results = new Map<string, LocalModuleCode>();
     const hashStrs = hashes.map((h) => (typeof h === "string" ? h : unbrand(h)));
+    hashStrs.push(...prefetch);
 
     const codeKeys = hashStrs.map((h) => distributedKey("code", h));
     const keyToHash = new Map(hashStrs.map((h, i) => [codeKeys[i], h]));
@@ -653,16 +689,17 @@ class HttpBundleCache {
       if (hints && distributed.getBatch && keys.length * 2 <= BATCH_FETCH_CHUNK_SIZE) {
         for (const hash of hashStrs) keys.push(distributedKey("graph", hash));
       }
-      const values = await readDistributedKeysDirect(distributed, keys, BATCH_FETCH_CHUNK_SIZE);
+      const required = keys.length > hashes.length
+        ? new Set(codeKeys.slice(0, hashes.length))
+        : undefined;
+      const values = await readDistributedKeysDirect(
+        distributed,
+        keys,
+        BATCH_FETCH_CHUNK_SIZE,
+        required,
+      );
       appendRecoveredBatchCodes(values, keyToHash, results);
-      if (hints) {
-        for (const hash of results.keys()) {
-          for (const child of parseHints(values.get(distributedKey("graph", hash)))) {
-            if (hints.size >= BATCH_FETCH_CHUNK_SIZE) break;
-            if (!results.has(child)) hints.add(child);
-          }
-        }
-      }
+      if (hints) collectHints(hints, results, values);
     } catch (error) {
       logger.debug("Batch get failed", { error });
     }
@@ -820,36 +857,40 @@ export class BundleGraphReader {
   private readonly codes = new Map<string, LocalModuleCode>();
   private readonly identities = new Map<string, BundleRecoveryIdentity>();
 
-  constructor(hints?: string[]) {
+  constructor(private readonly cacheDir: string, hints?: string[]) {
     if (hints?.length) this.hints = new Set(hints.filter(isValidHttpBundleHash));
+  }
+
+  private async missingHints(missing: string[]): Promise<string[]> {
+    const required = new Set(missing);
+    const candidates = [...this.hints ?? []].filter((hash) => !required.has(hash))
+      .slice(0, Math.max(0, BATCH_FETCH_CHUNK_SIZE - missing.length));
+    const present = await Promise.all(candidates.map((hash) =>
+      // A failed probe can defer this hint to normal dependency validation.
+      exists(join(this.cacheDir, `http-${hash}.mjs`)).catch(() => true)
+    ));
+    return candidates.filter((_, index) => !present[index]);
+  }
+
+  private async load(missing: string[], recover: boolean): Promise<void> {
+    const collect = !this.hints;
+    const prefetch = this.hints?.size ? await this.missingHints(missing) : [];
+    this.hints = new Set();
+    const codes = await httpBundleCache.getBatchCodes(
+      missing,
+      collect ? this.hints : undefined,
+      prefetch,
+    );
+    if (recover) {
+      const identities = await httpBundleCache.getBatchRecoveryIdentities([...codes.keys()]);
+      for (const [hash, identity] of identities) this.identities.set(hash, identity);
+    }
+    for (const [hash, code] of codes) this.codes.set(hash, code);
   }
 
   async read(hashes: string[], recover = false) {
     const missing = hashes.filter((hash) => !this.codes.has(hash));
-    if (missing.length) {
-      const requested = new Set(missing);
-      const collect = !this.hints;
-      this.hints ??= new Set();
-      for (const hash of this.hints) {
-        if (requested.size >= BATCH_FETCH_CHUNK_SIZE) break;
-        requested.add(hash);
-      }
-      this.hints.clear();
-      let codes = await httpBundleCache.getBatchCodes(
-        [...requested],
-        collect ? this.hints : undefined,
-      );
-      // A stale hint may add enough bytes to exceed the cache response limit.
-      // In that case recover the original, smaller batch as before.
-      if (!codes.size && requested.size > missing.length) {
-        codes = await httpBundleCache.getBatchCodes(missing);
-      }
-      if (recover) {
-        const identities = await httpBundleCache.getBatchRecoveryIdentities([...codes.keys()]);
-        for (const [hash, identity] of identities) this.identities.set(hash, identity);
-      }
-      for (const [hash, code] of codes) this.codes.set(hash, code);
-    }
+    if (missing.length) await this.load(missing, recover);
     const codes = new Map<string, LocalModuleCode>();
     const identities = new Map<string, BundleRecoveryIdentity>();
     for (const hash of hashes) {

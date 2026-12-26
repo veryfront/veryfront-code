@@ -423,6 +423,7 @@ export class ApiCacheBackend implements CacheBackend {
           if (truncated) {
             throw REQUEST_ERROR.create({
               detail: `Cache API response exceeded ${this.maxResponseBytes} bytes`,
+              context: { responseTooLarge: true },
             });
           }
           return JSON.parse(text) as T;

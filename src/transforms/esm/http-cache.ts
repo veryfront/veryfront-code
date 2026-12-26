@@ -429,6 +429,9 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
   const publicationPending = httpBundlePublications.has(cacheKey) ||
     inFlightHttpFetches.has(cacheKey);
 
+  // Nested fetches avoid graph lookups. A nested module first used as a
+  // root later can acquire its own hints on a disk or distributed hit.
+  const graphRoot = !hasInFlightHttpFetchOwner();
   const existing = publicationPending ? undefined : getCachedPaths().get(cacheKey);
   if (existing) {
     if (
@@ -460,29 +463,13 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
     } else {
       const deps = extractBundleDeps(code);
 
-      if (deps.length > 0) {
-        const depsValid = await validateBundleDepsExist(deps, cacheDir);
-        if (!depsValid) {
-          httpCacheLog.debug("Local cache has missing deps, will re-fetch", {
-            url: safeUrl,
-            hash,
-            missingDeps: deps.length,
-          });
-        } else {
-          getCachedPaths().set(cacheKey, cachePath);
-          refreshDistributedCacheAsync(
-            hash,
-            code,
-            cacheDir,
-            normalizedUrl,
-            identityMetadata,
-            getLastDistributedRefresh,
-          );
-          if (await trackCachedBundleGraph(hash, normalizedUrl, cachePath, cacheDir)) {
-            return cachePath;
-          }
-        }
-      } else {
+      if (deps.length && !(await validateBundleDepsExist(deps, cacheDir))) {
+        httpCacheLog.debug("Local cache has missing deps, will re-fetch", {
+          url: safeUrl,
+          hash,
+          missingDeps: deps.length,
+        });
+      } else if (await trackCachedBundleGraph(hash, normalizedUrl, cachePath, cacheDir)) {
         getCachedPaths().set(cacheKey, cachePath);
         refreshDistributedCacheAsync(
           hash,
@@ -491,10 +478,9 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
           normalizedUrl,
           identityMetadata,
           getLastDistributedRefresh,
+          graphRoot ? bundlePrefetchHints(code) : [],
         );
-        if (await trackCachedBundleGraph(hash, normalizedUrl, cachePath, cacheDir)) {
-          return cachePath;
-        }
+        return cachePath;
       }
     }
   }
@@ -544,9 +530,6 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
     inFlight = inFlightHttpFetches.get(cacheKey);
   }
 
-  // Only top-level URL hits start a cold dependency walk. Do not double
-  // the key count of every nested lookup during a fresh network fetch.
-  const graphRoot = !hasInFlightHttpFetchOwner();
   const computeHttpBundle = async (
     abortSignal: AbortSignal,
     reportProgress: TransformProgressListener,
@@ -608,6 +591,9 @@ async function cacheHttpModuleInternal(url: string, options: CacheOptions): Prom
           },
         );
         if (recovered) {
+          if (graphRoot && !cacheResult.hints?.length) {
+            await httpBundleCache.backfillGraph(hash, bundlePrefetchHints(cachedCode));
+          }
           return cachePath;
         }
         getCachedPaths().delete(cacheKey);
