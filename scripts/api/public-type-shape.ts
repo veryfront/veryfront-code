@@ -8,7 +8,8 @@
  *
  * Not reported: a narrower parameter of a method inside a generic signature, and
  * a wider parameter of a method on an exported interface that projects write
- * themselves. A generic type that computes its result, such as a conditional
+ * themselves. Members of a union are compared when a literal property or a name
+ * pairs them, so changes in other members can be missed. A generic type that computes its result, such as a conditional
  * type, is compared with `any` as its argument.
  */
 
@@ -44,6 +45,9 @@ const MAX_DEPTH = 12;
 
 /** `CheckFlags.Readonly` in the TypeScript compiler. */
 const MAPPED_READONLY = 8;
+
+const INDEX_KEYS = ts.TypeFlags.String | ts.TypeFlags.Number |
+  ts.TypeFlags.ESSymbol | ts.TypeFlags.TemplateLiteral;
 
 const NO_VALUE = ts.TypeFlags.Undefined | ts.TypeFlags.Null |
   ts.TypeFlags.Void | ts.TypeFlags.Never;
@@ -140,11 +144,12 @@ class ShapeWalk {
     if (candidates.includes(part)) return part;
     if (parts.length === 1 && candidates.length === 1) return candidates[0];
     const tags = this.#tags(part);
-    const tagged = candidates.filter((candidate) => {
-      const other = this.#tags(candidate);
-      return [...tags].some((tag) => other.has(tag));
-    });
-    if (tagged.length === 1) return tagged[0];
+    const shared = candidates.map((candidate) =>
+      [...this.#tags(candidate)].filter((tag) => tags.has(tag)).length
+    );
+    const most = Math.max(0, ...shared);
+    const tagged = candidates.filter((_, index) => shared[index] === most);
+    if (most > 0 && tagged.length === 1) return tagged[0];
     const name = declaredName(part);
     const named = candidates.filter((item) => declaredName(item) === name);
     return name !== undefined && named.length === 1 ? named[0] : undefined;
@@ -156,7 +161,8 @@ class ShapeWalk {
     if (isExternal(type)) return tags;
     for (const property of this.checker.getPropertiesOfType(type)) {
       const value = this.#typeOf(property);
-      if (value.isStringLiteral()) tags.add(`${property.name}=${value.value}`);
+      if ((value.flags & ts.TypeFlags.Unit) === 0) continue;
+      tags.add(`${property.name}=${this.checker.typeToString(value)}`);
     }
     return tags;
   }
@@ -186,9 +192,15 @@ class ShapeWalk {
       this.#compareSignatures(pair, kind);
     }
     for (const info of this.checker.getIndexInfosOfType(pair.before)) {
-      const other = this.checker.getIndexInfosOfType(pair.after)
-        .find((item) => item.keyType === info.keyType);
-      if (other) this.#next(pair, info.type, other.type, `${pair.path}[key]`);
+      // `Partial<T>` with an open `T` has a key that depends on `T`.
+      if ((info.keyType.flags & INDEX_KEYS) === 0) continue;
+      const others = this.checker.getIndexInfosOfType(pair.after);
+      // A string index also covers number keys.
+      const other = others.find((item) => item.keyType === info.keyType) ??
+        others.find((item) => (item.keyType.flags & ts.TypeFlags.String) !== 0);
+      const path = `${pair.path}[key]`;
+      if (other) this.#next(pair, info.type, other.type, path);
+      else this.#report("member-removed", path, "is gone.");
     }
   }
 
@@ -298,17 +310,18 @@ class ShapeWalk {
     sameIndex: ts.Signature | undefined,
   ): ts.Signature {
     const accepts = (from: ts.Signature, to: ts.Signature): boolean =>
-      from.parameters.every((parameter, index) => {
-        const other = to.parameters[index];
-        return !!other &&
-          this.checker.isTypeAssignableTo(
-            this.#typeOf(parameter),
-            this.#typeOf(other),
-          );
-      });
+      this.#pairParameters(from, to).every(([type, other]) =>
+        this.checker.isTypeAssignableTo(type, other)
+      );
+    const text = signature.getDeclaration()?.getText();
+    const same = usable.filter((item) =>
+      text !== undefined && item.getDeclaration()?.getText() === text
+    );
     const wider = usable.filter((item) => accepts(signature, item));
     const equal = wider.filter((item) => accepts(item, signature));
-    const best = [equal, wider, usable].find((items) => items.length > 0)!;
+    const best = [same, equal, wider, usable].find((items) =>
+      items.length > 0
+    )!;
     return sameIndex && best.includes(sameIndex) ? sameIndex : best[0]!;
   }
 
@@ -329,19 +342,16 @@ class ShapeWalk {
     }
     if (pair.generic || before.typeParameters || after.typeParameters) return;
     if (!isBivariant(before) && !isBivariant(after)) return;
-    const [oldTypes, newTypes] = [before, after].map((signature) =>
-      signature.parameters.map((parameter) => this.#typeOf(parameter))
-    ) as [ts.Type[], ts.Type[]];
-    const narrowed = oldTypes.findIndex((type, index) => {
-      const other = newTypes[index];
-      if (!other) return false;
+    const narrowed = this.#pairParameters(before, after).find((
+      [type, other],
+    ) =>
       // A project passes these arguments, or receives them in its own method.
-      return pair.position === "output"
+      pair.position === "output"
         ? !this.checker.isTypeAssignableTo(type, other)
-        : !this.checker.isTypeAssignableTo(other, type);
-    });
-    if (narrowed === -1) return;
-    const { name } = before.parameters[narrowed]!;
+        : !this.checker.isTypeAssignableTo(other, type)
+    );
+    if (!narrowed) return;
+    const [, , name] = narrowed;
     return `has an incompatible type for parameter \`${name}\`.`;
   }
 
@@ -353,22 +363,56 @@ class ShapeWalk {
     const generic = pair.generic || !!before.typeParameters ||
       !!after.typeParameters;
     const flipped = pair.position === "output" ? "input" : "output";
-    before.parameters.forEach((parameter, index) => {
-      const other = after.parameters[index];
-      if (!other) return;
+    for (const [type, other, name] of this.#pairParameters(before, after)) {
       this.#next(
         { ...pair, generic, position: flipped },
-        this.#typeOf(parameter),
-        this.#typeOf(other),
-        `${pair.path}(${parameter.name})`,
+        type,
+        other,
+        `${pair.path}(${name})`,
       );
-    });
+    }
     this.#next(
       { ...pair, generic },
       before.getReturnType(),
       after.getReturnType(),
       `${pair.path}()`,
     );
+  }
+
+  /** The old and new type at each argument position that both accept. */
+  #pairParameters(
+    before: ts.Signature,
+    after: ts.Signature,
+  ): Array<[before: ts.Type, after: ts.Type, name: string]> {
+    const old = this.#argumentTypes(before);
+    const now = this.#argumentTypes(after);
+    const pairs: Array<[ts.Type, ts.Type, string]> = [];
+    // One position past the listed ones, where only rest parameters are left.
+    const positions = Math.max(old.types.length, now.types.length) + 1;
+    for (let index = 0; index < positions; index++) {
+      const type = old.types[index] ?? old.rest;
+      const other = now.types[index] ?? now.rest;
+      if (!type || !other) break;
+      const name = before.parameters[index] ?? before.parameters.at(-1);
+      pairs.push([type, other, name?.name ?? "argument"]);
+    }
+    return pairs;
+  }
+
+  #argumentTypes(
+    signature: ts.Signature,
+  ): { types: ts.Type[]; rest?: ts.Type } {
+    const types = signature.parameters.map((item) => this.#typeOf(item));
+    const last = signature.parameters.at(-1)?.valueDeclaration;
+    if (!last || !ts.isParameter(last) || !last.dotDotDotToken) {
+      return { types };
+    }
+    const list = types.pop()!;
+    if (isTuple(list) && tupleLength(list).max !== Infinity) {
+      return { types: [...types, ...this.#typeArguments(list)] };
+    }
+    const rest = this.checker.getIndexTypeOfType(list, ts.IndexKind.Number);
+    return { types, rest };
   }
 
   #arity(signature: ts.Signature): { min: number; max: number } {

@@ -235,6 +235,30 @@ describe("comparePublicTypes", () => {
       ["A member-removed"],
     ],
     [
+      "a removed index signature",
+      "export declare function f(): { x: 1; [k: string]: number };",
+      "export declare function f(): { x: 1 };",
+      ["f member-removed"],
+    ],
+    [
+      "a property removed from a union member with a number tag",
+      "export declare function f(): { kind: 1; x?: 1 } | { kind: 2; y?: 1 };",
+      "export declare function f(): { kind: 1 } | { kind: 2; y?: 1 };",
+      ["f member-removed"],
+    ],
+    [
+      "a property removed from a union member with a boolean tag",
+      "export type A = { v: 1; ok: true; x?: 1 } | { v: 1; ok: false; y?: 1 };",
+      "export type A = { v: 1; ok: true } | { v: 1; ok: false; y?: 1 };",
+      ["A member-removed"],
+    ],
+    [
+      "a narrower rest parameter of a method",
+      "export interface A { f(...args: (1 | 2)[]): void }",
+      "export interface A { f(...args: 1[]): void }",
+      ["A parameters-changed"],
+    ],
+    [
       "a removed optional tuple element",
       "export declare function f(): [x?: string, y?: number];",
       "export declare function f(): [x?: string];",
@@ -320,10 +344,24 @@ describe("comparePublicTypes", () => {
   it("accepts compatible changes to options, methods and generics", () => {
     for (
       const [before, after] of [
+        // The method still accepts each earlier call.
+        [
+          "export declare class A { constructor(x: 1); f(x: 1): void; g(x: 1, y?: 2): void }",
+          "export declare class A { constructor(...x: 1[]); f(...x: 1[]): void; g(...x: [1, 2?]): void }",
+        ],
+        [
+          "export declare function f(): { [k: number]: 1 };",
+          "export declare function f(): { [k: string]: 1 };",
+        ],
         // A new overload does not change the ones after it.
         [
           "export declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
           "export declare function f(x: boolean): { b?: 1 };\nexport declare function f(x: string): { s?: 1 };\nexport declare function f(x: number): { n?: 1 };",
+        ],
+        // Open type parameters do not decide which overload is which.
+        [
+          "interface R { r: 1 }\nexport declare function f<T>(x: { s?: T }): Partial<T> & R;\nexport declare function f<T, U extends string>(x: { s?: T; u?: U }): { [k: string]: T } & R;",
+          "interface R { r: 1; q?: 1 }\nexport declare function f<T>(x: { s?: T }): Partial<T> & R;\nexport declare function f<T, U extends string>(x: { s?: T; u?: U }): { [k: string]: T } & R;",
         ],
         // Nobody can pass a forbidden key.
         [
@@ -347,6 +385,10 @@ describe("comparePublicTypes", () => {
         [
           "interface O { a: 1 }\nexport type A<K extends keyof O> = O[K] extends 1 ? K : never;\nexport {};",
           "interface O { a: 1; b: 2 }\nexport type A<K extends keyof O> = O[K] extends 1 ? K : never;\nexport {};",
+        ],
+        [
+          "export interface S<T> { part(): S<Partial<T>>; v: T }\nexport declare const s: S<{ a: 1 }>;",
+          "export interface S<T> { part(): S<Partial<T>>; v: T; w?: 1 }\nexport declare const s: S<{ a: 1 }>;",
         ],
         [
           "export declare function f<T>(x: T): Promise<T>;",
@@ -382,6 +424,11 @@ describe("comparePublicTypes", () => {
       "a conditional type that differs only for some arguments",
       "export type A<T> = T extends string ? 1 : 2 | 3;",
       "export type A<T> = T extends number ? 1 : 2 | 3;",
+    ],
+    [
+      "a change in a union member that nothing identifies",
+      "export type A = { x: string; y?: 1 } | { z: string };",
+      "export type A = { x: string } | { z: string };",
     ],
   ];
   for (const [title, before, after] of missed) {
