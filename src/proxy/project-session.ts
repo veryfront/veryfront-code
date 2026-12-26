@@ -208,8 +208,9 @@ export async function projectSessionResponse(
     const clear = name + "=; " + attributes + "; Max-Age=0";
     // A previous proof may still be visible on the callback path alone.
     // Yield to a newly installed session only, or the two paths can loop.
+    const installed = readPlatformCookie(cookie, HOST_SESSION);
     if (
-      readPlatformCookie(cookie, HOST_SESSION) &&
+      installed && !installed.startsWith("anonymous~") &&
       state.hostMarker !== await hostMarker()
     ) {
       return redirect(state.destination.href, clear);

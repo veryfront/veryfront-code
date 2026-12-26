@@ -443,6 +443,37 @@ describe("project browser exchange", () => {
       assertEquals((await projectSessionResponse(callback, context, exchange))?.status, status);
     }
   });
+  it("lets a successful overlapping exchange replace an anonymous fallback", async () => {
+    const preview = { ...context, error: undefined };
+    const exchange = () =>
+      Promise.resolve({ token: "proof", expires_in: 300, sessionDigest: "d".repeat(43) });
+    const flows = await Promise.all(["/first", "/second"].map(async (path) => {
+      const start = await begin(navigation(path), preview, exchange);
+      const challenge = new URL(start!.headers.get("location")!).searchParams.get(
+        "code_challenge",
+      )!;
+      return {
+        callback: "/_vf/project-session?code=" + "s".repeat(43) + "&state=" +
+          await sessionDigest(challenge),
+        flow: start!.headers.getSetCookie()[0]!.split(";")[0]!,
+      };
+    }));
+    const first = await projectSessionResponse(
+      navigation(flows[0]!.callback, shared + "; " + flows[0]!.flow),
+      preview,
+      () => Promise.resolve(null),
+    );
+    const anonymous = first!.headers.getSetCookie()[1]!.split(";")[0]!;
+    const second = await projectSessionResponse(
+      navigation(flows[1]!.callback, shared + "; " + flows[1]!.flow + "; " + anonymous),
+      preview,
+      exchange,
+    );
+    assertEquals(
+      second?.headers.getSetCookie().some((v) => v.startsWith("__Host-authToken=proof~")),
+      true,
+    );
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);
