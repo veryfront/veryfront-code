@@ -455,6 +455,7 @@ describe("release assets: scaffolded project build", () => {
       return {
         result,
         rec,
+        logs,
         validationLogs: logs.filter((entry) =>
           entry.message === "Tool validation failed during release asset build"
         ),
@@ -507,9 +508,17 @@ describe("release assets: scaffolded project build", () => {
         "Tool build failed: tools/search.ts: invalid module syntax",
         JSON.stringify(validationLogs),
       );
-      assertEquals(validationLogs.length, 1);
+      assertEquals(validationLogs, []);
     });
   }
+
+  it("does not log source text quoted by a syntax error", async () => {
+    const { result, logs } = await buildWithTool(
+      'export default call("value" "private-source-marker");',
+    );
+    assertEquals(result.error, "Tool build failed: tools/search.ts: invalid module syntax");
+    assert(!JSON.stringify(logs).includes("private-source-marker"), JSON.stringify(logs));
+  });
 
   for (
     const [name, content] of [

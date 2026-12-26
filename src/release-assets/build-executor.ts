@@ -1279,18 +1279,17 @@ async function validateReleaseTools(
       if (error instanceof MissingServerImportsError) {
         throw new Error(`Tool build failed: ${path}: ${error.message}`);
       }
-      // Parser/provider output can contain source excerpts and runtime details,
-      // so it stays in the platform log. The report only says whether the file
-      // or the build is at fault.
-      const reason = isAuthoredSyntaxError(error)
-        ? "invalid module syntax"
-        : "internal build error";
+      // A syntax diagnostic can quote the private source, so it is neither
+      // reported nor logged.
+      if (isAuthoredSyntaxError(error)) {
+        throw new Error(`Tool build failed: ${path}: invalid module syntax`);
+      }
+      // The build itself failed. Keep the original for operators only.
       logger.error("Tool validation failed during release asset build", {
         path,
-        reason,
         error: sanitizeError(error),
       });
-      throw new Error(`Tool build failed: ${path}: ${reason}`);
+      throw new Error(`Tool build failed: ${path}: internal build error`);
     }
   }
 }
