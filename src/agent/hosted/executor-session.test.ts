@@ -33,7 +33,7 @@ import {
 } from "../service/broker-ingress.test-helpers.ts";
 import { managedStart } from "../../../tests/fixtures/managed-executor-start.ts";
 import { createManagedBrokerPersistence } from "./managed-broker-persistence.ts";
-import { APPROVAL_WAIT_ALLOWANCE_MS, APPROVAL_WAIT_GRACE_MS } from "./approval-wait-budget.ts";
+import { APPROVAL_WAIT_ALLOWANCE_MS } from "./approval-wait-budget.ts";
 
 const request = {
   allocationId: "11111111-1111-4111-8111-111111111111",
