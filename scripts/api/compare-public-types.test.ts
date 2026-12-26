@@ -259,6 +259,48 @@ describe("comparePublicTypes", () => {
       ["A parameters-changed"],
     ],
     [
+      "a property that a new number index does not cover",
+      "export declare function f(): { x?: string };",
+      "export declare function f(): { [k: number]: number };",
+      ["f member-removed"],
+    ],
+    [
+      "an assertion that is gone",
+      "export declare function f(x: unknown): asserts x is string;",
+      "export declare function f(x: unknown): void;",
+      ["f assertion-changed"],
+    ],
+    [
+      "an assertion that proves less",
+      "export declare function f(x: unknown): asserts x is string;",
+      "export declare function f(x: unknown): asserts x;",
+      ["f assertion-changed"],
+    ],
+    [
+      "a class property that accepts fewer values",
+      "export declare class A { x: string | number }",
+      "export declare class A { x: string }",
+      ["A write-narrowed"],
+    ],
+    [
+      "a narrower parameter of a generic method",
+      "export interface A { f<T>(x: T, y: 1 | 2): void }",
+      "export interface A { f<T>(x: T, y: 1): void }",
+      ["A parameters-changed"],
+    ],
+    [
+      "a change in a union member that nothing identifies",
+      "export type A = { x: string; y?: 1 } | { z: string };",
+      "export type A = { x: string } | { z: string };",
+      ["A member-removed"],
+    ],
+    [
+      "a conditional type that it cannot judge",
+      "export type A<T> = T extends string ? 1 : 2 | 3;",
+      "export type A<T> = T extends number ? 1 : 2 | 3;",
+      ["A not-compared"],
+    ],
+    [
       "a removed optional tuple element",
       "export declare function f(): [x?: string, y?: number];",
       "export declare function f(): [x?: string];",
@@ -363,6 +405,18 @@ describe("comparePublicTypes", () => {
           "interface R { r: 1 }\nexport declare function f<T>(x: { s?: T }): Partial<T> & R;\nexport declare function f<T, U extends string>(x: { s?: T; u?: U }): { [k: string]: T } & R;",
           "interface R { r: 1; q?: 1 }\nexport declare function f<T>(x: { s?: T }): Partial<T> & R;\nexport declare function f<T, U extends string>(x: { s?: T; u?: U }): { [k: string]: T } & R;",
         ],
+        [
+          "export declare class A { readonly x: 1 | 2; y: { a: 1 } }",
+          "export declare class A { readonly x: 1; y: { a: 1; b?: 1 } }",
+        ],
+        [
+          "export declare function f<T>(x: T): asserts x is NonNullable<T>;",
+          "export declare function f<T>(x: T, y?: 1): asserts x is NonNullable<T>;",
+        ],
+        [
+          "export type A = { x: string } | { z: string };",
+          "export type A = { z: string; w?: 1 } | { x: string; y?: 1 };",
+        ],
         // Nobody can pass a forbidden key.
         [
           "export interface A { x: 1; y?: never }",
@@ -408,27 +462,22 @@ describe("comparePublicTypes", () => {
     }
   });
 
-  // Known limits. Move a case up when the comparison learns to report it.
+  // Known gaps. Move a case up when the comparison learns to report it.
   const missed: Array<[string, string, string]> = [
-    [
-      "a narrower parameter of a generic method",
-      "export interface A { f<T>(x: T, y: 1 | 2): void }",
-      "export interface A { f<T>(x: T, y: 1): void }",
-    ],
     [
       "a wider parameter of a method on an interface that projects write",
       "export interface A { on(x: 1): void }",
       "export interface A { on(x: 1 | 2): void }",
     ],
     [
-      "a conditional type that differs only for some arguments",
-      "export type A<T> = T extends string ? 1 : 2 | 3;",
-      "export type A<T> = T extends number ? 1 : 2 | 3;",
+      "a narrower property of a result that projects write to",
+      "export declare function f(): { x: 1 | 2 };",
+      "export declare function f(): { x: 1 };",
     ],
     [
-      "a change in a union member that nothing identifies",
-      "export type A = { x: string; y?: 1 } | { z: string };",
-      "export type A = { x: string } | { z: string };",
+      "a narrower alias inside a method with type parameters",
+      "type P = 1 | 2;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
+      "type P = 1;\nexport interface A { f<T>(x: T, y: P): void }\nexport {};",
     ],
   ];
   for (const [title, before, after] of missed) {

@@ -6,11 +6,11 @@
  * part become `any`. Each of these can stop a project from compiling, so this
  * walks the previous and the new type side by side and reports them.
  *
- * Not reported: a narrower parameter of a method inside a generic signature, and
- * a wider parameter of a method on an exported interface that projects write
- * themselves. Members of a union are compared when a literal property or a name
- * pairs them, so changes in other members can be missed. A generic type that computes its result, such as a conditional
- * type, is compared with `any` as its argument.
+ * What it cannot compare is reported as `not-compared`, so it needs an approval
+ * instead of passing. Known gaps: a wider parameter of a method on an exported
+ * interface that projects write themselves, a narrower property of a result
+ * object that projects write to, and a type alias that got narrower inside a
+ * method with type parameters.
  */
 
 import { ts } from "#ts-morph/bootstrap";
@@ -18,8 +18,11 @@ import { ts } from "#ts-morph/bootstrap";
 export type ShapeBreakKind =
   | "became-any"
   | "became-readonly"
+  | "assertion-changed"
   | "member-removed"
-  | "parameters-changed";
+  | "not-compared"
+  | "parameters-changed"
+  | "write-narrowed";
 
 /**
  * Who provides the value. A project reads an `output`, such as a result. It
@@ -41,7 +44,7 @@ interface Pair {
 export const PROTECTED_MARKER = "protected ";
 
 /** Recursive generic types can expand without end. */
-const MAX_DEPTH = 12;
+const MAX_DEPTH = 40;
 
 /** `CheckFlags.Readonly` in the TypeScript compiler. */
 const MAPPED_READONLY = 8;
@@ -112,7 +115,7 @@ class ShapeWalk {
 
   #visit(pair: Pair): void {
     const { before, after, path, position, depth } = pair;
-    if (before === after || depth > MAX_DEPTH) return;
+    if (before === after) return;
     if (before.flags & ts.TypeFlags.Any) return;
     if (after.flags & ts.TypeFlags.Any) {
       if (position === "output") {
@@ -125,6 +128,10 @@ class ShapeWalk {
       return;
     }
     if (!this.#isNew(before, after, pair)) return;
+    if (depth > MAX_DEPTH) {
+      this.#report("not-compared", path, "is nested too deeply to compare.");
+      return;
+    }
     const candidates = objectParts(after);
     const parts = objectParts(before);
     for (const part of parts) {
@@ -142,7 +149,7 @@ class ShapeWalk {
     candidates: ts.Type[],
   ): ts.Type | undefined {
     if (candidates.includes(part)) return part;
-    if (parts.length === 1 && candidates.length === 1) return candidates[0];
+    if (candidates.length <= 1 && parts.length === 1) return candidates[0];
     const tags = this.#tags(part);
     const shared = candidates.map((candidate) =>
       [...this.#tags(candidate)].filter((tag) => tags.has(tag)).length
@@ -152,7 +159,32 @@ class ShapeWalk {
     if (most > 0 && tagged.length === 1) return tagged[0];
     const name = declaredName(part);
     const named = candidates.filter((item) => declaredName(item) === name);
-    return name !== undefined && named.length === 1 ? named[0] : undefined;
+    if (name !== undefined && named.length === 1) return named[0];
+    // A tag that no member has any more: this member is gone, and only a
+    // project that writes the value depends on it. Assignability judges that.
+    if (tags.size > 0 && most === 0) return undefined;
+    // Nothing identifies it. A wrong guess reports too much, never too little.
+    return this.#mostSimilar(part, parts, candidates);
+  }
+
+  #mostSimilar(
+    part: ts.Type,
+    parts: ts.Type[],
+    candidates: ts.Type[],
+  ): ts.Type | undefined {
+    const names = (type: ts.Type) =>
+      this.checker.getPropertiesOfType(type).map((item) => item.escapedName);
+    const own = new Set(names(part));
+    const difference = candidates.map((candidate) => {
+      const others = names(candidate);
+      const common = others.filter((name) => own.has(name)).length;
+      return own.size + others.length - 2 * common;
+    });
+    const least = Math.min(...difference);
+    const sameIndex = parts.indexOf(part);
+    return difference[sameIndex] === least
+      ? candidates[sameIndex]
+      : candidates[difference.indexOf(least)];
   }
 
   /** Properties with one literal value, such as `type: "text"`. */
@@ -243,7 +275,6 @@ class ShapeWalk {
 
   #compareProperties(pair: Pair): void {
     const { before, after, path, position } = pair;
-    const isOpen = this.checker.getIndexInfosOfType(after).length > 0;
     // By escaped name: a property can be keyed by a unique symbol.
     const others = new Map(
       this.checker.getPropertiesOfType(after)
@@ -254,8 +285,10 @@ class ShapeWalk {
       const type = this.#typeOf(property);
       const other = others.get(property.escapedName);
       if (!other) {
+        const index = this.#indexFor(after, property);
+        if (index) this.#next(pair, type, index, name);
         // `key?: never` only forbids the key, so nobody can be using it.
-        if (!isOpen && !isAlways(type, NO_VALUE)) {
+        else if (!isAlways(type, NO_VALUE)) {
           this.#report("member-removed", name, "is gone.");
         }
         continue;
@@ -264,9 +297,36 @@ class ShapeWalk {
         position === "output" && isReadonly(other) && !isReadonly(property)
       ) {
         this.#report("became-readonly", name, "is now `readonly`.");
+      } else if (this.#acceptsLess(pair, property, other)) {
+        this.#report("write-narrowed", name, "accepts fewer values.");
       }
       this.#next(pair, type, this.#typeOf(other), name);
     }
+  }
+
+  /** The type of the index signature that still covers a removed property. */
+  #indexFor(type: ts.Type, property: ts.Symbol): ts.Type | undefined {
+    const isSymbol = String(property.escapedName).startsWith("__@");
+    const isNumber = String(Number(property.name)) === property.name;
+    const covering = isSymbol ? ts.TypeFlags.ESSymbol : ts.TypeFlags.String |
+      (isNumber ? ts.TypeFlags.Number : 0);
+    return this.checker.getIndexInfosOfType(type)
+      .find((info) => (info.keyType.flags & covering) !== 0)?.type;
+  }
+
+  /** A project can set a public property of a class instance. */
+  #acceptsLess(pair: Pair, before: ts.Symbol, after: ts.Symbol): boolean {
+    const isInstance = pair.before.symbol &&
+      (pair.before.symbol.flags & ts.SymbolFlags.Class) !== 0;
+    const isMethod = (before.flags & ts.SymbolFlags.Method) !== 0;
+    if (!isInstance || isMethod || pair.generic || isReadonly(before)) {
+      return false;
+    }
+    const type = this.#typeOf(before);
+    const other = this.#typeOf(after);
+    // Objects are compared by their members, and additions there are fine.
+    return objectParts(type).length === 0 &&
+      !this.checker.isTypeAssignableTo(type, other);
   }
 
   /** Report public members that only subclasses can still use. */
@@ -340,16 +400,20 @@ class ShapeWalk {
     if (pair.position === "output" && now.min > old.min) {
       return `needs ${now.min} arguments, was ${old.min}.`;
     }
-    if (pair.generic || before.typeParameters || after.typeParameters) return;
     if (!isBivariant(before) && !isBivariant(after)) return;
+    const generic = pair.generic || before.typeParameters ||
+      after.typeParameters;
     const narrowed = this.#pairParameters(before, after).find((
       [type, other],
-    ) =>
+      index,
+    ) => {
+      // Two copies of `T` are never assignable, so go by the declaration.
+      if (generic && sameParameter(before, after, index)) return false;
       // A project passes these arguments, or receives them in its own method.
-      pair.position === "output"
+      return pair.position === "output"
         ? !this.checker.isTypeAssignableTo(type, other)
-        : !this.checker.isTypeAssignableTo(other, type)
-    );
+        : !this.checker.isTypeAssignableTo(other, type);
+    });
     if (!narrowed) return;
     const [, , name] = narrowed;
     return `has an incompatible type for parameter \`${name}\`.`;
@@ -371,12 +435,37 @@ class ShapeWalk {
         `${pair.path}(${name})`,
       );
     }
+    if (pair.position === "output") {
+      this.#compareAssertions({ ...pair, generic }, before, after);
+    }
     this.#next(
       { ...pair, generic },
       before.getReturnType(),
       after.getReturnType(),
       `${pair.path}()`,
     );
+  }
+
+  /** `asserts x is T` returns `void`, so its return type says nothing. */
+  #compareAssertions(
+    pair: Pair,
+    before: ts.Signature,
+    after: ts.Signature,
+  ): void {
+    const old = this.checker.getTypePredicateOfSignature(before);
+    if (!old) return;
+    const now = this.checker.getTypePredicateOfSignature(after);
+    const text = (item: ts.Signature) => item.getDeclaration()?.type?.getText();
+    const isSame = now !== undefined && now.kind === old.kind &&
+      now.parameterIndex === old.parameterIndex && !now.type === !old.type;
+    const proves = isSame &&
+      (!old.type || !now.type || text(before) === text(after) ||
+        this.checker.isTypeAssignableTo(now.type, old.type));
+    if (!proves) {
+      this.#report("assertion-changed", pair.path, "proves less.");
+    } else if (old.type && now.type) {
+      this.#next(pair, old.type, now.type, `${pair.path}()`);
+    }
   }
 
   /** The old and new type at each argument position that both accept. */
@@ -435,6 +524,17 @@ class ShapeWalk {
     }
     return { min, max };
   }
+}
+
+function sameParameter(
+  before: ts.Signature,
+  after: ts.Signature,
+  index: number,
+): boolean {
+  const [old, now] = [before, after].map((signature) =>
+    signature.getDeclaration()?.parameters[index]?.type?.getText()
+  );
+  return old !== undefined && old === now;
 }
 
 function isTuple(type: ts.Type): boolean {

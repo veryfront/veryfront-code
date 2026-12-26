@@ -346,14 +346,16 @@ class ExportPairs {
   readonly values: ValueCheck[] = [];
   compared = 0;
   readonly #same: (before: ts.Symbol, after: ts.Symbol) => boolean;
+  readonly #sameText: (before: ts.Symbol, after: ts.Symbol) => boolean;
   readonly #computes: (symbol: ts.Symbol) => boolean;
 
   constructor(
     readonly checker: ts.TypeChecker,
     readonly breaks: PublicBreak[],
   ) {
-    const { same, computes } = createDeclarationComparer(checker);
+    const { same, sameText, computes } = createDeclarationComparer(checker);
     this.#same = same;
+    this.#sameText = sameText;
     this.#computes = computes;
   }
 
@@ -476,6 +478,14 @@ class ExportPairs {
     // the line above only judges the constraints. `any` settles the rest.
     const settled = isOpen ? `<${names.map(() => "any").join(", ")}>` : args;
     if (isOpen) {
+      if (!this.#sameText(before, after)) {
+        this.breaks.push({
+          entry,
+          name,
+          kind: "not-compared",
+          detail: "The type is computed from its arguments and has changed.",
+        });
+      }
       this.checks.at(-1)!.onlyConstraints = true;
       this.#check(forward, "", newRef + settled, oldRef + settled);
     }

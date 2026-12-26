@@ -24,6 +24,8 @@ export function createDeclarationComparer(
   checker: ts.TypeChecker,
 ): {
   same: (before: ts.Symbol, after: ts.Symbol) => boolean;
+  /** Whether two declarations read the same, whatever they refer to. */
+  sameText: (before: ts.Symbol, after: ts.Symbol) => boolean;
   /** Whether a declaration computes a type, such as `T extends X ? A : B`. */
   computes: (symbol: ts.Symbol) => boolean;
 } {
@@ -126,7 +128,9 @@ export function createDeclarationComparer(
     }
     return !pairs.get(rootKey)!.different;
   };
-  return { same, computes };
+  const sameText = (before: ts.Symbol, after: ts.Symbol): boolean =>
+    describe(before).text === describe(after).text;
+  return { same, sameText, computes };
 }
 
 /** A top-level declaration inside one of the two packages. */
