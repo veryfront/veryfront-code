@@ -10,6 +10,8 @@ import {
 } from "#veryfront/testing/assert.ts";
 import type { HandlerContext } from "../types.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { MarkdownPreviewHandler } from "./markdown-preview.handler.ts";
 import { GitHubFSAdapter } from "#veryfront/platform/adapters/fs/github/adapter.ts";
 import { FSAdapterWrapper } from "#veryfront/platform/adapters/fs/wrapper.ts";
@@ -59,6 +61,27 @@ describe("MarkdownPreviewHandler.metadata.enabled", () => {
     const ctx = makeCtx({ isLocalProject: false });
     assertEquals(handler.metadata.enabled?.(ctx), false);
   });
+});
+
+it("MarkdownPreviewHandler keeps malformed YAML out of logs on fallback", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set("/project/README.md", "---\ntitle: [SourceMarker\n---\n# Hello");
+  const ctx = makeCtx({ isLocalProject: true, adapter });
+  const records: LogEntry[] = [];
+  const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+  try {
+    const result = await new MarkdownPreviewHandler().handle(
+      new Request("http://localhost/README.md"),
+      ctx,
+    );
+    assertEquals(result.continue, true);
+    assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+    assertEquals(records.find((entry) => entry.message === "Error rendering markdown")?.context, {
+      rule: "frontmatter",
+    });
+  } finally {
+    unsubscribe();
+  }
 });
 
 it("MarkdownPreviewHandler admits the resolver result before reading", async () => {

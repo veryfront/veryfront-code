@@ -10,6 +10,7 @@ import { resolveInstalledReactRange } from "#veryfront/platform/compat/react-pat
  * @module build/transforms/mdx/esm-module-loader/module-writer
  */
 
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { join, toFileUrl } from "#veryfront/compat/path";
 import { primordialPromiseCatch } from "#veryfront/platform/compat/primordials/promise.ts";
 import React from "react";
@@ -867,7 +868,10 @@ async function writeModuleESM(
 
     return result;
   } catch (error) {
-    logger.error(`${LOG_PREFIX_MDX_RENDERER} MDX ESM load failed:`, error);
+    logger.error(
+      `${LOG_PREFIX_MDX_RENDERER} MDX ESM load failed:`,
+      contentSourceDiagnostic(error) ?? error,
+    );
 
     // Capture compile error for MCP flywheel
     const errorMsg = error instanceof Error ? error.message : IntrinsicString(error);

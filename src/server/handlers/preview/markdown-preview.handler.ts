@@ -11,6 +11,7 @@ import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { HTTP_OK } from "#veryfront/utils/constants/index.ts";
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { compileMarkdownRuntime } from "#veryfront/transforms/md/compiler/md-compiler.ts";
 import { extract } from "#std/front-matter/yaml.ts";
 import { tryNotFoundFallback } from "../request/ssr/not-found-fallback.ts";
@@ -233,10 +234,7 @@ export class MarkdownPreviewHandler extends BaseHandler {
 
       return this.respond(response);
     } catch (error) {
-      logger.error("Error rendering markdown", {
-        filePath,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger.error("Error rendering markdown", contentSourceDiagnostic(error) ?? error);
       return this.continue();
     }
   }
