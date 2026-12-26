@@ -1,4 +1,4 @@
-import { rendererLogger } from "veryfront/utils/logger";
+import { rendererLogger } from "veryfront/internal/utils/logger";
 import {
   type CachePayload,
   escapeCacheGlobLiteral,
@@ -7,7 +7,7 @@ import {
   type RenderCacheStore as CacheStore,
   requirePositiveIntegerCacheTtlSeconds,
   serializeCachePayload,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 import {
   createRedisClientManager,
   type RedisClient,

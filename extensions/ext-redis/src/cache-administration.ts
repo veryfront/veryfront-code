@@ -2,7 +2,7 @@ import type {
   DistributedCacheAdministration,
   DistributedCacheKeyListing,
   DistributedCacheListOptions,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 import type {
   RedisClient,
   RedisClientManager,
@@ -13,7 +13,7 @@ import { parseRevisionedCacheRecord } from "./revisioned-cache-record.ts";
 import {
   REVISIONED_CACHE_KEY_PREFIX,
   stripOwnedDistributedCacheKeyPrefix,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 
 const SCAN_COUNT = 100;
 const DELETE_BATCH_SIZE = 1_000;

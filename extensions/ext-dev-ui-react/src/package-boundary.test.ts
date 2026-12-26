@@ -25,18 +25,18 @@ Deno.test("React Dev UI extension imports only public Veryfront package subpaths
 
 Deno.test("React Dev UI browser build maps only the public protocol subpath", () => {
   assertEquals(
-    browserImportMap.imports["veryfront/extensions/dev-ui/protocol"],
+    browserImportMap.imports["veryfront/internal/extensions/dev-ui/protocol"],
     "../../../src/extensions/dev-ui/protocol.ts",
   );
   assertEquals(
     Object.keys(browserImportMap.imports).filter((specifier) => specifier.startsWith("veryfront/")),
-    ["veryfront/extensions/dev-ui/protocol"],
+    ["veryfront/internal/extensions/dev-ui/protocol"],
   );
   assertEquals(
     new URL(rootConfig.exports["./extensions/dev-ui/protocol"], rootConfigUrl)
       .href,
     new URL(
-      browserImportMap.imports["veryfront/extensions/dev-ui/protocol"],
+      browserImportMap.imports["veryfront/internal/extensions/dev-ui/protocol"],
       new URL("../scripts/browser-import-map.json", import.meta.url),
     ).href,
   );

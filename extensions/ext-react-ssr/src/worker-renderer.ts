@@ -3,7 +3,7 @@
 import type {
   IsolatedSsrRenderer,
   IsolatedSsrRendererModule,
-} from "veryfront/extensions/rendering";
+} from "veryfront/internal/extensions/rendering";
 import {
   REACT_SSR_RENDERER_BUNDLE_BASE64,
   REACT_SSR_RENDERER_BUNDLE_SHA256,

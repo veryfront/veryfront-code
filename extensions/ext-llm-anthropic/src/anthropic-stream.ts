@@ -14,12 +14,12 @@ import {
   reserveStreamRetention,
   StreamFragmentBuffer,
   stringifyJsonValue,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import type {
   RuntimeUsage,
   StreamRetentionBudget,
   StreamRetentionLimits,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   type AnthropicProviderToolNameRegistry,
   isAnthropicProviderToolResultBlockType,

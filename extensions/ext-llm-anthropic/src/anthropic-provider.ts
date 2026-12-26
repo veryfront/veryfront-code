@@ -9,8 +9,8 @@
  */
 
 import type { LLMProvider, LLMProviderConfig } from "veryfront/extensions/llm";
-import type { RuntimeUsage } from "veryfront/provider/shared";
-import type { ModelRuntime } from "veryfront/provider/types";
+import type { RuntimeUsage } from "veryfront/internal/provider/shared";
+import type { ModelRuntime } from "veryfront/internal/provider/types";
 import {
   createAnthropicRequestInit,
   createWarningCollector,
@@ -27,7 +27,7 @@ import {
   requestStream,
   stringifyJsonValue,
   waitForProviderStreamRetry,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   buildAnthropicMessagesRequestWithCorrelationState,
   type OpenAICompatibleLanguageOptions,
@@ -105,7 +105,7 @@ export {
   ProviderRateLimitError,
   ProviderRequestError,
   TOOL_INPUT_PENDING_THRESHOLD_MS,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 
 export interface AnthropicRuntimeConfig {
   apiKey?: string;

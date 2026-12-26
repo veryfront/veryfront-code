@@ -3,7 +3,10 @@ import { defineSchema } from "#veryfront/schemas/index.ts";
 import { resolveAgentOutputSchema } from "#veryfront/agent/output-schema.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { ModelRuntimePromptMessage, RuntimePromptMessage } from "veryfront/provider/shared";
+import type {
+  ModelRuntimePromptMessage,
+  RuntimePromptMessage,
+} from "veryfront/internal/provider/shared";
 import { buildOpenAIResponsesRequest } from "./openai-responses-request-builder.ts";
 
 function createWarningCollector() {

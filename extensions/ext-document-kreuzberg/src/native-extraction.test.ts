@@ -10,7 +10,7 @@
 import { assertEquals } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 import { PDFDocument } from "pdf-lib";
-import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
+import type { DocumentExtractionProgressEvent } from "veryfront/internal/extensions/compat";
 import { extractNativeDocument } from "./native-extraction.ts";
 import {
   assertThreePageBlankMiddleMarkers,

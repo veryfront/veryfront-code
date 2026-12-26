@@ -4,7 +4,7 @@ import type {
   ModelRuntimePromptMessage,
   RuntimeAssistantContentPart,
   RuntimePromptMessage,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import { AnthropicServerToolResultError } from "./anthropic-native-content.ts";
 import { buildAnthropicMessagesRequest } from "./anthropic-request-builder.ts";
 

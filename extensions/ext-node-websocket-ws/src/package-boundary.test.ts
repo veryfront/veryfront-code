@@ -33,7 +33,7 @@ Deno.test("ws contracts stay behind the dedicated Node-only package subpath", ()
     "./src/extensions/websocket/index.ts",
   );
   assertEquals(
-    extensionImports["veryfront/extensions/websocket"],
+    extensionImports["veryfront/internal/extensions/websocket"],
     "../../src/extensions/websocket/index.ts",
   );
   assertEquals("NodeWebSocketServerProviderName" in rootExtensions, false);

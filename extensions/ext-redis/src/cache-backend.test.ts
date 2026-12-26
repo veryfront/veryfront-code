@@ -14,7 +14,7 @@ import {
   MAX_CACHE_REVISION_LENGTH,
   MAX_REVISIONED_CACHE_SOURCE_KEY_LENGTH,
   REVISIONED_CACHE_KEY_PREFIX,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 import { MAX_CACHE_TTL_SECONDS } from "#veryfront/cache/backends/ttl.ts";
 import { compileCacheGlob } from "#veryfront/cache/backends/glob.ts";
 import {

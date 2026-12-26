@@ -9,11 +9,11 @@ import {
   stringifyToolResultValue,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import type {
   ModelRuntimePromptMessage,
   ModelRuntimeToolDefinition,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import type { OpenAICompatibleLanguageOptions } from "./openai-chat-request-builder.ts";
 import {
   rejectsOpenAISamplingParams,

@@ -17,13 +17,13 @@ import {
   stringifyToolResultValue,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import type {
   ModelRuntimeCallOptions,
   ModelRuntimePromptMessage,
   ModelRuntimeToolDefinition,
   RuntimeReasoningOption,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   type AnthropicMcpRequestConfiguration,
   assertAnthropicMcpRequestContract,
@@ -131,7 +131,7 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
   mcpServers?: readonly Record<string, unknown>[];
 }
 
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider/shared` instead. */
+/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/internal/provider/shared` instead. */
 export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
 
 type WarningCollector = {

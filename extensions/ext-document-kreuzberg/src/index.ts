@@ -16,7 +16,7 @@ import type {
   DocumentExtractionProgressEvent,
   DocumentExtractor,
   KreuzbergExtractor,
-} from "veryfront/extensions/compat";
+} from "veryfront/internal/extensions/compat";
 import { loadKreuzberg } from "./kreuzberg.ts";
 import { extractionPlanForMimeType } from "./extraction-config.ts";
 import { unwrapPdfSoftLineBreaks } from "./pdf-line-unwrap.ts";

@@ -7,7 +7,7 @@
  */
 
 import type { ExtensionFactory } from "veryfront/extensions";
-import type { SqliteDatabase, SqliteStore } from "veryfront/extensions/compat";
+import type { SqliteDatabase, SqliteStore } from "veryfront/internal/extensions/compat";
 
 type SqliteDatabaseCtor = new (path: string) => SqliteDatabase;
 
