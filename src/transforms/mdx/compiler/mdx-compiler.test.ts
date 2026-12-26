@@ -312,6 +312,9 @@ describe("transforms/mdx/compiler/mdx-compiler", () => {
       const failure = Object.assign(new Error("SourceMarker"), {
         source: "remark-mdx",
         ruleId: "unexpected-token",
+        // Bun adds the Error construction site even when the parser has no position.
+        line: undefined,
+        column: undefined,
       });
       registerContract("ContentProcessor", {
         ...previous,
