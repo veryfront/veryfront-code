@@ -44,6 +44,42 @@
             "type": "string",
             "in": "query",
             "description": "Optional inquiry status filter"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Pass nextCursor from the previous result to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[reference-id]",
+            "description": "Reference ID associated with the inquiry's account"
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[account-id]",
+            "description": "Persona account ID (act_...)"
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-start]",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp"
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-end]",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp"
           }
         }
       }
