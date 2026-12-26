@@ -9,7 +9,7 @@ import {
   SESSION_FLOW,
 } from "#veryfront/security/http/project-cookies.ts";
 import type { ProxyContext } from "./handler.ts";
-import { isBrowserNavigation } from "./error-response.ts";
+import { createProxyErrorResponse, isBrowserNavigation } from "./error-response.ts";
 import { buildProxyAuthRedirectUrl, verifyProjectSession } from "./proxy-access-control.ts";
 import { matchingSession, sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
 import { normalizeProxyOriginFormPath } from "./request-path.ts";
@@ -143,6 +143,17 @@ export async function projectSessionResponse(
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   const hostMarker = () => sessionDigest(readPlatformCookie(cookie, HOST_SESSION) ?? "");
   if (!exchange) return completing ? refuse(503) : undefined;
+  if (
+    !completing && ctx.error?.status === 403 && ctx.error.switchAccountUrl &&
+    readPlatformCookie(cookie, HOST_SESSION)
+  ) {
+    // Switching accounts on the sign-in host cannot clear this host's proof.
+    // Keep the denial intact and let the next navigation reestablish identity.
+    const response = createProxyErrorResponse(ctx.error, req);
+    response.headers.append("set-cookie", HOST_SESSION + "=; " + attributes + "; Max-Age=0");
+    response.headers.set("cache-control", "no-store");
+    return response;
+  }
   if (completing) {
     const ids = url.searchParams.getAll("state");
     if (ids.length !== 1 || !valuePattern.test(ids[0]!)) return refuse(400);
@@ -214,6 +225,11 @@ export async function projectSessionResponse(
       // When the page and callback demonstrably have different cookie
       // scopes, an asset may see neither. Only an independently authenticated
       // flow with no paired session to lose may add the empty-cookie case.
+      // Pairing at the callback alone cannot establish continuity at a
+      // page without a session cookie. That page gets only independent access.
+      const independent = !paired ||
+        (state.callbackMarker === current && state.marker === await sessionChangeMarker(""));
+      const maxAge = independent ? Math.min(300, result.expires_in) : result.expires_in;
       const markers = new Set([current]);
       if (state.callbackMarker === current && state.marker !== current) {
         markers.add(state.marker);
@@ -223,7 +239,7 @@ export async function projectSessionResponse(
         state.destination.href,
         clear,
         HOST_SESSION + "=" + result.token + "~" + [...markers].join("~") + "; " +
-          attributes + "; Max-Age=" + result.expires_in,
+          attributes + "; Max-Age=" + maxAge,
       );
     } catch {
       return refuse(503);

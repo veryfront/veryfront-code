@@ -203,9 +203,14 @@ export async function resolveProxyRequestToken(
       const paired = projectSession && await matchingSession(cookies, projectSession.sessionDigest);
       if (projectSession && !paired) {
         const current = await sessionChangeMarker(cookies);
+        // Only the first marker was observed at the callback. A page-scoped
+        // marker must not mask sign-out on the path that held the session.
+        const unchanged = url.pathname === "/_vf/project-session"
+          ? markers[0] === current
+          : markers.includes(current);
         if (
           projectSession.independentUntil <= Date.now() / 1000 ||
-          (markers.length > 0 && !markers.includes(current))
+          (markers.length > 0 && !unchanged)
         ) {
           projectSession = undefined;
         }

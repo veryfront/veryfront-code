@@ -215,6 +215,31 @@ describe("project session across proxy, API and CLI", () => {
             v.startsWith("__Host-authToken=")
           )!.split(";")[0]!;
           assertEquals(await visit("/dashboard", shared + "; " + completed), undefined);
+          const plain = await visit("/plain", "");
+          const opening = new URL(plain.headers.get("location")!);
+          const withSession = await visit(
+            opening.pathname + opening.search,
+            plain.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=matching",
+          );
+          const codeChallenge = new URL(withSession.headers.get("location")!).searchParams.get(
+            "code_challenge",
+          )!;
+          const success = await visit(
+            "/_vf/project-session?code=" + "x".repeat(43) + "&state=" +
+              await sessionDigest(codeChallenge),
+            withSession.headers.getSetCookie()[0]!.split(";")[0]! + "; authToken=matching",
+          );
+          const standalone = success.headers.getSetCookie().find((v) =>
+            v.startsWith("__Host-authToken=")
+          )!;
+          assertEquals(standalone.includes("Max-Age=300"), true);
+          const standaloneCookie = standalone.split(";")[0]!;
+          assertEquals(await visit("/plain", standaloneCookie), undefined);
+          assertEquals(
+            (await handler.processRequest(resource("/_vf/project-session", standaloneCookie))).error
+              ?.status,
+            302,
+          );
           const atPage = await visit("/dashboard", shared);
           const redirect = new URL(atPage.headers.get("location")!);
           const atCallback = await visit(
@@ -313,6 +338,15 @@ describe("project session across proxy, API and CLI", () => {
             302,
           );
           claims.userId = "other";
+          const denied = await visit("/dashboard", installed);
+          assertEquals(denied.status, 403);
+          assertEquals(
+            denied.headers.getSetCookie().some((c) =>
+              c.startsWith("__Host-authToken=;") && c.includes("Max-Age=0")
+            ),
+            true,
+          );
+          assertEquals((await visit("/dashboard", "")).status, 302);
           assertEquals((await handler.processRequest(request(mixed))).error?.status, 403);
           claims.userId = "member";
           claims.projectId = "other";
