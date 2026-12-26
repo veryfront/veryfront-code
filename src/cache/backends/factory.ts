@@ -41,6 +41,15 @@ export function isApiCacheAvailable(): boolean {
   return isProduction && !!apiUrl;
 }
 
+/**
+ * Whether the operator chose `VF_CACHE_BACKEND=memory`, so this process neither
+ * reads nor writes a cache it shares with other processes. Read from the host
+ * environment: a project variable of the same name has no effect.
+ */
+export function isMemoryCacheConfigured(): boolean {
+  return getHostEnv("VF_CACHE_BACKEND") === "memory";
+}
+
 export function isDiskCacheConfigured(): boolean {
   return getEnv("VF_CACHE_BACKEND") === "disk" || !!getEnv("VF_DISK_CACHE_DIR");
 }
@@ -95,7 +104,7 @@ export function createCacheBackend(config: CacheBackendConfig = {}): Promise<Cac
   const {
     keyPrefix = "",
     memoryMaxEntries = DEFAULT_MEMORY_MAX_ENTRIES,
-    preferredBackend,
+    preferredBackend = isMemoryCacheConfigured() ? "memory" : undefined,
     apiBaseUrl,
     circuitBreakerName,
   } = config;

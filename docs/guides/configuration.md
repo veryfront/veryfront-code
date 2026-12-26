@@ -486,7 +486,8 @@ it needs.
 
 Set `VERYFRONT_CACHE_DIR` to keep the cache somewhere else. Set
 `VF_CACHE_BACKEND=memory` to turn disk persistence off and keep the cache in
-memory for the life of the process.
+memory for the life of the process. This also applies to a deployed runtime: it
+then keeps compiled code to itself instead of sharing it with other instances.
 
 ### Deployed runtimes
 

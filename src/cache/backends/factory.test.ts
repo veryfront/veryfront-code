@@ -3,6 +3,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import {
+  CacheBackends,
   createCacheBackend,
   createDistributedCacheAccessor,
   isDiskCacheConfigured,
@@ -42,6 +43,37 @@ describe("cache backend factory", () => {
       assertEquals(isDiskCacheConfigured(), true);
     } finally {
       deleteEnv("VF_CACHE_BACKEND");
+    }
+  });
+
+  it("keeps every default cache in memory when VF_CACHE_BACKEND=memory", async () => {
+    const hosted = {
+      PROXY_MODE: "1",
+      VERYFRONT_API_BASE_URL: "https://api.example.com",
+      REDIS_URL: "redis://127.0.0.1:1",
+    };
+    for (const [key, value] of Object.entries(hosted)) setEnv(key, value);
+    try {
+      assertEquals((await CacheBackends.transform()).type, "api");
+      setEnv("VF_CACHE_BACKEND", "memory");
+      for (
+        const create of [
+          CacheBackends.transform,
+          CacheBackends.file,
+          CacheBackends.module,
+          CacheBackends.render,
+          CacheBackends.httpModule,
+          CacheBackends.ssrModule,
+          CacheBackends.projectCSS,
+        ]
+      ) {
+        assertEquals((await create()).type, "memory");
+      }
+      assertEquals((await CacheBackends.codeStore("TEST")).type, "memory");
+      // A caller that names its backend stores data, not a cache, and keeps it.
+      assertEquals((await CacheBackends.userKv()).type, "api");
+    } finally {
+      for (const key of [...Object.keys(hosted), "VF_CACHE_BACKEND"]) deleteEnv(key);
     }
   });
 
