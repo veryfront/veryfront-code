@@ -1449,7 +1449,7 @@ describe("server/services/rendering/ssr.service", () => {
             }
             assertEquals(JSON.stringify(entries).includes("Marker"), false);
             const failures = entries.filter((entry) => entry.message === "Render failed");
-            assertEquals(failures.map((entry) => entry.projectSlug), ["demo", "demo"]);
+            assertEquals(failures.map((entry) => entry.project_slug), ["demo", "demo"]);
             const fields = { slug: "test-page", rule: "end-tag-mismatch", bodyLine: 1, column: 1 };
             assertEquals(failures.map((entry) => entry.context), [fields, fields]);
           } finally {
