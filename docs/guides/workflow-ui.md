@@ -372,7 +372,7 @@ returns 501.
 
 ## Verify it worked
 
-Mount the handler, render the dashboard, and select **Run Pipeline**. Confirm the run status reaches `completed` and individual node states update. A `401` means authorization failed; a `404` can mean a missing route or a client using a different backend. Check both before changing the UI.
+Mount the handler, render the dashboard, and select **Run workflow**. Confirm the run status reaches `completed` and individual node states update. A `401` means authorization failed; a `404` can mean a missing route or a client using a different backend. Check both before changing the UI.
 
 ## Related
 

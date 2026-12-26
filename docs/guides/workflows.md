@@ -330,7 +330,7 @@ export default workflow({
 });
 ```
 
-Shorthand helpers use the same flat node-output context. In this example, the
+Shorthand helpers use the same flat node-output context. Top-level steps use their IDs; nested steps use paths such as `route/then/billing`. In this example, the
 `classify` agent's output schema contains a `sensitive` boolean, read from
 its output envelope's `data`. The `cache` tool step returns the raw boolean
 `true` when the requested value is cached.
@@ -538,30 +538,7 @@ Use `hasEventWaitSupport(backend)` to check a custom backend before relying on
 Use `waitForRuns` when a workflow starts or receives the IDs of independently durable runs and
 must continue only after every one of them reaches a terminal status:
 
-Every listed run must be a direct child of the waiting workflow run. When the child runs are
-created, set their `parentRunId` to that workflow run's ID and `nodeId` to
-the parent node that starts them. The request requires that parent's scoped
-execution credential; a project API token cannot assert parent authority.
-
-Run the following script only within the trusted parent execution. Its runtime
-must supply the current parent credential as `PARENT_WORKFLOW_EXECUTION_TOKEN`
-and replace the project and workflow-run placeholders. This application-defined
-environment variable is not a credential the SDK creates or discovers:
-
-```ts title="scripts/start-release-check.ts"
-import { createRunsClient } from "veryfront/runs";
-
-const parentToken = process.env.PARENT_WORKFLOW_EXECUTION_TOKEN;
-if (!parentToken) throw new Error("Set the current parent execution credential");
-const runs = createRunsClient({ authToken: parentToken });
-const workflowRunId = "<WORKFLOW_RUN_ID>"; // ID of the waiting parent workflow run
-const child = await runs.createTaskRun({
-  projectId: "<PROJECT_ID>",
-  parentRunId: workflowRunId,
-  nodeId: "start-children", // Must match the executing parent node
-  target: "task:release-check",
-});
-```
+Every listed run must be a direct child of the waiting workflow run. Start children through the hosted runtime; an unrelated run cannot satisfy this wait.
 
 ```ts title="workflows/batch-release.ts"
 import { dependsOn, step, waitForRuns, workflow } from "veryfront/workflow";

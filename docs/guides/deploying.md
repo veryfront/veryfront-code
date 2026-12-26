@@ -74,15 +74,6 @@ redirect its hashed URL to newer bytes. A release that is missing its single
 versioned runtime fails rendering instead of falling back to a potentially
 incompatible runtime.
 
-Veryfront's required browser regression job exercises the current server
-against an aged release artifact set. The build contract test also verifies
-that every promoted artifact set contains exactly one discoverable versioned
-hydration runtime, so an incompatible pairing blocks promotion in CI.
-
-This policy follows a legacy-router hydration incident and the immediate
-compatibility fix in
-[veryfront-code PR #3124](https://github.com/veryfront/veryfront-code/pull/3124).
-
 ## Push a preview
 
 Preview requests use one source generation for configuration and rendering. If

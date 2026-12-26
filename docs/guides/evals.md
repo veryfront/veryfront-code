@@ -794,18 +794,7 @@ sensitive error details. Use the fixed failure metadata when you need a safe
 diagnostic projection. Successful results and ordinary HTTP or AG-UI failures
 do not add this field.
 
-Live adapters and CLI helpers require a non-empty `VERYFRONT_TOKEN`. CLI case
-filters cannot opt into mutation: a requested write case still requires
-`AG_UI_EVAL_WRITE=1`, and an experimental write case requires both
-`AG_UI_EVAL_WRITE=1` and `AG_UI_EVAL_EXPERIMENTAL=1`. Unknown, duplicate, or
-disabled case selections fail before any case runs. A run with no passing case
-exits unsuccessfully instead of treating an all-skipped selection as evidence.
-
-Projects with existing live AG-UI suites can also import reusable CLI, API, and
-durable canary helpers from `veryfront/eval/agent-service`. Use those helpers
-for product-specific canaries that are not yet expressed as `evalAgent`
-definitions. Do not import from `veryfront/agent/testing`; that legacy testing path
-is intentionally absent.
+Use a token authorized for the project when calling a protected AG-UI endpoint. Start with a read-only eval before testing tools that change external data.
 
 ## Export reports
 
@@ -1134,11 +1123,10 @@ the eval capabilities required by the panel.
 
 Use `project.evals.read` for listing reports and definitions. Use
 `project.evals.write` for editing eval source definitions. Source documents that
-can start durable runs also include `project.evals.run`. Triggering an eval run
-through the durable run API records a canonical run with kind `task`, target
-`task:eval`, and the definition ID in `config.eval_id`. Existing kind `eval`
-runs remain readable, but new `kind: "eval"` requests are rejected with guidance
-to use `task:eval`.
+can start durable runs also include `project.evals.run`. The hosted Runs API
+supports native `kind: "eval"` runs. The framework task runner also supports
+`task:eval` with the definition ID in `config.eval_id`; that task path does not
+replace native eval runs.
 
 ## Verify it worked
 

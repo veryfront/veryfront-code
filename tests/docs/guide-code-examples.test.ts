@@ -1940,12 +1940,14 @@ describe("Guide: self-hosting.md", () => {
 });
 
 describe("Guide: cloud-environment-access.md", () => {
-  it("probes a concrete route and documents both sign-in apexes", async () => {
+  it("probes a concrete route and follows the returned sign-in address", async () => {
     const guide = await readGuide("cloud-environment-access.md");
 
     assertStringIncludes(guide, "<environment-url>/<route>");
     assertStringIncludes(guide, "https://veryfront.com/sign-in");
-    assertStringIncludes(guide, "https://veryfront.org/sign-in");
+    assertStringIncludes(guide, "Follow the actual `redirect_url`");
+    assertStringIncludes(guide, "rather than substituting another host");
+    assertEquals(guide.includes("veryfront.org"), false);
   });
 });
 

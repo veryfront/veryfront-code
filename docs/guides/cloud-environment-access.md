@@ -27,13 +27,7 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' \
   <environment-url>/<route>
 ```
 
-An unauthenticated request receives a `302` sign-in redirect. The sign-in apex
-depends on the host serving the environment:
-
-- `*.veryfront.com` redirects to `https://veryfront.com/sign-in`.
-- `*.preview.veryfront.org` redirects to `https://veryfront.org/sign-in`.
-
-Sign in on the site in `redirect_url`, then open the environment URL again.
+An unauthenticated request receives a `302` sign-in redirect. The sign-in address depends on the host serving the environment. For example, a production environment uses `https://veryfront.com/sign-in`. Follow the actual `redirect_url` rather than substituting another host. Sign in there, then open the environment URL again.
 
 ## Authenticate a non-browser client
 
