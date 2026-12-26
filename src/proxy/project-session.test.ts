@@ -12,7 +12,11 @@ import type { AuthProvider } from "../extensions/auth/index.ts";
 import { createProxyHandler } from "./handler.ts";
 import { createMockServer } from "../../tests/_helpers/utils.ts";
 import { createTestServiceToken } from "./_test-service-token.ts";
-import { filterProjectCookies, projectSessionResponse } from "./project-session.ts";
+import {
+  createProjectExchange,
+  filterProjectCookies,
+  projectSessionResponse,
+} from "./project-session.ts";
 import { parseProjectDomain } from "../server/utils/domain-parser.ts";
 import type { ProxyContext } from "./handler.ts";
 import { sessionDigest } from "./proxy-token-resolution.ts";
@@ -77,6 +81,20 @@ describe("project session migration", () => {
   it("uses the host credential on the hosted service path", () => {
     const req = new Request("https://project.example.invalid/", { headers: { cookie: mixed } });
     assertEquals(getHostedServiceTokenFromRequest(req) === "host-fixture", true);
+  });
+  it("keeps local combined mode independent of the standalone exchange", async () => {
+    const url = new URL("https://demo.preview.veryfront.org/");
+    const result = await resolveProxyRequestToken({
+      req: new Request(url, { headers: { cookie: shared, "sec-fetch-mode": "navigate" } }),
+      url,
+      host: url.host,
+      projectSlug: "demo",
+      scope: "preview",
+      config: { apiClientId: "", apiClientSecret: "" },
+      tokenManager: { getToken: () => Promise.reject() },
+      tokenFetchErrorMessage: "unexpected",
+    });
+    assertEquals(result.token, "legacy-fixture");
   });
   it("control: accepts a single legacy cookie during dual read", async () => {
     assertEquals((await resolve(shared, "preview")).token === "legacy-fixture", true);
@@ -271,6 +289,47 @@ describe("project browser exchange", () => {
     new Request(origin + path, {
       headers: { cookie, "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" },
     });
+  it("handles HTML navigation without fetch metadata and stops on an unverifiable proof", async () => {
+    const { server, port } = createMockServer(() =>
+      Response.json({ token: "invalid", expires_in: 30 })
+    );
+    try {
+      const api = "http://127.0.0.1:" + port;
+      const exchange = createProjectExchange(
+        api,
+        "test",
+        "test",
+        new AbortController().signal,
+        api,
+      );
+      const html = (path: string, cookie: string) =>
+        new Request(origin + path, {
+          headers: { cookie, accept: "text/html,application/xhtml+xml" },
+        });
+      const start = await projectSessionResponse(html("/page", shared), context, exchange);
+      assertEquals(start?.status, 302);
+      const challenge = new URL(start!.headers.get("location")!).searchParams.get(
+        "code_challenge",
+      )!;
+      const cookie = start!.headers.getSetCookie()[0]!.split(";")[0]!;
+      const request = html(
+        "/_vf/project-session?code=" + "s".repeat(43) + "&state=" + await sessionDigest(challenge),
+        cookie,
+      );
+      const failure = await projectSessionResponse(request, context, exchange);
+      assertEquals(failure?.status, 503);
+      assertEquals(failure?.headers.get("location"), null);
+      assertEquals(failure?.headers.getSetCookie(), []);
+      const success = await projectSessionResponse(
+        request,
+        context,
+        () => Promise.resolve({ token: "proof", expires_in: 30 }),
+      );
+      assertEquals(success?.headers.get("location"), origin + "/page");
+    } finally {
+      await server.shutdown();
+    }
+  });
   it("uses a private verifier and returns only to the project path", async () => {
     let calls = 0;
     const code = "c".repeat(43);

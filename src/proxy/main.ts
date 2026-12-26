@@ -553,7 +553,13 @@ function forwardToServer(req: Request, url: URL): Promise<Response> {
       const handoff = await projectSessionResponse(
         req,
         ctx,
-        createProjectExchange(apiInternalUrl, apiInternalUser, apiInternalPass, req.signal),
+        createProjectExchange(
+          apiInternalUrl,
+          apiInternalUser,
+          apiInternalPass,
+          req.signal,
+          config.apiBaseUrl,
+        ),
       );
       if (handoff) {
         lifecycle.end(handoff.status);

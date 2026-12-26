@@ -176,7 +176,7 @@ export async function resolveProxyRequestToken(
   const hostCookie = readPlatformCookie(cookies, HOST_SESSION);
   const browser = req.headers.has("sec-fetch-mode");
   if (
-    projectHost(host) && (config.projectSessions || browser || hostCookie !== undefined)
+    projectHost(host) && (config.projectSessions || hostCookie !== undefined)
   ) {
     const [proof, marker] = hostCookie?.split("~") ?? [];
     projectSession = proof && config.apiBaseUrl

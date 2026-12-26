@@ -7,7 +7,8 @@ import {
   SESSION_FLOW,
 } from "#veryfront/security/http/project-cookies.ts";
 import type { ProxyContext } from "./handler.ts";
-import { buildProxyAuthRedirectUrl } from "./proxy-access-control.ts";
+import { isBrowserNavigation } from "./error-response.ts";
+import { buildProxyAuthRedirectUrl, verifyProjectSession } from "./proxy-access-control.ts";
 import { sessionChangeMarker, sessionDigest } from "./proxy-token-resolution.ts";
 import { normalizeProxyOriginFormPath } from "./request-path.ts";
 import { readProxyResponseJson } from "./response-body.ts";
@@ -23,6 +24,7 @@ export function createProjectExchange(
   user: string,
   password: string,
   signal: AbortSignal,
+  apiBaseUrl: string,
 ): Exchange {
   return async (input) => {
     if (!user || !password) throw new Error("Project session exchange unavailable");
@@ -50,6 +52,11 @@ export function createProjectExchange(
       typeof result.expires_in !== "number" ||
       !Number.isSafeInteger(result.expires_in) || result.expires_in < 1
     ) throw new Error("Invalid project session response");
+    // Fail at the callback instead of restarting the flow on every navigation.
+    const proof = await verifyProjectSession(result.token, apiBaseUrl, input.host);
+    if (!proof || proof.projectId !== input.project_id) {
+      throw new Error("Unverifiable project session");
+    }
     return { token: result.token, expires_in: result.expires_in };
   };
 }
@@ -106,8 +113,9 @@ export async function projectSessionResponse(
   const cookie = req.headers.get("cookie") ?? "";
   const protectedRedirect = ctx.error?.status === 302;
   const origin = "https://" + ctx.host;
-  const navigates = req.method === "GET" && req.headers.get("sec-fetch-mode") === "navigate" &&
-    ["document", "iframe"].includes(req.headers.get("sec-fetch-dest") ?? "");
+  const dest = req.headers.get("sec-fetch-dest");
+  const navigates = req.method === "GET" && isBrowserNavigation(req) &&
+    (dest === null || dest === "document" || dest === "iframe");
   if (!navigates || !ctx.projectId) return completing ? refuse(400) : undefined;
   if (completing) {
     const ids = url.searchParams.getAll("state");
