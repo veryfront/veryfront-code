@@ -1758,7 +1758,7 @@ export const { GET, POST } = createWorkflowHandler(workflows, {
 
 interface DevServer {
   child: Deno.ChildProcess;
-  exited: () => boolean;
+  exitCode: () => number | undefined;
   status: Promise<Deno.CommandStatus>;
   log: () => string;
   pumps: Promise<void>[];
@@ -1922,14 +1922,19 @@ async function checkMinimumStarter(
 }
 
 export async function checkMinimumStarterPage(
-  server: Pick<DevServer, "exited" | "log">,
+  server: Pick<DevServer, "exitCode" | "log">,
   url: string,
   label: string,
   request = fetchWithTimeout,
 ): Promise<void> {
+  const failPage = (message: string): never => {
+    const code = server.exitCode();
+    const exit = code === undefined ? "" : ` (server exit code ${code})`;
+    fail(`${label}: ${message}${exit}`, server.log());
+  };
   const deadline = Date.now() + 60_000;
   let page;
-  while (!server.exited() && Date.now() < deadline) {
+  while (server.exitCode() === undefined && Date.now() < deadline) {
     try {
       page = await request(url, 30_000, {
         headers: { accept: "text/html" },
@@ -1937,18 +1942,13 @@ export async function checkMinimumStarterPage(
       break;
     } catch (error) {
       if (!(error instanceof TypeError)) {
-        fail(`${label}: starter request failed (${error})`, server.log());
+        failPage(`starter request failed (${error})`);
       }
       await budgetedDelay(250, label);
     }
   }
   if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
-    fail(
-      `${label}: expected the starter home page (HTTP ${
-        page?.status ?? "unavailable"
-      })`,
-      server.log(),
-    );
+    failPage(`expected the starter home page (HTTP ${page?.status ?? "unavailable"})`);
   }
   console.log(
     `== ${label} GET / returned 200 and the starter heading`,
@@ -1998,14 +1998,14 @@ function startServer(
   }).spawn();
 
   const chunks: string[] = [];
-  let exited = false;
+  let exitCode: number | undefined;
   const status = child.status.then((result) => {
-    exited = true;
+    exitCode = result.code;
     return result;
   });
   activeServer = {
     child,
-    exited: () => exited,
+    exitCode: () => exitCode,
     status,
     log: () => chunks.join(""),
     pumps: [
@@ -2031,10 +2031,10 @@ function killDevServer(server: DevServer, signal: Deno.Signal): void {
 async function stopDevServer(server: DevServer | undefined): Promise<void> {
   if (!server) return;
   killDevServer(server, "SIGTERM");
-  for (let attempt = 0; attempt < 50 && !server.exited(); attempt++) {
+  for (let attempt = 0; attempt < 50 && server.exitCode() === undefined; attempt++) {
     await delay(100);
   }
-  if (!server.exited()) killDevServer(server, "SIGKILL");
+  if (server.exitCode() === undefined) killDevServer(server, "SIGKILL");
   await server.status.catch(() => {});
   await Promise.all(server.pumps);
   if (server === activeServer) activeServer = undefined;
@@ -2080,7 +2080,7 @@ async function checkStarterDevServer(
 
   let ready = false;
   for (let attempt = 0; attempt < 120; attempt++) {
-    if (server.exited()) break;
+    if (server.exitCode() !== undefined) break;
     if (server.log().includes("✓ App ready")) {
       ready = true;
       break;
