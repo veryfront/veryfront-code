@@ -27,6 +27,8 @@ const inputs: Record<string, Record<string, unknown>> = {
   persona__get_importer: { importerId: "mprt_ABC123" },
   persona__get_batch_job: batchJob,
   persona__list_batch_job_errors: batchJob,
+  persona__list_lists: {},
+  persona__get_list: { listId: "lst_ABC123" },
   persona__list_workflow_runs: {},
   persona__get_workflow_run: { workflowRunId: "wfr_XYZ789" },
   persona__list_workflow_versions: { workflowId: "wfl_ABC123" },
