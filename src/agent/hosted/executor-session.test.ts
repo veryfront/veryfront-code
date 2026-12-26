@@ -856,19 +856,21 @@ describe("hosted executor session", () => {
       await f.peerClosed();
     });
 
-    it("reports when it stops: the budget as a held wait moves it, then the hard deadline", async () => {
+    it("reports when it stops for certain: held waits count as settling now, its own wait added", async () => {
       const { f, session } = await running();
       assertEquals(session.stopsAt!(), budgetDeadlineAt);
       f.time.advanceBy(MINUTE);
       const openedAt = f.clock.now();
       const release = session.holdApprovalWait!(openedAt + 10 * MINUTE);
-      assertEquals(session.stopsAt!(), budgetDeadlineAt + 10 * MINUTE + APPROVAL_WAIT_GRACE_MS);
       f.time.advanceBy(2 * MINUTE);
+      // Another wait could settle now: only the two minutes already waited are certain.
+      assertEquals(session.stopsAt!(), budgetDeadlineAt + 2 * MINUTE);
+      // A caller's own wait, held from now for five minutes, adds its five minutes.
+      assertEquals(session.stopsAt!(f.clock.now() + 5 * MINUTE), budgetDeadlineAt + 7 * MINUTE);
       release();
       assertEquals(session.stopsAt!(), budgetDeadlineAt + 2 * MINUTE);
-      // A wait with its execution, held late, reaches the hard deadline and no further.
-      session.holdApprovalWait!(undefined, { includesExecution: true });
-      assertEquals(session.stopsAt!(), budgeted.hardDeadlineAt);
+      // Never past the hard deadline.
+      assertEquals(session.stopsAt!(f.clock.now() + 60 * MINUTE), budgeted.hardDeadlineAt);
       await session.close("completed");
       await f.peerClosed();
     });

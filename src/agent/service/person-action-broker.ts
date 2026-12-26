@@ -50,7 +50,11 @@ import {
   waitForDelegatedApproval,
 } from "../hosted/delegated-user-approval.ts";
 import { ownValue } from "../hosted/delegated-user-http.ts";
-import { approvalWaitEndsBy, type ApprovalWaitScope } from "../hosted/approval-wait-budget.ts";
+import {
+  approvalWaitEndsBy,
+  type ApprovalWaitScope,
+  approvalWaitWindowEnd,
+} from "../hosted/approval-wait-budget.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import { brokerCredential, type ReadBrokerCredential } from "./runtime-admission-transport.ts";
 
@@ -479,7 +483,9 @@ async function holdingApprovalWait<T>(
   try {
     // Read again once the hold moved the session's stop: the wait never runs into it, and the
     // run keeps time to report once it settles.
-    const stopsAfter = options?.sessionStopsAt?.();
+    const stopsAfter = options?.sessionStopsAt?.(
+      approvalWaitWindowEnd(at, approval.expiresAtMs, scope),
+    );
     return await wait(
       stopsBefore === undefined || stopsAfter === undefined
         ? undefined

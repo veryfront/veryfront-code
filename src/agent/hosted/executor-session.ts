@@ -139,9 +139,10 @@ export interface HostedExecutorSession {
    */
   holdApprovalWait?: HoldApprovalWait;
   /**
-   * When the session stops as things stand: its budget's current end, or its hard deadline when
-   * it has no budget. An approval wait ends before this, so the run can report that it did not
-   * settle instead of stopping mid-wait.
+   * When the session stops for certain (see `SessionStopsAt`): its budget's end with every held
+   * wait counted as settling now, plus the caller's own wait, never past its hard deadline; its
+   * hard deadline when it has no budget. An approval wait ends before this, so the run can report
+   * that it did not settle instead of stopping mid-wait.
    */
   stopsAt?: SessionStopsAt;
 }
@@ -364,8 +365,8 @@ class Session implements HostedExecutorSession {
     return this.#budget.hold(expiresAtMs, scope);
   };
 
-  readonly stopsAt: SessionStopsAt = () =>
-    this.#budget ? this.#budget.deadlineAt() : this.#request.hardDeadlineAt;
+  readonly stopsAt: SessionStopsAt = (ownWaitEndsAt) =>
+    this.#budget ? this.#budget.certainDeadlineAt(ownWaitEndsAt) : this.#request.hardDeadlineAt;
 
   /** Stop at the budget's current end; a pause moves it, a settled wait may bring it closer. */
   #armBudget(): void {

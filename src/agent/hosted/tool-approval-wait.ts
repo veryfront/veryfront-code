@@ -19,6 +19,7 @@ import {
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
   approvalWaitEndsBy,
+  approvalWaitWindowEnd,
   type HoldApprovalWait,
   type SessionStopsAt,
 } from "./approval-wait-budget.ts";
@@ -63,12 +64,13 @@ export function holdToolApprovalWaits(
     const expiresInSeconds = request.policy.expiresInSeconds ??
       DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS;
     const stopsBefore = stopsAt?.();
-    const release = hold?.(at + expiresInSeconds * 1000);
+    const expiresAtMs = at + expiresInSeconds * 1000;
+    const release = hold?.(expiresAtMs);
     try {
       // Read again once the hold moved the session's stop: the wait never runs into it, and the
       // run keeps time to report once it settles.
       const endsBy = stopsAt && stopsBefore !== undefined
-        ? approvalWaitEndsBy(at, stopsBefore, stopsAt())
+        ? approvalWaitEndsBy(at, stopsBefore, stopsAt(approvalWaitWindowEnd(at, expiresAtMs)))
         : Infinity;
       if (!Number.isFinite(endsBy)) return await gate(request, signal);
       // Too close to the session's stop to wait at all: nobody is asked.
