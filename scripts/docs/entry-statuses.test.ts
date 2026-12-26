@@ -16,8 +16,12 @@ describe("name statuses in the API reference", () => {
   });
 
   it("names the stable exports and says the others can change", () => {
-    const note = stableNamesNote(["kept", "alsoKept"]);
+    const note = stableNamesNote(["kept", "alsoKept"], ["kept", "alsoKept", "other"]) ?? "";
     assertStringIncludes(note, "`kept`, `alsoKept`");
     assertStringIncludes(note, "can change or move in a minor release");
+  });
+
+  it("needs no note when every export is stable", () => {
+    assertEquals(stableNamesNote(["kept", "alsoKept"], ["kept"]), undefined);
   });
 });

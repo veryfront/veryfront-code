@@ -6,6 +6,119 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Internal import paths and names left the package
+
+The package now exports only what we support for your code. If TypeScript or your
+bundler reports a missing path or name after the upgrade, find it here.
+
+Projects that run on Veryfront Cloud keep loading every old path and name that
+worked for them. Change
+them when you next edit the project.
+
+Change these import paths. The names stay the same.
+
+| Removed path                           | Import from                      |
+| -------------------------------------- | -------------------------------- |
+| `veryfront/errors/general`             | `veryfront/errors`               |
+| `veryfront/errors/module`              | `veryfront/errors`               |
+| `veryfront/extensions/types`           | `veryfront/extensions`           |
+| `veryfront/workflow/claude-code/types` | `veryfront/workflow/claude-code` |
+| `veryfront/workflow/registry`          | `veryfront/workflow`             |
+
+Four helpers of those paths have no replacement: `GENERAL_REGISTRY`,
+`MODULE_REGISTRY`, `ClientCommandBase` and `CommandAckEventBase`. Import the
+individual errors, or the exported event and command types.
+
+Replace these names.
+
+| Removed name                                                                            | Use                                                                      |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `sanitizeData` from `veryfront`, `veryfront/index.client` and `veryfront/security`      | Validate input with a schema and encode output where you render it       |
+| `executeRemoteIntegrationTool` from `veryfront/integrations`                            | `runRemoteIntegrationTool`                                               |
+| `loadSecurityConfig` and `isValidSecurityConfig` from `veryfront/security`              | `SecurityConfigLoader`                                                   |
+| `validatePathSync` from `veryfront/security`                                            | `validateLexicalPath`                                                    |
+| `discoverTasks`, `TaskDiscoveryOptions` and `TaskDiscoveryResult` from `veryfront/task` | `discoverProjectTaskRuntime`                                             |
+| `findTaskById`, `deriveTaskId` and `DiscoveredTask` from `veryfront/task`               | `findProjectRuntimeTask` with the result of `discoverProjectTaskRuntime` |
+| `createConversationRecord` from `veryfront/agent`                                       | `Conversation.create` from `veryfront/conversations`                     |
+| `fetchConversationRecord` from `veryfront/agent`                                        | `Conversation.get` from `veryfront/conversations`                        |
+| `createConversationMessage` from `veryfront/agent`                                      | `conversation.createMessage` from `veryfront/conversations`              |
+
+Change the import path of these names from `veryfront/agent`.
+
+| Import from               | Names                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `veryfront/agent/service` | `ConversationRunEventEncoder`, `ConversationRunEventEncoderOptions`, `createExternalAgentWorkerClient`, `createHostedFormInputTool`, `ExternalAgentWorkerClient`, `ExternalAgentWorkerClientOptions`, `HostedFormInputToolContext`, `NodeVeryfrontCloudAgentServiceOptions`, `NodeVeryfrontCloudAgentServicePreparedExecution`, `StartNodeAgentServiceResult`, `startNodeVeryfrontCloudAgentService`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `veryfront/chat`          | `buildChatStreamChunkMessageMetadata`, `BuildChatStreamChunkMessageMetadataInput`, `ChatMessageMetadata`, `ChatMessageMetadataUsage`, `ChatUiMessageChunk`, `ChildRunAudit`, `ChildRunAuditToolCall`, `ChildRunAuditToolResult`, `dedupeChatUiMessageChunks`, `extractChatMessageMetadata`, `HostedStreamPartForUiChunkMapping`, `HostedUiChunkMappingOptions`, `mapHostedStreamPartToChatUiChunks`, `normalizeChatMessageMetadata`, `normalizeChatUiMessageChunk`, `normalizeChatUiMessageStream`, `Suggestion`, `Suggestions`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `veryfront/chat/ag-ui`    | `AgUiRunFinishedMetadata`, `AgUiRuntimeMessage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `veryfront/conversations` | `ConversationBranchSelection`, `ConversationCallOptions`, `ConversationClientOptions`, `ConversationDetails`, `ConversationMessage`, `ConversationMessagePage`, `ConversationMessagePart`, `ConversationMessageRole`, `ConversationMessageSenderType`, `ConversationMessageStatus`, `ConversationMetadata`, `ConversationPage`, `ConversationPageInfo`, `ConversationPageOf`, `ConversationParticipant`, `ConversationParticipantPage`, `ConversationParticipantRole`, `ConversationParticipantSummary`, `ConversationParticipantType`, `ConversationReadState`, `ConversationSortBy`, `ConversationSortOrder`, `ConversationsProblem`, `ConversationStatus`, `CreateConversationInitialMessageInput`, `CreateConversationInput`, `CreateConversationMessageBranchInput`, `CreateConversationMessageInput`, `CreateConversationParticipantInput`, `ListConversationMessageBranchesParams`, `ListConversationMessagesParams`, `ListConversationsParams`, `UpdateConversationInput`, `UpdateConversationMessageInput`, `UpdateConversationReadStateInput` |
+| `veryfront/extensions`    | `composeAbortSignals`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `veryfront/tool`          | `ActsForPeopleAudienceDeclaration`, `ActsForPeopleDeclaration`, `ActsForPeopleReadCapability`, `ActsForPeopleSensitiveCapability`, `ActsForPeopleWriteCapability`, `ActsForPersonCapability`, `ActsForPersonName`, `AudienceScopeReference`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+
+`veryfront/agent` keeps the names in its
+[API reference](docs/api-reference/veryfront/agent.md). Every other name that it
+exported served the Veryfront runtime and has no public replacement.
+
+These paths also served the Veryfront runtime and have no public replacement:
+
+- `veryfront/agent/executor-runtime`
+- `veryfront/agent/identity`
+- `veryfront/agent/managed-broker`
+- `veryfront/agent/pause-checkpoint`
+- `veryfront/agent/trusted-broker`
+- `veryfront/channels/control-plane`
+- `veryfront/channels/invoke`
+- `veryfront/chat/message-prep`
+- `veryfront/events/canonical-v1`
+- `veryfront/extensions/compat`
+- `veryfront/extensions/dev-ui`
+- `veryfront/extensions/dev-ui/protocol`
+- `veryfront/extensions/distributed`
+- `veryfront/extensions/distributed/agent-memory-support`
+- `veryfront/extensions/distributed/cache-support`
+- `veryfront/extensions/distributed/rate-limit-support`
+- `veryfront/extensions/distributed/routing-invalidation-support`
+- `veryfront/extensions/first-party-import`
+- `veryfront/extensions/rendering`
+- `veryfront/extensions/websocket`
+- `veryfront/integrations/diagnostics`
+- `veryfront/observability/otlp-setup`
+- `veryfront/platform`
+- `veryfront/platform/path`
+- `veryfront/provider/openai-reasoning`
+- `veryfront/provider/shared`
+- `veryfront/provider/types`
+- `veryfront/provider/veryfront-cloud/cli-context`
+- `veryfront/release-assets`
+- `veryfront/runtime/managed-recovery-snapshot`
+- `veryfront/scaffold`
+- `veryfront/server/http-broker`
+- `veryfront/server/http-host`
+- `veryfront/server/http-resolver`
+- `veryfront/server/http-runtime`
+- `veryfront/utils`
+- `veryfront/utils/logger`
+- `veryfront/workflow/discovery`
+
+The same modules exist under `veryfront/internal`, for packages that Veryfront
+publishes. That path has no compatibility promise and can change in any release, so
+do not import it. If you need something from it, open an issue.
+
+Affected exports
+
+- `.#sanitizeData export-removed`
+- `./index.client#sanitizeData export-removed`
+- `./integrations#executeRemoteIntegrationTool export-removed`
+- `./security#isValidSecurityConfig export-removed`
+- `./security#loadSecurityConfig export-removed`
+- `./security#sanitizeData export-removed`
+- `./security#validatePathSync export-removed`
+- `./task#DiscoveredTask export-removed`
+- `./task#TaskDiscoveryOptions export-removed`
+- `./task#TaskDiscoveryResult export-removed`
+- `./task#deriveTaskId export-removed`
+- `./task#discoverTasks export-removed`
+- `./task#findTaskById export-removed`
+
 ### Changed: Worker claim and lease results include an outcome
 
 When you construct typed SDK responses for `claimAgentWorkerRun`, include

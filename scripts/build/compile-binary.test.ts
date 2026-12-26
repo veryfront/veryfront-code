@@ -2,6 +2,7 @@ import { walk } from "#std/fs/walk";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { FIRST_PARTY_DEFERRED_BUILTIN_EXTENSION_POLICIES } from "#veryfront/extensions/first-party-defaults.ts";
+import { REMOVED_ENTRY_POINTS, REMOVED_NAMES } from "../../tests/fixtures/removed-entry-points.ts";
 import {
   createCompileArgs,
   DEFAULT_INCLUDES,
@@ -184,8 +185,12 @@ it("compiled CLI embeds the permissionless parser entry", () => {
   );
 });
 
-it("compiled CLI embeds the veryfront/task entry project tasks import", () => {
-  assertEquals(DEFAULT_INCLUDES.includes("src/task/index.ts"), true);
+it("compiled CLI embeds every removed entry point that hosted projects can still import", async () => {
+  const { imports } = JSON.parse(await Deno.readTextFile("deno.json"));
+  for (const specifier of [...REMOVED_ENTRY_POINTS, ...Object.keys(REMOVED_NAMES)]) {
+    const target = imports[specifier].slice(2);
+    assertEquals(DEFAULT_INCLUDES.includes(target), true, `${specifier} needs ${target}`);
+  }
 });
 
 it("compiled CLI embeds the auto-loaded Sentry reporter", () => {

@@ -258,26 +258,14 @@ describe("generate-api-reference", () => {
       const integrationsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/integrations.md`,
       );
-      const integrationsImport = integrationsReference.split("## Import")[1]
-        ?.split("## ")[0] ?? "";
-      assertEquals(
-        integrationsImport.includes("executeRemoteIntegrationTool"),
-        false,
-      );
       // The short import sample is curated; every public helper must still be documented.
       assertStringIncludes(integrationsReference, "| `getConnectorNames`");
-      // Deprecated APIs remain documented for existing callers.
-      assertStringIncludes(
-        integrationsReference,
-        "| `executeRemoteIntegrationTool`",
-      );
 
       const taskReference = await Deno.readTextFile(
         `${outputDir}/veryfront/task.md`,
       );
       const taskImport = taskReference.split("## Import")[1]?.split("## ")[0] ??
         "";
-      assertEquals(taskImport.includes("deriveTaskId"), false);
       assertStringIncludes(taskImport, "runTask");
 
       const routerReference = await Deno.readTextFile(

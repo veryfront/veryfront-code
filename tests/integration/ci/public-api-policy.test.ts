@@ -1,5 +1,6 @@
 import { walk } from "#std/fs";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
+import { REMOVED_ENTRY_POINTS, REMOVED_NAMES } from "../../fixtures/removed-entry-points.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { policyProblems } from "../../../scripts/api/public-api-policy.ts";
 
@@ -31,17 +32,8 @@ describe("public API statuses", () => {
     }
   });
 
-  it("keeps extensions, the CLI and templates off entry points that are leaving the public package", async () => {
-    const policy = JSON.parse(
-      await Deno.readTextFile(new URL("scripts/api/public-api.json", root)),
-    );
-    const leaving = new Set(
-      Object.entries<{ status: string }>(policy.entries)
-        .filter(([entry, { status }]) =>
-          status === "remove" || (status === "internal" && !entry.startsWith("./internal/"))
-        )
-        .map(([entry]) => entry.replace("./", "veryfront/")),
-    );
+  it("keeps extensions, the CLI and templates off entry points that left the public package", async () => {
+    const left = new Set<string>(REMOVED_ENTRY_POINTS);
     const found: string[] = [];
     for (const directory of ["extensions/", "cli/", "templates/"]) {
       let scanned = 0;
@@ -56,7 +48,7 @@ describe("public API statuses", () => {
         const source = await Deno.readTextFile(file.path);
         for (const match of source.matchAll(/["'](veryfront\/[^"']+)["']/g)) {
           const specifier = match[1];
-          if (specifier && leaving.has(specifier)) found.push(`${file.path}: ${specifier}`);
+          if (specifier && left.has(specifier)) found.push(`${file.path}: ${specifier}`);
         }
       }
       assert(scanned > 20, `only ${scanned} files scanned in ${directory}`);
@@ -103,5 +95,21 @@ describe("public API statuses", () => {
       }
     }
     assertEquals([...untagged], []);
+  });
+
+  it("keeps every removed path in the import map that hosted projects resolve through", async () => {
+    const config = JSON.parse(await Deno.readTextFile(new URL("deno.json", root)));
+    for (const specifier of REMOVED_ENTRY_POINTS) {
+      assertEquals(config.exports[specifier.replace("veryfront", ".")], undefined, specifier);
+      assert(config.imports[specifier], `${specifier} no longer resolves for hosted projects`);
+    }
+    for (const [specifier, name] of Object.entries(REMOVED_NAMES)) {
+      const published = await import(
+        new URL(config.exports[specifier.replace("veryfront", ".")], root).href
+      );
+      const hosted = await import(new URL(config.imports[specifier], root).href);
+      assertEquals(name in published, false, `${specifier} still publishes ${name}`);
+      assert(name in hosted, `${name} is gone for hosted projects`);
+    }
   });
 });

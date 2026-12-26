@@ -106,7 +106,7 @@ it("exports the UI adapter contract as a public package subpath", async () => {
   assertEquals(imports["veryfront/ui/adapter"], contract);
 });
 
-it("exports CLI framework dependencies as public package subpaths", async () => {
+it("exports CLI framework dependencies as internal package subpaths", async () => {
   const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
   const exports = denoConfig.exports as Record<string, string>;
   const imports = denoConfig.imports as Record<string, string>;
@@ -117,12 +117,12 @@ it("exports CLI framework dependencies as public package subpaths", async () => 
       ["release-assets", "./src/release-assets/index.ts"],
     ] as const
   ) {
-    assertEquals(exports[`./${subpath}`], source);
-    assertEquals(imports[`veryfront/${subpath}`], source);
+    assertEquals(exports[`./internal/${subpath}`], source);
+    assertEquals(imports[`veryfront/internal/${subpath}`], source);
   }
 });
 
-it("exports cross-runtime platform tooling as public package subpaths", async () => {
+it("exports cross-runtime platform tooling as internal package subpaths", async () => {
   const denoConfig = JSON.parse(
     await Deno.readTextFile(new URL("deno.json", repoRoot)),
   );
@@ -135,8 +135,8 @@ it("exports cross-runtime platform tooling as public package subpaths", async ()
       ["platform/path", "./src/platform/compat/path/index.ts"],
     ] as const
   ) {
-    assertEquals(exports[`./${subpath}`], source);
-    assertEquals(imports[`veryfront/${subpath}`], source);
+    assertEquals(exports[`./internal/${subpath}`], source);
+    assertEquals(imports[`veryfront/internal/${subpath}`], source);
   }
 });
 
@@ -279,7 +279,7 @@ it("npm lifecycle probe installs auto-loaded extensions in a real consumer layou
     false,
     "lifecycle consumers install required React peers through normal npm resolution",
   );
-  assertStringIncludes(source, 'const agent = await import("veryfront/agent")');
+  assertStringIncludes(source, 'const agent = await import("veryfront/internal/agent")');
   assertStringIncludes(source, "agent.parseRuntimeSkillMetadata(");
   assertStringIncludes(
     source,

@@ -476,12 +476,12 @@ if (typeof root.defineConfig !== "function") {
   throw new Error("defineConfig export missing");
 }
 
-const agent = await import("veryfront/agent");
+const agent = await import("veryfront/internal/agent");
 const metadata = agent.parseRuntimeSkillMetadata(
   "---\\nname: public-api\\ndescription: Public API\\n---\\nBody",
 );
 if (metadata?.name !== "public-api") {
-  throw new Error("public runtime Skill parser default unavailable");
+  throw new Error("runtime Skill parser default unavailable");
 }
 
 const { createBuiltinExtensions, createEvalCliBuiltinExtensions } = await import(

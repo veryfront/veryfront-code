@@ -411,11 +411,8 @@ run for the chat and answer requests. Set `apiUrl` to the same trusted API
 origin that the host configures for the handler.
 
 ```ts title="app/api/ag-ui/route.ts"
-import {
-  createAgUiHandler,
-  createEphemeralAgent,
-  createHostedFormInputTool,
-} from "veryfront/agent";
+import { createAgUiHandler, createEphemeralAgent } from "veryfront/agent";
+import { createHostedFormInputTool } from "veryfront/agent/service";
 import { resolveVisitorRun } from "../../../lib/visitor-runs.ts";
 
 export async function POST(request: Request) {

@@ -59,6 +59,12 @@ const publicExportSpecifiers = new Set(
 const supportedFrameworkOverrideTargetSpecifiers = [
   "veryfront/index.client",
   "veryfront/workflow/react",
+  // Removed from the package exports. Pages of hosted projects may still import them.
+  "veryfront/workflow/registry",
+  "veryfront/workflow/claude-code/types",
+  "veryfront/errors/general",
+  "veryfront/errors/module",
+  "veryfront/extensions/types",
 ] as const;
 const PUBLIC_FRAMEWORK_SOURCE_KEYS = new Set(
   [

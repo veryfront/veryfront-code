@@ -325,6 +325,21 @@ describe("framework-source-resolver public entry keys", () => {
       true,
       "the supported veryfront/workflow SSR override must remain loadable",
     );
+    for (
+      const removed of [
+        "workflow/registry-public.ts",
+        "workflow/claude-code/types.ts",
+        "errors/error-registry/general.ts",
+        "errors/error-registry/module.ts",
+        "extensions/types.ts",
+      ]
+    ) {
+      assertEquals(
+        isPublicFrameworkSourceKey(removed),
+        true,
+        `pages of hosted projects can still import ${removed}`,
+      );
+    }
     assertEquals(isPublicFrameworkSourceKey("config/index.ts"), false);
     assertEquals(isPublicFrameworkSourceKey("platform/compat/process/env-public.js"), false);
     assertEquals(isPublicFrameworkSourceKey("observability/tracing/telemetry-env.ts"), false);

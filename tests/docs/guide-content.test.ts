@@ -752,9 +752,6 @@ describe("guide content contracts", () => {
     const guide = await Deno.readTextFile(
       "docs/architecture/31-managed-executors.md",
     );
-    const reference = await Deno.readTextFile(
-      "docs/api-reference/veryfront/agent.md",
-    );
 
     assertStringIncludes(
       guide,
@@ -783,21 +780,6 @@ describe("guide content contracts", () => {
     ) {
       assertStringIncludes(guide, `\`${contract}\``);
     }
-    assertStringIncludes(reference, "`HostedRunEventWriterCapability`");
-    assertStringIncludes(reference, "`createHostedRunEventWriterCapability`");
-    assertStringIncludes(
-      reference,
-      "hostedRunEventWriterCapability.mintChildRunEventWriterCapability",
-    );
-    assertStringIncludes(reference, "### `ExecuteHostedDurableChildForkInput`");
-    assertStringIncludes(
-      reference,
-      "### `HostedDurableRunStartExecutionInput`",
-    );
-    assertStringIncludes(
-      reference,
-      "### `HostedAgentServiceDetachedExecutionInput`",
-    );
   });
 
   it("names VERYFRONT_API_KEY in every agent service setup surface", async () => {
