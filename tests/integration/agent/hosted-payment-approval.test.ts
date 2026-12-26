@@ -50,7 +50,8 @@ describe("hosted payment and transaction label approval", () => {
       const apiUrl = "https://api.example.test/prefix";
       const name = label ? "persona__label_transaction" : "mollie__create_refund";
       const payment = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
-      const args = label ? { transactionId: "txn_ABC", meta: { label: "fraud" } } : payment;
+      const transaction = { transactionId: "txn_ABC", meta: { label: "fraud" } };
+      const args = label ? transaction : payment;
       const occurrenceId = crypto.randomUUID();
       const approved = await toolCallRequestSha256(name, args);
       const steps: string[] = [];
@@ -154,15 +155,17 @@ describe("hosted payment and transaction label approval", () => {
             }),
           );
         }, async () => {
+          let dispatchArgs = args;
+          if (scenario === "changed amount") {
+            dispatchArgs = { ...payment, amount: { ...payment.amount, value: "25.00" } };
+          } else if (scenario === "changed label") {
+            dispatchArgs = { ...transaction, meta: { label: "legitimate" } };
+          }
           const invoke = () =>
             runWithToolCallAdmissionReceipt(admitted, () => {}, () =>
               executeConfiguredTool(
                 name,
-                scenario === "changed amount"
-                  ? { ...payment, amount: { ...payment.amount, value: "25.00" } }
-                  : scenario === "changed label"
-                  ? { ...args, meta: { label: "legitimate" } }
-                  : args,
+                dispatchArgs,
                 { [name]: true },
                 {
                   authToken: "synthetic-parent",
