@@ -968,6 +968,60 @@ describe("agent/conversation-run-chunk-mirror", () => {
     }]);
   });
 
+  // When a run parks or is handed to a newer worker, the API fences the old worker's
+  // trailing append with a 403 naming a superseded execution generation. That is an expected
+  // hand-off: warn once with its own reason and never log the bad-credential error.
+  it("stops with a superseded_generation reason when a newer generation owns the run", async () => {
+    const logs: Array<{ level: "warn" | "error"; message: string; metadata?: unknown }> = [];
+    const supersededFetch = (() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            detail: "Worker event credential belongs to a superseded execution generation",
+            slug: "authorization-denied",
+          }),
+          { status: 403, headers: { "Content-Type": "application/problem+json" } },
+        ),
+      )) as typeof fetch;
+    const mirror = createHostedConversationRunChunkMirror({
+      authToken: "token",
+      apiUrl: "https://api.example.test",
+      conversationId: "11111111-1111-4111-8111-111111111111",
+      runId: "10000000-0000-4000-8000-000000000005",
+      latestEventId: 10,
+      latestExternalEventSequence: 20,
+      fetch: supersededFetch,
+      instrumentation: {
+        warn: (message, metadata) => {
+          logs.push({ level: "warn", message, metadata });
+        },
+        error: (message, metadata) => {
+          logs.push({ level: "error", message, metadata });
+        },
+      },
+    });
+
+    await mirror.appendEvents([{ type: "TEXT_MESSAGE_CONTENT", delta: "persisted" }]);
+    const snapshot = await mirror.flush();
+    mirror.dispose();
+
+    assertEquals(snapshot.disabled, true);
+    assertEquals(snapshot.disableReason, "superseded_generation");
+    assertEquals(snapshot.pendingEventCount, 0);
+    assertEquals(snapshot.hasRetryTimer, false);
+    assertEquals(logs, [{
+      level: "warn",
+      message:
+        "Stopping durable run mirroring because the API no longer accepts this worker's execution generation",
+      metadata: {
+        conversationId: "11111111-1111-4111-8111-111111111111",
+        runId: "10000000-0000-4000-8000-000000000005",
+        latestEventId: 10,
+        latestExternalEventSequence: 20,
+      },
+    }]);
+  });
+
   it("persists an oversized model-call response schema as a non-receipted audit fallback", async () => {
     const appendedRequests: unknown[] = [];
     const schemaEnumValue = "x".repeat(11 * 1024 * 1024);
