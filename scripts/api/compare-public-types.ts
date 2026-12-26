@@ -236,8 +236,7 @@ function digest(
 ): string {
   const texts = [...reachable(after, target)]
     .filter((name) => !isSame(name, before, after))
-    .map((name) => `${name}\n${after.declarations.get(name)!.text}`)
-    .sort();
+    .map((name) => `${name}\n${after.declarations.get(name)!.text}`);
   return createHash("sha256").update([target, ...texts].join("\n"))
     .digest("hex").slice(0, 12);
 }

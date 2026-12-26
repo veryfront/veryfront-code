@@ -113,6 +113,17 @@ describe("comparePublicTypes", () => {
     });
   }
 
+  it("reports overloads in another order", () => {
+    const [first, second] = [
+      "export declare function f(x: 1): 1;",
+      "export declare function f(x: unknown): 2;",
+    ];
+    assertEquals(
+      changes(`${first}\n${second}`, `${second}\n${first}`),
+      ["./a#f changed"],
+    );
+  });
+
   it("reports the default of a type parameter", () => {
     assertEquals(
       changes(
@@ -236,6 +247,25 @@ describe("comparePublicTypes", () => {
     };
     assertEquals(digest("1"), digest("1"));
     assertNotEquals(digest("1"), digest("2"));
+  });
+
+  it("gives a moved export another digest when its declaration changes", () => {
+    const old = tree({
+      entry: 'export { A } from "./old.js";',
+      old: "export interface A { x: 1 }",
+    });
+    const digests = ["1", "2"].map((type) =>
+      comparePublicTypes(
+        old,
+        tree({
+          entry: 'export { A } from "./new.js";',
+          new: `export interface A { x: ${type} }`,
+        }),
+        ["./a"],
+      ).breaks.map(({ digest }) => digest)
+    );
+    assertEquals(digests.map(({ length }) => length), [1, 1]);
+    assertNotEquals(digests[0], digests[1]);
   });
 
   it("compares only guarded exports", () => {

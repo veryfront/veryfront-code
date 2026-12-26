@@ -136,7 +136,7 @@ class GraphReader implements DeclarationGraph {
         (statement.flags & ts.NodeFlags.GlobalAugmentation ||
           ts.isStringLiteral(statement.name))
       )
-    ).map((statement) => this.#print(statement, refersTo)).sort().join("\n");
+    ).map((statement) => this.#print(statement, refersTo)).join("\n");
     this.declarations.set(GLOBAL_TYPES, { text, refersTo });
   }
 
@@ -157,13 +157,14 @@ class GraphReader implements DeclarationGraph {
     const refersTo = new Set<string>();
     const declaration = { text: "", refersTo };
     this.declarations.set(name, declaration);
+    // Keep the order: it decides which overload a call uses.
     declaration.text = nodes.map((node) => {
       if (!ts.isSourceFile(node)) return this.#print(node, refersTo);
       return [...this.#exports(symbol)].map(([exported, target]) => {
         refersTo.add(target.replace(/^type /, ""));
         return `${exported}: ${target}`;
       }).join("\n");
-    }).sort().join("\n");
+    }).join("\n");
     return name;
   }
 
