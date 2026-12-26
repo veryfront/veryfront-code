@@ -1429,7 +1429,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 137 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 141 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1452,7 +1452,7 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 137);
+    assertEquals(totalEndpointTools, 141);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {

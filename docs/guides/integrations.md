@@ -52,6 +52,18 @@ grants remain active until the user revokes access and reconnects. Update the
 Google Cloud consent configuration to match the runtime scopes before recording
 verification evidence.
 
+List and get Gmail filters with `gmail.modify`. Creating and deleting filters
+require the additional `gmail.settings.basic` scope. Reconnect with that grant
+before using either write tool. To archive incoming newsletters, call
+`gmail__create_filter` with these arguments.
+
+```json
+{
+  "criteria": { "from": "news@example.com" },
+  "action": { "removeLabelIds": ["INBOX"] }
+}
+```
+
 ## Calendar result pages
 
 The endpoints for `calendar__list_events` and `calendar__list_calendars` return
