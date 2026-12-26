@@ -3869,6 +3869,15 @@ describe("integration endpoint specs", () => {
     );
   });
 
+  it("explains how to format Outlook draft comments safely", () => {
+    for (const id of ["create_reply_draft", "create_reply_all_draft", "create_forward_draft"]) {
+      const description = getTool("outlook", id).endpoint?.body?.comment?.description ?? "";
+      assertStringIncludes(description, "HTML", id);
+      assertMatch(description, /escape untrusted text/i, id);
+      assertStringIncludes(description, "<br>", id);
+    }
+  });
+
   it("publishes the practical Outlook mail and calendar tool surface", () => {
     const outlook = getConnector("outlook");
     assertEquals(outlook.auth.scopes, [

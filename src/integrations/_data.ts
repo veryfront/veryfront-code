@@ -50930,7 +50930,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
         },
       },
@@ -50953,7 +50954,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
         },
       },
@@ -50976,7 +50978,8 @@ export const connectors: IntegrationConfig[] = [
         "body": {
           "comment": {
             "type": "string",
-            "description": "Text to place above the quoted original message",
+            "description":
+              "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks.",
           },
           "toRecipients": {
             "type": "array",
