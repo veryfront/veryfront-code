@@ -79,4 +79,28 @@ describe("public API statuses", () => {
       assertEquals(marked, status === "beta", `${entry} (${exports[entry]})`);
     }
   });
+
+  it("tags every beta name on a stable entry point with @beta where it is declared", async () => {
+    const policy = JSON.parse(
+      await Deno.readTextFile(new URL("scripts/api/public-api.json", root)),
+    );
+    const untagged = new Set(
+      Object.values<{ unstableExports?: string[] }>(policy.entries)
+        .flatMap(({ unstableExports }) => unstableExports ?? []),
+    );
+    const declaration =
+      /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/\nexport (?:async )?(?:function|const|type|interface|class) (\w+)/g;
+    for await (
+      const file of walk(new URL("src/", root), {
+        exts: [".ts", ".tsx"],
+        includeDirs: false,
+        skip: [/\.test\./, /\.generated\./],
+      })
+    ) {
+      for (const [, doc, name] of (await Deno.readTextFile(file.path)).matchAll(declaration)) {
+        if (doc && name && /@beta\b/.test(doc)) untagged.delete(name);
+      }
+    }
+    assertEquals([...untagged], []);
+  });
 });

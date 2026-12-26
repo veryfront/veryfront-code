@@ -14,8 +14,10 @@
 import type { EntryStatus } from "../api/public-api-policy.ts";
 import {
   documentedExports,
-  readBetaNames,
+  type NameStatuses,
   readEntryStatuses,
+  readNameStatuses,
+  stableNamesNote,
   SYNTHETIC_PARENTS,
 } from "./entry-statuses.ts";
 import { parseArgs } from "#std/flags";
@@ -798,8 +800,7 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // ---------------------------------------------------------------------------
 
 let entryStatuses = new Map<string, EntryStatus>();
-/** Beta names on stable import paths, by import path. */
-let betaNames = new Map<string, Set<string>>();
+let names: NameStatuses = { stableNames: new Map(), betaNames: new Map() };
 
 const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
   beta: "**Beta:** this import path can change in a minor release.",
@@ -821,6 +822,8 @@ function pageStatus(
 
 function statusNote(exportPath: string): string | undefined {
   const status = entryStatuses.get(exportPath);
+  const stableNames = names.stableNames.get(exportPath);
+  if (status === "stable" && stableNames) return stableNamesNote(stableNames);
   return status && STATUS_NOTES[status];
 }
 
@@ -829,7 +832,7 @@ function descriptionCell(
   exportPath: string,
   item: { name: string; description: string },
 ): string {
-  const note = betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
+  const note = names.betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
   return escapeMarkdownTableCell(`${note}${item.description}`.trim());
 }
 
@@ -917,7 +920,7 @@ function createDeepImport(
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
   entryStatuses = readEntryStatuses(ROOT);
-  betaNames = readBetaNames(ROOT);
+  names = readNameStatuses(ROOT);
   const exports = documentedExports<string>(
     denoConfig.exports ?? {},
     entryStatuses,
@@ -2494,7 +2497,9 @@ function generateMD(
   // The page title and description come from frontmatter and are rendered by
   // the docs shell. Do not emit the description as body copy, or API reference
   // pages show duplicate subtitles.
-  const note = status && STATUS_NOTES[status];
+  const note = entry.isSynthetic
+    ? status && STATUS_NOTES[status]
+    : statusNote(entry.exportPath);
   if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(

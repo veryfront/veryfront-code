@@ -17,16 +17,35 @@ export function readEntryStatuses(root: string): Map<string, EntryStatus> {
   );
 }
 
-/** The names on stable entry points that are still beta, by entry point. */
-export function readBetaNames(root: string): Map<string, Set<string>> {
-  const policy: PublicApiPolicy = JSON.parse(
-    Deno.readTextFileSync(`${root}/scripts/api/public-api.json`),
+/** Which names on a stable entry point are not stable, in either policy form. */
+export interface NameStatuses {
+  /** The only stable names of an entry point, by entry point. */
+  stableNames: Map<string, string[]>;
+  /** The names that are still beta, by entry point. */
+  betaNames: Map<string, Set<string>>;
+}
+
+export function nameStatuses(policy: PublicApiPolicy): NameStatuses {
+  const stableNames = new Map<string, string[]>();
+  const betaNames = new Map<string, Set<string>>();
+  for (const [entry, { stableExports, unstableExports }] of Object.entries(policy.entries)) {
+    if (stableExports) stableNames.set(entry, stableExports);
+    if (unstableExports) betaNames.set(entry, new Set(unstableExports));
+  }
+  return { stableNames, betaNames };
+}
+
+export function readNameStatuses(root: string): NameStatuses {
+  return nameStatuses(
+    JSON.parse(Deno.readTextFileSync(`${root}/scripts/api/public-api.json`)),
   );
-  return new Map(
-    Object.entries(policy.entries).flatMap(([entry, { unstableExports }]) =>
-      unstableExports ? [[entry, new Set(unstableExports)] as const] : []
-    ),
-  );
+}
+
+/** The page note for an entry point where only some names are stable. */
+export function stableNamesNote(names: string[]): string {
+  return `**Only these names are stable:** ${
+    names.map((name) => `\`${name}\``).join(", ")
+  }. Every other name on this page can change or move in a minor release.`;
 }
 
 /**

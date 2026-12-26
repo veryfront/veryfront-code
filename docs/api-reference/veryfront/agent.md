@@ -5,6 +5,8 @@ order: 2
 status: stable
 ---
 
+**Only these names are stable:** `AgUiHandlerConfigWithAgent`, `AgUiHandlerOptions`, `Agent`, `AgentConfig`, `AgentContext`, `AgentGenerateInput`, `AgentMessage`, `AgentMiddleware`, `AgentOutputSchema`, `AgentResponse`, `AgentStatus`, `AgentStreamInput`, `AgentStreamResult`, `AgentSystem`, `BufferMemory`, `ConversationMemory`, `EdgeConfig`, `Memory`, `MemoryConfig`, `MessagePart`, `ModelProvider`, `ModelString`, `ResolvedRuntimeState`, `RuntimeStateRequest`, `StreamToolCall`, `SummaryMemory`, `ToolCall`, `agent`, `agentAsTool`, `createAgUiHandler`, `createEphemeralAgent`, `createMemory`, `getAgent`, `getAgentsAsTools`, `getAllAgentIds`, `registerAgent`, `veryfrontApiMcpServer`, `veryfrontStudioMcpServer`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts
