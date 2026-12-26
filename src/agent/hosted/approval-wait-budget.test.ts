@@ -1,6 +1,7 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  APPROVAL_EXECUTION_WAIT_MS,
   APPROVAL_WAIT_ALLOWANCE_MS,
   APPROVAL_WAIT_GRACE_MS,
   APPROVAL_WAIT_MAX_MS,
@@ -57,7 +58,7 @@ describe("approval wait budget", () => {
     b.advance(10_000);
     const release = b.value.hold(10_000 + APPROVAL_WAIT_MAX_MS);
     // While held, the end allows the whole window.
-    assertEquals(b.value.deadlineAt(), BUDGET + APPROVAL_WAIT_ALLOWANCE_MS);
+    assertEquals(b.value.deadlineAt(), BUDGET + APPROVAL_WAIT_MAX_MS + APPROVAL_WAIT_GRACE_MS);
     b.advance(6 * MINUTE);
     release();
     // Settled after six minutes: exactly those six minutes are given back.
@@ -87,6 +88,36 @@ describe("approval wait budget", () => {
     assertEquals(b.value.deadlineAt(), BUDGET + 3 * MINUTE);
   });
 
+  it("lets a settled card end its own pause, whatever other cards still wait", () => {
+    // Two cards open together; the longer one settles first.
+    const b = budget();
+    const long = b.value.hold(10 * MINUTE);
+    const short = b.value.hold(MINUTE);
+    b.advance(30_000);
+    long();
+    b.advance(3 * MINUTE + 30_000);
+    short();
+    // Only the short card's window (one minute and the grace) is given back.
+    assertEquals(b.value.deadlineAt(), BUDGET + MINUTE + APPROVAL_WAIT_GRACE_MS);
+  });
+
+  it("covers the execution of an action the person approved late", () => {
+    assertEquals(
+      approvalWaitWindowEnd(0, 10 * MINUTE, { includesExecution: true }),
+      10 * MINUTE + APPROVAL_WAIT_GRACE_MS + APPROVAL_EXECUTION_WAIT_MS,
+    );
+    // Five-minute budget; the card opens at 4:30, the person approves 9:50 later, and the
+    // action takes a minute to run: the wait settles 655 s after the card opened.
+    const b = budget();
+    b.advance(4 * MINUTE + 30_000);
+    const release = b.value.hold(4 * MINUTE + 30_000 + 10 * MINUTE, { includesExecution: true });
+    b.advance(655_000);
+    assertEquals(b.value.deadlineAt() > 4 * MINUTE + 30_000 + 655_000, true);
+    release();
+    // The thirty seconds of budget left remain for the run to finish.
+    assertEquals(b.value.deadlineAt(), BUDGET + 655_000);
+  });
+
   it("starts a fresh window for a wait opened after the held ones lapsed", () => {
     const b = budget(BUDGET + 60 * MINUTE);
     const stale = b.value.hold(MINUTE);
@@ -102,7 +133,7 @@ describe("approval wait budget", () => {
   it("never runs past the hard deadline, however many waits", () => {
     const b = budget();
     for (let wait = 0; wait < 3; wait++) {
-      const release = b.value.hold(undefined);
+      const release = b.value.hold(undefined, { includesExecution: true });
       b.advance(9 * MINUTE);
       release();
     }

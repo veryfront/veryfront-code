@@ -352,9 +352,9 @@ class Session implements HostedExecutorSession {
     return this.closed;
   }
 
-  readonly holdApprovalWait: HoldApprovalWait = (expiresAtMs) => {
+  readonly holdApprovalWait: HoldApprovalWait = (expiresAtMs, scope) => {
     if (!this.#budget || this.#stopped) return () => {};
-    return this.#budget.hold(expiresAtMs);
+    return this.#budget.hold(expiresAtMs, scope);
   };
 
   /** Stop at the budget's current end; a pause moves it, a settled wait may bring it closer. */

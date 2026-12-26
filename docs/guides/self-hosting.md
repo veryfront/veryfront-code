@@ -545,10 +545,12 @@ canonical authorizer must still validate the writer, terminal authority and
 consuming run. Missing, ambiguous or mismatched source bindings fail closed.
 
 `lifetimeMs` is the run's budget. A published agent's run that acts for its
-person can wait on the person's approval card for up to ten minutes; that wait
-does not count toward the budget. For those runs the allocation reaches at most
-one card wait (ten minutes and fifteen seconds) past the budget, and never past
-the run's own deadline. Every other run still ends at its budget.
+person can wait on the person's approval card for up to ten minutes, and on
+Veryfront running an approved action for up to six minutes more. That wait does
+not count toward the budget. For those runs the allocation reaches at most one
+such wait (sixteen minutes and fifteen seconds) past the budget, and never past
+the run's own deadline or the executor's 24-hour limit. Every other run still
+ends at its budget.
 HTTP application variables are not forwarded to the agent executor.
 
 The default allocation lifetime is five minutes and preparation defaults to thirty

@@ -50,6 +50,7 @@ import {
   waitForDelegatedApproval,
 } from "../hosted/delegated-user-approval.ts";
 import { ownValue } from "../hosted/delegated-user-http.ts";
+import type { ApprovalWaitScope } from "../hosted/approval-wait-budget.ts";
 import { sleep } from "#veryfront/utils/sleep.ts";
 import { brokerCredential, type ReadBrokerCredential } from "./runtime-admission-transport.ts";
 
@@ -454,9 +455,10 @@ function discardBody(response: Response): void {
 async function holdingApprovalWait<T>(
   approval: OpenedApproval,
   options: HostedPersonActionOptions | undefined,
+  scope: ApprovalWaitScope,
   wait: () => Promise<T>,
 ): Promise<T> {
-  const release = options?.holdApprovalWait?.(approval.expiresAtMs);
+  const release = options?.holdApprovalWait?.(approval.expiresAtMs, scope);
   try {
     return await wait();
   } finally {
@@ -480,13 +482,19 @@ async function settleApproval(
   const waitSignal = AbortSignal.any([scope.lifetime, callSignal]);
   try {
     return approvalToolOutcome(
-      await holdingApprovalWait(approval, options, () =>
-        waitForDelegatedApproval(
-          approvalReader(scope, approval.approvalId, waitSignal),
-          approval.expiresAtMs,
-          waitSignal,
-          scope.clock,
-        )),
+      // The wait goes on while the API runs the approved action, so the hold covers that too.
+      await holdingApprovalWait(
+        approval,
+        options,
+        { includesExecution: true },
+        () =>
+          waitForDelegatedApproval(
+            approvalReader(scope, approval.approvalId, waitSignal),
+            approval.expiresAtMs,
+            waitSignal,
+            scope.clock,
+          ),
+      ),
     );
   } catch {
     callSignal.throwIfAborted();
@@ -514,7 +522,7 @@ async function settleDelegatedApproval(
   let outcome: DelegatedApprovalClaimOutcome;
   try {
     // Only the wait pauses the budget; the resend after an approval counts as usual.
-    outcome = await holdingApprovalWait(approval, options, () =>
+    outcome = await holdingApprovalWait(approval, options, {}, () =>
       waitForDelegatedApproval(
         approvalReader(scope, approval.approvalId, waitSignal),
         approval.expiresAtMs,

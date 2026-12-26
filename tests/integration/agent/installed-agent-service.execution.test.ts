@@ -194,6 +194,9 @@ await withMockFetch(transport, () => __runWithOutboundFetchTransportForTests({ f
    assertStringIncludes(text, "p-1");
   }
   if (data.projectBroker) { assertEquals(asPersonSeen, false); assertEquals(personActions.length, 0); }
+  // Only a publication run that can act for its person may wait on an approval card: its
+  // allocation reaches one card wait (16 min 15 s) past the five-minute budget; others keep it.
+  assertEquals(currentRequest.hardDeadlineAt - currentRequest.requestedAt, data.personAction ? 300000 + 975000 : 300000);
   if (data.branchScope) { assertStringIncludes(wire, JSON.stringify({ branch: branchId }).slice(1,-1)); }
   for (const secret of ["private-stop-token", "api-auth-token", "source-read-token", "inference-token", "never-forward", "broker.synthetic.credential", data.token]) assertEquals(wire.includes(secret), false);
  } finally { await service.close(); await service.settled; await peerCleanup; }

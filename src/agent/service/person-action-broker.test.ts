@@ -308,16 +308,21 @@ describe("managed broker person actions", () => {
         const events: string[] = [];
         let f: ReturnType<typeof waiting> | undefined = undefined;
         f = waiting([status("pending"), final], {
-          holdApprovalWait(expiresAtMs) {
-            events.push(`hold ${new Date(expiresAtMs!).toISOString()} after ${f!.calls.length}`);
+          holdApprovalWait(expiresAtMs, scope) {
+            events.push(
+              `hold ${new Date(expiresAtMs!).toISOString()}${
+                scope?.includesExecution ? " and its execution" : ""
+              } after ${f!.calls.length}`,
+            );
             return () => events.push(`release after ${f!.calls.length}`);
           },
         });
         const outcome = await f.admitted();
         assertEquals(outcome.ok, expected);
-        // Held once the card opened, with the card's expiry; released after the last read.
+        // Held once the card opened, with the card's expiry and the action's execution;
+        // released after the last read.
         assertEquals(events, [
-          "hold 2026-12-21T10:10:00.000Z after 1",
+          "hold 2026-12-21T10:10:00.000Z and its execution after 1",
           "release after 3",
         ]);
       }
@@ -693,8 +698,12 @@ describe("managed broker delegated requests", () => {
         const events: string[] = [];
         let f: ReturnType<typeof waiting> | undefined = undefined;
         f = waiting([status("pending"), final as () => Response], answered, {
-          holdApprovalWait(expiresAtMs) {
-            events.push(`hold ${new Date(expiresAtMs!).toISOString()} after ${f!.calls.length}`);
+          holdApprovalWait(expiresAtMs, scope) {
+            events.push(
+              `hold ${new Date(expiresAtMs!).toISOString()}${
+                scope?.includesExecution ? " and its execution" : ""
+              } after ${f!.calls.length}`,
+            );
             return () => events.push(`release after ${f!.calls.length}`);
           },
         });

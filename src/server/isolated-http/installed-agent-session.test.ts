@@ -17,6 +17,7 @@ import {
   type InstalledProjectAgentSessionOptions,
 } from "./installed-agent-session.ts";
 import { APPROVAL_WAIT_ALLOWANCE_MS } from "#veryfront/agent/hosted/approval-wait-budget.ts";
+import { EXECUTOR_MAX_TIMEOUT_MS } from "#veryfront/agent/executor/protocol.ts";
 
 const sourceId = "00000000-0000-4000-8000-000000000099";
 const environmentId = "00000000-0000-4000-8000-000000000098";
@@ -153,6 +154,19 @@ describe("installed project agent sessions", () => {
     const other = resolve(await executor(), signal);
     assertEquals(other.request.hardDeadlineAt, budget);
     assertEquals("budgetDeadlineAt" in other, false);
+  });
+  it("never asks for more than the executor's own ceiling, however long the budget", async () => {
+    const resolve = createInstalledProjectAgentSessionResolver({
+      ...host(),
+      lifetimeMs: EXECUTOR_MAX_TIMEOUT_MS - 60_000,
+    });
+    const session = resolve(
+      await executor(1000 + EXECUTOR_MAX_TIMEOUT_MS + 3_600_000),
+      new AbortController().signal,
+      { approvalWaits: true },
+    );
+    assertEquals(session.request.hardDeadlineAt, 1000 + EXECUTOR_MAX_TIMEOUT_MS);
+    assertEquals(session.budgetDeadlineAt, 1000 + EXECUTOR_MAX_TIMEOUT_MS - 60_000);
   });
   for (const mismatch of ["owner", "project", "environment", "release", "branch"] as const) {
     it(`refuses an uninstalled ${mismatch} before allocation`, async () => {

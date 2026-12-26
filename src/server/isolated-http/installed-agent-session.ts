@@ -195,6 +195,8 @@ export function createInstalledProjectAgentSessionResolver(
       ? Math.min(
         budgetDeadlineAt + APPROVAL_WAIT_ALLOWANCE_MS,
         deadline,
+        // The session's own ceiling, which a budget near it would otherwise pass.
+        now + EXECUTOR_MAX_TIMEOUT_MS,
       )
       : budgetDeadlineAt;
     const request = parseHostedExecutorData(getHostedExecutorAllocationRequestSchema(), {

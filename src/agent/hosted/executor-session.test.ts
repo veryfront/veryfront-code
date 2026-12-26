@@ -847,8 +847,11 @@ describe("hosted executor session", () => {
     it("never runs past the hard deadline, even while a wait is still held", async () => {
       const { f, session } = await running();
       f.time.advanceBy(4 * MINUTE);
-      session.holdApprovalWait!(undefined);
-      f.time.advanceBy(budgeted.hardDeadlineAt - f.clock.now());
+      session.holdApprovalWait!(undefined, { includesExecution: true });
+      f.time.advanceBy(budgeted.hardDeadlineAt - f.clock.now() - 1);
+      await tick();
+      assertEquals(session.signal.aborted, false);
+      f.time.advanceBy(1);
       assertEquals((await session.closed).reason, "expired");
       await f.peerClosed();
     });
