@@ -564,7 +564,9 @@ describe("HTML navigation", () => {
       const failure = await projectSessionResponse(request, context, exchange);
       assertEquals(failure?.status, 503);
       assertEquals(failure?.headers.get("location"), null);
-      assertEquals(failure?.headers.getSetCookie(), []);
+      assertEquals(failure?.headers.getSetCookie(), [
+        cookie.split("=")[0] + "=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0",
+      ]);
       const success = await projectSessionResponse(
         request,
         context,

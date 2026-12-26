@@ -580,7 +580,9 @@ describe("project browser exchange", () => {
         exchange,
       );
       assertEquals(response?.status, 409);
-      assertEquals(response?.headers.getSetCookie(), []);
+      assertEquals(response?.headers.getSetCookie(), [
+        flow.split("=")[0] + "=; Path=/; Secure; HttpOnly; SameSite=None; Max-Age=0",
+      ]);
     }
     const current = await projectSessionResponse(
       navigation(callback, flow + "; authToken=new; " + local),
