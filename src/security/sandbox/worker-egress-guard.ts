@@ -46,6 +46,12 @@ import {
   beginRequestAttempt,
   type RequestAttempt,
 } from "#veryfront/platform/compat/http/request-timing.ts";
+import type {
+  ResolveWorkerHost,
+  WorkerEgressFetch,
+  WorkerEgressPinnedFetch,
+  WorkerEgressRedirect,
+} from "./worker-egress-types.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import {
   assertNativeRequestProcessing,
@@ -270,8 +276,6 @@ export function isPrivateAddressEgressBlock(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     IntrinsicReflectApply(WeakSetPrototypeHas, privateAddressEgressBlocks, [error]) as boolean;
 }
-
-export type ResolveWorkerHost = (hostname: string) => Promise<string[]>;
 
 export interface WorkerEgressSocksProxyConfig {
   hostname: string;
@@ -1596,29 +1600,6 @@ async function fetchThroughHttpBroker(
   });
   bindResponseMetadata(response, targetUrl, false);
   return sealHostResponse(response);
-}
-
-/** Fetch shape consumed by the worker egress guard. */
-export type WorkerEgressFetch = (
-  input: RequestInfo | URL,
-  init?: RequestInit,
-) => Promise<Response>;
-
-/** DNS-pinned transport seam used after the guard validates every address. */
-export type WorkerEgressPinnedFetch = (
-  url: URL,
-  addresses: readonly string[],
-  init: RequestInit,
-  tls?: import("#veryfront/platform/compat/http/pinned-fetch.ts").PinnedFetchTlsOptions,
-  onRequestDispatched?: () => void,
-  assertBeforeSend?: () => void,
-) => Promise<Response>;
-
-/** Redirect hop whose guarded destination request returned a response. */
-export interface WorkerEgressRedirect {
-  status: number;
-  fromUrl: URL;
-  toUrl: URL;
 }
 
 /** Dependencies for {@link guardedEgressFetch} (injectable for tests). */

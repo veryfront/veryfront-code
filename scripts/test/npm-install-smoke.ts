@@ -1895,6 +1895,17 @@ async function checkMinimumStarter(
     "node_modules/typescript/bin/tsc",
     "--noEmit",
   );
+  if (runtime === "node") {
+    console.log(`== ${label}: check the types of every public entry point`);
+    await writePublishedTypesProject(cwd);
+    await exec(
+      "library typecheck",
+      cwd,
+      "node_modules/typescript/bin/tsc",
+      "-p",
+      "published-types",
+    );
+  }
   if (runtime === "deno") {
     await Deno.copyFile(
       `${ROOT_DIR}/tests/node/minimum-runtimes/deno-cli.mjs`,
@@ -1927,6 +1938,50 @@ async function checkMinimumStarter(
       await stopDevServer(server);
     }
   }
+}
+
+/**
+ * Write a TypeScript project that imports every public entry point with
+ * library checking on. The starters turn `skipLibCheck` on, so their typecheck
+ * accepts a published declaration that does not compile.
+ */
+export async function writePublishedTypesProject(cwd: string): Promise<void> {
+  const { exports } = JSON.parse(
+    await Deno.readTextFile(`${cwd}/node_modules/veryfront/package.json`),
+  );
+  const entries = Object.keys(exports).filter((entry) =>
+    !entry.endsWith(".json") && !entry.includes("*")
+  );
+  if (entries.length === 0) {
+    fail("The installed veryfront package has no entry points");
+  }
+  await Deno.mkdir(`${cwd}/published-types`, { recursive: true });
+  await Deno.writeTextFile(
+    `${cwd}/published-types/index.ts`,
+    entries.map((entry, index) =>
+      `export type * as entry${index} from "veryfront${entry.slice(1)}";\n`
+    ).join(""),
+  );
+  await Deno.writeTextFile(
+    `${cwd}/published-types/tsconfig.json`,
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        lib: ["ES2023", "DOM", "DOM.Iterable"],
+        jsx: "react-jsx",
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        // Load only what the declarations refer to. By default TypeScript also
+        // loads every installed `@types` package, and `@types/mdx` does not
+        // compile with the React 19 types.
+        types: [],
+      },
+      files: ["index.ts"],
+    }),
+  );
 }
 
 export async function checkMinimumStarterPage(

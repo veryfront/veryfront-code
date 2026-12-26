@@ -6,6 +6,15 @@ import { getNativeDeno } from "./native-response.ts";
 import { NOT_SUPPORTED } from "#veryfront/errors/error-registry/general.ts";
 import { resolvePortableWebSocketUpgradeHeaders } from "./websocket-upgrade-options.ts";
 
+/**
+ * The Deno upgrade options this module sets. Declared here because published
+ * declarations resolve `Deno` to @deno/shim-deno, which lacks the native type.
+ */
+export interface DenoWebSocketUpgradeOptions {
+  protocol?: string;
+  idleTimeout?: number;
+}
+
 const DENO_WEBSOCKET_UPGRADE_CONFIG = {
   platform: "deno",
   runtimeName: "Deno",
@@ -63,7 +72,7 @@ function upgradeWebSocketDeno(
 export function resolveDenoWebSocketUpgradeOptions(
   request: Request,
   options?: WebSocketUpgradeOptions,
-): Deno.UpgradeWebSocketOptions | undefined {
+): DenoWebSocketUpgradeOptions | undefined {
   const headers = resolvePortableWebSocketUpgradeHeaders(
     request,
     options,
@@ -83,7 +92,7 @@ export function resolveDenoWebSocketUpgradeOptions(
  */
 export function resolveDenoUpgradeWebSocketOptions(
   options?: WebSocketUpgradeOptions,
-): Deno.UpgradeWebSocketOptions | undefined {
+): DenoWebSocketUpgradeOptions | undefined {
   const requestHeaders = new Headers({ Upgrade: "websocket" });
   if (options?.protocol !== undefined) {
     requestHeaders.set("Sec-WebSocket-Protocol", options.protocol);
@@ -102,7 +111,7 @@ export function resolveDenoUpgradeWebSocketOptions(
 function toDenoUpgradeWebSocketOptions(
   protocol: string | undefined,
   idleTimeout: number | undefined,
-): Deno.UpgradeWebSocketOptions | undefined {
+): DenoWebSocketUpgradeOptions | undefined {
   if (!protocol && idleTimeout === undefined) return undefined;
   return {
     ...(protocol ? { protocol } : {}),
