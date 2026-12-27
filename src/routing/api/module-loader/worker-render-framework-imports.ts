@@ -50,39 +50,50 @@ function sourceKeyOf(target: string): string {
 
 /** Key of the module a page's `veryfront` import binds. */
 const PAGE_ROOT_KEY = "#page-root";
-const WITHHELD_EXPORTS_KEY = "#withheld-exports";
+const ENVIRONMENT_EXPORTS_KEY = "#environment-exports";
 
-/** What a built module contains when it uses an export a render cannot serve. */
-const WITHHELD_EXPORT_MARK = "vf-withheld-export:";
-
-/** The `veryfront` exports that read the environment. */
-const WITHHELD_EXPORTS = ["getEnv", "defineConfigWithEnv"] as const;
+/** What a built module contains when it uses an export that reads the environment. */
+const ENVIRONMENT_EXPORT_MARK = "vf-environment-export:";
 
 /**
- * Generated modules. A render does not receive the project's environment, so
- * an export that reads it would answer wrongly. Its stand-in stays in the built
- * module only when the page uses it, however it was imported; see
- * `withheldExportOf`.
+ * Generated modules. The page's module graph has its own copy of the framework,
+ * which does not hold the request's environment, so the exports that read one
+ * read the worker's, where `process.env` is the project's during a render.
+ * Each stays in the built module only when the page uses it, however it was
+ * imported; see `environmentExportOf`.
  */
 const PAGE_ROOT_SOURCES: ReadonlyMap<string, string> = new Map([
   [
     PAGE_ROOT_KEY,
-    `export * from "./index.client";\nexport { ${
-      WITHHELD_EXPORTS.join(", ")
-    } } from "${WITHHELD_EXPORTS_KEY}";`,
+    `export * from "./index.client";
+export { getEnv, defineConfigWithEnv } from "${ENVIRONMENT_EXPORTS_KEY}";`,
   ],
   [
-    WITHHELD_EXPORTS_KEY,
-    WITHHELD_EXPORTS.map((name) =>
-      `export function ${name}() { throw new Error("${WITHHELD_EXPORT_MARK}${name}"); }`
-    ).join("\n"),
+    ENVIRONMENT_EXPORTS_KEY,
+    `import process from "node:process";
+import { defineConfigWithEnv as defineConfig } from "./index.client";
+const read = (name, key) => {
+  if (typeof key !== "string") throw new TypeError(name + " needs a variable name");
+  return process.env[key];
+};
+export function getEnv(key) {
+  return read("${ENVIRONMENT_EXPORT_MARK}getEnv", key);
+}
+export function defineConfigWithEnv(factory, envConfig) {
+  const name = "${ENVIRONMENT_EXPORT_MARK}defineConfigWithEnv";
+  return defineConfig(factory, envConfig ?? {
+    nodeEnv: read(name, "NODE_ENV") ?? read(name, "DENO_ENV") ?? "development",
+  });
+}`,
   ],
 ]);
 
-/** The `veryfront` export a built render module uses and cannot be served. */
-export function withheldExportOf(code: string): string | undefined {
-  const mark = code.indexOf(WITHHELD_EXPORT_MARK);
-  return mark === -1 ? undefined : /^\w+/.exec(code.slice(mark + WITHHELD_EXPORT_MARK.length))?.[0];
+/** The `veryfront` export a built render module reads the environment with. */
+export function environmentExportOf(code: string): string | undefined {
+  const mark = code.indexOf(ENVIRONMENT_EXPORT_MARK);
+  return mark === -1
+    ? undefined
+    : /^\w+/.exec(code.slice(mark + ENVIRONMENT_EXPORT_MARK.length))?.[0];
 }
 
 const RENDERED_FRAMEWORK_KEYS: ReadonlyMap<string, string> = new Map([

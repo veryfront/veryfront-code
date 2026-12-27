@@ -2255,6 +2255,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
       "pageModule",
       "layoutModules",
       "pageRender",
+      "projectEnv",
       "skills",
     ],
     "payload",
@@ -2300,6 +2301,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
   }
   const dependencyPinning = snapshotSSRDependencyPinning(request);
   const prepared = snapshotPreparedPageRender(request, layoutModulePaths.length, budget);
+  const projectEnv = readOptionalDataProperty(request, "projectEnv");
   return {
     type,
     id: requireString(
@@ -2324,6 +2326,7 @@ function snapshotRenderWorkerRequest(cloned: unknown, envelope: DataRecord): Ren
     ...dependencyPinning,
     sourceIntegrationPolicy,
     ...prepared,
+    ...(projectEnv.present ? { projectEnv: snapshotProjectEnv(projectEnv.value) } : {}),
     ...snapshotWorkerSkillCatalogField(request),
   };
 }
@@ -3522,7 +3525,13 @@ async function handleRenderSSR(
     req.sourceIntegrationPolicy,
     async () => {
       applyWorkerSkillCatalog(req.skills);
-      return await renderSSR(req, execution);
+      if (req.projectEnv === undefined) return await renderSSR(req, execution);
+      // Loaded only here, as for project work: it puts the project environment
+      // behind this process's own environment readers.
+      const { runWithTrustedProjectEnv } = await import(
+        "#veryfront/server/project-env/storage.ts"
+      );
+      return await runWithTrustedProjectEnv(req.projectEnv, {}, () => renderSSR(req, execution));
     },
   );
 }
@@ -3750,6 +3759,7 @@ async function renderPreparedPage(
     loadPreparedModule(module, {
       logicalModuleId,
       sourceIntegrationPolicy: req.sourceIntegrationPolicy,
+      projectEnv: req.projectEnv,
       kind: "page",
     });
   const component = (mod: Record<string, unknown>, label: string): unknown => {

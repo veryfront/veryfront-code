@@ -24,6 +24,7 @@ import {
   getTrustedProjectEnvIdentity,
   runWithTrustedProjectEnv,
 } from "#veryfront/server/project-env/storage.ts";
+import { withoutServerOnlyVariables } from "#veryfront/security/sandbox/worker-project-env.ts";
 import type { HandlerContext } from "../../types.ts";
 
 /** Describing a module and building a system prompt hold up the start of a run. */
@@ -31,14 +32,10 @@ export const PREPARATION_TIMEOUT_MS = 60_000;
 /** A run's own deadline ends its work. This only bounds a run that has none. */
 export const PROJECT_RUN_TIMEOUT_MS = 7 * 24 * 60 * 60_000;
 
-/** Variables that hold the run's own credential, which stays in the server. */
-const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
-
 /** What the project worker may see of the active project environment. */
 async function snapshotWorkerContext(describes: boolean) {
   // Environments of one release share its descriptions, so none of them shapes one.
-  const projectEnv: Record<string, string> = describes ? {} : { ...getProjectEnvSnapshot() };
-  for (const name of SERVER_ONLY_VARIABLES) delete projectEnv[name];
+  const projectEnv = withoutServerOnlyVariables(describes ? {} : getProjectEnvSnapshot());
   const environment = describes ? {} : { ...getTrustedProjectEnvIdentity() };
   const context = await runWithTrustedProjectEnv(
     projectEnv,

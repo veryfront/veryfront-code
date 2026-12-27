@@ -39,8 +39,8 @@ import {
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
+  assertEnvironmentAvailable,
   assertRegistryPackages,
-  assertRenderedExports,
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
@@ -2950,6 +2950,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`transpiled size ${js.length} bytes`);
       dataImports?.assertRemoved(js);
       if (workerRender) assertRenderedExports(js);
+      if (workerRender) assertEnvironmentAvailable(js);
       // A compiled binary loads the installed files of a package instead.
       if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 

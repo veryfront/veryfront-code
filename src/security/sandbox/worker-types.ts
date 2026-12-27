@@ -317,6 +317,8 @@ export interface RenderSSRRequest {
   /** Prepared layouts, in `layoutModulePaths` order. */
   layoutModules?: PreparedWorkerModule[];
   pageRender?: IsolatedPageRenderContext;
+  /** What the page reads as its environment. Without it, reading one is an error. */
+  projectEnv?: Record<string, string>;
   /** Project skill metadata registered before the worker loads a project module. */
   skills?: WorkerSkillCatalog;
 }
