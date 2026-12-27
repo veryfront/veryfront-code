@@ -63,7 +63,11 @@ it("asks the host to confirm the start of a call that the run's checker approved
                   const call = { ...context, toolCallId: "call-1" };
                   outcomes.push(await requireToolApproval("pay", {}, { amount: 10 }, call));
                   outcomes.push(
-                    await confirmApprovedToolStart(call).then(() => "ran", () => "refused"),
+                    await confirmApprovedToolStart({
+                      toolName: "pay",
+                      approved: true,
+                      toolCallId: "call-1",
+                    }).then(() => "ran", () => "refused"),
                   );
                   controller.close();
                 },

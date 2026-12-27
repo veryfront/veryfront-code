@@ -12,8 +12,7 @@ import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import { inheritAccountApprovalRules } from "./account-approval-rules.ts";
-import type { ToolApprovalGate } from "./approval.ts";
-import type { ToolExecutionContext } from "./types.ts";
+import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 
 /** One approved call that is about to run. */
 export interface ApprovedToolStart {
@@ -72,8 +71,23 @@ export interface ApprovedToolStarts {
   run<T>(operation: () => T): T;
 }
 
+interface StartingCall {
+  toolName: string;
+  /** Whether the tool asked for an approval of its own, which was given. */
+  approved: boolean;
+  toolCallId?: string;
+  abortSignal?: AbortSignal;
+}
+
 interface StartScope {
-  confirm(toolCallId: string | undefined, signal?: AbortSignal): Promise<void>;
+  confirm(call: StartingCall): Promise<void>;
+}
+
+interface ApprovedCall {
+  toolName: string;
+  approvalIds: string[];
+  /** Set once the start was asked for. Every start of this call shares the one answer. */
+  start?: Promise<void>;
 }
 
 const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
@@ -103,49 +117,64 @@ export function createApprovedToolStarts(
 ): ApprovedToolStarts {
   const attemptId = randomUUID();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const approvals = createPrivateMap<string, { toolName: string; approvalIds: string[] }>();
+  const calls = createPrivateMap<string, ApprovedCall>();
+
+  const askToStart = async (
+    { toolName, approvalIds }: ApprovedCall,
+    toolCallId: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<void> => {
+    const timeout = apply(signalTimeout, AbortSignal, [timeoutMs]) as AbortSignal;
+    const waiting = signal ? joinPrivateAbortSignals(signal, timeout) : timeout;
+    let answer: unknown;
+    try {
+      const start = freeze({ approvalIds: freeze(approvalIds), attemptId, toolName, toolCallId });
+      answer = await untilAborted(confirm(start, waiting), waiting);
+    } catch (error) {
+      if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
+      refuseStart(toolName, error);
+    }
+    if (answer !== "confirmed") refuseStart(toolName);
+  };
 
   const scope: StartScope = {
-    confirm: async (toolCallId, signal) => {
+    confirm: async ({ toolName, approved, toolCallId, abortSignal }) => {
       const key = callKey(toolCallId);
-      const approved = key === undefined ? undefined : approvals.get(key);
-      if (key === undefined || approved === undefined) return;
-      approvals.delete(key);
-      const { toolName, approvalIds } = approved;
-      const timeout = apply(signalTimeout, AbortSignal, [timeoutMs]) as AbortSignal;
-      const waiting = signal ? joinPrivateAbortSignals(signal, timeout) : timeout;
-      let answer: unknown;
-      try {
-        const start = freeze({ approvalIds: freeze(approvalIds), attemptId, toolName, toolCallId });
-        answer = await untilAborted(confirm(start, waiting), waiting);
-      } catch (error) {
-        if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
-        refuseStart(toolName, error);
-      }
-      if (answer !== "confirmed") refuseStart(toolName);
+      const call = key === undefined ? undefined : calls.get(key);
+      if (call) await (call.start ??= askToStart(call, toolCallId, abortSignal));
+      // The approval was given, so it must be here to be named.
+      else if (approved) refuseStart(toolName);
     },
+  };
+  /** Forget the approvals of a call that will not start. */
+  const forget = (key: string | undefined) => {
+    if (key !== undefined && calls.get(key)?.start === undefined) calls.delete(key);
   };
 
   return {
     gate: (gate) =>
       inheritAccountApprovalRules(async (request, signal) => {
-        const decision = await gate(request, signal);
         const key = callKey(request.toolCallId);
-        if (decision.approved !== true || decision.outcome !== "approved") {
-          if (key !== undefined) approvals.delete(key);
-          return decision;
+        let decision: ToolApprovalDecision | undefined;
+        try {
+          decision = await gate(request, signal);
+        } finally {
+          if (decision?.approved !== true || decision.outcome !== "approved") forget(key);
         }
+        if (decision.approved !== true || decision.outcome !== "approved") return decision;
         const { approvalId } = decision;
         // An approval that cannot be named at the start must not let the call run.
         if (approvalId === undefined || key === undefined || currentStarts.getStore() !== scope) {
           return refuseStart(request.toolName);
         }
-        const known = approvals.get(key) ?? { toolName: request.toolName, approvalIds: [] };
+        let known = calls.get(key);
+        // A call that already started is over, so a reused call id begins a new one.
+        if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
         for (let index = 0; index < known.approvalIds.length; index++) {
           if (known.approvalIds[index] === approvalId) return decision;
         }
         pushPrivateArray(known.approvalIds, approvalId);
-        approvals.set(key, known);
+        calls.set(key, known);
         return decision;
       }, gate),
     run: (operation) => currentStarts.run(scope, operation),
@@ -156,8 +185,6 @@ export function createApprovedToolStarts(
  * @internal Call directly before the code of a tool runs, after its last approval. Resolves
  * when the call used no approval or its start is confirmed, and rejects otherwise.
  */
-export async function confirmApprovedToolStart(
-  context: Pick<ToolExecutionContext, "toolCallId" | "abortSignal"> | undefined,
-): Promise<void> {
-  await currentStarts.getStore()?.confirm(context?.toolCallId, context?.abortSignal);
+export async function confirmApprovedToolStart(call: StartingCall): Promise<void> {
+  await currentStarts.getStore()?.confirm(call);
 }

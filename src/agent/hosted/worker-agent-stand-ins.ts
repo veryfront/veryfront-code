@@ -176,13 +176,19 @@ function createToolStandIn(
       if (unsupported.length > 0) {
         throw NOT_SUPPORTED.create({ detail: `This tool ${cannotRun(unsupported)}` });
       }
-      await confirmApprovedToolStart(context);
+      // `dynamicTool` asked for the approval before it called this function.
+      const approved = description.approval !== undefined;
+      await confirmApprovedToolStart({
+        toolName: description.id ?? source.exportName,
+        approved,
+        toolCallId: context?.toolCallId,
+        abortSignal: context?.abortSignal,
+      });
       const output = await run({
         op: "call-tool",
         ...source,
         input: input as never,
-        // `dynamicTool` asked for the approval before it called this function.
-        approved: description.approval !== undefined,
+        approved,
         context: toToolContext(context),
       }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
       return (output as { result?: unknown }).result;

@@ -21,6 +21,7 @@ const REQUEST: ToolApprovalRequest = {
   input: {},
   policy: {},
 };
+const CALL = { toolName: "pay", toolCallId: "call-1", approved: false };
 const approval = (approvalId?: string): ToolApprovalDecision => ({
   approved: true,
   outcome: "approved",
@@ -38,7 +39,7 @@ async function attempt(
     for (const decision of decisions) {
       await starts.gate(() => Promise.resolve(decision))(REQUEST, signal);
     }
-    await confirmApprovedToolStart({ toolCallId: "call-1", abortSignal: signal });
+    await confirmApprovedToolStart({ ...CALL, abortSignal: signal });
   });
 }
 
@@ -107,7 +108,7 @@ describe("createApprovedToolStarts", () => {
     };
     await attempt(confirm, []);
     await attempt(confirm, [approval("a"), { approved: false, outcome: "denied" }]);
-    await confirmApprovedToolStart({ toolCallId: "call-1" });
+    await confirmApprovedToolStart(CALL);
   });
 
   it("keeps the approvals of a reused call id apart by its occurrence", async () => {
@@ -123,7 +124,7 @@ describe("createApprovedToolStarts", () => {
       });
     const approve = (id: string, toolName: string) =>
       starts.gate(() => Promise.resolve(approval(id)))({ ...REQUEST, toolName });
-    const start = () => confirmApprovedToolStart({ toolCallId: "call-1" });
+    const start = () => confirmApprovedToolStart(CALL);
     const [first, second] = [{ id: "call-1" }, { id: "call-1" }];
     await inTurn(first, () => approve("a", "pay"));
     await inTurn(second, () => approve("b", "refund"));
@@ -131,5 +132,54 @@ describe("createApprovedToolStarts", () => {
     assertEquals(seen, [["refund", ["b"]]]);
     await inTurn(first, start);
     assertEquals(seen, [["refund", ["b"]], ["pay", ["a"]]]);
+  });
+
+  it("gives parallel starts of one call the same answer", async () => {
+    let asked = 0;
+    const starts = createApprovedToolStarts(async () => {
+      asked++;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return "refused";
+    });
+    await starts.run(async () => {
+      await starts.gate(() => Promise.resolve(approval("a")))(REQUEST);
+      const start = () => confirmApprovedToolStart(CALL).then(() => "ran", () => "refused");
+      assertEquals(await Promise.all([start(), start()]), ["refused", "refused"]);
+      assertEquals(await start(), "refused");
+    });
+    assertEquals(asked, 1);
+  });
+
+  it("refuses a call whose given approval is not at hand", async () => {
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    await starts.run(async () => {
+      await starts.gate(() => Promise.resolve(approval("a")))(REQUEST);
+      await assertRejects(
+        () => confirmApprovedToolStart({ ...CALL, toolCallId: "call-2", approved: true }),
+        VeryfrontError,
+        "was not confirmed",
+      );
+    });
+  });
+
+  it("forgets an approval when a later one of the call is interrupted", async () => {
+    const seen: unknown[] = [];
+    const starts = createApprovedToolStarts(({ approvalIds }) => {
+      seen.push(approvalIds);
+      return Promise.resolve("confirmed");
+    });
+    await starts.run(async () => {
+      await starts.gate(() => Promise.resolve(approval("a")))(REQUEST);
+      await assertRejects(
+        () => starts.gate(() => Promise.reject(new Error("interrupted")))(REQUEST),
+        Error,
+        "interrupted",
+      );
+      await confirmApprovedToolStart(CALL);
+      assertEquals(seen, []);
+      await starts.gate(() => Promise.resolve(approval("b")))(REQUEST);
+      await confirmApprovedToolStart(CALL);
+      assertEquals(seen, [["b"]]);
+    });
   });
 });
