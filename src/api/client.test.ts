@@ -264,6 +264,53 @@ void checkTypes;
 
 // Exercise the canonical decoder boundary rather than a transport that already decoded emptiness.
 describe("contract response decoding", () => {
+  it("reads masked environment variable metadata and reports missing lookup keys", async () => {
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const variable = {
+      id: "33333333-3333-4333-8333-333333333333",
+      key: "DATABASE_URL",
+      value: "********",
+      has_value: true,
+      secret: true,
+      created_at: "2026-01-01T10:00:00.000Z",
+      updated_at: "2026-01-02T10:00:00.000Z",
+    } satisfies ApiResult<"getEnvironmentVariable", false>;
+    const lookup = {
+      data: [variable],
+      missing: ["CACHE_URL"],
+    } satisfies ApiResult<"lookupEnvironmentVariables", false>;
+    const path = {
+      project_reference: "my-project",
+      environment_id: "22222222-2222-4222-8222-222222222222",
+    };
+    const base = `/projects/my-project/environments/${path.environment_id}`;
+    const api = createRuntimeApi({
+      transport: {
+        request(route, init = {}) {
+          assertEquals(init.method, "GET");
+          const single = route === `${base}/variables/DATABASE_URL`;
+          if (!single) assertEquals(route, `${base}/variable-keys?keys=DATABASE_URL%2CCACHE_URL`);
+          return readVeryfrontApiResponse(
+            Response.json(single ? variable : lookup),
+            init,
+            "https://api.veryfront.org" + route,
+          );
+        },
+      },
+    });
+    const found = await api.getEnvironmentVariable({ path: { ...path, key: variable.key } });
+    const result = await api.lookupEnvironmentVariables({
+      path,
+      query: { keys: "DATABASE_URL,CACHE_URL" },
+    });
+    assertEquals(found, variable);
+    assertEquals(result.data, [variable]);
+    assertEquals(result.missing, ["CACHE_URL"]);
+  });
+
   it("accepts bodyless 200 successes with the canonical decoder", async () => {
     const { readVeryfrontApiResponse } = await import(
       "#veryfront/platform/adapters/veryfront-api-transport.ts"

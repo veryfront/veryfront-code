@@ -2994,6 +2994,12 @@
     "module": "agents"
   },
   {
+    "operationId": "lookupEnvironmentVariables",
+    "domain": "runtime",
+    "internal": false,
+    "module": "runtime"
+  },
+  {
     "operationId": "mergeBranch",
     "domain": "projects",
     "internal": false,

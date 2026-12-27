@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "fd533bfff0e5752510ca430963b8daac75bd069c51b102a1794ed8fbca1d184a",
+  "sha256": "533423f08f49d563e38a593579437872a3e0d427854805c3e50451e64e0938e1",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -43,5 +43,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
     "change": "Apply only the optional exact name query parameter on listEnvironments."
+  },
+  "environmentVariableMetadataAndLookup": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10242,
+    "commit": "5274e4a544a0e13f7babc34c2e4a5429a1b3ec81",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "54766cb5c5d5d71445137ce623f14f5a77ad4b7cb42457d197a37927788bfe8b",
+    "change": "Add secret, created_at and updated_at to variable create, get, update, write and list responses and add lookupEnvironmentVariables."
   }
 }

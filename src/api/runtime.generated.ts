@@ -768,6 +768,27 @@ export function createRuntimeApi(config: ApiConfig) {
         args[0],
         args[1],
       ),
+    lookupEnvironmentVariables: (
+      ...args: ApiArgs<"lookupEnvironmentVariables">
+    ): Promise<ApiResult<"lookupEnvironmentVariables", false>> =>
+      callOperation<"lookupEnvironmentVariables", false>(
+        config,
+        {
+          "route": "/projects/{project_reference}/environments/{environment_id}/variable-keys",
+          "method": "GET",
+          "parameters": [{ "name": "project_reference", "in": "path", "required": true }, {
+            "name": "environment_id",
+            "in": "path",
+            "required": true,
+          }, { "name": "keys", "in": "query", "required": true }],
+          "bodyRequired": false,
+          "media": [],
+          "raw": false,
+          "emptyStatuses": [],
+        },
+        args[0],
+        args[1],
+      ),
     readCacheEntries: (
       ...args: ApiArgs<"readCacheEntries">
     ): Promise<ApiResult<"readCacheEntries", false>> =>
