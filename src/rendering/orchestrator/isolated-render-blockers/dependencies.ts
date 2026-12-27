@@ -1,8 +1,12 @@
+import { unsupportedDependencySnapshot } from "../../isolated-dependencies.ts";
 import type { IsolatedRenderSupportInput } from "./types.ts";
 
-export function dependencyBlocker(input: IsolatedRenderSupportInput): string | undefined {
-  const dependencyPinning = input.options.dependencyPinningCacheKey;
-  return dependencyPinning !== undefined && dependencyPinning !== "off"
-    ? "dependency-pinned React versions"
-    : undefined;
+export function dependencyBlocker(
+  { options }: IsolatedRenderSupportInput,
+): Promise<string | undefined> {
+  return unsupportedDependencySnapshot({
+    cacheKey: options.dependencyPinningCacheKey,
+    dependencies: options.dependencyPinningDependencies,
+    configuredVersions: options.dependencyPinningConfiguredVersions,
+  });
 }
