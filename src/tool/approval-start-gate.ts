@@ -13,10 +13,12 @@ import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import {
   inheritAccountApprovalRules,
   isPlatformApprovalGate,
+  markPlatformApproval,
   markPlatformApprovalGate,
 } from "./account-approval-rules.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
@@ -109,8 +111,21 @@ const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
 /** Whether this process confirms starts. It holds where the context of a run is lost, too. */
 let confirmsStarts = false;
 
+const startRefusals = createPrivateWeakStore<object, true>();
+
+/** @internal Whether `error` kept an approved call from starting, so nothing of it was sent. */
+export function isApprovedStartRefusal(error: unknown): boolean {
+  return typeof error === "object" && error !== null && startRefusals.get(error) === true;
+}
+
+function refuse(options: { detail: string; cause?: unknown }): never {
+  const error = PERMISSION_DENIED.create(options);
+  startRefusals.set(error, true);
+  throw error;
+}
+
 function refuseStart(toolName: string, cause?: unknown): never {
-  throw PERMISSION_DENIED.create({
+  refuse({
     detail: `The approved ${toolName} call was not started, because its start was not confirmed. ` +
       "It may already have run.",
     cause,
@@ -119,7 +134,7 @@ function refuseStart(toolName: string, cause?: unknown): never {
 
 /** A call that may have been approved does not run on the guess that it was not. */
 function refuseUntracked(toolName: string): never {
-  throw PERMISSION_DENIED.create({
+  refuse({
     detail: `The ${toolName} call was not started, because the server cannot tell whether it was ` +
       "approved. Its approval is no longer linked to the call.",
   });
@@ -186,6 +201,7 @@ export function createApprovedToolStarts(
           }
         }
         if (decision.approved !== true || decision.outcome !== "approved") return decision;
+        markPlatformApproval(decision);
         const { approvalId } = decision;
         // An approval that cannot be named at the start must not let the call run.
         if (approvalId === undefined || key === undefined || currentStarts.getStore() !== scope) {

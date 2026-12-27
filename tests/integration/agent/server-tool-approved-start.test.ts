@@ -1,8 +1,14 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createEphemeralAgentWithRuntimeOptions } from "#veryfront/agent/factory.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import {
+  admitTerminalDispatch,
+  createTerminalRunControl,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { snapshotAgentToolApprovalRules } from "#veryfront/agent/tool-approval-rules.ts";
 import {
@@ -228,6 +234,91 @@ describe("an approved tool that runs in the server", () => {
       )
     );
     assertEquals(events, ["start approval-1", "ran"]);
+  });
+
+  it("does not run outside its run when the app wrapped the gate", async () => {
+    const ran: string[] = [];
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const gate = starts.gate(() =>
+      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+    );
+    const requestToolApproval = await runWithToolCallOccurrences(() =>
+      starts.run(() =>
+        runWithToolCallOccurrenceDispatch(
+          { id: "call-1" },
+          () =>
+            AsyncLocalStorage.bind((...request: Parameters<ToolApprovalGate>) => gate(...request)),
+        )
+      )
+    );
+    const pay = tool({ ...base, id: "pay", approval, execute: () => ran.push("ran") }) as Tool;
+    await assertRejects(
+      () =>
+        executeConfiguredTool("pay", {}, { pay }, { toolCallId: "call-1", requestToolApproval }),
+      Error,
+      "cannot tell whether it was approved",
+    );
+    assertEquals(ran, []);
+  });
+
+  it("runs a tool the app calls itself under its own gate, inside a run", async () => {
+    const ran: string[] = [];
+    const starts = createApprovedToolStarts(() => Promise.resolve("refused"));
+    const pay = tool({ ...base, id: "pay", approval, execute: () => ran.push("ran") }) as Tool;
+    await runWithToolCallOccurrences(() =>
+      starts.run(() =>
+        runWithToolCallOccurrenceDispatch({ id: "call-1" }, () =>
+          pay.execute({}, {
+            toolCallId: "the-app's-own-id",
+            requestToolApproval: () => Promise.resolve({ approved: true, outcome: "approved" }),
+          }))
+      )
+    );
+    assertEquals(ran, ["ran"]);
+  });
+
+  it("tells a refused start of finalize apart from an unknown outcome", async () => {
+    let sent = 0;
+    const starts = createApprovedToolStarts(() => Promise.resolve("refused"));
+    const requestToolApproval = starts.gate(() =>
+      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+    );
+    const source = markTrustedPlatformSource(wrapRemoteToolSourceWithMcpPolicy({
+      id: "platform",
+      listTools: () =>
+        Promise.resolve([{
+          name: "finalize",
+          description: "Finish",
+          parameters: { type: "object" },
+        }]),
+      executeTool: () => Promise.resolve(++sent),
+    }, mcpPolicy));
+    const control = createTerminalRunControl({ runId: "run-1" });
+    const context = control.bind({ runId: "run-1", toolCallId: "call-1", requestToolApproval });
+    admitTerminalDispatch(
+      context,
+      { callId: "call-1", callName: "finalize", agentId: "payer", turn: {}, owner: [] } as never,
+      () => Promise.resolve(),
+    );
+    await assertRejects(
+      () =>
+        runWithToolCallOccurrences(() =>
+          starts.run(() =>
+            runWithToolCallOccurrenceDispatch({ id: "call-1" }, () =>
+              executeConfiguredTool(
+                "finalize",
+                { status: "completed", output: {} },
+                { finalize: true },
+                context,
+                ["finalize"],
+                [source],
+              ))
+          )
+        ),
+      Error,
+      "was not started",
+    );
+    assertEquals([sent, control.signal.aborted], [0, false]);
   });
 
   it("does not run with a platform approval that is not tracked", async () => {

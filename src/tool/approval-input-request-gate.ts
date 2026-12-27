@@ -27,6 +27,7 @@ import {
 import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
+  markPlatformApproval,
   markPlatformApprovalGate,
   parseAccountApprovalRules,
   type ReadAccountApprovalRules,
@@ -725,7 +726,7 @@ function createGate(
       throw error;
     }
     await announce("updated", current);
-    const decision = toDecision(current);
+    const decision = markPlatformApproval(toDecision(current));
     if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;

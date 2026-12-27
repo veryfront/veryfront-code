@@ -1,3 +1,4 @@
+import { isApprovedStartRefusal } from "#veryfront/tool/approval-start-gate.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
@@ -296,7 +297,9 @@ class TerminalRunControl {
       let result: unknown;
       try {
         result = await execute();
-      } catch {
+      } catch (error) {
+        // Its approved start was not confirmed, so nothing was written.
+        if (isApprovedStartRefusal(error)) throw error;
         // The first write may have committed before its reply was lost. The
         // same authenticated call reconciles through the idempotent API kernel.
         try {

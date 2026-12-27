@@ -65,6 +65,20 @@ export function markPlatformApprovalGate(gate: ToolApprovalGate): ToolApprovalGa
   return gate;
 }
 
+/** Approvals the platform keeps. They stay known as such when an app wraps the gate that gave them. */
+const platformDecisions = createPrivateWeakStore<object, true>();
+
+/** @internal Record that the platform keeps the approval `decision` tells of. */
+export function markPlatformApproval<T extends object>(decision: T): T {
+  platformDecisions.set(decision, true);
+  return decision;
+}
+
+/** @internal Whether the platform keeps the approval `decision` tells of. */
+export function isPlatformApproval(decision: object): boolean {
+  return platformDecisions.get(decision) === true;
+}
+
 /** @internal Whether the platform keeps the approvals of `gate`, also when a host wrapped it. */
 export function isPlatformApprovalGate(gate: unknown): boolean {
   return typeof gate === "function" && platformGates.get(gate) === true;
