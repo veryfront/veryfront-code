@@ -414,6 +414,7 @@ describe("contract response decoding", () => {
       },
       next_run_at: "2026-12-28T06:00:00.000Z",
     } as const;
+    let createStatus = 201;
     const api = createExecutionApi({
       transport: {
         request(path, init = {}) {
@@ -421,7 +422,7 @@ describe("contract response decoding", () => {
           const readBody = path.endsWith("/schedules") ? { data: [record] } : record;
           const body = created ? { schedule: record } : readBody;
           return readVeryfrontApiResponse(
-            Response.json(body, { status: created ? 201 : 200 }),
+            Response.json(body, { status: created ? createStatus : 200 }),
             init,
             "https://api.veryfront.org" + path,
           );
@@ -437,8 +438,13 @@ describe("contract response decoding", () => {
       path: project,
       body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
     });
+    createStatus = 200;
+    const reused = await api.createSchedule({
+      path: project,
+      body: { name: "Daily", target: { kind: "task", id: "daily" }, schedule: record.schedule },
+    });
     assert(page.data[0]);
-    for (const result of [page.data[0], found, updated, created.schedule]) {
+    for (const result of [page.data[0], found, updated, created.schedule, reused.schedule]) {
       assertEquals(result.cron, result.schedule);
       assertEquals(result.runtime_target.kind, result.runtime_target_kind);
       assertEquals(result.runtime_target.environment_id, result.runtime_target_environment_id);
