@@ -23,6 +23,7 @@ import {
 import { recordApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
+  type ApprovedToolStarts,
   confirmApprovedToolStart,
   createApprovedToolStarts,
 } from "#veryfront/tool/approval-start-gate.ts";
@@ -44,12 +45,10 @@ type ToolApprovalCarrier =
 
 type ToolApprovalCapability = Readonly<{
   runId: string;
-  /** Asks for a call whose tool runs in this process, which confirms its start itself. */
   gate: ToolApprovalGate;
-  /** Asks for a tool that runs in the project's executor, and confirms the start before it says yes. */
-  projectToolGate: ToolApprovalGate;
-  /** Runs an attempt of the run, so that its approved calls can confirm their start. */
-  runAttempt: <T>(operation: () => T) => T;
+  /** The run's approvals and the calls they let start, when the platform confirms each start. */
+  starts?: ApprovedToolStarts;
+  lifetime?: AbortSignal;
 }>;
 
 const capabilities = createPrivateWeakStore<ToolApprovalCarrier, ToolApprovalCapability>();
@@ -77,27 +76,7 @@ export function registerHostedToolApprovalCapability(
     fetch: input.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
   });
   const gate = createInputRequestApprovalGate(approvalApi);
-  // An approved call's platform requests name the hash of the exact request that was approved.
-  const recorded: ToolApprovalGate = async (request, signal) => {
-    const decision = await gate(request, signal);
-    const approvedOccurrence = getCurrentToolCallOccurrenceIdentity();
-    if (
-      decision.approved && decision.outcome === "approved" && approvedOccurrence &&
-      approvedOccurrence.toolCallId === request.toolCallId
-    ) {
-      recordApprovedToolCallArguments(
-        approvedOccurrence.occurrenceId,
-        await toolCallRequestSha256(request.toolName, request.input),
-      );
-    }
-    return decision;
-  };
-  const starts = confirmsApprovedStarts()
-    ? createApprovedToolStarts(confirmStartWithPlatform(approvalApi))
-    : undefined;
-  const runAttempt = <T>(operation: () => T): T => starts ? starts.run(operation) : operation();
-  const tracked = starts ? starts.gate(inheritAccountApprovalRules(recorded, gate)) : recorded;
-  const bind = (runsInExecutor: boolean): ToolApprovalGate => (request, signal) => {
+  const bound: ToolApprovalGate = (request, signal) => {
     const combined = lifetime && signal
       ? joinPrivateAbortSignals(lifetime, signal)
       : lifetime ?? signal;
@@ -105,51 +84,57 @@ export function registerHostedToolApprovalCapability(
     // The approval has its own deadline: the run's session stays open until it settles, so a wait longer than
     // the session's idle timeout is not cut short.
     const release = holdRun(input.runId);
-    const occurrence = getCurrentToolCallOccurrenceIdentity();
-    // An executor may ask over a channel, outside the scope of the attempt it belongs to.
-    const ask = () =>
-      runAttempt(async () => {
-        const decision = await tracked(request, combined);
-        // The tool runs as soon as the executor has this answer, so its start is confirmed first.
-        if (starts && runsInExecutor && decision.approved) {
-          await confirmApprovedToolStart({
-            toolName: request.toolName,
-            approved: true,
-            gated: true,
-            context: {
-              ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
-              ...(combined === undefined ? {} : { abortSignal: combined }),
-            },
-          });
-        }
-        return decision;
-      });
-    if (!request.toolCallId || occurrence?.toolCallId === request.toolCallId) {
-      return ask().finally(release);
-    }
-    // Metadata-only channel dispatch may have no local engine scope. A call the platform admitted
-    // is asked under its admitted occurrence, the one its platform requests name; any other gets a
-    // fresh host occurrence. Either way a reused provider id cannot replay a previous approval.
-    const call = { id: request.toolCallId };
-    const admitted = getCurrentToolCallAdmissionReceipt();
-    return runWithToolCallOccurrences(() => {
-      if (admitted && admitted.toolCallId === request.toolCallId) {
-        bindToolCallStartOccurrence(call, admitted.occurrenceId);
-      } else {
-        introduceToolCallOccurrence(call);
+    // An approved call's platform requests name the hash of the exact request that was approved.
+    const ask = async () => {
+      const decision = await gate(request, combined);
+      const approvedOccurrence = getCurrentToolCallOccurrenceIdentity();
+      if (
+        decision.approved && decision.outcome === "approved" && approvedOccurrence &&
+        approvedOccurrence.toolCallId === request.toolCallId
+      ) {
+        recordApprovedToolCallArguments(
+          approvedOccurrence.occurrenceId,
+          await toolCallRequestSha256(request.toolName, request.input),
+        );
       }
-      return runWithToolCallOccurrenceDispatch(call, ask);
-    }).finally(release);
+      return decision;
+    };
+    return runInCallDispatch(request.toolCallId, ask).finally(release);
   };
+  const starts = confirmsApprovedStarts()
+    ? createApprovedToolStarts(confirmStartWithPlatform(approvalApi))
+    : undefined;
+  const asking = inheritAccountApprovalRules(bound, gate);
   capabilities.set(
     target,
     freeze({
       runId: input.runId,
-      gate: inheritAccountApprovalRules(bind(false), gate),
-      projectToolGate: inheritAccountApprovalRules(bind(true), gate),
-      runAttempt,
+      // Outside the dispatch `bound` may open: an approval belongs to the call that asked, which then starts.
+      gate: starts ? starts.gate(asking) : asking,
+      ...(starts ? { starts } : {}),
+      ...(lifetime ? { lifetime } : {}),
     }),
   );
+}
+
+/** Run `operation` in the dispatch of the call it works for, opening one when that call has none here. */
+function runInCallDispatch<T>(toolCallId: string | undefined, operation: () => T): T {
+  if (!toolCallId || getCurrentToolCallOccurrenceIdentity()?.toolCallId === toolCallId) {
+    return operation();
+  }
+  // Metadata-only channel dispatch may have no local engine scope. A call the platform admitted
+  // is asked under its admitted occurrence, the one its platform requests name; any other gets a
+  // fresh host occurrence. Either way a reused provider id cannot replay a previous approval.
+  const call = { id: toolCallId };
+  const admitted = getCurrentToolCallAdmissionReceipt();
+  return runWithToolCallOccurrences(() => {
+    if (admitted && admitted.toolCallId === toolCallId) {
+      bindToolCallStartOccurrence(call, admitted.occurrenceId);
+    } else {
+      introduceToolCallOccurrence(call);
+    }
+    return runWithToolCallOccurrenceDispatch(call, operation);
+  });
 }
 
 /**
@@ -165,13 +150,7 @@ export function inheritHostedToolApprovalCapability(
   if (!capability) return;
   capabilities.set(
     target,
-    wrap
-      ? freeze({
-        ...capability,
-        gate: wrap(capability.gate),
-        projectToolGate: wrap(capability.projectToolGate),
-      })
-      : capability,
+    wrap ? freeze({ ...capability, gate: wrap(capability.gate) }) : capability,
   );
 }
 
@@ -184,21 +163,52 @@ export function getHostedToolApprovalCapability(
   return capability?.runId === runId ? capability?.gate : undefined;
 }
 
-/** As {@link getHostedToolApprovalCapability}, for tools that run in the project's executor. */
+/**
+ * As {@link getHostedToolApprovalCapability}, for tools that run in the project's executor. Such a tool runs as soon
+ * as it has the answer, so the start is confirmed before this gate says yes. `hold` covers the wait for a person
+ * only: once somebody approved, the end of that wait no longer turns the answer into "nobody approved".
+ */
 export function getHostedProjectToolApprovalCapability(
   target: ToolApprovalCarrier,
   runId: string | undefined,
+  hold: (gate: ToolApprovalGate) => ToolApprovalGate,
 ): ToolApprovalGate | undefined {
   const capability = capabilities.get(target);
-  return capability?.runId === runId ? capability?.projectToolGate : undefined;
+  if (!capability || capability.runId !== runId) return undefined;
+  const { starts, lifetime } = capability;
+  const gate = hold(capability.gate);
+  if (!starts) return gate;
+  const confirming: ToolApprovalGate = (request, signal) =>
+    // The executor asks over a channel, outside the scopes of the attempt and the call it belongs to.
+    runInCallDispatch(request.toolCallId, () =>
+      starts.run(async () => {
+        const decision = await gate(request, signal);
+        if (!decision.approved) return decision;
+        const abortSignal = lifetime && signal
+          ? joinPrivateAbortSignals(lifetime, signal)
+          : lifetime ?? signal;
+        await confirmApprovedToolStart({
+          toolName: request.toolName,
+          approved: true,
+          gated: true,
+          context: {
+            ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+            ...(abortSignal === undefined ? {} : { abortSignal }),
+          },
+        });
+        return decision;
+      }));
+  return inheritAccountApprovalRules(confirming, gate);
 }
 
-/** Run one attempt of the run `target` may ask approvals for. Without that capability, only `operation` runs. */
+/** Run one attempt of the run `target` may ask approvals for, so that its approved calls can confirm their start. */
 export function runHostedToolApprovalAttempt<T>(
   target: ToolApprovalCarrier,
   runId: string | undefined,
   operation: () => T,
 ): T {
   const capability = capabilities.get(target);
-  return capability?.runId === runId && capability ? capability.runAttempt(operation) : operation();
+  return capability?.starts && capability.runId === runId
+    ? capability.starts.run(operation)
+    : operation();
 }

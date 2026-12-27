@@ -573,13 +573,15 @@ export function createManagedExecutorBroker(
           hostedKnowledgeContext: trusted.hostedKnowledgeContext,
           ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
-            const grantedApprovalGate = installation.grant.execution.kind === "canonical"
-              ? getHostedProjectToolApprovalCapability(input, installation.grant.execution.runId)
-              : undefined;
             // A project tool's own approval wait pauses the run budget as a person's card does,
             // and ends before the session stops.
-            const approvalGate = grantedApprovalGate &&
-              holdSessionApprovalWaits(grantedApprovalGate);
+            const approvalGate = installation.grant.execution.kind === "canonical"
+              ? getHostedProjectToolApprovalCapability(
+                input,
+                installation.grant.execution.runId,
+                holdSessionApprovalWaits,
+              )
+              : undefined;
             const localOperations = buildBrokerOperations(
               channelBinding,
               session.signal,
