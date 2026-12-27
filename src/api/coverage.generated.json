@@ -1302,6 +1302,12 @@
     "module": "billing-usage"
   },
   {
+    "operationId": "getApiKeySelf",
+    "domain": "identity-access",
+    "internal": false,
+    "module": "identity-access"
+  },
+  {
     "operationId": "getApiKeyUsage",
     "domain": "billing-usage",
     "internal": false,
