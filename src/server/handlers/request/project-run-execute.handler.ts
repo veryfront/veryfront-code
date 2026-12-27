@@ -446,7 +446,6 @@ const NativeRequest = Request;
 const RequestPrototypeClone = Request.prototype.clone;
 const RequestPrototypeJson = Request.prototype.json;
 const ParseHostedChatRuntimeOverrides = hostedChatRuntimeOverridesSchema.safeParse;
-/** setTimeout fires at once for a longer delay, so a far deadline is re-armed in steps. */
 
 function getOwnDataProperty(value: Record<string, unknown>, key: string): unknown {
   const descriptor = ObjectGetOwnPropertyDescriptor(value, key);

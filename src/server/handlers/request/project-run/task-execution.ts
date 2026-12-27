@@ -39,6 +39,7 @@ const TaskAbortController = AbortController;
 const TaskAbort = AbortController.prototype.abort;
 const TaskDateParse = Date.parse;
 
+/** setTimeout fires at once for a longer delay, so a far deadline is re-armed in steps. */
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** What task execution needs from the run handler. */
