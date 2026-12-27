@@ -1433,7 +1433,7 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
     return sorted[Math.floor(sorted.length / 2)]!;
   }
 
-  it("serves another project promptly while one project's page data spins in its worker", async () => {
+  async function measureDataIsolation() {
     const root = await createTwoProjectRoot(false);
     await withServer(
       root,
@@ -1474,9 +1474,9 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
         VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
-  });
+  }
 
-  it("renders each project's pages in its own worker under SSR isolation", async () => {
+  async function measureRenderIsolation() {
     const root = await createTwoProjectRoot(true);
     await withServer(
       root,
@@ -1539,7 +1539,17 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
         VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
-  });
+  }
+
+  // Both probes spin a CPU during warm-up and measurement. Run them in sequence
+  // so neither probe measures contention from the other on the four-vCPU runner.
+  it.group(
+    [
+      "serves another project promptly while one project's page data spins in its worker",
+      measureDataIsolation,
+    ],
+    ["renders each project's pages in its own worker under SSR isolation", measureRenderIsolation],
+  );
 
   it("should drain an active SSE response before production serve exits on SIGTERM", async () => {
     const projectDir = await createTestProject(

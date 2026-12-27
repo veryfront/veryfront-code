@@ -4,6 +4,7 @@ import type { ToolDiscoveryMetadata } from "#veryfront/tool";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import {
   appToolGroups,
+  compactPlatformQuery,
   isPlatformResourceGroup,
   platformToolRanges,
   toolGroupPrefix,
@@ -105,9 +106,19 @@ function countToolGroup(
   return group;
 }
 
+function groupLine(group: ToolGroupSummary, namespace: boolean, compact: boolean): string {
+  const label = group.subgroup ? `, ${group.subgroup}` : "";
+  if (compact) return `${compactPlatformQuery(group.prefix)} (${group.count}${label})`;
+  const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
+  return namespace
+    ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".`
+    : `- query: "${group.prefix}" (${count}${label})`;
+}
+
 function renderToolGroups(
   groups: readonly ToolGroupSummary[],
   kind: "namespace" | "resource" | "app" | "platform range",
+  compact = false,
 ): string {
   if (groups.length === 0) return "";
   const lines: string[] = [];
@@ -115,40 +126,49 @@ function renderToolGroups(
   let displayed = 0;
   for (; displayed < groups.length; displayed++) {
     const group = groups[displayed]!;
-    const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
     if (kind === "namespace" && displayed === 20) break;
-    const label = group.subgroup ? `, ${group.subgroup}` : "";
-    const line = kind === "namespace"
-      ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".`
-      : `- query: "${group.prefix}" (${count}${label})`;
+    const line = groupLine(group, kind === "namespace", compact);
     const nextLength = length + line.length + 1;
     if (kind !== "namespace" && nextLength > RESOURCE_GROUP_TEXT_LIMIT) break;
     group.displayed = true;
     length = nextLength;
     lines[displayed] = line;
   }
-  // Spend only spare space on shortcuts. Never displace a group or its fallback summary.
-  if (kind === "resource") {
-    let spare = Math.min(LIST_HINT_TEXT_LIMIT, RESOURCE_GROUP_TEXT_LIMIT - length);
-    for (let i = 0; i < displayed && spare > 0; i++) {
-      const group = groups[i]!;
-      if (!group.listName || group.count < 2) continue;
-      const hint = `, list only: "${group.listName}"`;
-      if (hint.length > spare) continue;
-      lines[i] += hint;
-      spare -= hint.length;
-    }
-  }
+  const hasListHints = kind === "resource" && addListHints(groups, lines, length);
   const omitted = groups.length - displayed;
   const remaining = omitted ? `\n${omitted} additional ${kind} groups are omitted.` : "";
-  return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
-    joinPrivateArray(lines, "\n")
-  }${remaining}`;
+  const guide = compact ? "copy query before the count" : "load before calling";
+  let heading = `Authorized tool ${kind} groups (${guide}):`;
+  if (compact && hasListHints) {
+    heading = `Authorized tool resource groups:
+For questions about which resources exist or are defined, prefer the "list only" tool over inspecting files. First call veryfront__tool_search with only {"names":["<exact list only name>"]}, then call the loaded tool. To load a whole group, pass its key before the count as query.`;
+  }
+  return `\n\n${heading}\n\n${joinPrivateArray(lines, "\n")}${remaining}`;
+}
+
+// Spend only spare space on shortcuts. Never displace a group or its fallback summary.
+function addListHints(
+  groups: readonly ToolGroupSummary[],
+  lines: string[],
+  length: number,
+): boolean {
+  const budget = Math.min(LIST_HINT_TEXT_LIMIT, RESOURCE_GROUP_TEXT_LIMIT - length);
+  let spare = budget;
+  for (let i = 0; i < lines.length && spare > 0; i++) {
+    const group = groups[i]!;
+    if (!group.listName || group.count < 2) continue;
+    const hint = `, list only: "${group.listName}"`;
+    if (hint.length > spare) continue;
+    lines[i] += hint;
+    spare -= hint.length;
+  }
+  return spare < budget;
 }
 
 function renderSubgroups(
   catalogs: Map<string, string[]>,
   kind: "app" | "platform range",
+  compact = false,
 ) {
   const subgroups: ToolGroupSummary[] = [];
   const split = kind === "app" ? appToolGroups : platformToolRanges;
@@ -163,7 +183,7 @@ function renderSubgroups(
       };
     }
   }
-  return renderToolGroups(subgroups, kind);
+  return renderToolGroups(subgroups, kind, compact);
 }
 
 function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
@@ -205,8 +225,10 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
       toolGroups[index] = group;
     }
   }
-  const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource") +
-    renderSubgroups(apps, "app") + renderSubgroups(platform, "platform range");
+  const compact = resources.length > MAX_DEFERRED_TOOL_SUMMARIES;
+  const map = renderToolGroups(namespaces, "namespace") +
+    renderToolGroups(resources, "resource", compact) +
+    renderSubgroups(apps, "app") + renderSubgroups(platform, "platform range", compact);
   // For broad catalogs, reserve descriptions for tools without a displayed
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES
