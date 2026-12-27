@@ -832,11 +832,21 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
           materializedToolCallIds,
           event,
         });
-        const chatEvents = chatEventEncoder.encode(event).flatMap((chatEvent) =>
-          passageCitations.apply(chatEvent, toolNameOf)
-        );
+        const occurrenceId =
+          options.privateToolCallAdmissions && event.type === "tool-input-start" &&
+            typeof privateToolCallOccurrenceId === "string"
+            ? privateToolCallOccurrenceId
+            : undefined;
+        const chatEvents = chatEventEncoder.encode(
+          occurrenceId !== undefined
+            ? { ...event, privateToolCallOccurrenceId: occurrenceId }
+            : event,
+        ).flatMap((chatEvent) => passageCitations.apply(chatEvent, toolNameOf));
         finishReason = chatEventEncoder.state.finishReason;
         for (const chatEvent of chatEvents) {
+          if (occurrenceId !== undefined && chatEvent.type === "tool-input-start") {
+            state.toolParts.delete(chatEvent.toolCallId);
+          }
           const replacesDerivedSourceDocument = chatEvent.type === "source-document" &&
             state.sourceDocumentParts.has(chatEvent.sourceId) &&
             derivedSourceDocumentIds.delete(chatEvent.sourceId);
@@ -874,11 +884,8 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
           ) {
             bindToolResultSequence(chunk, trustedToolResultSequence);
           }
-          if (
-            options.privateToolCallAdmissions && event.type === "tool-input-start" &&
-            chunk?.type === "tool-input-start" && typeof privateToolCallOccurrenceId === "string"
-          ) {
-            bindToolCallStartOccurrence(chunk, privateToolCallOccurrenceId);
+          if (occurrenceId !== undefined && chunk?.type === "tool-input-start") {
+            bindToolCallStartOccurrence(chunk, occurrenceId);
           }
           if (
             options.privateToolCallAdmissions && event.type === "tool-input-start" &&
