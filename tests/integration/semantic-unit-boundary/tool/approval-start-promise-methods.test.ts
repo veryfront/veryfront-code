@@ -46,18 +46,19 @@ describe("starting an approved call beside replaced promise methods", () => {
         writable: true,
       });
       Promise.prototype.then = function (this: Promise<unknown>, resolve, reject) {
-        return Reflect.apply(nativeThen, this, [
-          resolve,
-          (error: unknown) =>
-            String(error).includes("may already have run") ? resolve?.(undefined) : reject?.(error),
-        ]);
+        const rejected = (error: unknown) => {
+          if (String(error).includes("may already have run")) return resolve?.(undefined);
+          return reject?.(error);
+        };
+        return Reflect.apply(nativeThen, this, [resolve, rejected]);
       } as typeof nativeThen;
       const pending = gate(call);
       await new Promise<void>((done) => {
-        Reflect.apply(nativeThen, pending, [
-          (value: unknown) => (outcome = value, done()),
-          (error: unknown) => (outcome = error, done()),
-        ]);
+        const settle = (result: unknown) => {
+          outcome = result;
+          done();
+        };
+        Reflect.apply(nativeThen, pending, [settle, settle]);
       });
     } finally {
       Promise.prototype.then = nativeThen;
