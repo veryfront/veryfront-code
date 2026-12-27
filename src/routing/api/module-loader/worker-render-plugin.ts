@@ -50,6 +50,7 @@ import {
   generatedFrameworkSource,
   renderedFrameworkKey,
   resolveFrameworkImport,
+  withheldExportOf,
 } from "./worker-render-framework-imports.ts";
 
 /** Global key the worker publishes the renderer's React namespace under. */
@@ -288,6 +289,14 @@ export async function assertRegistryPackages(
     if (declared !== undefined && isOtherSource(declared)) {
       throw new Error(unsupportedMessage(otherSourceRefusal(name, declared)));
     }
+  }
+}
+
+/** Refuse a built module that uses a `veryfront` export a render cannot serve. */
+export function assertRenderedExports(code: string): void {
+  const name = withheldExportOf(code);
+  if (name !== undefined) {
+    throw new Error(unsupportedMessage(`the import "${name}" of "veryfront"`));
   }
 }
 
