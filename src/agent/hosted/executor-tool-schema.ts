@@ -291,15 +291,17 @@ export function executorToolProgress(
 }
 
 export function executorToolFailure(error: unknown): ExecutorToolFrame {
+  if (isUnconfirmedApprovedToolStart(error)) {
+    return { type: "failure", code: "APPROVED_TOOL_START_UNCONFIRMED" };
+  }
   // The provider parser's generic EXTERNAL_SERVICE_ERROR fallback cannot give
   // an unknown error authority to classify a reply. Agent codes need an
   // explicit code or registered error; model codes use the curated helper.
   const explicit = error !== null && typeof error === "object"
     ? getOwnPropertyDescriptor(error, "code")?.value
     : undefined;
-  const classified = isUnconfirmedApprovedToolStart(error)
-    ? "APPROVED_TOOL_START_UNCONFIRMED"
-    : snapshotVeryfrontError(error) || somePrivateArray(failureCodes, (code) => code === explicit)
+  const classified = snapshotVeryfrontError(error) ||
+      somePrivateArray(failureCodes, (code) => code === explicit)
     ? executorAgentFailureCode(error, "EXECUTOR_AGENT_STREAM_FAILED")
     : executorModelFailure(error)?.code;
   const index = findLastPrivateArrayIndex(failureCodes, (code) => code === classified);
