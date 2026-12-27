@@ -353,7 +353,7 @@ describe("proxy main refused run dispatch", () => {
       exhausted,
     );
     const notStarted = source.indexOf(
-      "return withProxyTiming(createUpstreamNotStartedResponse());",
+      "return withProxyTiming(createUpstreamNotStartedResponse(dedicatedServerRefused));",
       refused,
     );
     const generic = source.indexOf(

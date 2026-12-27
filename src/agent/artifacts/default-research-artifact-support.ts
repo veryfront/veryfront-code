@@ -1,3 +1,4 @@
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
@@ -412,8 +413,13 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     mirroredInput.project_reference = input.activeProjectId;
   }
 
+  // Read account rules from the original context, but give the independent copy no approval gate.
+  const { requestToolApproval: _approval, ...context } = input.executeContext ?? {};
+  const executeContext = input.executeContext
+    ? inheritTerminalRunControl(input.executeContext, context)
+    : undefined;
   try {
-    await input.executeTool(input.toolName, mirroredInput, input.executeContext);
+    await input.executeTool(input.toolName, mirroredInput, executeContext);
   } catch (error) {
     if (
       platformMcpLegacyName(input.toolName) === "create_file" &&
@@ -423,7 +429,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
         listedPlatformToolInput("update_file", mirroredInput),
-        input.executeContext,
+        executeContext,
       );
       return;
     }

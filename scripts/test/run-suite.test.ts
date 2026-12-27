@@ -112,6 +112,8 @@ describe("native filesystem watcher measurement isolation", () => {
 
 describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
+    const errorPages =
+      "tests/integration/rendering/isolated-error-pages.test.ts";
     const render = "tests/integration/rendering/isolated-page-render.test.ts";
     const pipeline =
       "tests/integration/rendering/pipeline-worker-isolation.test.ts";
@@ -124,6 +126,7 @@ describe("worker memory accounting", () => {
     const tools = "tests/integration/security/isolated-agent-tools.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
+      errorPages,
       render,
       pipeline,
       admitted,
@@ -193,6 +196,7 @@ describe("suite planning parity", () => {
       ],
       "e2e:binary": [
         "tests/integration/compiled-binary-e2e.memory-recycle.test.ts",
+        "tests/integration/compiled-binary-e2e.module-load-guard.test.ts",
         "tests/integration/compiled-binary-e2e.shard-1.test.ts",
         "tests/integration/compiled-binary-e2e.shard-2.test.ts",
         "tests/integration/compiled-binary-e2e.shard-3.test.ts",

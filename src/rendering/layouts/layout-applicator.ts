@@ -45,6 +45,12 @@ import type {
 
 const logger = rendererLogger.component("layout-applicator");
 
+/** The framework components that wrap every page. */
+export interface FrameworkProviders {
+  PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
+  RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
+}
+
 export interface LayoutApplicationOptions {
   reactPeers?: LocalReactPeerSnapshot;
   projectDir: string;
@@ -79,6 +85,8 @@ export interface LayoutApplicationOptions {
   isLocalProject?: boolean;
   /** Cooperative cancellation for request-scoped SSR module loads. */
   signal?: AbortSignal;
+  /** The providers, when `loadFrameworkProviders` already ran for this render. */
+  frameworkProviders?: FrameworkProviders;
 }
 
 interface LayoutApplicatorDependencies {
@@ -112,10 +120,8 @@ export class LayoutApplicator {
   private readonly signal?: AbortSignal;
   private readonly componentSourceLoader?: typeof loadComponentFromSource;
   private reactVersionPromise: Promise<string> | null = null;
-  private frameworkProviderModulesPromise?: Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }>;
+  private readonly frameworkProviders?: FrameworkProviders;
+  private frameworkProviderModulesPromise?: Promise<FrameworkProviders>;
 
   constructor(
     options: LayoutApplicationOptions,
@@ -145,6 +151,7 @@ export class LayoutApplicator {
     this.dependencyPinningSource = options.dependencyPinningSource;
     this.isLocalProject = options.isLocalProject === true;
     this.signal = options.signal;
+    this.frameworkProviders = options.frameworkProviders;
     this.componentSourceLoader = dependencies.loadComponentFromSource;
   }
 
@@ -361,10 +368,9 @@ export class LayoutApplicator {
     );
   }
 
-  private async loadFrameworkProviders(): Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }> {
+  /** Load the context and router providers that wrap every page. */
+  async loadFrameworkProviders(): Promise<FrameworkProviders> {
+    if (this.frameworkProviders) return this.frameworkProviders;
     if (!this.frameworkProviderModulesPromise) {
       this.frameworkProviderModulesPromise = this.loadFrameworkProvidersInternal();
     }
@@ -372,10 +378,7 @@ export class LayoutApplicator {
     return await awaitAbortable(this.frameworkProviderModulesPromise, this.signal);
   }
 
-  private async loadFrameworkProvidersInternal(): Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }> {
+  private async loadFrameworkProvidersInternal(): Promise<FrameworkProviders> {
     const prepared = getRuntimeModuleLoader(this.adapter);
     throwIfAborted(this.signal);
     const [contextModule, routerModule] = prepared

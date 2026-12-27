@@ -79,7 +79,64 @@ describe("generated API request transport", () => {
     );
     type Conflict = Responses[409]["content"]["application/problem+json"];
     const conflict: Conflict = { type: "about:blank", title: "Conflict", status: 409 };
-    assertEquals(conflict.status, 409);
+    const problem = Object.assign(new Error("Conflict"), { problem: conflict });
+    config.transport = { request: () => Promise.reject(problem) };
+    const error = await assertRejects(
+      () => api.createApiKey({ body, headers: { "idempotency-key": "create-build-key-1" } }),
+      Error,
+      "Conflict",
+    );
+    assertEquals(error, problem);
+    const created = {
+      ...replay,
+      key: "vf_example_secret",
+    } satisfies Responses[201]["content"]["application/json"];
+    config.transport = { request: () => Promise.resolve(created) };
+    const result = await api.createApiKey({ body });
+    if (!("key" in result)) throw new Error("First issuance must return the secret");
+    assertEquals(result.key, created.key);
+  });
+
+  it("reads linked, unlinked and older source schedules through the REST client", async () => {
+    const { createExecutionApi } = await import("./execution.generated.ts");
+    type Entry = ApiResult<"listSourceSchedules", false>["data"][number];
+    const base = {
+      id: "daily",
+      name: "Daily report",
+      description: null,
+      target: { kind: "task" as const, id: "report" },
+      schedule: "0 8 * * *",
+      cron: "0 8 * * *",
+      timezone: "UTC",
+      runtime_target_kind: "main_branch" as const,
+      runtime_target_environment_id: null,
+      runtime_target_branch_id: null,
+      config: {},
+      timeout_seconds: 30,
+      backoff_limit: 0,
+      concurrency_policy: "Forbid",
+      max_runs: null,
+      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      definition_source: "source" as const,
+      source_trigger_id: "daily",
+      source_path: "schedules/daily.ts",
+      source_hash: "example",
+      edit_mode: "structured" as const,
+    };
+    const data: Entry[] = [
+      { ...base, materialized_schedule_id: "22222222-2222-4222-8222-222222222222" },
+      { ...base, materialized_schedule_id: null },
+      base,
+    ];
+    const api = createExecutionApi({ transport: { request: () => Promise.resolve({ data }) } });
+    const page = await api.listSourceSchedules({ path: { project_reference: "example" } });
+    assertEquals(page.data.map((entry) => entry.materialized_schedule_id), [
+      "22222222-2222-4222-8222-222222222222",
+      null,
+      undefined,
+    ]);
+    assertEquals(page.data[0]?.cron, base.schedule);
+    assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {

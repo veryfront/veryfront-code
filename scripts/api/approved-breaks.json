@@ -220,5 +220,15 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "83526e2e214e"
     }
+  },
+  {
+    "reason": "listSourceSchedules exposes cron, optional materialized_schedule_id and optional health.max_staleness_seconds. createSchedule also returns the schedule on HTTP 200 reuse.",
+    "migration": "Set cron to the schedule expression when constructing typed source schedule response fixtures. Handle both 200 and 201 when mapping createSchedule responses by status.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
+    }
   }
 ]

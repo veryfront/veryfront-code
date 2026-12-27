@@ -6,6 +6,47 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: API key creation can return metadata without a secret
+
+`createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
+idempotent replay. Narrow the result with `"key" in result` before reading the
+secret. A replay returns metadata only. Pass
+`headers: { "idempotency-key": "<REQUEST_ID>" }` to identify a creation request.
+A 409 can mean different input reused the same request ID or the first request
+is still in progress. `getApiKeySelf` returns the calling key's metadata.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Breaking: Shared servers with worker isolation need the project process
+
+A server in proxy mode that does not run project code itself and has a
+`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
+not start without it. Set it on the Deno or compiled server, or turn worker
+isolation off. Dedicated servers and servers without worker isolation are not
+affected.
+
+### Added: Module load guard for the compiled server
+
+`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
+that are not part of the compiled server. It is off by default and applies only
+to a server that does not run project code itself.
+
+### Breaking: Source schedule response fixtures require cron
+
+When constructing a typed `listSourceSchedules` response, set `cron` to the same
+expression as `schedule`. The optional `materialized_schedule_id` is the stored
+schedule ID or null if no schedule exists. Older responses can omit this field
+and `health.max_staleness_seconds`.
+
+`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
+(created).
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Worker claim and lease renewal timestamps
 
 The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,

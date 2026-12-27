@@ -20,6 +20,7 @@ import {
   outputJson,
 } from "../../shared/json-output.ts";
 import {
+  connectCommand,
   parseIntegrationArgs,
   requireIntegrationTarget,
   runIntegrationOperation,
@@ -124,6 +125,14 @@ export async function handleIntegrationCommand(
     if (
       result && typeof result === "object" && "status" in result && result.status === "tool_error"
     ) {
+      const identity = options.subcommand === "call" && options.target
+        ? parseIntegrationToolIdentity(options.target)
+        : null;
+      const nextStep = identity && "condition" in result && result.condition &&
+          typeof result.condition === "object" && "slug" in result.condition &&
+          result.condition.slug === "provider-not-connected"
+        ? connectCommand(client, identity.integration)
+        : undefined;
       const envelope = {
         success: false as const,
         command: "integration",
@@ -133,6 +142,7 @@ export async function handleIntegrationCommand(
           message: "The integration tool returned an error.",
         },
         data: result,
+        ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
       else console.log(JSON.stringify(envelope, null, 2));
