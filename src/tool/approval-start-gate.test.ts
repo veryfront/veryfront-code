@@ -77,6 +77,25 @@ describe("createApprovedToolStarts", () => {
     assertEquals(seen[0]!.attemptId === seen[1]!.attemptId, false);
   });
 
+  it("does not let an approval that started one dispatch start another", async () => {
+    // As the platform answers: an approval belongs to the first attempt that names it.
+    const startedBy = new Map<string, string>();
+    const starts = createApprovedToolStarts(({ approvalIds, attemptId }) => {
+      const taken = approvalIds.some((id) => (startedBy.get(id) ?? attemptId) !== attemptId);
+      if (!taken) { for (const id of approvalIds) startedBy.set(id, attemptId); }
+      return Promise.resolve(taken ? "refused" : "confirmed");
+    });
+    const dispatch = () =>
+      inCall(() =>
+        starts.run(async () => {
+          await starts.gate(() => Promise.resolve(approval("a")))(REQUEST);
+          await confirmApprovedToolStart(CALL);
+        })
+      );
+    await dispatch();
+    await assertRejects(dispatch, VeryfrontError, "was not confirmed");
+  });
+
   it("keeps the call from starting on any other answer", async () => {
     const answers = [
       () => Promise.resolve("refused"),

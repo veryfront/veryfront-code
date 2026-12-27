@@ -21,7 +21,7 @@ import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 export interface ApprovedToolStart {
   /** Every approval the call uses. They are marked as started together, or none is. */
   approvalIds: readonly string[];
-  /** Names this attempt of the run. The same attempt may ask again and gets the same answer. */
+  /** Names this dispatch of the call. Asking again with the same id gets the same answer. */
   attemptId: string;
   /** The name the call was first approved under. */
   toolName: string;
@@ -89,6 +89,8 @@ interface StartScope {
 }
 
 interface ApprovedCall {
+  /** Its own for every dispatch, so an approval used before does not let another one start. */
+  attemptId: string;
   toolName: string;
   approvalIds: string[];
   /** Set once the start was asked for. Every start of this call shares the one answer. */
@@ -121,12 +123,11 @@ export function createApprovedToolStarts(
   options: { timeoutMs?: number } = {},
 ): ApprovedToolStarts {
   confirmsStarts = true;
-  const attemptId = randomUUID();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const calls = createPrivateMap<string, ApprovedCall>();
 
   const askToStart = async (
-    { toolName, approvalIds }: ApprovedCall,
+    { attemptId, toolName, approvalIds }: ApprovedCall,
     toolCallId: string | undefined,
     signal: AbortSignal | undefined,
   ): Promise<void> => {
@@ -187,7 +188,9 @@ export function createApprovedToolStarts(
         for (let index = 0; known && index < known.approvalIds.length; index++) {
           if (known.approvalIds[index] === approvalId) return decision;
         }
-        if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
+        if (!known || known.start) {
+          known = { attemptId: randomUUID(), toolName: request.toolName, approvalIds: [] };
+        }
         pushPrivateArray(known.approvalIds, approvalId);
         calls.set(key, known);
         return decision;
