@@ -257,10 +257,21 @@ class DescriptionReader {
 
   definition(value: unknown, depth = 0): WorkflowDefinition {
     assertDepth(depth);
-    const { retry, inputSchema, outputSchema, output, onComplete, onError, steps, ...plain } =
-      fieldsOf(value, DEFINITION_FIELDS, "A workflow description");
+    const {
+      retry,
+      inputSchema,
+      outputSchema,
+      output,
+      onComplete,
+      onError,
+      steps,
+      introspect,
+      ...plain
+    } = fieldsOf(value, DEFINITION_FIELDS, "A workflow description");
     return withoutAbsent({
       ...plain,
+      // A list that another process builds cannot be read in advance.
+      introspect: Array.isArray(steps) ? introspect : undefined,
       retry: this.#retry(retry),
       inputSchema: this.#schema(inputSchema),
       outputSchema: this.#schema(outputSchema),
@@ -412,8 +423,11 @@ class DescriptionReader {
       id: readText(id, label),
       type: "function",
       description: description === undefined ? "" : readText(description, label),
-      // The tool checks its own input where it runs. A workflow step does not read this schema.
-      inputSchema: createRemoteProjectSchema({ optional: true, safeParse: invoke }),
+      // The tool checks its own input where it runs, and a check here must not run the tool.
+      inputSchema: createRemoteProjectSchema({
+        optional: true,
+        safeParse: () => Promise.reject(new TypeError("A tool checks its input when it runs")),
+      }),
       execute: createRemoteProjectFunction(invoke),
     };
   }

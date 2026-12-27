@@ -111,15 +111,16 @@ class SkeletonWriter {
       const sha256 = schema.document && await schemaIdentitySha256(schema.document);
       if (sha256) schema.sha256 = sha256;
     }
-    const text = toCallJson(skeleton, "Workflow description")!;
-    return {
-      message: {
-        version: WORKFLOW_CALL_PROTOCOL_VERSION,
-        skeleton: text,
-        sha256: await computeHash(text),
-      },
-      callables: this.callables,
+    const label = "Workflow description";
+    const text = toCallJson(skeleton, label)!;
+    const message: WorkflowSkeletonMessage = {
+      version: WORKFLOW_CALL_PROTOCOL_VERSION,
+      skeleton: text,
+      sha256: await computeHash(text),
     };
+    // Quotes in the text take more room once it is part of the message.
+    toCallJson(message, label);
+    return { message, callables: this.callables };
   }
 
   definition(definition: WorkflowDefinition, path: string): DefinitionSkeleton {

@@ -151,6 +151,21 @@ describe("a workflow built from its description", () => {
     assertEquals(requests[3]?.within?.within?.buildId, requests[0]?.buildId);
   });
 
+  it("never runs a tool to check its input", async () => {
+    let runs = 0;
+    const tool = inline(() => Promise.resolve(++runs));
+    const { built, sent } = await host({ id: "check", steps: [step("one", { tool })] });
+    await interrupted(call((stepOf(built).tool as Tool).inputSchema.safeParse, [{}]));
+    assertEquals([runs, sent.length], [0, 0]);
+  });
+
+  it("does not offer to read a step list that is built elsewhere", async () => {
+    const steps = [step("one", { tool: "registered" })];
+    const { built } = await host({ id: "dynamic", introspect: true, steps: () => steps });
+    assertEquals(built.introspect, undefined);
+    assertEquals((await host({ id: "list", introspect: true, steps })).built.introspect, true);
+  });
+
   it("keeps the credential of a run out of every message", async () => {
     let received: ToolExecutionContext | undefined;
     const definition: WorkflowDefinition = {
