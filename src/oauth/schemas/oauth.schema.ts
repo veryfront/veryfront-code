@@ -65,6 +65,7 @@ function addConfigIssues(
   }
 }
 
+/** @beta */
 export const getOAuthProviderConfigSchema = defineSchema((v) =>
   v.object({
     providerId: v.string().refine(isValidOAuthProviderId, "Invalid OAuth provider id"),
@@ -153,6 +154,7 @@ export const getOAuthProviderConfigSchema = defineSchema((v) =>
   })
 );
 
+/** @beta */
 export const getOAuthServiceConfigSchema = defineSchema((v) =>
   getOAuthProviderConfigSchema().extend({
     serviceId: v.string().min(1).max(MAX_OAUTH_SERVICE_ID_LENGTH).regex(
@@ -174,6 +176,7 @@ export const getOAuthServiceConfigSchema = defineSchema((v) =>
   })
 );
 
+/** @beta */
 export const getOAuthTokensSchema = defineSchema((v) =>
   v.object({
     accessToken: v.string().min(1).max(MAX_OAUTH_TOKEN_VALUE_LENGTH).refine(
@@ -205,7 +208,11 @@ export const getOAuthTokensSchema = defineSchema((v) =>
   })
 );
 
-/** State for CSRF protection and PKCE */
+/**
+ * State for CSRF protection and PKCE
+ *
+ * @beta
+ */
 export const getOAuthStateSchema = defineSchema((v) =>
   v.object({
     state: v.string().min(1).max(1_024),
@@ -221,6 +228,7 @@ export const getOAuthStateSchema = defineSchema((v) =>
   })
 );
 
+/** @beta */
 export const getTokenExchangeResultSchema = defineSchema((v) =>
   v.object({
     success: v.boolean(),
@@ -262,6 +270,7 @@ export const getTokenExchangeResultSchema = defineSchema((v) =>
   })
 );
 
+/** @beta */
 export const getAuthorizationUrlOptionsSchema = defineSchema((v) =>
   v.object({
     scopes: v.array(v.string()).refine(
@@ -284,6 +293,7 @@ export const getAuthorizationUrlOptionsSchema = defineSchema((v) =>
   })
 );
 
+/** @beta */
 export const getTokenExchangeOptionsSchema = defineSchema((v) =>
   v.object({
     code: v.string().min(1).max(MAX_OAUTH_AUTHORIZATION_CODE_LENGTH).refine(
@@ -314,10 +324,17 @@ export type AuthorizationUrlOptions = InferSchema<
 export type TokenExchangeOptions = InferSchema<ReturnType<typeof getTokenExchangeOptionsSchema>>;
 
 // Backward compat aliases
+/** @beta */
 export const OAuthProviderConfigSchema = lazySchema(getOAuthProviderConfigSchema);
+/** @beta */
 export const OAuthServiceConfigSchema = lazySchema(getOAuthServiceConfigSchema);
+/** @beta */
 export const OAuthTokensSchema = lazySchema(getOAuthTokensSchema);
+/** @beta */
 export const OAuthStateSchema = lazySchema(getOAuthStateSchema);
+/** @beta */
 export const TokenExchangeResultSchema = lazySchema(getTokenExchangeResultSchema);
+/** @beta */
 export const AuthorizationUrlOptionsSchema = lazySchema(getAuthorizationUrlOptionsSchema);
+/** @beta */
 export const TokenExchangeOptionsSchema = lazySchema(getTokenExchangeOptionsSchema);

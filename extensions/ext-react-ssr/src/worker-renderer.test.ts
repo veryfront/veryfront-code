@@ -82,3 +82,13 @@ Deno.test("React worker renderer fails a handed-over shell when its page later t
   reader.releaseLock();
   assertStrictEquals(outcome, failure);
 });
+
+Deno.test("React worker renderer publishes one react-dom that cannot be replaced", () => {
+  const key = Symbol.for("veryfront.isolated-ssr.react-dom.v1");
+  createIsolatedSsrRenderer();
+  const published = Object.getOwnPropertyDescriptor(globalThis, key);
+  createIsolatedSsrRenderer();
+  assertEquals(Object.getOwnPropertyDescriptor(globalThis, key), published);
+  assertEquals(typeof published?.value.createPortal, "function");
+  assertEquals([published?.writable, published?.configurable], [false, false]);
+});

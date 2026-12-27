@@ -149,7 +149,11 @@ function getLazySandboxAuthToken(sandbox: LazySandbox): string {
     : state.authToken;
 }
 
-/** Resolves default sandbox runtime endpoint. */
+/**
+ * Resolves default sandbox runtime endpoint.
+ *
+ * @beta
+ */
 export function resolveDefaultSandboxRuntimeEndpoint(input: { endpoint: string }): string {
   if (!getHostEnv("KUBERNETES_SERVICE_HOST")) {
     return input.endpoint;
