@@ -1330,6 +1330,24 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     }
   });
 
+  await t.step("looking again after an invalidation does not take a second slot", async () => {
+    const { state, resolver } = createCached({ maxInflight: 1 });
+    const gate = Promise.withResolvers<Response>();
+    try {
+      state.answer = () => gate.promise;
+      const early = resolver.resolve("env");
+      await Promise.resolve();
+      resolver.invalidate("env");
+      state.answer = () => Response.json(running);
+      gate.resolve(Response.json(none));
+      assertEquals(await early, DEDICATED);
+      assertEquals(state.calls, 2);
+    } finally {
+      gate.resolve(Response.json(none));
+      resolver.close();
+    }
+  });
+
   await t.step("lookup capacity uses the last confirmed answer or refuses", async () => {
     const { state, resolver } = createCached({ maxInflight: 1 });
     const gate = Promise.withResolvers<Response>();

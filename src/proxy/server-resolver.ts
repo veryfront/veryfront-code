@@ -527,6 +527,7 @@ export class ServerResolver {
       const current = this.isCurrentLookup(environmentId, controller);
       // "No server" read before an invalidation may be out of date: ask again.
       if (this.cacheAssignments && !current && result.targetUrl === null) {
+        this.pendingControllers.delete(controller);
         return await this.resolve(environmentId);
       }
       if (this.usesCache() && current) {
