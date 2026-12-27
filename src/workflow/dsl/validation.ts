@@ -1,5 +1,6 @@
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { WorkflowDefinition, WorkflowNode, WorkflowNodeConfig } from "../types.ts";
+import { wrapProjectFunction } from "../executor/project-callback.ts";
 
 const numberIsSafeInteger = Number.isSafeInteger;
 const reflectApply = Reflect.apply;
@@ -207,12 +208,16 @@ function rebaseWorkflowDefinition(
     ...definition,
     steps: Array.isArray(steps)
       ? rebaseWorkflowNodes(oldPrefix, newPrefix, steps, kept)
-      : (context) => rebaseWorkflowNodes(oldPrefix, newPrefix, steps(context), kept),
+      : wrapProjectFunction(steps, {
+        result: (nodes) => rebaseWorkflowNodes(oldPrefix, newPrefix, nodes, kept),
+      }),
     // The output selector reads the step ids the definition declares, so hand
     // it the context keyed by those ids rather than the rebased ones.
-    ...(output === undefined
-      ? {}
-      : { output: (context) => output(rebaseContextKeys(newPrefix, oldPrefix, context, kept)) }),
+    ...(output === undefined ? {} : {
+      output: wrapProjectFunction(output, {
+        args: (context) => [rebaseContextKeys(newPrefix, oldPrefix, context, kept)],
+      }),
+    }),
     [outputValidationContextView]: (context: Record<string, unknown>) => {
       const rebasedContext = rebaseContextKeys(newPrefix, oldPrefix, context, kept);
       return inheritedOutputValidationContextView?.(rebasedContext) ?? rebasedContext;

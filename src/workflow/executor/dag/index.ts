@@ -37,7 +37,14 @@ import {
 import type { CheckpointOwnership } from "../checkpoint-manager.ts";
 import { toJsonOutput } from "../json-output.ts";
 import { parseWorkflowInput } from "../workflow-input.ts";
-import { parseWorkflowOutput } from "../output-validation.ts";
+import { parseWorkflowOutput, type WorkflowExecutionError } from "../output-validation.ts";
+import {
+  callProjectFunction,
+  describeInterruptedProjectCall,
+  isInterruptedProjectCall,
+  PendingProjectCall,
+  startProjectCall,
+} from "../project-callback.ts";
 
 export type { DAGExecutionResult, DAGExecutorConfig, NodeExecutionResult } from "./types.ts";
 
@@ -2096,6 +2103,15 @@ export class DAGExecutor {
           errorCause?: NonNullable<DAGExecutionResult["errorCause"]>;
         }
         | undefined;
+      // Kept apart from the first failure, so an enclosing node never repeats a call whose
+      // outcome is unknown because a sibling failed first.
+      let interruption: WorkflowExecutionError | undefined;
+      const recordInterruption = (nodeId: string, error: string, cause: unknown) => {
+        if (!isInterruptedProjectCall(cause)) return;
+        interruption ??= cause as WorkflowExecutionError;
+        // A parked run starts its failed nodes again when it resumes, so it must fail instead.
+        if (outcome?.kind === "waiting") outcome = { kind: "failed", nodeId, error };
+      };
       // Every node the settled batch parked, in index order. Dependency-free
       // waits run in one batch and all suspend; reporting only the first
       // would persist a durable record for it alone, leaving the others
@@ -2131,6 +2147,7 @@ export class DAGExecutor {
               result.reason.slug === "agent-not-found"
             ? result.reason
             : undefined;
+          recordInterruption(nodeId, error, result.reason);
           if (!outcome) outcome = { kind: "failed", nodeId, error, errorCause };
           continue;
         }
@@ -2197,11 +2214,13 @@ export class DAGExecutor {
         }
 
         if (nodeResult.state.status === "failed") {
+          const error = nodeResult.state.error ?? "Unknown error";
+          recordInterruption(nodeId, error, nodeResult.errorCause);
           if (!outcome) {
             outcome = {
               kind: "failed",
               nodeId,
-              error: nodeResult.state.error ?? "Unknown error",
+              error,
               errorCause: nodeResult.errorCause,
             };
           }
@@ -2253,14 +2272,17 @@ export class DAGExecutor {
       }
 
       if (outcome?.kind === "failed") {
+        const error = `Node "${outcome.nodeId}" failed: ${outcome.error}`;
         return {
           completed: false,
           waiting: false,
           context,
           nodeStates,
           contextPatch,
-          error: `Node "${outcome.nodeId}" failed: ${outcome.error}`,
-          errorCause: outcome.errorCause,
+          error,
+          errorCause: interruption
+            ? describeInterruptedProjectCall(interruption, error)
+            : outcome.errorCause,
         };
       }
 
@@ -2450,7 +2472,9 @@ export class DAGExecutor {
     this.config.onNodeStart?.(nodeId);
 
     if (node.config.skip) {
-      const shouldSkip = await node.config.skip(context);
+      const shouldSkip = await callProjectFunction(node.config.skip, node.config, [context], {
+        signal: abortSignal,
+      });
       abortSignal?.throwIfAborted();
       if (shouldSkip) {
         setActiveSpanAttributes({ "workflow.node.skipped": true });
@@ -2550,7 +2574,12 @@ export class DAGExecutor {
           cancellationGracePeriod: this.config.cancellationGracePeriod,
           execute: async (attemptSignal, attempt) => {
             if (!hasSelectedBranch) {
-              selectedBranch = await config.condition(context);
+              selectedBranch = await callProjectFunction(
+                config.condition,
+                config,
+                [context],
+                { signal: attemptSignal },
+              );
               attemptSignal.throwIfAborted();
               hasSelectedBranch = true;
             }
@@ -2675,6 +2704,7 @@ export class DAGExecutor {
       state,
       contextPatch: createSetContextPatch(result.success ? { [node.id]: result.output } : {}),
       waiting: false,
+      ...(result.errorCause ? { errorCause: result.errorCause } : {}),
     };
   }
 
@@ -2884,10 +2914,12 @@ export class DAGExecutor {
     this.config.onWaiting?.(node.id, config);
 
     const payload = typeof config.payload === "function"
-      ? await config.payload(context)
+      ? await callProjectFunction(config.payload, config, [context], { signal: abortSignal })
       : config.payload;
     const resolvedRunIds = config.waitType === "child_run"
-      ? (typeof config.runIds === "function" ? await config.runIds(context) : config.runIds)
+      ? (typeof config.runIds === "function"
+        ? await callProjectFunction(config.runIds, config, [context], { signal: abortSignal })
+        : config.runIds)
       : undefined;
     if (config.waitType === "child_run") {
       if (
@@ -2962,10 +2994,11 @@ export class DAGExecutor {
       input = previousState.input;
     } else {
       const submittedInput = typeof config.input === "function"
-        ? await config.input(context)
+        ? await callProjectFunction(config.input, config, [context], { signal: abortSignal })
         : (config.input ?? context.input);
       abortSignal?.throwIfAborted();
-      input = parseWorkflowInput(workflowDef, submittedInput);
+      const parsedInput = parseWorkflowInput(workflowDef, submittedInput, { signal: abortSignal });
+      input = parsedInput instanceof PendingProjectCall ? await parsedInput.answer : parsedInput;
       // Keep one parsed input through retries and persist it when the child
       // pauses, so defaults and transforms do not run again on resume.
       const parsedState: NodeState = {
@@ -3012,9 +3045,12 @@ export class DAGExecutor {
       producedNodeIds = new Set(completedChildIds);
       scope.subWorkflowNodeIds.set(ownerPath, producedNodeIds);
     } else {
-      steps = typeof workflowDef.steps === "function"
-        ? workflowDef.steps({ input, context })
+      const stepsCall = typeof workflowDef.steps === "function"
+        ? startProjectCall(workflowDef.steps, workflowDef, [{ input, context }], {
+          signal: abortSignal,
+        })
         : workflowDef.steps;
+      steps = stepsCall instanceof PendingProjectCall ? await stepsCall.answer : stepsCall;
       abortSignal?.throwIfAborted();
 
       // A sub-workflow is a separate definition with its own id space, so a child
@@ -3160,18 +3196,31 @@ export class DAGExecutor {
     if (result.completed && workflowDef.output) {
       // A nested workflow hands its parent the output it selects, checked by
       // its own outputSchema, exactly as it would as a top-level run (#2107).
-      const selected = workflowDef.output(result.context);
-      finalOutput = toJsonOutput(parseWorkflowOutput(workflowDef, selected));
+      const outputCall = startProjectCall(workflowDef.output, workflowDef, [result.context], {
+        signal: abortSignal,
+      });
+      const selected = outputCall instanceof PendingProjectCall
+        ? await outputCall.answer
+        : outputCall;
+      const parsed = parseWorkflowOutput(workflowDef, selected, { signal: abortSignal });
+      finalOutput = toJsonOutput(
+        parsed instanceof PendingProjectCall ? await parsed.answer : parsed,
+      );
     } else if (result.completed && workflowDef.outputSchema) {
       // A default output remains the complete child context for compatibility.
       // Parse only to validate it; schemas may coerce or strip their returned value.
-      parseWorkflowOutput(
+      const parsed = parseWorkflowOutput(
         workflowDef,
         workflowOutputValidationContext(workflowDef, result.context),
+        { signal: abortSignal },
       );
+      if (parsed instanceof PendingProjectCall) await parsed.answer;
     }
     if (result.completed && config.output) {
-      finalOutput = config.output(finalOutput);
+      const mapped = startProjectCall(config.output, config, [finalOutput], {
+        signal: abortSignal,
+      });
+      finalOutput = mapped instanceof PendingProjectCall ? await mapped.answer : mapped;
       abortSignal?.throwIfAborted();
     }
 

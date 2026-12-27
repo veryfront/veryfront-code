@@ -6,6 +6,13 @@ import {
   toSchemaValidationErrors,
 } from "#veryfront/schemas/validation-errors.ts";
 
+import {
+  mapProjectCall,
+  type PendingProjectCall,
+  type ProjectCallOptions,
+  startProjectCall,
+} from "./project-callback.ts";
+
 /** Typed failures a DAG can return while retaining registry slugs where present. */
 export type WorkflowExecutionError = (VeryfrontError | OutputSchemaValidationError) & {
   readonly slug?: string;
@@ -20,15 +27,19 @@ export function isWorkflowExecutionError(error: Error): error is WorkflowExecuti
 export function parseWorkflowOutput(
   workflow: WorkflowDefinition,
   output: unknown,
-): unknown {
-  if (!workflow.outputSchema) return output;
-  const result = workflow.outputSchema.safeParse(output);
-  if (result.success) return result.data;
-  const errors = toSchemaValidationErrors(result.issues ?? []);
-  throw new OutputSchemaValidationError(
-    `Workflow "${workflow.id}" output failed outputSchema validation: ${
-      formatSchemaValidationErrors(errors)
-    }`,
-    errors,
-  );
+  options?: ProjectCallOptions,
+): unknown | PendingProjectCall<unknown> {
+  const { outputSchema } = workflow;
+  if (!outputSchema) return output;
+  const call = startProjectCall(outputSchema.safeParse, outputSchema, [output], options);
+  return mapProjectCall(call, (result) => {
+    if (result.success) return result.data;
+    const errors = toSchemaValidationErrors(result.issues ?? []);
+    throw new OutputSchemaValidationError(
+      `Workflow "${workflow.id}" output failed outputSchema validation: ${
+        formatSchemaValidationErrors(errors)
+      }`,
+      errors,
+    );
+  });
 }
