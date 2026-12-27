@@ -124,15 +124,39 @@ class BodyForWorker {
   }
 }
 
+/** Collects a body the worker sends, in one buffer whatever the size of its chunks. */
+class BodyFromWorker {
+  #buffer = new Uint8Array(1024);
+  #length = 0;
+
+  append(chunk: Uint8Array): void {
+    const length = this.#length + chunk.byteLength;
+    if (length > MAX_MIDDLEWARE_BODY_BYTES) {
+      throw INVALID_ARGUMENT.create({ detail: "The middleware's body is too large" });
+    }
+    if (length > this.#buffer.byteLength) {
+      const larger = new Uint8Array(Math.max(length, this.#buffer.byteLength * 2));
+      larger.set(this.#buffer.subarray(0, this.#length));
+      this.#buffer = larger;
+    }
+    this.#buffer.set(chunk, this.#length);
+    this.#length = length;
+  }
+
+  stream(): ReadableStream<Uint8Array> {
+    return new Blob([this.#buffer.subarray(0, this.#length)]).stream();
+  }
+}
+
 /** The server's side of one middleware request. */
 class MiddlewareRequest {
   readonly #options: WorkerMiddlewareOptions;
   readonly #clock: MiddlewareClock;
-  readonly #written: Uint8Array[] = [];
-  #writtenBytes = 0;
+  readonly #written = new BodyFromWorker();
   #requestBody: BodyForWorker | undefined;
   #responseBody: BodyForWorker | undefined;
   #nextCalled = false;
+  #nextSettled: Promise<unknown> | undefined;
   #ended = false;
   #response: Response | undefined;
   #nextFailure: { error: unknown } | undefined;
@@ -151,7 +175,11 @@ class MiddlewareRequest {
     // A service runs from a worker message, outside the request's async context.
     const runInRequestContext = AsyncLocalStorage.snapshot();
     return {
-      [MIDDLEWARE_NEXT_SERVICE]: () => runInRequestContext(() => this.#next()),
+      [MIDDLEWARE_NEXT_SERVICE]: () => {
+        const next = runInRequestContext(() => this.#next());
+        this.#nextSettled ??= next.catch(() => {});
+        return next;
+      },
       [MIDDLEWARE_READ_SERVICE]: (source) => runInRequestContext(() => this.#read(source)),
       [MIDDLEWARE_WRITE_SERVICE]: (chunk) => Promise.resolve(this.#write(chunk)),
     };
@@ -214,14 +242,10 @@ class MiddlewareRequest {
   }
 
   #write(chunk: unknown): null {
-    if (this.#ended || !(chunk instanceof Uint8Array)) {
+    if (this.#ended || !(chunk instanceof Uint8Array) || chunk.byteLength === 0) {
       throw INVALID_ARGUMENT.create({ detail: "Invalid middleware body" });
     }
-    this.#writtenBytes += chunk.byteLength;
-    if (this.#writtenBytes > MAX_MIDDLEWARE_BODY_BYTES) {
-      throw INVALID_ARGUMENT.create({ detail: "The middleware's body is too large" });
-    }
-    this.#written.push(chunk);
+    this.#written.append(chunk);
     return null;
   }
 
@@ -232,14 +256,24 @@ class MiddlewareRequest {
     const init = { status, statusText, headers: result.headers as [string, string][] };
     if (result.body === "none") return new Response(null, init);
     if (result.body === "written") {
-      return new Response(new Blob(this.#written as BlobPart[]).stream(), init);
+      return new Response(this.#written.stream(), init);
     }
     const response = this.#response;
     if (!response?.body || this.#responseBody) {
       throw new TypeError("Middleware returned a body the server lacks");
     }
+    const answer = isSameHead(response, init) ? response : new Response(response.body, init);
+    // Only now is the body no longer for `end()` to release.
     this.#response = undefined;
-    return isSameHead(response, init) ? response : new Response(response.body, init);
+    return answer;
+  }
+
+  /**
+   * Wait for the handlers behind `next()`. A request that fails while they run
+   * is not over: they still use its files and environment.
+   */
+  async nextSettled(): Promise<void> {
+    await this.#nextSettled;
   }
 
   /** Release what the response does not use. */
@@ -301,6 +335,10 @@ export async function runMiddlewareInWorker(
       throw new TypeError("The project's middleware gave an invalid answer");
     }
     return state.respond(result.data);
+  } catch (error) {
+    state.end();
+    await state.nextSettled();
+    throw error;
   } finally {
     state.end();
   }

@@ -1470,6 +1470,29 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await next;
   });
 
+  it("keeps slots for the code behind middleware", async () => {
+    const controlled = createControlledPool({ maxPoolSize: 1, maxWorkersPerProject: 1 });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+    const middleware = (id: string): WorkerRequest => ({
+      ...makeWorkRequest(id),
+      kind: "middleware",
+    } as WorkerRequest);
+
+    const waiting = pool.execute("middleware-a", ["/tmp"], middleware("m-1"), options);
+    const task = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
+    // Middleware workers have limits of their own.
+    await assertRejects(
+      () => pool!.execute("middleware-b", ["/tmp"], middleware("m-2"), { projectKey: "project-b" }),
+      VeryfrontError,
+      "Worker pool capacity reached (1/1)",
+    );
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    await task;
+    latestWorker(controlled.workers, "middleware-a").complete("m-1");
+    await waiting;
+  });
+
   it("gives work its own deadline instead of the request budget", async () => {
     const controlled = createControlledPool({ requestWallTimeMs: 20 });
     pool = controlled.pool;

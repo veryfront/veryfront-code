@@ -68,7 +68,11 @@ async function sendBody(body: ReadableStream<Uint8Array>): Promise<void> {
   let total = 0;
   const reader = body.getReader();
   for (let next = await reader.read(); !next.done; next = await reader.read()) {
-    const bytes = next.value;
+    const bytes: unknown = next.value;
+    if (!(bytes instanceof Uint8Array)) {
+      await reader.cancel().catch(() => {});
+      throw new TypeError("A body stream of middleware must hold Uint8Array chunks");
+    }
     total += bytes.byteLength;
     if (total > MAX_MIDDLEWARE_BODY_BYTES) {
       await reader.cancel().catch(() => {});

@@ -41,11 +41,13 @@ const SCENARIOS: Array<{ name: string; scenario: string; env: Record<string, str
   {
     name: "answers from behind project middleware that runs in a runner process",
     scenario: "runner-middleware",
-    // One thread per kind of work: middleware must not hold the one its route needs.
+    // The smallest limits: middleware must not hold the worker its route needs.
     env: {
       ...RUNNER_SETTINGS,
       WORKER_ISOLATION_MIDDLEWARE: "1",
       WORKER_MAX_THREADS_PER_PROJECT: "1",
+      WORKER_MAX_PER_PROJECT: "1",
+      WORKER_MAX_POOL_SIZE: "1",
     },
   },
 ];

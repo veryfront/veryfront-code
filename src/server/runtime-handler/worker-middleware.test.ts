@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import {
   assert,
   assertEquals,
+  assertInstanceOf,
   assertRejects,
   assertStrictEquals,
 } from "#veryfront/testing/assert.ts";
@@ -280,5 +281,80 @@ describe("middleware in a project worker", () => {
       () => runMiddleware([], { run: () => Promise.resolve({ status: 99 }) }),
       TypeError,
     );
+  });
+
+  it("releases the handler's body when the answer cannot be used", async () => {
+    const heads = [
+      { status: 204, statusText: "", headers: [] },
+      { status: 200, statusText: "", headers: [["not a name", "1"]] },
+    ];
+    for (const head of heads) {
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+      await assertRejects(() =>
+        runMiddleware([], {
+          next: () => Promise.resolve(new Response(body)),
+          run: async (_input, { hostServices }) => {
+            await hostServices!["middleware-next"]!(null, { signal: new AbortController().signal });
+            return { ...head, body: "next" };
+          },
+        }), TypeError);
+      assert(cancelled);
+    }
+  });
+
+  it("joins the chunks of a body and refuses empty ones", async () => {
+    const call = { signal: new AbortController().signal };
+    const response = await runMiddleware([], {
+      run: async (_input, { hostServices }) => {
+        const write = hostServices!["middleware-write"]!;
+        await assertRejects(async () => await write(new Uint8Array(), call));
+        for (let i = 0; i < 3000; i++) await write(new Uint8Array([i % 256]), call);
+        return { status: 200, statusText: "", headers: [], body: "written" };
+      },
+    });
+    assertEquals(
+      new Uint8Array(await response!.arrayBuffer()),
+      Uint8Array.from({ length: 3000 }, (_, i) => i % 256),
+    );
+  });
+
+  it("refuses a body stream that holds text", async () => {
+    const error = await assertRejects(
+      () =>
+        runMiddleware(() =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue("text");
+                controller.close();
+              },
+            }),
+          )
+        ),
+      ProjectMiddlewareUnavailableError,
+    );
+    // Both sides run in one process here, so nothing marks the error as the worker's answer.
+    assertInstanceOf((error as Error).cause, TypeError);
+  });
+
+  it("ends a failed request only after its handler has", async () => {
+    let handled = false;
+    await assertRejects(
+      () =>
+        runMiddleware([], {
+          next: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            handled = true;
+            return undefined;
+          },
+          run: (_input, { hostServices }) => {
+            void hostServices!["middleware-next"]!(null, { signal: new AbortController().signal });
+            return Promise.reject(new Error("Worker crashed"));
+          },
+        }),
+      ProjectMiddlewareUnavailableError,
+    );
+    assert(handled);
   });
 });

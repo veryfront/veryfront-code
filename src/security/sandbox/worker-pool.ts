@@ -32,6 +32,11 @@
  * function may call the project's own API, and a request must never wait for
  * a thread or an in-flight slot its own caller holds.
  *
+ * Middleware keeps its worker while the handlers behind it run, and those may
+ * need workers of their own. Its workers therefore have their own slots:
+ * `maxWorkersPerProject` and `maxPoolSize` apply to middleware workers and,
+ * separately, to all others, so neither side waits for a slot the other holds.
+ *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
  * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
@@ -431,6 +436,11 @@ function callerWorkerKey(workerKey: string): string {
 
 /** The kind of work a worker does; thread limits are counted per kind. */
 type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
+
+/** Which slots a worker takes: middleware must not use up those of the code behind it. */
+function slotsOf(kind: WorkerWorkKind): "middleware" | "other" {
+  return kind === "middleware" ? "middleware" : "other";
+}
 
 function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
   return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
@@ -1233,7 +1243,7 @@ export class WorkerPool {
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
       workKind: kind,
-      projectWorkers: this.countProjectWorkers(projectKey),
+      projectWorkers: this.countWorkers(slotsOf(kind), projectKey),
       poolSize: this.pool.size,
     });
 
@@ -1936,7 +1946,8 @@ export class WorkerPool {
   private ensureWorkLeavesWorker(projectKey: string): void {
     const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
     const isWork = (entry: PoolEntry) =>
-      entry.projectKey === projectKey && isProjectWorkKind(entry.kind);
+      entry.projectKey === projectKey && isProjectWorkKind(entry.kind) &&
+      slotsOf(entry.kind) === "other";
     const countWork = () => [...this.pool.values()].filter(isWork).length;
     if (countWork() < limit) return;
     const victim = this.findIdleVictim(isWork);
@@ -1949,12 +1960,15 @@ export class WorkerPool {
   }
 
   private ensureCapacityForAdmission(projectKey: string, kind: WorkerWorkKind): void {
-    if (isProjectWorkKind(kind)) this.ensureWorkLeavesWorker(projectKey);
+    const slots = slotsOf(kind);
+    if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
-    if (this.countProjectWorkers(projectKey) >= limit) {
-      const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);
+    if (this.countWorkers(slots, projectKey) >= limit) {
+      const victim = this.findIdleVictim((entry) =>
+        entry.projectKey === projectKey && slotsOf(entry.kind) === slots
+      );
       if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
-      if (this.countProjectWorkers(projectKey) >= limit) {
+      if (this.countWorkers(slots, projectKey) >= limit) {
         throw new WorkerPoolLimitError(
           "project_worker_limit",
           `Project worker limit reached (${limit}); all of the project's workers are busy`,
@@ -1962,15 +1976,16 @@ export class WorkerPool {
       }
     }
 
-    if (this.pool.size < this.config.maxPoolSize) return;
+    if (this.countWorkers(slots) < this.config.maxPoolSize) return;
 
-    const victim = this.findIdleVictim(() => true);
+    const victim = this.findIdleVictim((entry) => slotsOf(entry.kind) === slots);
     if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
 
-    if (this.pool.size >= this.config.maxPoolSize) {
+    const size = this.countWorkers(slots);
+    if (size >= this.config.maxPoolSize) {
       throw new WorkerPoolLimitError(
         "pool_capacity",
-        `Worker pool capacity reached (${this.pool.size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
+        `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
   }
@@ -2020,10 +2035,12 @@ export class WorkerPool {
       : this.config.maxConcurrentRequestsPerWorker;
   }
 
-  private countProjectWorkers(projectKey: string): number {
+  /** Workers that hold these slots, of one project or of all. */
+  private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (entry.projectKey === projectKey) count++;
+      if (slotsOf(entry.kind) !== slots) continue;
+      if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
   }
