@@ -361,6 +361,35 @@ describe("a run whose project code answers from somewhere else", () => {
     }
   });
 
+  it("ends a stalled step builder when a run resumes, by timeout or cancellation", async () => {
+    let stalled = Promise.withResolvers<void>();
+    let isStalled = false;
+    const steps = createRemoteProjectFunction<() => WorkflowNode[]>((args, options) => {
+      if (!isStalled) return Promise.resolve({ ok: true, value: [waitForApproval("gate")] });
+      stalled.resolve();
+      return untilAborted(args, options);
+    });
+    const park = async (timeout?: number) => {
+      isStalled = false;
+      const runId = await run({ steps, timeout });
+      const [approval] = await backend.getPendingApprovals(runId);
+      assertExists(approval);
+      isStalled = true;
+      stalled = Promise.withResolvers<void>();
+      return { runId, approve: () => client.approve(runId, approval.id, "approver") };
+    };
+
+    const timed = await park(50);
+    assert(String(await caught(timed.approve)).includes("Workflow timed out"));
+
+    const cancelled = await park();
+    const approving = caught(cancelled.approve);
+    await stalled.promise;
+    await client.cancel(cancelled.runId);
+    assert(String(await approving).includes("was cancelled"));
+    assertEquals((await backend.getRun(cancelled.runId))?.status, "cancelled");
+  });
+
   it("refuses an asynchronous step builder of this process as before", async () => {
     const steps = (() => Promise.resolve([step("work", { tool: tool(done) })])) as unknown as () =>
       WorkflowNode[];
