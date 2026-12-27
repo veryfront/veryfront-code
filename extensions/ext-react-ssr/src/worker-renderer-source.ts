@@ -31,6 +31,7 @@ function publishReactDom(): void {
 const CONTROL_RESULT = Symbol.for("veryfront.dataControlResult");
 /** Must equal `ISOLATED_CONTROL_PREFIX` in the framework's `isolated-control-result.ts`. */
 const CONTROL_PREFIX = "<!--veryfront-control-result-->";
+const NOT_PLAIN_DATA = "The headers and cookies of a control result must be plain data";
 
 interface ControlResult {
   redirect?: unknown;
@@ -54,14 +55,26 @@ function findControlResult(thrown: unknown): ControlResult | undefined {
   return undefined;
 }
 
-/** JSON would turn a `Headers` or `Date` into something the host accepts. */
-function assertPlainData(value: unknown): void {
-  if (typeof value !== "object" || value === null) return;
-  const prototype = Object.getPrototypeOf(value);
-  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
-    throw new TypeError("The headers and cookies of a control result must be plain data");
-  }
-  for (const entry of Object.values(value)) assertPlainData(entry);
+/**
+ * The entries of a control result's headers or of one of its cookies. JSON
+ * drops an undefined property and turns a `Date` into a string; the host has to
+ * see what the page passed to judge it, so an undefined value stays as a name
+ * alone and an object is an error.
+ */
+function metadataEntries(record: unknown): unknown[][] {
+  const prototype = typeof record === "object" && record !== null
+    ? Object.getPrototypeOf(record)
+    : undefined;
+  if (prototype !== Object.prototype && prototype !== null) throw new TypeError(NOT_PLAIN_DATA);
+  return Object.entries(record as object).map(([name, value]) => {
+    if (typeof value === "object" && value !== null) throw new TypeError(NOT_PLAIN_DATA);
+    return value === undefined ? [name] : [name, value];
+  });
+}
+
+function cookieEntries(cookies: unknown): unknown[][][] {
+  if (!Array.isArray(cookies)) throw new TypeError(NOT_PLAIN_DATA);
+  return Array.from(cookies, metadataEntries);
 }
 
 /**
@@ -86,10 +99,12 @@ async function renderPage(
     const result = findControlResult(error);
     if (result === undefined) throw error;
     const { redirect, headers, cookies } = result;
-    assertPlainData([headers, cookies]);
-    const body = new TextEncoder().encode(
-      CONTROL_PREFIX + JSON.stringify({ redirect, headers, cookies }),
-    );
+    const answer = {
+      redirect,
+      headers: headers === undefined ? undefined : metadataEntries(headers),
+      cookies: cookies === undefined ? undefined : cookieEntries(cookies),
+    };
+    const body = new TextEncoder().encode(CONTROL_PREFIX + JSON.stringify(answer));
     return new ReadableStream({
       start(controller) {
         controller.enqueue(body);
