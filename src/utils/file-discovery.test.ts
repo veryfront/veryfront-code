@@ -1,7 +1,13 @@
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { platform, tmpdir } from "node:os";
-import { assertEquals, assertExists, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
 import { collectFiles, countFiles, discoverFiles, hasMatchingFiles } from "./file-discovery.ts";
@@ -453,4 +459,37 @@ describe("file-discovery", () => {
       },
     );
   });
+});
+
+it("strict scans propagate directory and symlink lookup failures", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.readDir = async function* () {
+    throw new Error("listing unavailable");
+  };
+  assertEquals(await collectFiles({ baseDir: "/project", adapter }), []);
+  await assertRejects(
+    () => collectFiles({ baseDir: "/project", adapter, abortOnReadError: true }),
+    Error,
+    "listing unavailable",
+  );
+  adapter.fs.readDir = async function* () {
+    yield { name: "route.ts", isSymlink: true, isFile: false, isDirectory: false };
+  };
+  adapter.fs.stat = () => Promise.reject(new Error("metadata unavailable"));
+  await assertRejects(
+    () =>
+      collectFiles({ baseDir: "/project", adapter, abortOnReadError: true, followSymlinks: true }),
+    Error,
+    "metadata unavailable",
+  );
+  adapter.fs.stat = () => Promise.reject(Object.assign(new Error("missing"), { code: "ENOENT" }));
+  assertEquals(
+    await collectFiles({
+      baseDir: "/project",
+      adapter,
+      abortOnReadError: true,
+      followSymlinks: true,
+    }),
+    [],
+  );
 });

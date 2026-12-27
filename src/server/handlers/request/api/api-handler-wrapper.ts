@@ -1,3 +1,4 @@
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { BaseHandler } from "../../response/base.ts";
 import type {
   HandlerContext,
@@ -232,6 +233,18 @@ export class ApiHandlerWrapper extends BaseHandler {
             : result;
         } catch (error) {
           if (req.signal.aborted) throw error;
+          if (error instanceof DiscoveryUnavailableError) {
+            const response = this.createResponseBuilder(ctx)
+              .withCORS(req, ctx.securityConfig?.cors)
+              .withSecurity(ctx.securityConfig ?? undefined, req)
+              .withCache("no-store")
+              .withHeaders({ "retry-after": "1" })
+              .build(
+                req.method === "HEAD" ? null : "API route source is temporarily unavailable",
+                503,
+              );
+            return this.respond(response);
+          }
           if (execution === "runner") {
             this.logWarn("API route could not be prepared for the runner", {
               pathname,

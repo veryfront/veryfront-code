@@ -114,7 +114,7 @@ describe("loadMiddlewareFile", () => {
 
   it("does not take a failed lookup for a project without middleware", async () => {
     const adapter = createVirtualAdapter(undefined);
-    // Like the hosted adapter, `exists` hides the failure.
+    // Model a lossy existence check; middleware must use stat.
     adapter.fs.stat = () => Promise.reject(new Error("source unavailable"));
 
     await assertRejects(

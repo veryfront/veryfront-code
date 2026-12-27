@@ -17,7 +17,14 @@ export function discoverPagesRoutes(
   return withSpan(
     "api.discoverPagesRoutes",
     async () => {
-      for await (const file of discoverFiles({ baseDir: dir, extensions: EXTENSIONS, adapter })) {
+      for await (
+        const file of discoverFiles({
+          baseDir: dir,
+          extensions: EXTENSIONS,
+          abortOnReadError: true,
+          adapter,
+        })
+      ) {
         const relativePath = relative(dir, file.path);
         const routePath = `${prefix}/${relativePath.replace(PAGE_EXT_RE, "")}`;
         const pattern = routePath.replace(/\/index$/, "") || "/";
@@ -44,6 +51,7 @@ export function discoverAppRoutes(
           extensions: EXTENSIONS,
           patterns: ["route"],
           recursive: false,
+          abortOnReadError: true,
           adapter,
         })
       ) {
@@ -57,6 +65,7 @@ export function discoverAppRoutes(
           baseDir: dir,
           includeDirs: true,
           recursive: false,
+          abortOnReadError: true,
           adapter,
         })
       ) {

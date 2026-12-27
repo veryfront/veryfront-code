@@ -163,7 +163,7 @@ try {
       await assertUnavailable("/api/where");
       await assertUnavailable("/api/where", { method: "OPTIONS" });
 
-      // Like the hosted adapter, `exists` hides a lookup that failed.
+      // Model a lossy existence check; hosted lookup failures must propagate from stat.
       const { exists, stat } = adapter.fs;
       const isMiddleware = (path: string) => path.includes("/middleware.");
       adapter.fs.exists = (path) =>

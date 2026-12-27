@@ -362,11 +362,13 @@ export class StatOperations extends VeryfrontOperationsBase {
     // the index is the authoritative listing for this snapshot: it has already
     // answered, and asking again costs one file-listing request per probe.
     if (
-      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath)
     ) {
+      if (!this.apiSearchCircuitBreaker.canSearch()) {
+        throw new Error("Project source lookup is temporarily unavailable");
+      }
       const hasKnownExt = EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext));
-      if (hasKnownExt) {
+      {
         logger.debug("stat file not in index, trying API search", {
           normalizedPath,
           indexSize: fileIdx.size,
@@ -378,9 +380,22 @@ export class StatOperations extends VeryfrontOperationsBase {
             normalizedPath,
             searchContext(),
           );
+          const exactMatch = matches.find((m) => m.path === normalizedPath);
+          const children = !exactMatch && !hasKnownExt
+            ? await this.client.searchFiles(`${normalizedPath}/*`, searchContext())
+            : [];
           this.apiSearchCircuitBreaker.recordSuccess();
 
-          const exactMatch = matches.find((m) => m.path === normalizedPath);
+          if (children.some((m) => m.path.startsWith(`${normalizedPath}/`))) {
+            dirIdx.add(normalizedPath);
+            return {
+              size: 0,
+              mtime: new Date(),
+              isDirectory: true,
+              isFile: false,
+              isSymlink: false,
+            };
+          }
           if (exactMatch) {
             logger.debug("stat found via API search", { normalizedPath });
             // Add to index for future lookups
@@ -404,6 +419,9 @@ export class StatOperations extends VeryfrontOperationsBase {
         } catch (error) {
           resolveRequestSignal(undefined)?.throwIfAborted();
           reportSearchFailure(error);
+          // A failed search is not an authoritative not-found answer, including
+          // when its transport error has a not-found cause.
+          throw new Error("Project source lookup is temporarily unavailable");
         }
       }
     }

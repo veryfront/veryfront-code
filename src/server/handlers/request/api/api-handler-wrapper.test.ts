@@ -1203,3 +1203,27 @@ describe("ApiHandlerWrapper", () => {
     );
   });
 });
+
+it("returns a retryable source error when API route discovery is unavailable", async () => {
+  const adapter = createFileAdapter();
+  const stat = adapter.fs.stat;
+  let unavailable = true;
+  adapter.fs.stat = (path) =>
+    path.endsWith("/pages/api") && unavailable
+      ? Promise.reject(new Error("lookup unavailable"))
+      : stat(path);
+  const ctx = {
+    projectDir: "/project",
+    adapter,
+    config: {},
+    securityConfig: null,
+    isLocalProject: true,
+    allowHostProjectCodeExecution: true,
+  } as HandlerContext;
+  const wrapper = new ApiHandlerWrapper(ctx.projectDir, adapter);
+  const result = await wrapper.handle(new Request("http://localhost/api/example"), ctx);
+  assertEquals(result.response?.status, 503);
+  assertEquals(result.response?.headers.get("retry-after"), "1");
+  assertEquals(result.response?.headers.get("cache-control"), "no-store");
+  unavailable = false;
+});
