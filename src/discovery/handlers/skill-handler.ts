@@ -13,7 +13,8 @@ import { ensureError } from "#veryfront/errors";
 import { parseSkillFrontmatter, validateSkillFileMetadata } from "#veryfront/skill/parser.ts";
 import { SKILL_MD_FILENAME } from "#veryfront/skill/types.ts";
 import type { Skill } from "#veryfront/skill";
-import type { FileDiscoveryContext } from "../types.ts";
+import { readProjectSource } from "../file-discovery.ts";
+import { DiscoveryUnavailableError, type FileDiscoveryContext } from "../types.ts";
 
 const logger = agentLogger.component("skill-discovery");
 
@@ -44,7 +45,10 @@ export async function discoverSkills(
   const { fsAdapter } = context;
 
   // Check if directory exists
-  const dirExists = fsAdapter ? await fsAdapter.exists(dir) : await exists(dir);
+  const dirExists = await readProjectSource(
+    context,
+    () => fsAdapter ? fsAdapter.exists(dir) : exists(dir),
+  );
 
   if (!dirExists) {
     if (verbose) {
@@ -54,9 +58,12 @@ export async function discoverSkills(
   }
 
   // Iterate subdirectories
-  const entries = fsAdapter ? fsAdapter.readDir(dir) : readDir(dir);
+  const entries = await readProjectSource(
+    context,
+    () => Array.fromAsync(fsAdapter ? fsAdapter.readDir(dir) : readDir(dir)),
+  );
 
-  for await (const entry of entries) {
+  for (const entry of entries) {
     if (!entry.isDirectory) continue;
 
     const skillDir = join(dir, entry.name);
@@ -64,7 +71,10 @@ export async function discoverSkills(
 
     try {
       // Check if SKILL.md exists
-      const mdExists = fsAdapter ? await fsAdapter.exists(skillMdPath) : await exists(skillMdPath);
+      const mdExists = await readProjectSource(
+        context,
+        () => fsAdapter ? fsAdapter.exists(skillMdPath) : exists(skillMdPath),
+      );
 
       if (!mdExists) {
         if (verbose) {
@@ -74,9 +84,10 @@ export async function discoverSkills(
       }
 
       // Read SKILL.md content
-      const content = fsAdapter
-        ? await fsAdapter.readFile(skillMdPath)
-        : await readTextFile(skillMdPath);
+      const content = await readProjectSource(
+        context,
+        () => fsAdapter ? fsAdapter.readFile(skillMdPath) : readTextFile(skillMdPath),
+      );
 
       // Parse frontmatter
       const parsed = await parseSkillFrontmatter(content);
@@ -107,6 +118,7 @@ export async function discoverSkills(
         logger.info(`Discovered skill: ${skillId}`);
       }
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
       errors.push({ file: skillMdPath, error: ensureError(error) });
 
       if (verbose) {

@@ -298,6 +298,7 @@ export async function registerAgentColocatedSkills(
       input.result?.skills.set(skill.id, skill);
       registeredIds.push(skill.id);
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
       input.result?.errors.push({
         file: `${candidate.skillDir}/${SKILL_MD_FILENAME}`,
         error: ensureError(error),

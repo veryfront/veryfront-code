@@ -12,10 +12,12 @@ import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
 import { agentLogger } from "#veryfront/utils";
-import { ensureError } from "#veryfront/errors";
 import type { SkillDiscoveryTarget } from "./agent-scoped-capabilities.ts";
 import { resolveDiscoveryDir } from "./discovery-utils.ts";
-import { discoverRuntimeAgentMarkdownSkills } from "./handlers/runtime-agent-markdown-handler.ts";
+import {
+  discoverRuntimeAgentMarkdownSkills,
+  type SeenMarkdownAgents,
+} from "./handlers/runtime-agent-markdown-handler.ts";
 import { discoverSkills } from "./handlers/skill-handler.ts";
 import type { DiscoveryConfig, FileDiscoveryContext } from "./types.ts";
 
@@ -62,8 +64,11 @@ export async function replaceProjectSkills(
  *
  * Only the skill registry changes, as one atomic generation for the current
  * project scope. Agents are neither registered nor returned. Agents defined in
- * code are not read, so they take no part in the duplicate id check. A file
- * that cannot be parsed is reported in `errors` and does not hide the others.
+ * code are not read, so they take no part in the duplicate id check.
+ *
+ * A file that cannot be parsed is reported in `errors` and does not hide the
+ * others. A file or directory that cannot be read ends the discovery with a
+ * `DiscoveryUnavailableError`, and the previous generation stays.
  */
 export async function discoverProjectSkills(
   config: ProjectSkillDiscoveryConfig,
@@ -73,19 +78,19 @@ export async function discoverProjectSkills(
       platform: detectPlatform(),
       fsAdapter: config.fsAdapter,
       baseDir: config.baseDir,
+      abortOnReadError: true,
     };
     const result: SkillDiscoveryTarget = { skills: new Map(), errors: [] };
 
     await replaceProjectSkills(config, result, context);
 
-    context.onReadError = (file, error) => result.errors.push({ file, error: ensureError(error) });
-    const seenAgentIds = new Set<string>();
+    const seen: SeenMarkdownAgents = { agentIds: new Set(), namespaceOwners: new Map() };
     for (const dir of config.agentDirs ?? ["agents"]) {
       await discoverRuntimeAgentMarkdownSkills(
         resolveDiscoveryDir(config.baseDir, dir),
         result,
         context,
-        seenAgentIds,
+        seen,
       );
     }
     return result;

@@ -74,6 +74,12 @@ async function getDirectoryAgentCandidate(
 /** Tracks sanitized capability namespaces to the agent that owns them. */
 type CapabilityNamespaceOwners = Map<string, string>;
 
+/** What skills-only discovery has already met in one project. */
+export interface SeenMarkdownAgents {
+  agentIds: Set<string>;
+  namespaceOwners: CapabilityNamespaceOwners;
+}
+
 /**
  * Reserves an agent's capability namespace. Two distinct agent ids can sanitize
  * to the same provider-safe namespace (e.g. "a.b" and "a_b" -> "a_b"), which
@@ -193,11 +199,9 @@ async function* listMarkdownAgentCandidates(
     left.name.localeCompare(right.name)
   );
   for (const entry of entries) {
-    const candidate = entry.isDirectory
-      ? await getDirectoryAgentCandidate(dir, entry.name, context)
-      : entry.isFile
-      ? getFlatAgentCandidate(dir, entry.name)
-      : null;
+    let candidate: MarkdownAgentCandidate | null = null;
+    if (entry.isDirectory) candidate = await getDirectoryAgentCandidate(dir, entry.name, context);
+    else if (entry.isFile) candidate = getFlatAgentCandidate(dir, entry.name);
     if (candidate) yield candidate;
   }
 }
@@ -229,31 +233,34 @@ export async function discoverRuntimeAgentMarkdownDefinitions(
  * Registers only the skills colocated with a directory's markdown agents.
  *
  * Reads markdown and nothing else: colocated tools are not loaded and the
- * agents themselves are not registered. `seenAgentIds` spans every agent
- * directory of the project, so the first definition of an id wins here too.
+ * agents themselves are not registered. `seen` spans every agent directory of
+ * the project: the first definition of an id, and the first claim of a
+ * capability namespace, wins.
  */
 export async function discoverRuntimeAgentMarkdownSkills(
   dir: string,
   result: SkillDiscoveryTarget,
   context: FileDiscoveryContext,
-  seenAgentIds: Set<string>,
+  seen: SeenMarkdownAgents,
 ): Promise<void> {
-  const namespaceOwners: CapabilityNamespaceOwners = new Map();
   for await (const { id, file, rootPath } of listMarkdownAgentCandidates(dir, context)) {
     try {
       const definition = parseRuntimeAgentMarkdownDefinition({
         id,
         content: await readDiscoveryTextFile(file, context),
       });
-      if (seenAgentIds.has(definition.id)) {
+      if (seen.agentIds.has(definition.id)) {
         result.errors.push({ file, error: duplicateAgentError(definition.id) });
         continue;
       }
-      seenAgentIds.add(definition.id);
-      if (rootPath && claimCapabilityNamespace(definition.id, rootPath, result, namespaceOwners)) {
+      seen.agentIds.add(definition.id);
+      if (
+        rootPath && claimCapabilityNamespace(definition.id, rootPath, result, seen.namespaceOwners)
+      ) {
         await registerAgentColocatedSkills({ agentId: definition.id, rootPath, context, result });
       }
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
       result.errors.push({ file, error: ensureError(error) });
     }
   }

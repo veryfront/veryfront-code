@@ -4,7 +4,30 @@
  * Utilities for finding TypeScript files in directories.
  */
 
-import type { FileDiscoveryContext } from "./types.ts";
+import { DiscoveryUnavailableError, type FileDiscoveryContext } from "./types.ts";
+
+function sourceUnavailable(error: unknown): DiscoveryUnavailableError {
+  return new DiscoveryUnavailableError("Project source could not be read", { cause: error });
+}
+
+/** Handles a failed scan: ends the discovery where the context asks for that, else reports it. */
+function handleReadError(context: FileDiscoveryContext, file: string, error: unknown): void {
+  if (error instanceof DiscoveryUnavailableError) throw error;
+  if (context.abortOnReadError) throw sourceUnavailable(error);
+  context.onReadError?.(file, error);
+}
+
+/** Runs one read; its failure ends the discovery where the context asks for that. */
+export async function readProjectSource<T>(
+  context: FileDiscoveryContext,
+  read: () => T | Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw context.abortOnReadError ? sourceUnavailable(error) : error;
+  }
+}
 
 /**
  * Find all TypeScript files in a directory recursively
@@ -52,7 +75,7 @@ async function findFilesByExtension(
       }
     }
   } catch (error) {
-    context.onReadError?.(dir, error);
+    handleReadError(context, dir, error);
     return files;
   }
 
@@ -100,12 +123,11 @@ export async function readDiscoveryTextFile(
 ): Promise<string> {
   const path = fileUrl.replace(/^file:\/\//, "");
 
-  if (context.fsAdapter) {
-    return await context.fsAdapter.readFile(path);
-  }
-
-  const { fs } = await getNodeDeps(context);
-  return fs.readFileSync(path, "utf-8");
+  return await readProjectSource(context, async () => {
+    if (context.fsAdapter) return await context.fsAdapter.readFile(path);
+    const { fs } = await getNodeDeps(context);
+    return fs.readFileSync(path, "utf-8");
+  });
 }
 
 /** A single top-level entry inside a discovery directory. */
@@ -148,7 +170,7 @@ export async function listDiscoveryDirectoryEntries(
       });
     }
   } catch (error) {
-    context.onReadError?.(dir, error);
+    handleReadError(context, dir, error);
     return entries;
   }
 
@@ -167,7 +189,7 @@ export async function discoveryFileExists(
     const { fs } = await getNodeDeps(context);
     return fs.existsSync(path);
   } catch (error) {
-    context.onReadError?.(path, error);
+    handleReadError(context, path, error);
     return false;
   }
 }

@@ -23,6 +23,11 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 export interface FileDiscoveryContext {
   /** Report incomplete scans while retaining successful discovery results. */
   onReadError?: (file: string, error: unknown) => void;
+  /**
+   * End the discovery with a {@link DiscoveryUnavailableError} when a file or
+   * directory cannot be read, instead of leaving it out of the result.
+   */
+  abortOnReadError?: boolean;
   platform: Platform;
   fsAdapter?: FileSystemAdapter;
   /** Stable project or source-snapshot identity for transpiled module reuse. */

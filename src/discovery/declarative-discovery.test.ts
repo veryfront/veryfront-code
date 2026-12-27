@@ -2,12 +2,13 @@ import "#veryfront/schemas/_test-setup.ts";
 import { agentRegistry } from "#veryfront/agent/composition/composition.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
-import { registerSkill, skillRegistry, skillRegistryInternal } from "#veryfront/skill/registry.ts";
+import { skillRegistry, skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import { createSkillTestAdapter } from "#veryfront/skill/testing.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { toolRegistry } from "#veryfront/tool";
 import { discoverProjectSkills } from "./declarative-discovery.ts";
+import { DiscoveryUnavailableError } from "./types.ts";
 
 const THROWING_MODULE = 'throw new Error("evaluated");\n';
 
@@ -123,29 +124,84 @@ describe("discovery/declarative-discovery", () => {
     });
   });
 
-  it("keeps the previous skills when the project's files cannot be listed", async () => {
-    await inProject("project-unavailable", async () => {
-      registerSkill("previous", {
-        id: "previous",
-        metadata: { name: "previous", description: "Last known good" },
-        rootPath: "/project/skills/previous",
-      });
-      const fsAdapter: FileSystemAdapter = {
-        ...createSkillTestAdapter(PROJECT_FILES),
-        exists: () => Promise.reject(new Error("source unavailable")),
+  describe("when the source cannot be read", () => {
+    const failing = (operation: "exists" | "readFile" | "readDir", path: string) => {
+      const adapter = createSkillTestAdapter(PROJECT_FILES);
+      const refuse = (current: string) => {
+        if (current === path) throw new Error("source unavailable");
       };
+      return {
+        ...adapter,
+        exists: async (current: string) => {
+          if (operation === "exists") refuse(current);
+          return await adapter.exists(current);
+        },
+        readFile: async (current: string) => {
+          if (operation === "readFile") refuse(current);
+          return await adapter.readFile(current);
+        },
+        readDir: (current: string) => {
+          if (operation === "readDir") refuse(current);
+          return adapter.readDir(current);
+        },
+      } satisfies FileSystemAdapter;
+    };
 
-      await assertRejects(
-        () => discoverProjectSkills({ baseDir: "/project", fsAdapter }),
-        Error,
-        "source unavailable",
-      );
+    for (
+      const [operation, path] of [
+        ["exists", "/project/skills"],
+        ["readDir", "/project/skills"],
+        ["exists", "/project/skills/triage/SKILL.md"],
+        ["readFile", "/project/skills/triage/SKILL.md"],
+        ["exists", "/project/agents"],
+        ["readDir", "/project/agents"],
+        ["exists", "/project/agents/researcher/AGENT.md"],
+        ["readFile", "/project/agents/researcher/AGENT.md"],
+        ["exists", "/project/agents/researcher/SKILL.md"],
+        ["readDir", "/project/agents/researcher/skills"],
+        ["readFile", "/project/agents/researcher/skills/cite/SKILL.md"],
+      ] as const
+    ) {
+      it(`keeps the previous skills after a failed ${operation} of ${path}`, async () => {
+        await inProject("project-unavailable", async () => {
+          await discoverProjectSkills({
+            baseDir: "/project",
+            fsAdapter: createSkillTestAdapter(PROJECT_FILES),
+          });
 
-      assertEquals([...skillRegistry.getAll().keys()], ["previous"]);
-    });
+          await assertRejects(
+            () =>
+              discoverProjectSkills({ baseDir: "/project", fsAdapter: failing(operation, path) }),
+            DiscoveryUnavailableError,
+          );
+
+          assertEquals([...skillRegistry.getAll().keys()].sort(), [
+            "researcher",
+            "researcher--cite",
+            "triage",
+          ]);
+        });
+      });
+    }
   });
 
-  it("reports an unreadable agent and an id used twice, and keeps the other skills", async () => {
+  it("refuses a second agent whose skills would take the same ids, also across directories", async () => {
+    const { skills, errors } = await discoverProjectSkills({
+      baseDir: "/project",
+      fsAdapter: createSkillTestAdapter({
+        "/project/agents/a.b/AGENT.md": AGENT_MARKDOWN,
+        "/project/agents/a.b/skills/cite/SKILL.md": skillMarkdown("cite", "First agent"),
+        "/project/more-agents/a_b/AGENT.md": AGENT_MARKDOWN,
+        "/project/more-agents/a_b/skills/cite/SKILL.md": skillMarkdown("cite", "Second agent"),
+      }),
+      agentDirs: ["agents", "more-agents"],
+    });
+
+    assertEquals(skills.get("a_b--cite")?.metadata.description, "First agent");
+    assertEquals(errors.map(({ file }) => file), ["/project/more-agents/a_b"]);
+  });
+
+  it("reports a malformed agent and an id used twice, and keeps the other skills", async () => {
     const { skills, errors } = await discoverProjectSkills({
       baseDir: "/project",
       fsAdapter: createSkillTestAdapter({
