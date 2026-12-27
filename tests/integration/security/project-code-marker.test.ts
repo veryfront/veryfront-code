@@ -64,8 +64,8 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   task: {
     project: "app-router",
-    runs: "own process",
-    answer: "task output",
+    runs: "refused",
+    answer: "WORKER_ISOLATION_PROCESS_LAUNCHER",
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   workflow: {
@@ -77,7 +77,7 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   eval: {
     project: "app-router",
     runs: "refused",
-    answer: "Evals cannot run",
+    answer: "WORKER_ISOLATION_PROCESS_LAUNCHER",
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   prompt: { project: "app-router", runs: "not loaded" },
@@ -269,6 +269,18 @@ describe("where project code runs", () => {
       for (const mark of run.marks) assertEquals(mark.pid, run.serverPid, mark.kind);
     });
   }
+
+  it("runs tasks and evals in a process that a launcher starts", { ignore: !isDeno }, async () => {
+    const run = await runServer("app-router", {
+      ...PROJECT_PROCESSES,
+      // Any program that runs its arguments is a launcher.
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
+    });
+    for (const kind of ["task", "eval"]) {
+      assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
+    }
+    for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
+  });
 
   // The kinds a shared server refuses can still report a process of their own.
   it("sees routes, pages and page data run in a project process", { ignore: !isDeno }, async () => {
