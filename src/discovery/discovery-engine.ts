@@ -14,11 +14,12 @@ import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
-import type {
-  DiscoveryConfig,
-  DiscoveryHandler,
-  DiscoveryResult,
-  FileDiscoveryContext,
+import {
+  type DiscoveryConfig,
+  type DiscoveryHandler,
+  type DiscoveryResult,
+  DiscoveryUnavailableError,
+  type FileDiscoveryContext,
 } from "./types.ts";
 import { importAgentModule, importModule } from "./transpiler.ts";
 import { findTypeScriptFiles } from "./file-discovery.ts";
@@ -206,6 +207,7 @@ async function discoverItems<T, Candidate, Prepared>(
         ? await importAgentModule(file, context)
         : await importModule(file, context);
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error.cause;
       result.errors.push({ file, error: ensureError(error) });
 
       if (verbose) {

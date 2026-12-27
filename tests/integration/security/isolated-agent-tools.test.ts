@@ -5,7 +5,14 @@
  * approvals. The project's code runs in a real project worker.
  */
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
+import type { Tool } from "#veryfront/tool/types.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
@@ -18,6 +25,8 @@ import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/sou
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { registerModelProvider } from "#veryfront/provider";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import {
   clearProjectDiscoveryCacheForProject,
@@ -28,6 +37,7 @@ import {
   __resetPoolForTests,
   __setWorkerPoolForTests,
   WorkerPool,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
@@ -79,6 +89,29 @@ const PROJECT_FILES: Record<string, string> = {
       tools: { decides: true },
       skills: false,
       onToolResult: () => undefined,
+    });
+  `,
+  "agents/equipped.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "equipped",
+      model: "isolated-tools/scripted",
+      system: "Test agent.",
+      tools: { lookup: true },
+      knowledge: ["notes/**"],
+      delegates: ["hooked"],
+      skills: ["greeting"],
+    });
+  `,
+  "skills/greeting/SKILL.md":
+    "---\nname: greeting\ndescription: How to greet\n---\n\nSay hello twice.\n",
+  "agents/chooser.ts": `
+    import { agent } from "veryfront/agent";
+    export default agent({
+      id: "chooser",
+      model: "isolated-tools/scripted",
+      system: "Test agent.",
+      tools: { decides: true, invoke_agent: true, load_skill: true },
     });
   `,
   "lib/helper.ts": `export const helper = () => "the project";`,
@@ -185,7 +218,12 @@ describe("agent tools in the project worker", () => {
   it("runs an agent whose tools and prompt are the project's, without loading them here", async () => {
     const discovery = await discover(createSharedServerContext());
     assertEquals(discovery.errors, []);
-    assertEquals([...discovery.agents.keys()].sort(), ["assistant", "hooked"]);
+    assertEquals([...discovery.agents.keys()].sort(), [
+      "assistant",
+      "chooser",
+      "equipped",
+      "hooked",
+    ]);
     assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "transfer"]);
     assertEquals(discovery.tasks.size, 0);
 
@@ -260,6 +298,64 @@ describe("agent tools in the project worker", () => {
       Error,
       "approval function",
     );
+  });
+
+  it("refuses a direct call of an agent when one of its tools or delegates cannot run", async () => {
+    const { agents } = await discover(createSharedServerContext());
+    const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
+    registerModelProvider("isolated-tools", () => model);
+    for (const [id, setting] of [["chooser", "approval function"], ["equipped", "onToolResult"]]) {
+      await assertRejects(
+        () => inRun(() => agents.get(id!)!.generate({ input: "Hello" })),
+        Error,
+        setting,
+      );
+    }
+    assertEquals(model.systemPrompts(), []);
+  });
+
+  it("gives an agent the server's own framework tools", async () => {
+    const { agents } = await discover(createSharedServerContext());
+    const tools = agents.get("equipped")!.config.tools as Record<string, unknown>;
+    assertEquals(isAgentKnowledgeTool(tools.veryfront__search_knowledge), true);
+    const chosen = agents.get("chooser")!.config.tools as Record<string, unknown>;
+    for (
+      const tool of [
+        tools.veryfront__load_skill,
+        chosen.veryfront__load_skill,
+        chosen.veryfront__invoke_agent,
+      ]
+    ) assertEquals(hasTrustedHostToolProvenance(tool), true);
+    assertEquals([typeof tools.agent_hooked, tools.lookup], ["object", true]);
+    const skill = await inRun(() =>
+      Promise.resolve((tools.veryfront__load_skill as Tool).execute({ skillId: "greeting" }, {
+        agentId: "equipped",
+      }))
+    );
+    assertStringIncludes(JSON.stringify(skill), "Say hello twice.");
+  });
+
+  it("evaluates no other project module where the server may run project code", async () => {
+    const { agents, tasks } = await discover({
+      ...createSharedServerContext(),
+      isLocalProject: true,
+      prepareHostedConfigContext: undefined,
+    });
+    assertEquals([agents.has("assistant"), tasks.size], [true, 0]);
+    assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
+  });
+
+  it("does not remember a discovery that found the workers busy", async () => {
+    await __resetPoolForTests();
+    __setWorkerPoolForTests({
+      execute: () => Promise.reject(new WorkerPoolLimitError("pool_queue_full", "busy")),
+      shutdown: () => Promise.resolve(),
+    } as unknown as WorkerPool);
+    await assertRejects(() => discover(createSharedServerContext()), WorkerPoolLimitError);
+
+    await __resetPoolForTests();
+    await useWorkersThatReadTheFramework();
+    assertEquals((await discover(createSharedServerContext())).agents.has("assistant"), true);
   });
 
   it("changes nothing while the switch is off", async () => {

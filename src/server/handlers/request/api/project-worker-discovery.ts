@@ -6,6 +6,7 @@
  */
 
 import { UNKNOWN_ERROR } from "#veryfront/errors";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { isAbsolute, join } from "#veryfront/compat/path";
 import {
   loadWorkerAgentModule,
@@ -18,7 +19,7 @@ import {
   resolveWorkerGeneration,
   snapshotWorkerGenerationIdentity,
 } from "#veryfront/security/sandbox/worker-generation.ts";
-import { getWorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import { getWorkerPool, WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   getProjectEnvSnapshot,
   getTrustedProjectEnvIdentity,
@@ -47,15 +48,58 @@ async function snapshotWorkerContext() {
   return { ...context, environment };
 }
 
+type PreparedModule = Awaited<ReturnType<typeof prepareHandlerModule>>;
+
+interface WorkerSource {
+  projectDir: string;
+  projectKey: string | undefined;
+  scopeId: string;
+}
+
+/** Stand-ins outlive the request that discovered them, so this takes nothing of its context. */
+function createWorkRunner(
+  { projectDir, projectKey, scopeId }: WorkerSource,
+  module: PreparedModule,
+): RunWorkerAgentWork {
+  return async (work, options = {}) => {
+    const { projectEnv, sourceIntegrationPolicy, generation, environment } =
+      await snapshotWorkerContext();
+    const identity = snapshotWorkerGenerationIdentity(
+      scopeId,
+      JSON.stringify([environment.environmentId ?? null, generation]),
+    );
+    if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
+    const { workerId } = await resolveWorkerGeneration("work", identity);
+    const response = await getWorkerPool().execute(workerId, [projectDir], {
+      type: "run-work",
+      id: crypto.randomUUID(),
+      kind: "agent",
+      module,
+      input: JSON.stringify(work),
+      timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
+      sourceIntegrationPolicy,
+      projectEnv,
+      environment,
+    }, {
+      ...options,
+      ...(projectKey === undefined ? {} : { projectKey }),
+    });
+    if (response.type === "error") throw deserializeWorkerError(response.error);
+    if (response.type !== "work-result") {
+      throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
+    }
+    return JSON.parse(response.output);
+  };
+}
+
 /**
- * A module loader for discovery. `scopeId` names the source the modules come
- * from: runs of one source, environment and integration policy share a worker.
+ * A module loader for discovery. `scopeId` is the pool scope of the source the
+ * modules come from: runs of one source, environment and integration policy share a worker.
  */
 export function createProjectWorkerModuleLoader(
   ctx: HandlerContext,
   scopeId: string,
 ): (file: string) => Promise<unknown> {
-  // Stand-ins outlive this request, so they keep nothing else of its context.
   const { projectDir } = ctx;
   const projectKey = ctx.projectId ?? (ctx.projectSlug ? `slug:${ctx.projectSlug}` : undefined);
 
@@ -67,33 +111,16 @@ export function createProjectWorkerModuleLoader(
       adapter: ctx.adapter,
       config: ctx.config ?? undefined,
     });
-
-    const run: RunWorkerAgentWork = async (work, options = {}) => {
-      const { projectEnv, sourceIntegrationPolicy, generation, environment } =
-        await snapshotWorkerContext();
-      const identity = snapshotWorkerGenerationIdentity(`agents:${scopeId}`, generation);
-      if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
-      const { workerId } = await resolveWorkerGeneration("work", identity);
-      const response = await getWorkerPool().execute(workerId, [projectDir], {
-        type: "run-work",
-        id: crypto.randomUUID(),
-        kind: "agent",
-        module,
-        input: JSON.stringify(work),
-        timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
-        sourceIntegrationPolicy,
-        projectEnv,
-        environment,
-      }, {
-        ...options,
-        ...(projectKey === undefined ? {} : { projectKey }),
-      });
-      if (response.type === "error") throw deserializeWorkerError(response.error);
-      if (response.type !== "work-result") {
-        throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
+    try {
+      return await loadWorkerAgentModule(
+        createWorkRunner({ projectDir, projectKey, scopeId }, module),
+      );
+    } catch (error) {
+      // Not this module's fault, unless it ran past its own limit.
+      if (error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran") {
+        throw new DiscoveryUnavailableError(error.message, { cause: error });
       }
-      return JSON.parse(response.output);
-    };
-    return await loadWorkerAgentModule(run);
+      throw error;
+    }
   };
 }

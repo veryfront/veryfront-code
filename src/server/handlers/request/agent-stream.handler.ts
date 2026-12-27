@@ -2184,7 +2184,6 @@ export class AgentStreamHandler extends BaseHandler {
           });
           return this.respond(builder.json({ error: "Agent not found" }, 404));
         }
-        if (isAgentIsolationEnabled()) assertWorkerAgentSupported(agent);
 
         // veryfront-api is the trusted control-plane caller; it resolves
         // authorization before attaching request-scoped project-agent config.
@@ -2193,6 +2192,7 @@ export class AgentStreamHandler extends BaseHandler {
           ? await observeCachedSource(projectScopedContext.adapter.fs)
           : undefined;
         const runtimeBaseAgent = resolveRuntimeBaseAgent(payload, agent);
+        if (isAgentIsolationEnabled()) assertWorkerAgentSupported(runtimeBaseAgent as Agent);
         const runtimeInput = sanitizeRuntimeRunAgentInput(
           toRuntimeRunAgentInput(payload),
           runtimeBaseAgent as Agent,

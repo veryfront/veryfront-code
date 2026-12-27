@@ -80,7 +80,9 @@ and sends each tool call to the worker. An agent run fails with an error that
 names the setting when the agent, one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
 `mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function,
-or delegated platform and integration tools.
+or delegated platform and integration tools. The host then evaluates no other
+project primitive either: tasks, workflows, prompts, resources, schedules and
+webhooks are not found while the setting is on.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:

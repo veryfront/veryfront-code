@@ -16,8 +16,10 @@
 import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
 import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
+import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
@@ -181,7 +183,7 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
     };
   }
   if (unsupported.length > 0) {
-    // Every way to run an agent builds its prompt first, so none goes ahead without the settings.
+    // A copy of the agent builds its prompt first, so it does not go ahead without the settings.
     config.system = () =>
       Promise.reject(createRefusal(String(config.id ?? exportName), unsupported));
   }
@@ -197,7 +199,20 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
       ),
     };
   }
-  return Object.assign(createAgent(config as AgentConfig), {
+  const standIn = createAgent(config as AgentConfig);
+  const { generate, stream, respond } = standIn;
+  // Whoever starts the agent gets the same refusal as a hosted run.
+  const checked = <Input, Output>(start: (input: Input) => Promise<Output>) =>
+  async (
+    input: Input,
+  ): Promise<Output> => {
+    assertWorkerAgentSupported(standIn);
+    return await start(input);
+  };
+  return Object.assign(standIn, {
+    generate: checked(generate),
+    stream: checked(stream),
+    respond: checked(respond),
     [UNSUPPORTED]: unsupported,
   });
 }
@@ -231,16 +246,20 @@ function cannotRun(settings: readonly string[]): string {
   return `uses settings that cannot run in a project worker: ${settings.join(", ")}`;
 }
 
-/** The tools an agent may call. One in its own directory comes before a project tool. */
+/** The tools an agent may call, resolved as its runtime does. */
 function selectedTools(agent: Agent): Map<string, Tool> {
   const selection = agent.config.tools;
-  if (selection === true) return new Map(toolRegistry.getAll());
+  if (selection === true) {
+    return new Map(
+      [...toolRegistry.getAll()].filter(([, tool]) => isToolVisibleTo(tool, { agentId: agent.id })),
+    );
+  }
   const tools = new Map<string, Tool>();
   for (const [name, value] of Object.entries(selection || {})) {
     const tool = typeof value === "object"
       ? value
       : value
-      ? toolRegistry.get(`${agent.id}--${name}`) ?? toolRegistry.get(name)
+      ? resolveVisibleRegistryTool(name, agent.id)
       : undefined;
     if (tool) tools.set(name, tool);
   }

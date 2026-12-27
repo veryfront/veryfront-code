@@ -8,7 +8,11 @@ import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-r
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
-import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  evictWorkerScopeIfPresent,
+  isAgentIsolationEnabled,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
 const logger = serverLogger.component("api-wrapper");
@@ -133,6 +137,8 @@ function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): neve
     error: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   });
+  // Says when to try again.
+  if (error instanceof WorkerPoolLimitError) throw error;
   throw INITIALIZATION_ERROR.create({
     detail: `Runtime discovery failed: ${error instanceof Error ? error.message : String(error)}`,
     cause: error,
@@ -189,7 +195,10 @@ function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
   return environment === "production" && !!ctx.releaseId;
 }
 
-/** Modules only the server itself can evaluate. A shared server leaves them out. */
+/**
+ * Modules only the server itself can evaluate. They are left out where the
+ * server evaluates no project code: one could import an agent or a tool.
+ */
 const HOST_ONLY_DISCOVERY_DIRS = {
   resourceDirs: [],
   promptDirs: [],
@@ -199,9 +208,14 @@ const HOST_ONLY_DISCOVERY_DIRS = {
   webhookDirs: [],
 };
 
+/** The pool scope of the workers that run the agents one discovery found. */
+function agentWorkerScope(key: string): string {
+  return `agents:${key}`;
+}
+
 async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
   const { createProjectWorkerModuleLoader } = await import("./project-worker-discovery.ts");
-  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, key) };
+  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, agentWorkerScope(key)) };
 }
 
 /**
@@ -402,8 +416,9 @@ export async function ensureProjectDiscovery(
           ...discoveryOptions,
           assertCurrent,
           evalDirs: [],
-          ...(runsAgentsInWorker ? await createWorkerDiscoveryOptions(ctx, key) : {}),
-          ...(hostExecutionAllowed ? {} : HOST_ONLY_DISCOVERY_DIRS),
+          ...(runsAgentsInWorker
+            ? { ...HOST_ONLY_DISCOVERY_DIRS, ...await createWorkerDiscoveryOptions(ctx, key) }
+            : {}),
         });
         await assertCurrent?.();
         const shouldWarnOnEmptyAiDiscovery = discoveryOptions.toolDirs.length > 0 ||
@@ -489,6 +504,7 @@ export function clearProjectDiscoveryCacheForProject(projectId: string): void {
 
 /** Retire the completed discovery promise owned by one invocation scope. */
 export function clearProjectDiscoveryCacheForScope(scopeId: string): void {
+  evictWorkerScopeIfPresent(agentWorkerScope(scopeId));
   for (const key of discoveredProjects.keys()) {
     if (key === scopeId || key.startsWith(`${scopeId}:agent-entrypoint:`)) {
       discoveredProjects.delete(key);
