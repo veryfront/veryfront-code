@@ -224,8 +224,9 @@ jobs:
           mkdir -p coverage-shard-1/history coverage-shard-1/cli
           deno coverage coverage-history --include=src/ --include=cli/ --exclude=/tests/ --exclude=/__tests__/ --lcov > coverage-shard-1/history/lcov.info
           deno coverage coverage-cli --include=src/ --include=cli/ --exclude=/tests/ --exclude=/__tests__/ --lcov > coverage-shard-1/cli/lcov.info
+      # Failed shards keep raw profiles but have no complete LCOV to upload.
       - name: Upload unit coverage lcov
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         id: transfer
         continue-on-error: true
         timeout-minutes: 4
@@ -245,7 +246,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: *shard-upload
       - name: Require coverage upload
-        if: ${{ !cancelled() && steps.transfer.outcome != 'success' && steps.retry.outcome != 'success' }}
+        if: ${{ success() && steps.transfer.outcome != 'success' && steps.retry.outcome != 'success' }}
         run: exit 1
       - name: Add coverage shard summary
         run: echo "### Coverage shard ${{ inputs.shard }}/16 completed in ${{ steps.coverage.outputs.duration }}" >> "$GITHUB_STEP_SUMMARY"
