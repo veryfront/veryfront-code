@@ -36,6 +36,18 @@ describe("account rules on what a wrapper calls", () => {
     }
     assertEquals(uncovered([named("other")]), false);
   });
+
+  it("never covers a destructive operation that a rule for destructive calls names", () => {
+    const both = (tool: string) => ({
+      match: { tools: [tool], destructive: true },
+      requires: { approval: true },
+    });
+    for (const name of ["create_file", "veryfront__create_file"]) {
+      assertEquals(uncovered([destructive(), both(name)], { approvers, quorum: 9 }), true);
+      assertEquals(uncovered([both(name)], { approvers }, { readOnlyHint: true }), false);
+    }
+    assertEquals(uncovered([destructive(), both("other")], { approvers }), false);
+  });
 });
 
 describe("account rules on a host fallback", () => {

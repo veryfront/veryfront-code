@@ -5,6 +5,7 @@
  * @module agent/runtime/account-rules-policy
  */
 import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
+import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { privateTextSlice, privateTextStartsWith } from "#veryfront/security/private-text.ts";
 import {
@@ -100,6 +101,13 @@ export function uncoveredByWrapperApproval(
   approved: ToolApprovalPolicy | undefined,
 ): boolean {
   if (accountRulesPolicy(rules, names, HARMLESS, true)) return true;
+  // A rule may name the operation and also be limited to destructive calls.
+  const named: AccountApprovalRule[] = [];
+  for (let index = 0; index < rules.length; index++) {
+    const rule = rules[index]!;
+    if (readOwnProperty(rule, "tools") !== undefined) pushPrivateArray(named, rule);
+  }
+  if (accountRulesPolicy(named, names, annotations, true)) return true;
   const required = accountRulesPolicy(rules, names, annotations, true);
   return required !== undefined &&
     !(approved !== undefined && ownQuorum(approved) >= ownQuorum(required));
