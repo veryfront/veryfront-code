@@ -116,7 +116,7 @@ describe("generated API request transport", () => {
       backoff_limit: 0,
       concurrency_policy: "Forbid",
       max_runs: null,
-      health: { maxStalenessSeconds: 86400, max_staleness_seconds: 86400 },
+      health: { max_staleness_seconds: 86400 },
       definition_source: "source" as const,
       source_trigger_id: "daily",
       source_path: "schedules/daily.ts",
@@ -137,6 +137,33 @@ describe("generated API request transport", () => {
     ]);
     assertEquals(page.data[0]?.cron, base.schedule);
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
+  });
+
+  it("describes no operation or name that the API has removed", async () => {
+    const contract = JSON.parse(
+      await Deno.readTextFile(new URL("./contract/openapi.sdk.json", import.meta.url)),
+    );
+    for (
+      const path of [
+        "/agent-labels",
+        "/marketplace-agents",
+        "/projects/{project_reference}/agent-cards",
+        "/projects/{project_reference}/agent-tool-references",
+        "/projects/{project_reference}/connected-agents",
+        "/projects/{project_reference}/environments/{environment_id}/servers",
+      ]
+    ) {
+      assertEquals(contract.paths[path], undefined, path);
+    }
+    const names = (path: string, method: string) =>
+      JSON.stringify(contract.paths[path][method].requestBody);
+    const uploads = names("/projects/{project_reference}/uploads", "post");
+    assert(uploads.includes('"size_bytes"') && !uploads.includes('"file_path":'));
+    const create = names("/conversations", "post");
+    assert(create.includes('"project_reference"'));
+    const list = contract.paths["/conversations"].get.parameters
+      .map((parameter: { name?: string }) => parameter.name);
+    assert(list.includes("project_reference") && !list.includes("project_id"));
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {

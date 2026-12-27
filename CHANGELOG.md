@@ -6,6 +6,46 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: The REST SDK drops the names the API removed
+
+The Veryfront API no longer accepts or returns its old second names, so
+`veryfront/api` no longer describes them. Each value keeps one name.
+
+| Operation                                                          | Removed                                          | Use                                                   |
+| ------------------------------------------------------------------ | ------------------------------------------------ | ----------------------------------------------------- |
+| `listMarketplaceAgents`                                            | operation                                        | `listAgentTemplates` with `kind: "installable_agent"` |
+| `listAccountAgentLabels`                                           | operation                                        | `listAgentLabels`                                     |
+| `listAgentCards`                                                   | operation                                        | `listAgents`                                          |
+| `listAgentToolReferences`                                          | operation                                        | `listAssignableTools`                                 |
+| `listConnectedAgents`                                              | operation                                        | `listAgentRuntimes`                                   |
+| `createEnvironmentServer`                                          | operation                                        | `createServer` with `environment_id`                  |
+| `createProject`                                                    | `templateSlug`, `templateProjectId`, `accountId` | `template_slug`, `template_project_id`, `account_id`  |
+| label lists, `listProjectTraces`                                   | `labels`, `traces` in the response               | `data`                                                |
+| agent, member and inbox searches                                   | `q`                                              | `search`                                              |
+| `searchBranchFiles`, `searchFileText`                              | `max_results`, `maxResults`                      | `limit`                                               |
+| `createUpload`                                                     | `file_path`, `size`                              | `path`, `size_bytes`                                  |
+| `createUploadFolder`, `moveUpload`                                 | `path`, `new_path`                               | `folder_path`, `destination_path`                     |
+| upload download URLs                                               | `ttl`                                            | `ttl_seconds`                                         |
+| conversations                                                      | `project_id`, `type` in requests                 | `project_reference`                                   |
+| schedules                                                          | `health.maxStalenessSeconds`                     | `health.max_staleness_seconds`                        |
+| `listPublicModelCatalog`, `listPublicMcpTools`, `getPublicMcpTool` | camelCase response names                         | the same names in snake_case                          |
+| agents                                                             | `visibility`                                     | no replacement                                        |
+| `commit`                                                           | `file_ids`                                       | `file_references`                                     |
+| `writeFile`                                                        | `file_id` in the response                        | `id`                                                  |
+| `installAgentForProjects`                                          | `selected_project_ids`                           | `selected_project_references`                         |
+| `listSharedAccountAgents`                                          | `sort`                                           | `sort_by` with `sort_order`                           |
+| `listEvals`                                                        | `errors` in the response                         | `diagnostics`                                         |
+| project `config`                                                   | camelCase names such as `disableMetaRobots`      | the same names in snake_case                          |
+
+Affected exports
+
+- `./api/agents#createAgentsApi changed`
+- `./api/execution#createExecutionApi changed`
+- `./api/identity-access#createIdentityAccessApi changed`
+- `./api/runtime#createRuntimeApi changed`
+- `src/api/contract/api.generated#components changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: API key creation can return metadata without a secret
 
 `createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
