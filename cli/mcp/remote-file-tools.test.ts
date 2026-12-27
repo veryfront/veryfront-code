@@ -369,11 +369,10 @@ describe("cli/mcp/remote-file-tools", () => {
       assertEquals(missingSlug.success, false);
     });
 
-    it("should accept optional template and is_public", () => {
+    it("should accept an optional template", () => {
       const result = vfRemoteCreateProject.inputSchema.safeParse({
         slug: "my-project",
-        template: "ai-agent",
-        is_public: true,
+        templateSlug: "ai-agent",
       });
       assertEquals(result.success, true);
     });
@@ -754,7 +753,7 @@ describe("cli/mcp/remote-file-tools", () => {
       });
     });
 
-    it("keeps max_results and results on the branch search route", async () => {
+    it("sends limit and reads results on the branch search route", async () => {
       resetEnv();
 
       let requestUrl = "";
@@ -779,9 +778,31 @@ describe("cli/mcp/remote-file-tools", () => {
         requestUrl,
         "https://api.remote-vf.test/api/my-project/branches/feature/files/search",
       );
-      assertEquals(requestBody, { query: "Page", max_results: 25 });
+      assertEquals(requestBody, { query: "Page", limit: 25 });
       assertEquals(result.results, matches);
       assertEquals(result.total_files, 1);
+    });
+
+    it("creates a project from a template", async () => {
+      resetEnv();
+
+      let requestBody: unknown;
+      const result = await withMockFetch(async (input, init) => {
+        requestBody = await new Request(input, init).json();
+        return Response.json({ id: "p1", slug: "my-project" });
+      }, async () => {
+        return await vfRemoteCreateProject.execute({
+          slug: "my-project",
+          templateSlug: "ai-agent",
+        });
+      });
+
+      assertEquals(requestBody, {
+        template_slug: "ai-agent",
+        slug: "my-project",
+        name: "My Project",
+      });
+      assertEquals(result.success, true);
     });
 
     it("prefers the host-private credential over a blank exported token", async () => {
