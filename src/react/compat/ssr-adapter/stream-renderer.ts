@@ -1,3 +1,4 @@
+import { createSSRRenderErrorState } from "./render-errors.ts";
 import * as React from "react";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { getReactVersionInfo } from "../version-detector/index.ts";
@@ -132,6 +133,7 @@ async function renderToReadableStreamImpl(
   const start = performance.now();
   const timeoutMs = getSSRAdapterTimeoutMs();
   const reportError = createErrorReporter(options.onError);
+  const renderErrors = createSSRRenderErrorState();
 
   const controller = new AbortController();
   const deadline = createAbsoluteSetupDeadline(
@@ -146,11 +148,14 @@ async function renderToReadableStreamImpl(
     options.signal,
   );
   let cancelledStream: ReadableStream<Uint8Array> | undefined;
-  const cancelTimedOutStream = (stream: ReadableStream<Uint8Array>) => {
+  const cancelTimedOutStream = (
+    stream: ReadableStream<Uint8Array>,
+    reason: unknown = deadline.error,
+  ) => {
     if (cancelledStream === stream) return;
     cancelledStream = stream;
     try {
-      stream.cancel(deadline.error).catch(() => {
+      stream.cancel(reason).catch(() => {
         /* expected: the late stream may already be closed or locked */
       });
     } catch {
@@ -176,6 +181,7 @@ async function renderToReadableStreamImpl(
         }
 
         logger.error("SSR_ERROR React streaming error", error);
+        renderErrors.fail(error);
         reportError(error);
       },
       progressiveChunkSize: options.progressiveChunkSize,
@@ -196,8 +202,9 @@ async function renderToReadableStreamImpl(
     const stream = await Promise.race([setupPromise, deadline.promise]);
     try {
       deadline.throwIfExpired();
+      renderErrors.throwIfFailed();
     } catch (error) {
-      cancelTimedOutStream(stream);
+      cancelTimedOutStream(stream, error);
       throw error;
     }
 
@@ -206,10 +213,8 @@ async function renderToReadableStreamImpl(
       logger.info("SSR renderToReadableStream completed", { durationMs });
     }
 
-    return {
-      stream,
-      allReady: (stream as ReadableStream<Uint8Array> & { allReady?: Promise<unknown> }).allReady,
-    };
+    const guardedStream = renderErrors.wrap(stream);
+    return { stream: guardedStream, allReady: guardedStream.allReady };
   } catch (error) {
     // A cancelled render is not an application failure.
     throwIfAborted(options.signal);
@@ -254,6 +259,7 @@ function renderToPipeableStreamImpl(
   const start = performance.now();
   const timeoutMs = getSSRAdapterTimeoutMs();
   const reportError = createErrorReporter(options.onError);
+  const renderErrors = createSSRRenderErrorState();
   let abortFn: (() => void) | undefined;
   let abortCalled = false;
   let pipeFn: ((writable: NodeJS.WritableStream) => void) | undefined;
@@ -312,7 +318,12 @@ function renderToPipeableStreamImpl(
 
       settled = true;
       logger.debug("SSR pipeable stream shell ready");
-      resolve({ pipe: pipeFn, abort: abortFn, allReady });
+      resolve({
+        pipe: pipeFn,
+        abort: abortFn,
+        allReady,
+        guardStream: renderErrors.wrap,
+      });
       notifyObserver("onShellReady", options.onShellReady);
     };
 
@@ -330,7 +341,12 @@ function renderToPipeableStreamImpl(
             return;
           }
           logger.error("SSR_ERROR pipeable stream error", error);
+          renderErrors.fail(error);
           rejectAllReady(error);
+          if (!settled) {
+            settled = true;
+            reject(error);
+          }
           reportError(error);
         },
         onAllReady: () => {
@@ -360,6 +376,7 @@ function renderToPipeableStreamImpl(
       abortFn = abort;
       try {
         deadline.throwIfExpired();
+        renderErrors.throwIfFailed();
       } catch {
         abortOnce();
         return;
@@ -379,6 +396,7 @@ function renderToPipeableStreamImpl(
 
   return Promise.race([promise, deadline.promise])
     .catch((error) => {
+      abortOnce();
       throwIfAborted(options.signal);
       const durationMs = Math.round(performance.now() - start);
 

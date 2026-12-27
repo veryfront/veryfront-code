@@ -1,3 +1,4 @@
+import { findSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import "#veryfront/schemas/_test-setup.ts";
 /**
  * Page rendering in the project worker (`WORKER_ISOLATION_SSR`).
@@ -132,6 +133,40 @@ describe("isolated page rendering", () => {
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>)[HOST_MARKER];
   });
+
+  for (const kind of ["redirect", "notFound"]) {
+    it(`preserves ${kind} thrown under Suspense across the worker boundary`, async () => {
+      await withTestContext(`isolated-render-control-${kind}`, async (context) => {
+        await enableSsrIsolation();
+        await writePagesProject(context.projectDir, {
+          "pages/index.tsx": `import { Suspense } from "react";
+function Failed() {
+  const result = ${
+            kind === "redirect"
+              ? '{ redirect: { destination: "/new", permanent: false } }'
+              : "{ notFound: true }"
+          };
+  Object.defineProperty(result, Symbol.for("veryfront.dataControlResult"), { value: true });
+  throw result;
+}
+export default function Page() {
+  return <Suspense fallback={<p>Loading</p>}><Failed /></Suspense>;
+}`,
+        });
+        const renderer = await createRenderer({
+          projectDir: context.projectDir,
+          mode: "production",
+        });
+        const failure = await render(renderer, "").then(() => undefined, (error: unknown) => error);
+        assertEquals(
+          findSSRControlOutcome(failure),
+          kind === "redirect"
+            ? { kind: "redirect", location: "/new", permanent: false }
+            : { kind: "not-found" },
+        );
+      });
+    });
+  }
 
   it("renders a page with its layout, head, router and data in the project worker", async () => {
     await withTestContext("isolated-render", async (context) => {

@@ -45,7 +45,7 @@ import {
   unwrapDataResponseMetadataError,
   wrapDataResponseMetadataError,
 } from "#veryfront/data/response-metadata.ts";
-import { redirect } from "#veryfront/data/helpers.ts";
+import { notFound, redirect } from "#veryfront/data/helpers.ts";
 
 function getEnv(name: string): string | undefined {
   // deno-lint-ignore no-explicit-any
@@ -308,6 +308,48 @@ describe("Renderer helpers", () => {
 });
 
 describe("Renderer response metadata", () => {
+  for (
+    const [kind, failure] of [
+      ["redirect", redirect("/new")],
+      ["not-found", notFound()],
+      [
+        "error-boundary",
+        Object.assign(new Error("page failed"), {
+          errorBoundaryHtml: "<!doctype html><p>Failure component</p>",
+        }),
+      ],
+    ] as const
+  ) {
+    it(`never caches a ${kind} render failure`, async () => {
+      const store = createInMemoryStore();
+      const renderer = new Renderer({ cache: { store } });
+      (renderer as unknown as { initialized: boolean }).initialized = true;
+      let renderCalls = 0;
+      (renderer as unknown as {
+        createServicesForContext: () => {
+          pipeline: { renderPage: () => Promise<RenderResult> };
+        };
+      }).createServicesForContext = () => ({
+        pipeline: {
+          renderPage: () => {
+            renderCalls++;
+            return Promise.reject(failure);
+          },
+        },
+      });
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const outcome = await renderer.renderPage(`/failed-${kind}`, makeRenderContext(), {
+          environment: "production",
+          releaseId: "rel-1",
+          releaseAssetManifest: null,
+        }).then(() => undefined, (error: unknown) => error);
+        assertStrictEquals(outcome, failure);
+        assertEquals(store.data.size, 0);
+      }
+      assertEquals(renderCalls, 2);
+    });
+  }
+
   it("preserves headers and cookies without caching a cookie response", async () => {
     const store = createInMemoryStore();
     const renderer = new Renderer({ cache: { store } });

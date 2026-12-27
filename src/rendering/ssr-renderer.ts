@@ -348,13 +348,15 @@ export class SSRRenderer {
           throw createAbortError(signal.reason);
         }
         logger.debug("Converting pipeable stream to ReadableStream for true streaming");
-        const stream = pipeToReadableStream(renderResult.pipe, renderResult.abort);
+        const source = pipeToReadableStream(renderResult.pipe, renderResult.abort);
+        const stream = renderResult.guardStream?.(source) ?? source;
         return { html: "", stream: attachAllReady(stream, renderResult.allReady) };
       }
 
       logger.debug("Converting pipeable stream to string (Node.js renderToPipeableStream)");
       const html = await streamToString(
-        pipeToReadableStream(renderResult.pipe, renderResult.abort),
+        renderResult.guardStream?.(pipeToReadableStream(renderResult.pipe, renderResult.abort)) ??
+          pipeToReadableStream(renderResult.pipe, renderResult.abort),
         SSR_TIMEOUT_MS,
         maxBufferedBytes,
         signal,

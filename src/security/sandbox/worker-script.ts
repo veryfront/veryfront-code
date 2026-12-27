@@ -3940,6 +3940,7 @@ async function processSSRWorkerRequest(
         token: execution.token,
         sequence: execution.sequence,
         error: serializeError(error),
+        ...(isDataControlResult(error) ? { controlResult: toDataControlResult(error) } : {}),
       };
       sendControlMessage(failure);
     }

@@ -1,3 +1,4 @@
+import { createSSRRenderErrorState } from "./render-errors.ts";
 import * as React from "react";
 import { isCompiledBinary, rendererLogger as logger } from "#veryfront/utils";
 import { SpanNames } from "#veryfront/observability";
@@ -173,6 +174,7 @@ export async function renderToStringAdapter(
     const timeoutMs = getSSRAdapterTimeoutMs();
     const deadline = createRenderDeadline(timeoutMs, options.signal);
     const reportedErrors = new Set<unknown>();
+    const renderErrors = createSSRRenderErrorState();
     try {
       const setupPromise = withSpan(
         SpanNames.SSR_REACT_RENDER_TO_STREAM,
@@ -185,6 +187,7 @@ export async function renderToStringAdapter(
             nonce: options.nonce,
             onError: (error: unknown) => {
               if (deadline.signal.aborted) return;
+              renderErrors.fail(error);
               reportedErrors.add(error);
               logger.error("SSR renderToReadableStream error", error);
               notifyErrorObserver(options.onError, error);
@@ -217,7 +220,7 @@ export async function renderToStringAdapter(
       const stream = await Promise.race([setupPromise, deadline.promise]);
 
       return await Promise.race([
-        streamToString(stream, deadline, maxBufferedBytes),
+        streamToString(renderErrors.wrap(stream), deadline, maxBufferedBytes),
         deadline.promise,
       ]);
     } catch (error) {
