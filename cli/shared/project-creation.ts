@@ -600,6 +600,9 @@ async function assembleScaffold(request: {
     tips: integrationAssembly.tips,
     remote: false,
     packageJsonOptions: {
+      // Resolving React during the first chat preview writes a lockfile and
+      // invalidates the source snapshot while the page is still rendering.
+      pinReact: request.template === "ai-agent",
       dependencies: template.dependencies,
       firstPartyExtensions: withMdxExtension(
         template.firstPartyExtensions,

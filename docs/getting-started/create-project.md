@@ -230,6 +230,10 @@ test-app/
   tsconfig.json
 ```
 
+The `ai-agent` template pins `react` and `react-dom` to the same exact version
+in `package.json`. This avoids resolving React during the first preview.
+When you upgrade React, update both packages together.
+
 Pages live in `app/`. The agent template also adds root-level `agents/`,
 `tools/`, and `evals/`. For the convention behind these directories, see
 [Framework conventions](../concepts/framework-conventions.md).

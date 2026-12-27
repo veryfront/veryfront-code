@@ -16,6 +16,8 @@ const DEFAULT_INIT_REACT_TYPES_VERSION = "19.2.0";
 const DEFAULT_INIT_TYPESCRIPT_VERSION = "5.9.0";
 
 export interface CreatePackageJsonOptions {
+  /** Use the exact framework React pair instead of resolving a range on first render. */
+  pinReact?: boolean;
   /** Template-owned dependencies that must be installed for generated apps. */
   dependencies?: Record<string, string>;
   /** Template-owned first-party extension packages aligned to the Veryfront version. */
@@ -75,6 +77,9 @@ export function buildPackageJson(
       firstPartyPackageVersion,
     ]),
   );
+  const reactVersion = options.pinReact
+    ? DEFAULT_INIT_REACT_VERSION
+    : `^${DEFAULT_INIT_REACT_VERSION}`;
   const packageJson = {
     name: projectName,
     version: "0.1.0",
@@ -94,8 +99,8 @@ export function buildPackageJson(
       ...templateDeps,
       ...integrationDeps,
       ...requiredExtensionDeps,
-      react: `^${DEFAULT_INIT_REACT_VERSION}`,
-      "react-dom": `^${DEFAULT_INIT_REACT_VERSION}`,
+      react: reactVersion,
+      "react-dom": reactVersion,
       veryfront: firstPartyPackageVersion,
     },
     devDependencies: {
