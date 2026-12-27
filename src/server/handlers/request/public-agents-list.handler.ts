@@ -5,11 +5,16 @@ import {
 } from "#veryfront/channels/control-plane.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
 import { isAppAgent } from "#veryfront/agent/ag-ui/app-agent.ts";
-import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../utils/project-execution-unavailable.ts";
+import {
+  answerProjectUnavailable,
+  assertAgentsListable,
+  discoverProjectAgents,
+} from "./api/project-agents.ts";
 
 const PUBLIC_AGENTS_LIST_PATH = "/api/agents";
 
@@ -40,7 +45,7 @@ export class PublicAgentsListHandler extends BaseHandler {
       return this.continue();
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    if (resolveProjectExecution(ctx, "agent") === "refuse") {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
           detail:
@@ -55,7 +60,21 @@ export class PublicAgentsListHandler extends BaseHandler {
         .withCORS(req, ctx.securityConfig?.cors)
         .withSecurity(ctx.securityConfig ?? undefined, req);
 
-      await this.deps.ensureProjectDiscovery(ctx);
+      try {
+        assertAgentsListable(
+          await discoverProjectAgents(ctx, (context) => this.deps.ensureProjectDiscovery(context)),
+        );
+      } catch (error) {
+        const answer = answerProjectUnavailable(
+          this.helpers,
+          req,
+          ctx,
+          error,
+          PUBLIC_AGENTS_LIST_PATH,
+        );
+        if (!answer) throw error;
+        return this.respond(answer);
+      }
 
       const agents: RuntimeAgentPublicMetadata[] = (await Promise.all(
         this.deps.getAllAgentIds()

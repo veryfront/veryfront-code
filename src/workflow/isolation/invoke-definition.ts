@@ -1,7 +1,6 @@
 /** Runs the project code that a workflow description refers to. */
 import { INVALID_ARGUMENT, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
-import { MAX_WORKFLOW_DEFINITION_DEPTH } from "../limits.ts";
 import { captureWorkflowNodes } from "../executor/workflow-definition-snapshot.ts";
 import type { WorkflowDefinition, WorkflowNode } from "../types.ts";
 import {
@@ -13,6 +12,7 @@ import {
 } from "./describe-definition.ts";
 import {
   assertCallJsonSize,
+  assertCallRequestSize,
   type ContextWrites,
   decodeCallArguments,
   encodeProjectError,
@@ -87,17 +87,6 @@ async function run(callable: ProjectCallable, args: unknown[]): Promise<Outcome>
   }
 }
 
-/** Check the whole request: a chain of recipes carries its arguments again at each level. */
-function assertRequestSize(request: WorkflowCallRequest): void {
-  let depth = 0;
-  for (let recipe = request.within; recipe; recipe = recipe.within) {
-    if (++depth > MAX_WORKFLOW_DEFINITION_DEPTH) {
-      throw INVALID_ARGUMENT.create({ detail: "Step lists are nested too deeply" });
-    }
-  }
-  assertCallJsonSize(JSON.stringify(request), "A workflow call");
-}
-
 /** Check the whole reply. Its parts can fit alone and be too large together. */
 function sendableReply(reply: WorkflowCallReply): WorkflowCallReply {
   assertCallJsonSize(JSON.stringify(reply), "The answer of a workflow function");
@@ -159,7 +148,7 @@ export class WorkflowInvoker {
     ) {
       throw INVALID_ARGUMENT.create({ detail: "The call is for another workflow description" });
     }
-    assertRequestSize(request);
+    assertCallRequestSize(request);
     signal?.throwIfAborted();
     const callable = await this.#resolve(request.ref, request.within, signal);
     if (callable.returnsSteps && !request.buildId) {

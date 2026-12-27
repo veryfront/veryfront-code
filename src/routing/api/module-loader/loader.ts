@@ -98,6 +98,8 @@ import {
 } from "#veryfront/security/sandbox/isolation-capability.ts";
 import {
   createProjectSourceSnapshot,
+  isUnreadableSourceError,
+  markUnreadableSource,
   ProjectBoundaryViolationError,
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
@@ -361,7 +363,11 @@ function prepareWorkerModule(
           }: ${errorMsg}`,
           { reason: errorMsg },
         );
-        throw wrapApiBuildError(`Failed to prepare isolated ${label}: ${errorMsg}`, error);
+        const failure = wrapApiBuildError(
+          `Failed to prepare isolated ${label}: ${errorMsg}`,
+          error,
+        );
+        throw isUnreadableSourceError(error) ? markUnreadableSource(failure) : failure;
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -2479,7 +2485,7 @@ function buildTranspiledModuleSourceUncached(options: {
   renderStylesheets?: CSSImportReference[];
   /** The package map to build with instead of the project's `package.json`. */
   renderDependencies?: Readonly<Record<string, string>>;
-}): Promise<string> {
+}, projectSource: ProjectSourceSnapshot): Promise<string> {
   const {
     projectDir,
     adapter,
@@ -2503,13 +2509,12 @@ function buildTranspiledModuleSourceUncached(options: {
   const renderLayoutPaths = options.renderLayoutPaths?.map((layoutPath) =>
     pathHelper.resolve(layoutPath)
   );
+  const sourceSnapshot = workerRender
+    ? withCompiledContent(projectSource, projectDir, options.renderContent)
+    : projectSource;
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
-      const projectSource = await createProjectSourceSnapshot(projectDir, adapter);
-      const sourceSnapshot = workerRender
-        ? withCompiledContent(projectSource, projectDir, options.renderContent)
-        : projectSource;
       const { filePath: resolvedPath, contents: moduleSource } = await readFileWithExtensions(
         sourceSnapshot,
         modulePath,
@@ -3013,8 +3018,9 @@ async function reuseTranspiledModuleSource(
         // A build refused for lack of capacity says nothing about the source.
         // The bundler reports a refusal inside the build as an ordinary build
         // error, so any refusal while this build ran rules the failure out.
+        // Neither does a build that could not read the source.
         if (
-          !(error instanceof ProjectBuildLimitError) &&
+          !(error instanceof ProjectBuildLimitError) && !isUnreadableSourceError(error) &&
           projectBuildLimitRefusalCount() === refusalsBefore && await stillCurrent()
         ) {
           transpiledModuleSourceFailures.set(key, { error });
@@ -3117,8 +3123,24 @@ function buildTranspiledModuleSource(
   return reuseTranspiledModuleSource(
     options.adapter,
     scope,
-    () => buildTranspiledModuleSourceUncached(options),
+    async () =>
+      await buildFromSnapshot(
+        await createProjectSourceSnapshot(options.projectDir, options.adapter),
+        (sourceSnapshot) => buildTranspiledModuleSourceUncached(options, sourceSnapshot),
+      ),
   );
+}
+
+/** Tells a build that could not read the project's source from one its source fails. */
+async function buildFromSnapshot(
+  sourceSnapshot: ProjectSourceSnapshot,
+  build: (sourceSnapshot: ProjectSourceSnapshot) => Promise<string>,
+): Promise<string> {
+  try {
+    return await build(sourceSnapshot);
+  } catch (error) {
+    throw sourceSnapshot.hasFailedRead() ? markUnreadableSource(error) : error;
+  }
 }
 
 async function readFileWithExtensions(

@@ -6,8 +6,9 @@
  * evaluate) a project page: pages render in the project worker
  * (`orchestrator/isolated-page-render.ts`), as do custom 404 and error pages
  * (`isolated-component-render.ts`) and the render page data takes its styles
- * from. Every remaining host render path is refused. Requesting SSR isolation
- * therefore never silently leaves project code on the host realm.
+ * from. Every remaining host render path (RSC server endpoints and snippets) is
+ * refused. Requesting SSR isolation therefore never silently leaves project code
+ * on the host realm.
  *
  * @module rendering/ssr-isolation-gate
  */

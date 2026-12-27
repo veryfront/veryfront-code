@@ -4,6 +4,9 @@
  * Serves standalone markdown files (*.md) with GitHub-style preview rendering.
  * Only active in preview/local dev mode. Files in pages/ or app/ are excluded.
  *
+ * The document is compiled to sanitized HTML and never imported, so a preview
+ * needs no project code execution. Only a custom 404 page does.
+ *
  * @module server/handlers/preview/markdown-preview-handler
  */
 
@@ -15,13 +18,10 @@ import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-
 import { compileMarkdownRuntime } from "#veryfront/transforms/md/compiler/md-compiler.ts";
 import { extract } from "#std/front-matter/yaml.ts";
 import { tryNotFoundFallback } from "../request/ssr/not-found-fallback.ts";
+import { NotFoundHandler } from "../response/not-found.ts";
 import { generateMarkdownHtml } from "./markdown-html-generator.ts";
 import { validateLexicalPath, validatePath, ValidationPresets } from "#veryfront/security";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
-import {
-  createErrorResponseFromDefinition,
-  PROJECT_EXECUTION_UNAVAILABLE,
-} from "#veryfront/errors";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { markdownPreviewOwnsDocumentPathname } from "../request/ssr/document-ownership.ts";
 import {
@@ -51,23 +51,6 @@ export class MarkdownPreviewHandler extends BaseHandler {
     if (!markdownPreviewOwnsDocumentPathname(pathname)) {
       logger.debug("Skipping - not a standalone Markdown document", { pathname });
       return this.continue();
-    }
-
-    if (requiresIsolatedProjectRuntime(ctx)) {
-      const problem = createErrorResponseFromDefinition(
-        PROJECT_EXECUTION_UNAVAILABLE,
-        {
-          detail:
-            "Shared runtimes require a dedicated isolated project runtime for markdown rendering",
-          instance: pathname,
-        },
-      );
-      const response = this.createResponseBuilder(ctx)
-        .withSecurity(ctx.securityConfig ?? undefined, req)
-        .withCache("no-store")
-        .withHeaders(problem.headers)
-        .build(problem.body, problem.status);
-      return Promise.resolve(this.respond(response));
     }
 
     const filePath = pathname.replace(/^\//, "");
@@ -176,6 +159,12 @@ export class MarkdownPreviewHandler extends BaseHandler {
         });
         if (await pageResolver.pageExists(filePath, { signal: req.signal })) {
           return this.continue();
+        }
+
+        // A custom 404 page is project code, so serve the framework's own page
+        // when this runtime may not run it.
+        if (requiresIsolatedProjectRuntime(ctx)) {
+          return await new NotFoundHandler().handle(req, ctx);
         }
 
         const builder = this.createResponseBuilder(ctx);
