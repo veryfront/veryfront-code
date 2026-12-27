@@ -48,7 +48,10 @@ async function snapshotWorkerContext(describes: boolean) {
 
 export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
   timeoutMs: number;
-  /** The work only describes the module, so it gets no project environment. */
+  /**
+   * The work only describes the module. It gets no project environment, and a
+   * worker of its own: a module that fails to load ends no other work there.
+   */
   describes?: boolean;
 }
 
@@ -80,7 +83,7 @@ export async function prepareProjectWork(
       await snapshotWorkerContext(describes);
     const identity = snapshotWorkerGenerationIdentity(
       scopeId,
-      JSON.stringify([environment.environmentId ?? null, generation]),
+      JSON.stringify([describes, environment.environmentId ?? null, generation]),
     );
     if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
     const { workerId } = await resolveWorkerGeneration("work", identity);

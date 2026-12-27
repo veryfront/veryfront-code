@@ -74,14 +74,15 @@ interface DiscoveredTasks {
 /** Tasks per discovery, which already stands for one state of the project's source. */
 const discoveredTasks = new WeakMap<DiscoveryResult, Promise<DiscoveredTasks>>();
 
-/** Describe the module in the worker its tasks run in, so that this needs no worker of its own. */
+/** Describe the module, apart from the workers that tasks run in. */
 async function requestDescription(run: RunProjectWork): Promise<unknown> {
-  const describe = () => run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS });
+  const describe = () =>
+    run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS, describes: true });
   try {
     return await describe();
   } catch (error) {
     if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
-    // Another module may have stopped the shared worker. One that stops it itself does so again.
+    // Another module may have stopped the worker that describes them. One that stops it itself does so again.
     return await describe();
   }
 }
