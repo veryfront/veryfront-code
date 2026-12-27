@@ -20,6 +20,7 @@ Affected exports
 
 - `./api/runtime#createRuntimeApi changed`
 - `src/api/contract/api.generated#operations changed`
+- `./api/identity-access#createIdentityAccessApi changed` (follow the API key migration below)
 
 ### Breaking: API key creation can return metadata without a secret
 
