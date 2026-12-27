@@ -197,6 +197,7 @@ const getSourceScheduleSchema = defineSchema((v) =>
     concurrency_policy: v.string(),
     max_runs: v.number().int().positive().nullable().optional(),
     source_trigger_id: v.string().min(1),
+    materialized_schedule_id: v.string().nullable().optional(),
     source_path: v.string().min(1),
     source_hash: v.string().min(1),
   })

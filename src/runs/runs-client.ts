@@ -151,6 +151,8 @@ export interface ActivatedSourceSchedule {
   sourceTriggerId: string;
   name: string;
   status: "active" | "paused" | "deleting";
+  /** True if the source list showed no stored schedule. Omitted if unknown. */
+  created?: boolean;
 }
 
 /** Cloud schedule metadata returned with an accepted source-triggered run. */
@@ -516,11 +518,13 @@ export class VeryfrontRunsClient {
         ScheduleReferenceResponseSchema,
         { method: "POST", body: sourceScheduleActivationBody(sourceSchedule) },
       );
+      const storedId = sourceSchedule.materialized_schedule_id;
       activated.push({
         scheduleId: schedule.id,
         sourceTriggerId: sourceSchedule.source_trigger_id,
         name: schedule.name,
         status: schedule.status,
+        ...(storedId === undefined ? {} : { created: storedId === null }),
       });
     }
     return activated;
