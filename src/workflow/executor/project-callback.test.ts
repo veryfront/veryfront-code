@@ -23,6 +23,7 @@ import {
   callProjectFunction,
   createRemoteProjectFunction,
   createRemoteProjectSchema,
+  type InvokeProjectFunction,
   isInterruptedProjectCall,
   PendingProjectCall,
   type ProjectFunctionReply,
@@ -33,6 +34,10 @@ import { isRetryableWorkflowError, mayRetryWorkflowError } from "./retry-policy.
 
 const DOCUMENT = { type: "object" as const, properties: { choice: { type: "string" as const } } };
 const lost = () => Promise.reject(new Error("connection closed"));
+
+/** Never answers. Ends when the caller no longer waits. */
+const untilAborted: InvokeProjectFunction = (_args, { signal }) =>
+  new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("closed"))));
 
 async function caught(run: () => unknown): Promise<unknown> {
   try {
@@ -341,15 +346,9 @@ describe("a run whose project code answers from somewhere else", () => {
   });
 
   it("ends a call that does not answer within the workflow timeout", async () => {
-    const stalled = createRemoteProjectFunction((_args, { signal }) =>
-      new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)))
-    );
+    const stalled = createRemoteProjectFunction(untilAborted);
     const work = [step("work", { tool: tool(done) })];
-    const outputSchema = createRemoteProjectSchema({
-      optional: false,
-      safeParse: (_args, { signal }) =>
-        new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))),
-    });
+    const outputSchema = createRemoteProjectSchema({ optional: false, safeParse: untilAborted });
     const definitions: Array<Omit<WorkflowDefinition, "id">> = [
       { steps: stalled },
       { steps: work, output: stalled },
