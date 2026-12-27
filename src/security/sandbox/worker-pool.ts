@@ -34,8 +34,9 @@
  *
  * Middleware keeps its worker while the handlers behind it run, and those may
  * need workers of their own. Its workers therefore have their own slots:
- * `maxWorkersPerProject` and `maxPoolSize` apply to middleware workers and,
- * separately, to all others, so neither side waits for a slot the other holds.
+ * `maxWorkersPerProject`, `maxPoolSize` and the queue limits apply to
+ * middleware and, separately, to all other work, so neither side waits for a
+ * slot the other holds.
  *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
@@ -1610,9 +1611,9 @@ export class WorkerPool {
    * Get aggregate metrics suitable for Prometheus exposition.
    */
   getMetrics(): {
-    /** Current number of active workers */
+    /** Current number of active workers, of middleware and all other work together */
     workerPoolSize: number;
-    /** Configured maximum worker count */
+    /** Configured maximum worker count, for middleware and, separately, all other work */
     workerPoolCapacity: number;
     /** Total requests processed across all workers */
     totalRequestsProcessed: number;
@@ -2207,8 +2208,13 @@ export class WorkerPool {
       waitReason = error as Error;
     }
 
+    // Queued middleware must not turn away the code behind other middleware.
+    const slots = slotsOf(kind);
+    let totalQueued = 0;
     let projectQueued = 0;
     for (const queued of this.queue) {
+      if (slotsOf(queued.kind) !== slots) continue;
+      totalQueued++;
       if (queued.projectKey === projectKey) projectQueued++;
     }
     if (projectQueued >= this.config.maxQueuedRequestsPerProject) {
@@ -2217,10 +2223,10 @@ export class WorkerPool {
         `Project request queue is full (${projectQueued}/${this.config.maxQueuedRequestsPerProject}): ${waitReason.message}`,
       );
     }
-    if (this.queue.length >= this.config.maxQueuedRequests) {
+    if (totalQueued >= this.config.maxQueuedRequests) {
       throw new WorkerPoolLimitError(
         "pool_queue_full",
-        `Worker pool request queue is full (${this.queue.length}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
+        `Worker pool request queue is full (${totalQueued}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
       );
     }
 
@@ -2310,17 +2316,21 @@ export class WorkerPool {
    * goes to another waiting project before the same project gets a second.
    */
   private admitNextQueued(): boolean {
+    // A project's running middleware does not count against the code behind it.
+    const share = ({ kind, projectKey }: { kind: WorkerWorkKind; projectKey: string }) =>
+      `${slotsOf(kind)}:${projectKey}`;
     const slots = new Map<string, number>();
     const active = new Map<string, number>();
     for (const entry of this.pool.values()) {
-      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+      const key = share(entry);
+      slots.set(key, (slots.get(key) ?? 0) + 1);
       if (entry.activeRequests > 0) {
-        active.set(entry.projectKey, (active.get(entry.projectKey) ?? 0) + entry.activeRequests);
+        active.set(key, (active.get(key) ?? 0) + entry.activeRequests);
       }
     }
     const ordered = [...this.queue].sort((left, right) =>
-      (active.get(left.projectKey) ?? 0) - (active.get(right.projectKey) ?? 0) ||
-      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      (active.get(share(left)) ?? 0) - (active.get(share(right)) ?? 0) ||
+      (slots.get(share(left)) ?? 0) - (slots.get(share(right)) ?? 0) ||
       left.sequence - right.sequence
     );
     const blockedKeys = new Set<string>();

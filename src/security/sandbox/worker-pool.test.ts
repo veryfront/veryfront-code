@@ -1493,6 +1493,43 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await waiting;
   });
 
+  it("queues the code behind middleware apart from middleware", async () => {
+    const controlled = createControlledPool({
+      maxPoolSize: 1,
+      maxWorkersPerProject: 1,
+      maxQueuedRequestsPerProject: 1,
+      maxQueuedRequests: 1,
+    });
+    pool = controlled.pool;
+    const middleware = (id: string): WorkerRequest => ({
+      ...makeWorkRequest(id),
+      kind: "middleware",
+    } as WorkerRequest);
+    const run = (key: string, request: WorkerRequest, projectKey: string) =>
+      pool!.execute(key, ["/tmp"], request, { projectKey });
+
+    const holdsMiddleware = run("middleware-b", middleware("m-1"), "project-b");
+    const holdsRoute = run("api-b", makeRequest("r-1"), "project-b");
+    const queuedMiddleware = run("middleware-a", middleware("m-2"), "project-a");
+    const queuedRoute = run("api-a", makeRequest("r-2"), "project-a");
+    await assertRejects(
+      () => run("api-a", makeRequest("r-3"), "project-a"),
+      VeryfrontError,
+      "Project request queue is full (1/1)",
+    );
+
+    latestWorker(controlled.workers, "api-b").complete("r-1");
+    await holdsRoute;
+    await waitForWorkerGeneration(controlled.workers, "api-a", 1);
+    latestWorker(controlled.workers, "api-a").complete("r-2");
+    await queuedRoute;
+    latestWorker(controlled.workers, "middleware-b").complete("m-1");
+    await holdsMiddleware;
+    await waitForWorkerGeneration(controlled.workers, "middleware-a", 1);
+    latestWorker(controlled.workers, "middleware-a").complete("m-2");
+    await queuedMiddleware;
+  });
+
   it("gives work its own deadline instead of the request budget", async () => {
     const controlled = createControlledPool({ requestWallTimeMs: 20 });
     pool = controlled.pool;
