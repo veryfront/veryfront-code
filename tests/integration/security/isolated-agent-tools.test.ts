@@ -390,7 +390,12 @@ describe("agent tools in the project worker", () => {
       "agents/helper/tools/lookup.ts": PROJECT_FILES["tools/lookup.ts"]!,
     };
     for (const files of [ownTool, PROJECT_FILES]) {
-      await assertRejects(() => discover(createSharedServerContext(files)), WorkerPoolLimitError);
+      // The second request joins the discovery of the first.
+      const ctx = createSharedServerContext(files);
+      const both = await Promise.allSettled([discover(ctx), discover(ctx)]);
+      for (const outcome of both) {
+        assert(outcome.status === "rejected" && outcome.reason instanceof WorkerPoolLimitError);
+      }
     }
 
     await __resetPoolForTests();

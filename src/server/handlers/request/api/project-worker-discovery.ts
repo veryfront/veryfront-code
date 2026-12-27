@@ -52,7 +52,10 @@ async function snapshotWorkerContext(op: WorkerAgentWorkInput["op"]) {
   return { ...context, environment };
 }
 
-/** Whether the server was too busy to load a module, rather than the module at fault. */
+/**
+ * Whether the module may load on another try. A limit that restarted a shared
+ * worker counts, since another request may have used it up.
+ */
 function isDiscoveryOverload(error: unknown): error is Error {
   return error instanceof ProjectBuildLimitError ||
     error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran";

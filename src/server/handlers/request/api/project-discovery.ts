@@ -9,9 +9,11 @@ import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import {
   evictWorkerScopeIfPresent,
   isAgentIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
@@ -131,14 +133,18 @@ function summarizeDiscoveryFailures(
   });
 }
 
+function isServerBusy(error: unknown): error is Error {
+  return error instanceof WorkerPoolLimitError || error instanceof ProjectBuildLimitError;
+}
+
 function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): never {
   logger.warn("Primitive discovery failed (will retry)", {
     projectSlug: ctx.projectSlug,
     error: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   });
-  // Its cause says when to try again.
-  if (error instanceof DiscoveryUnavailableError) throw error.cause;
+  // It says when to try again.
+  if (isServerBusy(error)) throw error;
   throw INITIALIZATION_ERROR.create({
     detail: `Runtime discovery failed: ${error instanceof Error ? error.message : String(error)}`,
     cause: error,
@@ -419,6 +425,9 @@ export async function ensureProjectDiscovery(
           ...(runsAgentsInWorker
             ? { ...HOST_ONLY_DISCOVERY_DIRS, ...await createWorkerDiscoveryOptions(ctx, key) }
             : {}),
+        }).catch((error) => {
+          // Every request that waits for this discovery gets the typed cause.
+          throw error instanceof DiscoveryUnavailableError ? error.cause : error;
         });
         await assertCurrent?.();
         if (runsAgentsInWorker) {
