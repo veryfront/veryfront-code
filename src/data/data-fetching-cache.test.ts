@@ -4,6 +4,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { CacheManager } from "./data-fetching-cache.ts";
 import type { CacheEntry, DataContext } from "./types.ts";
+import {
+  _setEnvironmentConfigForTesting,
+  getEnvironmentConfig,
+} from "#veryfront/config/environment-config.ts";
+import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { DATA_FETCHING_TTL_MS } from "#veryfront/utils/constants/cache.ts";
 
 function withProductionContext<T>(fn: () => T): T {
   return runWithCacheKeyContext(
@@ -42,6 +48,61 @@ function getEntryProps<T>(entry: CacheEntry): T {
 
 describe("CacheManager", () => {
   describe("constructor", () => {
+    it("does not leave recurring timers behind after request-owned caches are discarded", () => {
+      const env = getEnvironmentConfig();
+      const previousFlag = getHostEnv("VF_DISABLE_LRU_INTERVAL");
+      const globals = globalThis as typeof globalThis & { __vfDisableLruInterval?: boolean };
+      const previousGlobal = globals.__vfDisableLruInterval;
+      const originalSetInterval = globalThis.setInterval;
+      const intervals: ReturnType<typeof setInterval>[] = [];
+      globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+        const timer = originalSetInterval(...args);
+        intervals.push(timer);
+        return timer;
+      }) as typeof setInterval;
+      try {
+        setEnv("VF_DISABLE_LRU_INTERVAL", "0");
+        globals.__vfDisableLruInterval = false;
+        _setEnvironmentConfigForTesting({ ...env, disableLruInterval: false });
+        for (let request = 0; request < 100; request++) {
+          const cache = new CacheManager();
+          cache.set("page", createEntry({ request }));
+          assertExists(cache.get("page"));
+        }
+        assertEquals(intervals.length, 0);
+      } finally {
+        for (const timer of intervals) clearInterval(timer);
+        globalThis.setInterval = originalSetInterval;
+        if (previousFlag === undefined) deleteEnv("VF_DISABLE_LRU_INTERVAL");
+        else setEnv("VF_DISABLE_LRU_INTERVAL", previousFlag);
+        if (previousGlobal === undefined) delete globals.__vfDisableLruInterval;
+        else globals.__vfDisableLruInterval = previousGlobal;
+        _setEnvironmentConfigForTesting(env);
+      }
+    });
+
+    it("still expires data on access without a recurring cleanup timer", () => {
+      const env = getEnvironmentConfig();
+      const globals = globalThis as typeof globalThis & { __vfDisableLruInterval?: boolean };
+      const previousGlobal = globals.__vfDisableLruInterval;
+      const originalNow = Date.now;
+      try {
+        globals.__vfDisableLruInterval = false;
+        _setEnvironmentConfigForTesting({ ...env, disableLruInterval: false });
+        let now = originalNow();
+        Date.now = () => now;
+        const cache = new CacheManager();
+        cache.set("page", createEntry({ title: "Test" }));
+        now += DATA_FETCHING_TTL_MS;
+        assertEquals(cache.get("page"), null);
+      } finally {
+        Date.now = originalNow;
+        if (previousGlobal === undefined) delete globals.__vfDisableLruInterval;
+        else globals.__vfDisableLruInterval = previousGlobal;
+        _setEnvironmentConfigForTesting(env);
+      }
+    });
+
     it("should create a new instance", () => {
       assertExists(new CacheManager());
     });
