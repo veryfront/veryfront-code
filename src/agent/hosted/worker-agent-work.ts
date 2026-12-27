@@ -1,5 +1,5 @@
 /**
- * Agent handler of a project worker: describes the agents and tools a project
+ * Agent handler of a project worker: describes the agents, tools and prompts a project
  * module exports, and runs their code when the server's agent loop asks.
  *
  * @module agent/hosted/worker-agent-work
@@ -14,6 +14,9 @@ import { refuseHostModelsForAgents } from "#veryfront/agent/runtime/host-model-r
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
+import type { Prompt } from "#veryfront/prompt";
+import { resolveJsonSchemaDocument } from "#veryfront/schemas/schema-identity.ts";
+import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
 import { leaveSkillSelectorsUnresolved } from "#veryfront/skill/registry.ts";
 import { isPerCallToolApprovalPolicy } from "#veryfront/tool/approval.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -52,7 +55,7 @@ const NativePromise = Promise;
 
 const MAX_JSON_DEPTH = 64;
 /** Described on their own, so they never count as settings that cannot leave the process. */
-const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools"]);
+const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools", "outputSchema"]);
 
 /** Tools the framework builds into an agent, by the name it gives them. */
 const SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -76,6 +79,10 @@ function isTool(value: unknown): value is Tool {
 
 function isAgent(value: unknown): value is Agent {
   return isRecord(value) && typeof value.generate === "function" && isRecord(value.config);
+}
+
+function isPrompt(value: unknown): value is Prompt {
+  return isRecord(value) && typeof value.getContent === "function";
 }
 
 /** Thrown for a value that has no JSON form, such as a function or a class instance. */
@@ -133,6 +140,7 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     id: hasOwnId ? tool.id : undefined,
     description: tool.description ?? "",
     parameters: describeRecord("parameters", definition.parameters) ?? {},
+    parsesInput: isCallableContractSchema(tool.inputSchema),
     outputSchema: describeRecord("outputSchema", definition.outputSchema),
     discovery: describeRecord("discovery", definition.discovery),
     display: describeRecord("display", definition.display),
@@ -164,6 +172,28 @@ function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) 
   return { config, unsupported };
 }
 
+/** The schema as a listing shows it. Null when it is declared and has no JSON Schema form. */
+function describeOutputSchema(schema: unknown): Record<string, JsonValue> | boolean | null {
+  if (typeof schema === "boolean") return schema;
+  try {
+    const document = resolveJsonSchemaDocument(schema);
+    return document ? toJson(document) as Record<string, JsonValue> : null;
+  } catch {
+    // Not every schema of a project can be converted. The listing then leaves it out.
+    return null;
+  }
+}
+
+function describePrompt(prompt: Prompt, exportNames: string[]): ModuleItem {
+  const { id, description, suggestion, mcp } = prompt;
+  const hasOwnId = typeof id === "string" && id !== prompt.__veryfrontGeneratedId;
+  return {
+    kind: "prompt",
+    exportNames,
+    prompt: { id: hasOwnId ? id : undefined, description, suggestion, mcp },
+  };
+}
+
 function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const settings = getAgentExecutionConfig(agent.config);
   const { config, unsupported } = describeSettings(settings);
@@ -172,6 +202,11 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const systemFunction = typeof settings.system === "function";
   const system = systemFunction ? undefined : describeValue("system", settings.system, unsupported);
   if (system !== undefined) config.system = system;
+
+  const { outputSchema } = settings;
+  const declaresOutput = outputSchema !== undefined && outputSchema !== null;
+  // The server checks no output with a schema of the project.
+  if (declaresOutput) unsupported.push("outputSchema");
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
@@ -190,7 +225,15 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
     }
     config.tools = selected;
   }
-  return { kind: "agent", exportNames, config, systemFunction, inlineTools, unsupported };
+  return {
+    kind: "agent",
+    exportNames,
+    config,
+    systemFunction,
+    inlineTools,
+    outputSchema: declaresOutput ? describeOutputSchema(outputSchema) : undefined,
+    unsupported,
+  };
 }
 
 /** Describe what a module exports, once per object however many names it has. */
@@ -198,18 +241,17 @@ function describeModule(exports: ModuleExports): WorkerAgentModuleDescription {
   const items: ModuleItem[] = [];
   const values: unknown[] = [];
   for (const [name, value] of objectEntries(exports)) {
-    if (!isTool(value) && !isAgent(value)) continue;
+    if (!isTool(value) && !isAgent(value) && !isPrompt(value)) continue;
     const known = values.indexOf(value);
     if (known !== -1) {
       items[known]!.exportNames.push(name);
       continue;
     }
     values.push(value);
-    items.push(
-      isAgent(value)
-        ? describeAgent(value, [name])
-        : { kind: "tool", exportNames: [name], tool: describeTool(value) },
-    );
+    if (isAgent(value)) items.push(describeAgent(value, [name]));
+    else if (isTool(value)) {
+      items.push({ kind: "tool", exportNames: [name], tool: describeTool(value) });
+    } else items.push(describePrompt(value, [name]));
   }
   return { items };
 }

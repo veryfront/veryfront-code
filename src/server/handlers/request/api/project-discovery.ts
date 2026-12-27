@@ -213,7 +213,6 @@ export function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
  */
 const HOST_ONLY_DISCOVERY_DIRS = {
   resourceDirs: [],
-  promptDirs: [],
   workflowDirs: [],
   taskDirs: [],
   scheduleDirs: [],

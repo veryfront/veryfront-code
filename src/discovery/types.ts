@@ -78,7 +78,7 @@ export interface DiscoveryConfig {
   /** Explicit host-owned capability required before executable modules are imported. */
   allowHostProjectCodeExecution?: boolean;
   /**
-   * Loads agent and tool modules in place of a host import, for a runtime that
+   * Loads agent, tool and prompt modules in place of a host import, for a runtime that
    * evaluates them elsewhere. Other modules still need the host capability.
    * A {@link DiscoveryUnavailableError} ends the discovery; any other error is
    * the module's own and is reported for its file.
@@ -102,7 +102,8 @@ export interface DiscoveryResult {
   schedules: Map<string, ScheduleDefinition>;
   webhooks: Map<string, WebhookDefinition>;
   evals: Map<string, EvalDefinition>;
-  errors: Array<{ file: string; error: Error }>;
+  /** `typeName` is the kind of item a module was loaded for, when loading it failed. */
+  errors: Array<{ file: string; error: Error; typeName?: string }>;
   /** Diagnostics from the exact agent source and capabilities discovered within that source. */
   agentEntrypointErrors?: Array<{ file: string; error: Error }>;
 }

@@ -15,6 +15,7 @@ import {
   InternalAgentRequestBodyTooLargeError,
   readInternalAgentRequestBody,
 } from "#veryfront/internal-agents/request-body.ts";
+import { assertAgentsListable, discoverProjectAgents } from "./api/project-agents.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 
 export class InternalAgentsListHandler extends BaseHandler {
@@ -51,7 +52,11 @@ export class InternalAgentsListHandler extends BaseHandler {
           ...this.deps,
           ensureProjectDiscovery: async (context) => {
             const started = performance.now();
-            const discovery = await this.deps.ensureProjectDiscovery(context);
+            const discovery = await discoverProjectAgents(
+              context,
+              (discovered) => this.deps.ensureProjectDiscovery(discovered),
+            );
+            assertAgentsListable(discovery);
             discoveryMs = performance.now() - started;
             return discovery;
           },

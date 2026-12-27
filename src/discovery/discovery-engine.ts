@@ -175,13 +175,16 @@ function getCandidateId<T, Candidate, Prepared>(
   return candidate.exportName;
 }
 
+/** What {@link DiscoveryConfig.loadAgentModule} loads. */
+const AGENT_MODULE_TYPES = ["agent", "tool", "prompt"];
+
 async function loadItemModule(
   file: string,
   typeName: string,
   context: FileDiscoveryContext,
 ): Promise<unknown> {
   if (context.loadModule) return await context.loadModule(file);
-  if (typeName === "agent" || typeName === "tool") return await importAgentModule(file, context);
+  if (AGENT_MODULE_TYPES.includes(typeName)) return await importAgentModule(file, context);
   return await importModule(file, context);
 }
 
@@ -211,7 +214,7 @@ async function discoverItems<T, Candidate, Prepared>(
       module = await loadItemModule(file, handler.typeName, context);
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
-      result.errors.push({ file, error: ensureError(error) });
+      result.errors.push({ file, error: ensureError(error), typeName: handler.typeName });
 
       if (verbose) {
         logger.error(`Error loading ${file}:`, error);

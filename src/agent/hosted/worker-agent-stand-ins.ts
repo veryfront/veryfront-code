@@ -18,6 +18,7 @@ import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
+import type { Prompt } from "#veryfront/prompt";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
@@ -44,10 +45,15 @@ export type RunWorkerAgentWork = (
   options?: { signal?: AbortSignal; hostServices?: WorkerHostServices },
 ) => Promise<unknown>;
 
-type AgentDescription = Extract<WorkerAgentModuleDescription["items"][number], { kind: "agent" }>;
+type ModuleItem = WorkerAgentModuleDescription["items"][number];
+type AgentDescription = Extract<ModuleItem, { kind: "agent" }>;
+type PromptDescription = Extract<ModuleItem, { kind: "prompt" }>["prompt"];
 
 /** Settings a stand-in needs and does not have. Copies of an agent or tool keep it. */
 const UNSUPPORTED = Symbol("veryfront.project-worker.unsupported");
+
+/** The tool checks its input in the project's process. Copies of the tool keep it. */
+const PARSES_INPUT = Symbol("veryfront.project-worker.parses-input");
 
 /** Agent settings that act the same when the server applies them for the project. */
 const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
@@ -84,7 +90,10 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     "skills",
     "eagerSkills",
     "bootstrapSkill",
-  ] satisfies (keyof AgentConfig)[],
+    // Only shown in listings.
+    "suggestions",
+    "version",
+  ] satisfies (keyof AgentConfig | "version")[],
 );
 
 function readUnsupported(value: Agent | Tool): readonly string[] {
@@ -147,45 +156,71 @@ function createToolStandIn(
   run: RunWorkerAgentWork,
 ): Tool {
   const { unsupported } = description;
-  const standIn = dynamicTool({
-    ...(description.id === undefined ? {} : { id: description.id }),
-    description: description.description,
-    inputSchema: undefined,
-    inputSchemaJson: description.parameters,
-    outputSchemaJson: description.outputSchema,
-    discovery: description.discovery,
-    display: description.display,
-    mcp: description.mcp,
-    sensitiveArguments: description.sensitiveArguments,
-    delegatedPlatformTools: description.delegatedPlatformTools,
-    approval: description.approval,
-    execute: async (input: unknown, context?: ToolExecutionContext) => {
-      if (unsupported.length > 0) {
-        throw NOT_SUPPORTED.create({ detail: `This tool ${cannotRun(unsupported)}` });
-      }
-      // `dynamicTool` asked for the approval before it called this function.
-      const approved = description.approval !== undefined;
-      await confirmToolStart(description.id ?? source.exportName, approved, context);
-      const output = await run({
-        op: "call-tool",
-        ...source,
-        input: input as never,
-        approved,
-        context: toToolContext(context),
-      }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
-      return (output as { result?: unknown }).result;
+  const standIn: Tool = Object.assign(
+    dynamicTool({
+      ...(description.id === undefined ? {} : { id: description.id }),
+      description: description.description,
+      inputSchema: description.parsesInput ? undefined : description.parameters,
+      inputSchemaJson: description.parameters,
+      outputSchemaJson: description.outputSchema,
+      discovery: description.discovery,
+      display: description.display,
+      mcp: description.mcp,
+      sensitiveArguments: description.sensitiveArguments,
+      delegatedPlatformTools: description.delegatedPlatformTools,
+      approval: description.approval,
+      execute: async (input: unknown, context?: ToolExecutionContext) => {
+        const refusal = describeWorkerToolRefusal(standIn);
+        if (refusal) throw NOT_SUPPORTED.create({ detail: refusal });
+        // `dynamicTool` asked for the approval before it called this function.
+        const approved = description.approval !== undefined;
+        await confirmToolStart(description.id ?? source.exportName, approved, context);
+        const output = await run({
+          op: "call-tool",
+          ...source,
+          input: input as never,
+          approved,
+          context: toToolContext(context),
+        }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
+        return (output as { result?: unknown }).result;
+      },
+    } as DynamicToolConfig),
+    {
+      ...(description.env ? { env: description.env } : {}),
+      [UNSUPPORTED]: unsupported,
+      [PARSES_INPUT]: description.parsesInput,
     },
-  } as DynamicToolConfig);
-  return Object.assign(standIn, {
-    ...(description.env ? { env: description.env } : {}),
-    [UNSUPPORTED]: unsupported,
-  });
+  );
+  return standIn;
+}
+
+/** Whether the project's process checks the input of this tool against its schema. */
+export function parsesInputInWorker(tool: Tool): boolean {
+  return (tool as { [PARSES_INPUT]?: boolean })[PARSES_INPUT] === true;
+}
+
+/** Why the project worker cannot run this tool, if it cannot. */
+export function describeWorkerToolRefusal(tool: Tool): string | undefined {
+  const unsupported = readUnsupported(tool);
+  return unsupported.length > 0 ? `This tool ${cannotRun(unsupported)}` : undefined;
+}
+
+function createPromptStandIn({ id, ...shown }: PromptDescription): Prompt {
+  return {
+    ...shown,
+    // Discovery names a prompt that has no id.
+    id: id ?? "",
+    getContent: () =>
+      Promise.reject(
+        NOT_SUPPORTED.create({ detail: "A prompt cannot be rendered by a project worker" }),
+      ),
+  };
 }
 
 function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
   const exportName = description.exportNames[0]!;
   const unsupported = [...description.unsupported];
-  const config: Partial<AgentConfig> & Record<string, unknown> = {};
+  const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;
     // An empty list asks for nothing.
@@ -201,6 +236,10 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
     // A copy of the agent builds its prompt first, so it does not go ahead without the settings.
     config.system = () =>
       Promise.reject(createRefusal(String(config.id ?? exportName), unsupported));
+  }
+  if (description.outputSchema !== undefined) {
+    // Listings show it. A schema without a JSON form stays one that cannot be shown.
+    config.outputSchema = description.outputSchema ?? (() => undefined);
   }
   const inlineTools = Object.entries(description.inlineTools);
   if (inlineTools.length > 0) {
@@ -237,6 +276,17 @@ export function checkAgentWhenStarted(agent: Agent): void {
   });
 }
 
+function createStandIn(item: ModuleItem, run: RunWorkerAgentWork): Agent | Prompt | Tool {
+  switch (item.kind) {
+    case "agent":
+      return createAgentStandIn(item, run);
+    case "prompt":
+      return createPromptStandIn(item.prompt);
+    case "tool":
+      return createToolStandIn(item.tool, { exportName: item.exportNames[0]! }, run);
+  }
+}
+
 /** Describe a project module in the worker, and return its exports as stand-ins. */
 export async function loadWorkerAgentModule(
   run: RunWorkerAgentWork,
@@ -249,9 +299,7 @@ export async function loadWorkerAgentModule(
   }
   const exports: Record<string, unknown> = Object.create(null);
   for (const item of parsed.data.items) {
-    const standIn = item.kind === "agent"
-      ? createAgentStandIn(item, run)
-      : createToolStandIn(item.tool, { exportName: item.exportNames[0]! }, run);
+    const standIn = createStandIn(item, run);
     for (const name of item.exportNames) exports[name] = standIn;
   }
   return exports;

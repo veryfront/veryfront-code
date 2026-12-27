@@ -3,11 +3,16 @@ import {
   type RuntimeAgentDiscoveryDeps,
 } from "#veryfront/channels/control-plane.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
-import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../utils/project-execution-unavailable.ts";
+import {
+  assertModulesDescribed,
+  discoverProjectAgents,
+  readProjectExecutionUnavailable,
+} from "./api/project-agents.ts";
 
 const PUBLIC_AGENT_METADATA_PATH = /^\/api\/agents\/([^/]+)$/;
 
@@ -54,7 +59,7 @@ export class PublicAgentMetadataHandler extends BaseHandler {
       return this.respond(builder.json({ error: "Invalid agent id" }, 400));
     }
 
-    if (requiresIsolatedProjectRuntime(ctx)) {
+    if (resolveProjectExecution(ctx, "agent") === "refuse") {
       return this.respond(
         buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
           detail:
@@ -65,8 +70,24 @@ export class PublicAgentMetadataHandler extends BaseHandler {
     }
 
     return this.withProxyContext(ctx, async () => {
-      await this.deps.ensureProjectDiscovery(ctx);
-      const agent = this.deps.getAgent(agentId);
+      let agent: ReturnType<RuntimeAgentDiscoveryDeps["getAgent"]>;
+      try {
+        const discovery = await discoverProjectAgents(
+          ctx,
+          (context) => this.deps.ensureProjectDiscovery(context),
+        );
+        agent = this.deps.getAgent(agentId);
+        assertModulesDescribed(discovery, agent ? ["prompt"] : ["agent"]);
+      } catch (error) {
+        const detail = readProjectExecutionUnavailable(error);
+        if (detail === undefined) throw error;
+        return this.respond(
+          buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
+            detail,
+            instance: pathname,
+          }),
+        );
+      }
       if (!agent) {
         return this.respond(builder.json({ error: "Agent not found" }, 404));
       }

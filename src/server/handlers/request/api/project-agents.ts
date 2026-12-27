@@ -1,0 +1,90 @@
+/**
+ * What a request may use of the agents, tools and prompts that a project's own
+ * process described. A description that is missing or unusable answers 503: the
+ * server neither leaves the item out silently nor loads its module itself.
+ *
+ * @module server/handlers/request/api/project-agents
+ */
+
+import type { DiscoveryResult } from "#veryfront/discovery";
+import {
+  getErrorMessage,
+  isVeryfrontError,
+  PROJECT_EXECUTION_UNAVAILABLE,
+} from "#veryfront/errors";
+import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { serverLogger } from "#veryfront/utils";
+import type { HandlerContext } from "../../types.ts";
+import { isUndescribedModule } from "./project-worker-discovery.ts";
+
+const logger = serverLogger.component("project-agents");
+
+/** The kinds of project module an answer is built from. */
+type DescribedKind = "agent" | "prompt" | "tool";
+
+function unavailable(detail: string, cause?: unknown): Error {
+  return PROJECT_EXECUTION_UNAVAILABLE.create({ detail, cause });
+}
+
+/**
+ * Discover the project's agents and tools for a request that lists or calls
+ * them. While the project's process loads them, every failure to do so is
+ * `project-execution-unavailable`. Otherwise this is `discover` itself.
+ */
+export async function discoverProjectAgents(
+  ctx: HandlerContext,
+  discover: (ctx: HandlerContext) => Promise<DiscoveryResult>,
+): Promise<DiscoveryResult> {
+  if (!isAgentIsolationEnabled()) return await discover(ctx);
+  if (resolveProjectExecution(ctx, "agent") === "refuse") {
+    throw unavailable(
+      "This server loads a project's agents and tools only in a runner process. " +
+        "Set WORKER_ISOLATION_PROCESS and WORKER_ISOLATION_PROCESS_LAUNCHER",
+    );
+  }
+  try {
+    return await discover(ctx);
+  } catch (error) {
+    logger.warn("The project's agents and tools could not be described", {
+      projectSlug: ctx.projectSlug,
+      projectId: ctx.projectId,
+      error: getErrorMessage(error),
+    });
+    throw unavailable("The project's agents and tools could not be loaded. Try again", error);
+  }
+}
+
+/** Refuse an answer that needs a module of one of `kinds` the process could not describe. */
+export function assertModulesDescribed(
+  discovery: DiscoveryResult,
+  kinds: readonly DescribedKind[],
+): void {
+  if (!isAgentIsolationEnabled()) return;
+  const missing = discovery.errors.some(({ error, typeName }) =>
+    isUndescribedModule(error) && kinds.some((kind) => kind === typeName)
+  );
+  if (missing) {
+    throw unavailable("The project's process could not describe one of the project's modules");
+  }
+}
+
+/** Refuse to list a project's agents when any of them may be missing from the list. */
+export function assertAgentsListable(discovery: DiscoveryResult): void {
+  if (!isAgentIsolationEnabled()) return;
+  assertModulesDescribed(discovery, ["agent", "prompt"]);
+  // An empty list would say that the project has no agents.
+  if (
+    discovery.agents.size === 0 && discovery.errors.some(({ typeName }) => typeName === "agent")
+  ) {
+    throw unavailable("None of the project's agents could be loaded");
+  }
+}
+
+/** The reason to answer a request with when project code could not run for it, else undefined. */
+export function readProjectExecutionUnavailable(error: unknown): string | undefined {
+  if (!isVeryfrontError(error) || error.slug !== PROJECT_EXECUTION_UNAVAILABLE.slug) {
+    return undefined;
+  }
+  return error.detail ?? error.message;
+}

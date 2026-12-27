@@ -1,5 +1,5 @@
 /**
- * Loads a project's agent, tool and task modules in its project worker, so
+ * Loads a project's agent, tool, prompt and task modules in its project worker, so
  * that the server discovers and runs them without evaluating them itself.
  *
  * @module server/handlers/request/api/project-worker-discovery
@@ -12,8 +12,10 @@ import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts
 import type { ProjectWorkKind } from "#veryfront/security/sandbox/worker-types.ts";
 import type { HandlerContext } from "../../types.ts";
 import {
+  isProjectCodeError,
   PREPARATION_TIMEOUT_MS,
   prepareProjectWork,
+  requestModuleDescription,
   type RunProjectWork,
 } from "./project-work-runner.ts";
 
@@ -29,6 +31,16 @@ export function isProjectWorkOverload(error: unknown): error is Error {
     error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran";
 }
 
+const undescribedModules = new WeakSet<Error>();
+
+/**
+ * Whether a module is missing from a discovery because its worker gave no
+ * usable description. A module that fails on its own is not such a case.
+ */
+export function isUndescribedModule(error: Error): boolean {
+  return undescribedModules.has(error);
+}
+
 /**
  * A module loader for discovery. `describe` returns what stands in for the
  * module's exports, from the worker that runs work of `kind` in `scopeId`.
@@ -39,18 +51,23 @@ export function createProjectModuleLoader(
   describe: (run: RunProjectWork) => Promise<unknown>,
 ): (file: string) => Promise<unknown> {
   return async (file) => {
+    let run: RunProjectWork | undefined;
     try {
-      return await describe(await prepareProjectWork(ctx, { kind, scopeId, file }));
+      run = await prepareProjectWork(ctx, { kind, scopeId, file });
+      return await describe(run);
     } catch (error) {
       if (isProjectWorkOverload(error)) {
         throw new DiscoveryUnavailableError(error.message, { cause: error });
+      }
+      if (run && error instanceof Error && !isProjectCodeError(error)) {
+        undescribedModules.add(error);
       }
       throw error;
     }
   };
 }
 
-/** The module loader for the discovery of agents and tools. */
+/** The module loader for the discovery of agents, tools and prompts. */
 export function createProjectWorkerModuleLoader(
   ctx: HandlerContext,
   scopeId: string,
@@ -60,9 +77,8 @@ export function createProjectWorkerModuleLoader(
     { kind: "agent", scopeId },
     (run) =>
       loadWorkerAgentModule((work, options) =>
-        run(work, {
+        work.op === "describe-module" ? requestModuleDescription(run) : run(work, {
           ...options,
-          describes: work.op === "describe-module",
           timeoutMs: work.op === "call-tool" ? TOOL_CALL_TIMEOUT_MS : PREPARATION_TIMEOUT_MS,
         })
       ),

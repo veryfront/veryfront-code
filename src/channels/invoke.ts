@@ -1,5 +1,5 @@
 import type { Agent, AgentMessage as Message, AgentResponse } from "#veryfront/agent";
-import { fromError } from "#veryfront/errors";
+import { fromError, getErrorMessage } from "#veryfront/errors";
 import type { HandlerContext } from "#veryfront/types";
 import { serverLogger } from "#veryfront/utils";
 import { defineSchema, lazySchema } from "#veryfront/schemas/index.ts";
@@ -9,6 +9,13 @@ import {
   getAllAgentIds as getRegisteredAgentIds,
 } from "../agent/composition/composition.ts";
 import type { RuntimeAgentDiscoveryDeps } from "./control-plane.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import {
+  assertAgentsListable,
+  assertModulesDescribed,
+  discoverProjectAgents,
+} from "#veryfront/server/handlers/request/api/project-agents.ts";
 import { ensureProjectDiscovery as ensureProjectDiscoveryForProject } from "#veryfront/server/handlers/request/api/project-discovery.ts";
 
 const logger = serverLogger.component("channels-invoke");
@@ -213,7 +220,9 @@ export async function listChannelAssistants(
 ): Promise<ChannelAssistantsResponse> {
   // Read the four fields from config directly: the full runtime listing would
   // render each agent's prompt starters, which this response never includes.
-  await deps.ensureProjectDiscovery(ctx);
+  assertAgentsListable(
+    await discoverProjectAgents(ctx, (context) => deps.ensureProjectDiscovery(context)),
+  );
   const assistants = deps.getAllAgentIds()
     .flatMap((id) => {
       const config = deps.getAgent(id)?.config;
@@ -433,16 +442,31 @@ function classifyChannelInvokeError(error: unknown): ChannelInvokeResponse["erro
   return { code: "internal_error", retryable: true };
 }
 
+/** Why the project's process cannot run this agent, if it cannot. Another attempt will not help. */
+function describeAgentRefusal(agent: Agent): string | undefined {
+  if (!isAgentIsolationEnabled()) return undefined;
+  try {
+    assertWorkerAgentSupported(agent);
+    return undefined;
+  } catch (error) {
+    return getErrorMessage(error);
+  }
+}
+
 /** Execute channel invoke. */
 export async function executeChannelInvoke(
   payload: ChannelInvokeRequest,
   ctx: HandlerContext,
   deps: ChannelInvokeDeps,
 ): Promise<ChannelInvokeResponse> {
-  await deps.ensureProjectDiscovery(ctx);
+  const discovery = await discoverProjectAgents(
+    ctx,
+    (context) => deps.ensureProjectDiscovery(context),
+  );
 
   const agent = resolveChannelInvokeAgent(payload.assistantId, deps);
   if (!agent) {
+    assertModulesDescribed(discovery, ["agent"]);
     logger.error("Channel invoke could not resolve a runtime agent for the request", {
       requestedAssistantId: payload.assistantId,
       discoveredAgentIds: deps.getAllAgentIds(),
@@ -456,6 +480,21 @@ export async function executeChannelInvoke(
         retryable: false,
       },
     };
+  }
+
+  const refusal = describeAgentRefusal(agent);
+  if (refusal !== undefined) {
+    logger.warn("Channel invoke refused an agent the project's process cannot fully run", {
+      reason: refusal,
+      projectSlug: ctx.projectSlug,
+      projectId: ctx.projectId,
+      dispatchId: payload.dispatchId,
+    });
+    return ChannelInvokeResponseSchema.parse({
+      ignored: false,
+      responseParts: [{ type: "error", code: "agent_not_supported", message: refusal }],
+      error: { code: "internal_error", retryable: false },
+    });
   }
 
   const normalizedHistory = normalizeConversationHistoryForRuntime(payload.conversationHistory);

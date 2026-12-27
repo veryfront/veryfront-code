@@ -57,6 +57,14 @@ export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectK
   describes?: boolean;
 }
 
+/** Errors that the project's code raised in its worker. */
+const projectCodeErrors = new WeakSet<Error>();
+
+/** Whether the project's own code failed, rather than the worker that ran it. */
+export function isProjectCodeError(error: unknown): boolean {
+  return error instanceof Error && projectCodeErrors.has(error);
+}
+
 /** Sends one JSON request to the handler of the module's kind of work. */
 export type RunProjectWork = (input: unknown, options: ProjectWorkOptions) => Promise<unknown>;
 
@@ -103,7 +111,11 @@ export async function prepareProjectWork(
       ...options,
       ...(projectKey === undefined ? {} : { projectKey }),
     });
-    if (response.type === "error") throw deserializeWorkerError(response.error);
+    if (response.type === "error") {
+      const error = deserializeWorkerError(response.error);
+      projectCodeErrors.add(error);
+      throw error;
+    }
     if (response.type !== "work-result") {
       throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
     }
