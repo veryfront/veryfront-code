@@ -112,6 +112,24 @@ export const FRAMEWORK_CONFIG_KEY = "#deno-config";
 /** What of its configuration the framework's page modules read, as on the host. */
 export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION });
 
+const ENVIRONMENT_SOURCES = {
+  development: `export const getEnvironment = () => "development";
+export const isDevelopment = () => true;
+export const isProduction = () => false;
+export const isTest = () => false;
+`,
+  production: `export const getEnvironment = () => "production";
+export const isDevelopment = () => false;
+export const isProduction = () => true;
+export const isTest = () => false;
+`,
+  test: `export const getEnvironment = () => "test";
+export const isDevelopment = () => false;
+export const isProduction = () => false;
+export const isTest = () => true;
+`,
+};
+
 /**
  * The source of a module that is not read from the framework: the page's root
  * import, and one whose answer depends on the server process. The worker cannot
@@ -120,12 +138,7 @@ export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION
  */
 export function generatedFrameworkSource(key: string): string | undefined {
   if (key !== "platform/environment") return PAGE_ROOT_SOURCES.get(key);
-  const environment = getEnvironment();
-  return `export const getEnvironment = () => ${JSON.stringify(environment)};
-export const isDevelopment = () => ${environment === "development"};
-export const isProduction = () => ${environment === "production"};
-export const isTest = () => ${environment === "test"};
-`;
+  return ENVIRONMENT_SOURCES[getEnvironment()];
 }
 
 /** Resolve an import made by bundled framework source to a framework key. */

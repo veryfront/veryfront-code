@@ -38,6 +38,30 @@ Deno.test("React worker renderer publishes one react-dom that cannot be replaced
   assertEquals([published?.writable, published?.configurable], [false, false]);
 });
 
+Deno.test("React worker renderer logs a component's error but not a control result", async () => {
+  const renderer = createIsolatedSsrRenderer();
+  const logged: unknown[] = [];
+  const consoleError = console.error;
+  console.error = (...values: unknown[]) => logged.push(...values);
+  try {
+    const render = (thrown: unknown) =>
+      renderer.renderToReadableStream(renderer.createElement(() => {
+        throw thrown;
+      }, {}));
+    await render(Object.defineProperty(
+      { redirect: { destination: "/" }, cookies: [{ name: "session", value: "private" }] },
+      Symbol.for("veryfront.dataControlResult"),
+      { value: true },
+    ));
+    assertEquals(logged, []);
+    const failure = new Error("page failed");
+    await Promise.resolve(render(failure)).catch(() => {});
+    assertEquals(logged, [failure]);
+  } finally {
+    console.error = consoleError;
+  }
+});
+
 Deno.test("React worker renderer answers a thrown control result as output", async () => {
   const renderer = createIsolatedSsrRenderer();
   const render = async (thrown: unknown) => {
