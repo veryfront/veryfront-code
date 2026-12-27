@@ -12,6 +12,8 @@ import {
   loadWorkerAgentModule,
   type RunWorkerAgentWork,
 } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import type { WorkerAgentWorkInput } from "#veryfront/agent/hosted/worker-agent-work-protocol.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
 import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
@@ -36,16 +38,24 @@ const PREPARATION_TIMEOUT_MS = 60_000;
 const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
 
 /** What the project worker may see of the active project environment. */
-async function snapshotWorkerContext() {
-  const projectEnv: Record<string, string> = { ...getProjectEnvSnapshot() };
+async function snapshotWorkerContext(op: WorkerAgentWorkInput["op"]) {
+  // Environments of one release share its descriptions, so none of them shapes one.
+  const describes = op === "describe-module";
+  const projectEnv: Record<string, string> = describes ? {} : { ...getProjectEnvSnapshot() };
   for (const name of SERVER_ONLY_VARIABLES) delete projectEnv[name];
-  const environment = { ...getTrustedProjectEnvIdentity() };
+  const environment = describes ? {} : { ...getTrustedProjectEnvIdentity() };
   const context = await runWithTrustedProjectEnv(
     projectEnv,
     environment,
     () => snapshotWorkerSemanticContext({ includeSkills: false }),
   );
   return { ...context, environment };
+}
+
+/** Whether the server was too busy to load a module, rather than the module at fault. */
+function isDiscoveryOverload(error: unknown): error is Error {
+  return error instanceof ProjectBuildLimitError ||
+    error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran";
 }
 
 type PreparedModule = Awaited<ReturnType<typeof prepareHandlerModule>>;
@@ -63,7 +73,7 @@ function createWorkRunner(
 ): RunWorkerAgentWork {
   return async (work, options = {}) => {
     const { projectEnv, sourceIntegrationPolicy, generation, environment } =
-      await snapshotWorkerContext();
+      await snapshotWorkerContext(work.op);
     const identity = snapshotWorkerGenerationIdentity(
       scopeId,
       JSON.stringify([environment.environmentId ?? null, generation]),
@@ -105,19 +115,18 @@ export function createProjectWorkerModuleLoader(
 
   return async (file) => {
     const path = file.replace("file://", "");
-    const module = await prepareHandlerModule({
-      projectDir,
-      modulePath: isAbsolute(path) ? path : join(projectDir, path),
-      adapter: ctx.adapter,
-      config: ctx.config ?? undefined,
-    });
     try {
+      const module = await prepareHandlerModule({
+        projectDir,
+        modulePath: isAbsolute(path) ? path : join(projectDir, path),
+        adapter: ctx.adapter,
+        config: ctx.config ?? undefined,
+      });
       return await loadWorkerAgentModule(
         createWorkRunner({ projectDir, projectKey, scopeId }, module),
       );
     } catch (error) {
-      // Not this module's fault, unless it ran past its own limit.
-      if (error instanceof WorkerPoolLimitError && error.budgetOutcome !== "overran") {
+      if (isDiscoveryOverload(error)) {
         throw new DiscoveryUnavailableError(error.message, { cause: error });
       }
       throw error;

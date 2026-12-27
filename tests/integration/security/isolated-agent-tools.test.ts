@@ -40,7 +40,8 @@ import {
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
-import type { DiscoveryResult } from "#veryfront/discovery";
+import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
+import { discoverTasks } from "#veryfront/task/discovery.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -101,6 +102,17 @@ const PROJECT_FILES: Record<string, string> = {
       knowledge: ["notes/**"],
       delegates: ["hooked"],
       skills: ["greeting"],
+    });
+  `,
+  "agents/writer.md":
+    "---\nname: Writer\ndescription: Writes\nmodel: isolated-tools/scripted\ntools:\n  - decides\n---\n\nWrite.\n",
+  "agents/located.ts": `
+    import { agent } from "veryfront/agent";
+    import { getEnv } from "veryfront/platform/env";
+    export default agent({
+      id: "located",
+      system: "Region " + (getEnv("REGION") ?? "unknown"),
+      skills: false,
     });
   `,
   "skills/greeting/SKILL.md":
@@ -223,7 +235,11 @@ describe("agent tools in the project worker", () => {
       "chooser",
       "equipped",
       "hooked",
+      "located",
+      "writer",
     ]);
+    // Environments of one release share what discovery found, so none of them shapes it.
+    assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
     assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "transfer"]);
     assertEquals(discovery.tasks.size, 0);
 
@@ -304,7 +320,13 @@ describe("agent tools in the project worker", () => {
     const { agents } = await discover(createSharedServerContext());
     const model = scriptedModel([{ text: "not reached" }], { modelId: "isolated-tools/scripted" });
     registerModelProvider("isolated-tools", () => model);
-    for (const [id, setting] of [["chooser", "approval function"], ["equipped", "onToolResult"]]) {
+    for (
+      const [id, setting] of [
+        ["chooser", "approval function"],
+        ["writer", "approval function"],
+        ["equipped", "onToolResult"],
+      ]
+    ) {
       await assertRejects(
         () => inRun(() => agents.get(id!)!.generate({ input: "Hello" })),
         Error,
@@ -342,6 +364,18 @@ describe("agent tools in the project worker", () => {
       prepareHostedConfigContext: undefined,
     });
     assertEquals([agents.has("assistant"), tasks.size], [true, 0]);
+    const { errors } = await discoverTasks({
+      projectDir: PROJECT_DIR,
+      adapter: createSharedServerContext().adapter,
+      allowHostProjectCodeExecution: true,
+    });
+    assertEquals(errors.length, 1);
+    assertStringIncludes(errors[0]!.error, "WORKER_ISOLATION_AGENTS");
+    await assertRejects(
+      () => discoverAll({ baseDir: PROJECT_DIR, allowHostProjectCodeExecution: true }),
+      Error,
+      "WORKER_ISOLATION_AGENTS",
+    );
     assertEquals((globalThis as Record<string, unknown>).__vfProjectCodeRan, undefined);
   });
 
@@ -351,7 +385,13 @@ describe("agent tools in the project worker", () => {
       execute: () => Promise.reject(new WorkerPoolLimitError("pool_queue_full", "busy")),
       shutdown: () => Promise.resolve(),
     } as unknown as WorkerPool);
-    await assertRejects(() => discover(createSharedServerContext()), WorkerPoolLimitError);
+    const ownTool = {
+      "agents/helper/AGENT.md": "---\nname: Helper\ndescription: Helps\n---\n\nHelp.\n",
+      "agents/helper/tools/lookup.ts": PROJECT_FILES["tools/lookup.ts"]!,
+    };
+    for (const files of [ownTool, PROJECT_FILES]) {
+      await assertRejects(() => discover(createSharedServerContext(files)), WorkerPoolLimitError);
+    }
 
     await __resetPoolForTests();
     await useWorkersThatReadTheFramework();

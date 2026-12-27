@@ -199,21 +199,26 @@ function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWo
       ),
     };
   }
-  const standIn = createAgent(config as AgentConfig);
-  const { generate, stream, respond } = standIn;
-  // Whoever starts the agent gets the same refusal as a hosted run.
+  return Object.assign(createAgent(config as AgentConfig), { [UNSUPPORTED]: unsupported });
+}
+
+/**
+ * Check a discovered agent each time it is started directly. Whoever starts it
+ * gets the same refusal as a hosted run.
+ */
+export function checkAgentWhenStarted(agent: Agent): void {
+  const { generate, stream, respond } = agent;
   const checked = <Input, Output>(start: (input: Input) => Promise<Output>) =>
   async (
     input: Input,
   ): Promise<Output> => {
-    assertWorkerAgentSupported(standIn);
+    assertWorkerAgentSupported(agent);
     return await start(input);
   };
-  return Object.assign(standIn, {
+  Object.assign(agent, {
     generate: checked(generate),
     stream: checked(stream),
     respond: checked(respond),
-    [UNSUPPORTED]: unsupported,
   });
 }
 

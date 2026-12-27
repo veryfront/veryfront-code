@@ -35,6 +35,7 @@ import {
 } from "./file-discovery.ts";
 import { importAgentModule } from "./transpiler.ts";
 import type { DiscoveryResult, FileDiscoveryContext } from "./types.ts";
+import { DiscoveryUnavailableError } from "./types.ts";
 
 const AGENT_TOOLS_SUBDIR = "tools";
 const AGENT_SKILLS_SUBDIR = "skills";
@@ -200,6 +201,7 @@ export async function registerAgentColocatedTools(
         registeredIds.push(namespaced);
       }
     } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
       input.result?.errors.push({ file, error: ensureError(error) });
     }
   }

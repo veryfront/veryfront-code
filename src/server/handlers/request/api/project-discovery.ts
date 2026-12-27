@@ -8,10 +8,10 @@ import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-r
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import {
   evictWorkerScopeIfPresent,
   isAgentIsolationEnabled,
-  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
@@ -137,8 +137,8 @@ function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): neve
     error: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   });
-  // Says when to try again.
-  if (error instanceof WorkerPoolLimitError) throw error;
+  // Its cause says when to try again.
+  if (error instanceof DiscoveryUnavailableError) throw error.cause;
   throw INITIALIZATION_ERROR.create({
     detail: `Runtime discovery failed: ${error instanceof Error ? error.message : String(error)}`,
     cause: error,
@@ -421,6 +421,12 @@ export async function ensureProjectDiscovery(
             : {}),
         });
         await assertCurrent?.();
+        if (runsAgentsInWorker) {
+          const { checkAgentWhenStarted } = await import(
+            "#veryfront/agent/hosted/worker-agent-stand-ins.ts"
+          );
+          for (const agent of result.agents.values()) checkAgentWhenStarted(agent);
+        }
         const shouldWarnOnEmptyAiDiscovery = discoveryOptions.toolDirs.length > 0 ||
           discoveryOptions.agentDirs.length > 0;
 

@@ -1,6 +1,7 @@
 import type { RuntimeAdapter } from "#veryfront/platform";
 import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import * as pathHelper from "#veryfront/compat/path";
+import { assertProjectModulesRunHere } from "./host-evaluation.ts";
 import { importModule } from "./transpiler.ts";
 // Loaded before any project module so its snapshot holds the built-ins project code cannot have
 // replaced yet (docs/adr/schema-validation-intrinsics.md).
@@ -31,6 +32,7 @@ export async function importDiscoveryModule(
   filePath: string,
   options: ImportDiscoveryModuleOptions,
 ): Promise<Record<string, unknown>> {
+  assertProjectModulesRunHere("This module");
   const module = await importModule(resolveModulePath(filePath, options.projectDir), {
     platform: detectPlatform(),
     fsAdapter: options.adapter.fs,

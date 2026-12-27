@@ -73,8 +73,8 @@ export interface DiscoveryConfig {
   /**
    * Loads agent and tool modules in place of a host import, for a runtime that
    * evaluates them elsewhere. Other modules still need the host capability.
-   * A {@link DiscoveryUnavailableError} ends the discovery with its cause; any
-   * other error is the module's own and is reported for its file.
+   * A {@link DiscoveryUnavailableError} ends the discovery; any other error is
+   * the module's own and is reported for its file.
    */
   loadAgentModule?: (file: string) => Promise<unknown>;
   /** Host ownership fence checked immediately before project module evaluation. */
@@ -122,5 +122,5 @@ export interface DiscoveryHandler<T, Candidate = T, Prepared = Candidate> {
   getResultMap: (result: DiscoveryResult) => Map<string, T>;
 }
 
-/** Thrown when modules cannot be loaded at the moment, whatever they contain. */
+/** Thrown when modules cannot be loaded at the moment, whatever they contain. See its cause. */
 export class DiscoveryUnavailableError extends Error {}

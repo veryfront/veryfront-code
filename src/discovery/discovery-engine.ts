@@ -13,6 +13,7 @@ import { detectPlatform } from "#veryfront/platform/core-platform.ts";
 import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
+import { assertProjectModulesRunHere } from "./host-evaluation.ts";
 import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
 import {
   type DiscoveryConfig,
@@ -207,7 +208,7 @@ async function discoverItems<T, Candidate, Prepared>(
         ? await importAgentModule(file, context)
         : await importModule(file, context);
     } catch (error) {
-      if (error instanceof DiscoveryUnavailableError) throw error.cause;
+      if (error instanceof DiscoveryUnavailableError) throw error;
       result.errors.push({ file, error: ensureError(error) });
 
       if (verbose) {
@@ -323,6 +324,7 @@ async function discoverConfiguredItems<T, Candidate, Prepared>(
  * Discover all items in configured directories
  */
 export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryResult> {
+  if (!config.loadAgentModule) assertProjectModulesRunHere("Discovery without a module loader");
   const hostExecutionAllowed = isExplicitHostProjectCodeExecutionAllowed(config);
   if (!hostExecutionAllowed && !config.loadAgentModule) {
     throw new TypeError(
