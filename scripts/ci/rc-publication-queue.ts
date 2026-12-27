@@ -6,6 +6,7 @@
 export interface QueueRun {
   id: number;
   run_number: number;
+  run_attempt: number;
   event: string;
   head_branch: string;
   head_sha: string;
@@ -39,6 +40,13 @@ export const SUPERSEDED_STEP = "Record superseded RC publication";
 export const PUBLISH_STEP = "Publish tested RC npm artifact";
 const ADMISSION = "prerelease";
 const DEFERRED_RETRY_MS = 60 * 60_000;
+// The registry gate recovery scans every 10 minutes and may still have to rerun
+// a job it cancelled; a new attempt would end that recovery.
+const GATE_RECOVERY_MS = 60 * 60_000;
+// GitHub refuses to rerun a run more than 50 times.
+const MAX_ATTEMPTS = 45;
+// Enough for every job of MAX_ATTEMPTS attempts.
+const MAX_JOB_PAGES = 60;
 
 function mainPushes(runs: QueueRun[]): QueueRun[] {
   return runs
@@ -114,12 +122,10 @@ export async function recoverNewest(
     if (run.status !== "completed" && publication?.status !== "completed") {
       return `run ${run.id} can still publish, no action`;
     }
-    // Its checks failed, it is a stable release, or it was cancelled. A run
-    // with another cancelled job may belong to the registry gate recovery,
-    // which a new attempt would end.
+    // Its checks failed, it is a stable release, or a person cancelled it.
     if (
-      !publication || publication.conclusion === "skipped" ||
-      jobs.some((job) => job.conclusion === "cancelled")
+      !publication ||
+      ["skipped", "cancelled"].includes(publication.conclusion ?? "")
     ) continue;
     const result = outcome(publication);
     if (result === "published") {
@@ -150,6 +156,17 @@ export async function recoverNewest(
       if (!(waited >= DEFERRED_RETRY_MS)) {
         return `run ${run.id} waits for an earlier RC on npm, no action yet`;
       }
+    }
+    if (
+      jobs.some((job) =>
+        job.conclusion === "cancelled" &&
+        !(now - Date.parse(job.completed_at ?? "") >= GATE_RECOVERY_MS)
+      )
+    ) {
+      return `run ${run.id} may still be recovered, no action yet`;
+    }
+    if (run.run_attempt >= MAX_ATTEMPTS) {
+      return `run ${run.id} reached ${run.run_attempt} attempts; the next RC publishes instead`;
     }
     // GitHub reruns a job only in a finished run.
     if (run.status !== "completed") {
@@ -194,7 +211,7 @@ export function createQueueClient(
   }
   async function jobs(run: number, filter: "latest" | "all") {
     const found: QueueJob[] = [];
-    for (let page = 1; page <= 10; page++) {
+    for (let page = 1; page <= MAX_JOB_PAGES; page++) {
       const data = await request<{ total_count: number; jobs: QueueJob[] }>(
         `/actions/runs/${run}/jobs?filter=${filter}&per_page=100&page=${page}`,
       );

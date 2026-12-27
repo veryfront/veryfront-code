@@ -33,8 +33,9 @@ interface Entry {
   onMain?: boolean;
   /** When the publication job finished; two hours ago by default. */
   completedAt?: string;
-  /** Another job of the run was cancelled. */
-  gateCancelled?: boolean;
+  /** When another job of the run was cancelled. */
+  gateCancelledAt?: string;
+  attempt?: number;
 }
 
 const NOW = Date.parse("2026-12-27T12:00:00Z");
@@ -96,14 +97,14 @@ function fixture(entries: Entry[]) {
       started_at: "admitted",
       completed_at: "admitted",
     },
-    ...(entry.gateCancelled
+    ...(entry.gateCancelledAt
       ? [{
         id: entry.number * 10 + 8,
         name: "quality gate (registry)",
         status: "completed",
         conclusion: "cancelled",
         started_at: null,
-        completed_at: null,
+        completed_at: entry.gateCancelledAt,
       }]
       : []),
     ...(entry.state === "checks failed"
@@ -115,6 +116,7 @@ function fixture(entries: Entry[]) {
       Promise.resolve(entries.map((entry): QueueRun => ({
         id: entry.number,
         run_number: entry.number,
+        run_attempt: entry.attempt ?? 1,
         event: entry.event ?? "push",
         head_branch: "main",
         head_sha: `sha-${entry.number}`,
@@ -272,11 +274,25 @@ describe("publishing the newest RC again", () => {
     ["does not count skipped or cancelled attempts as failures", [
       { number: 1, state: "failed", earlier: ["stable", "cancelled"] },
     ], [12]],
-    ["leaves a run whose registry gate was cancelled to its own recovery", [
+    ["leaves an hour to the recovery of a cancelled registry gate", [
       { number: 1, state: "superseded" },
-      { number: 2, state: "superseded", gateCancelled: true },
-      { number: 3, state: "cancelled" },
-    ], [10]],
+      { number: 2, state: "failed", gateCancelledAt: "2026-12-27T11:30:00Z" },
+    ], []],
+    ["retries a run whose other job was cancelled for good", [
+      { number: 1, state: "superseded" },
+      { number: 2, state: "failed", gateCancelledAt: "2026-12-27T10:30:00Z" },
+    ], [20]],
+    ["counts a published RC whose registry gate was cancelled as published", [
+      { number: 1, state: "superseded" },
+      {
+        number: 2,
+        state: "published",
+        gateCancelledAt: "2026-12-27T10:30:00Z",
+      },
+    ], []],
+    ["stops before GitHub's limit of reruns", [
+      { number: 1, state: "deferred", attempt: 45 },
+    ], []],
     ["waits for the failed run to finish", [
       { number: 1, state: "failed", finished: false },
     ], []],
@@ -321,6 +337,24 @@ describe("queue API client", () => {
       Error,
       "incomplete job list",
     );
+    // Every attempt of a run that was retried for two days.
+    const paged = createQueueClient(
+      "veryfront/veryfront-code",
+      "token",
+      (url) => {
+        const page = Number(new URL(url).searchParams.get("page"));
+        const count = Math.min(100, 45 * 81 - (page - 1) * 100);
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              total_count: 45 * 81,
+              jobs: Array(count).fill({}),
+            }),
+          ),
+        );
+      },
+    );
+    assertEquals((await paged.allJobs(1)).length, 45 * 81);
     assertEquals(await answer({ status: "ahead" }).contains("b", "a"), true);
     assertEquals(
       await answer({ status: "diverged" }).contains("b", "a"),

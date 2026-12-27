@@ -64,9 +64,9 @@ because `npm RC publication` lets a waiting run give way to a newer one. It
 reruns that job, and only that job with its npm validation, when the newest
 publication failed (once), was kept off npm by an unsettled earlier RC (hourly),
 or failed twice or was cancelled (then for the newest run that gave way). It
-does nothing while a newer run can still publish, and skips a run with a
-cancelled job, which the recovery above may own. The same kill switch and
-`dry_run` apply.
+does nothing while a newer run can still publish, and waits an hour after
+another job of the run was cancelled, because the recovery above may still rerun
+it. The same kill switch and `dry_run` apply.
 
 Use **Registry gate watchdog** in Actions with `dry_run: true` and a run id to
 inspect a live run. An empty run id scans active main runs. Scheduled runs

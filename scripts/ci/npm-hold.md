@@ -22,8 +22,9 @@ npm stays the public channel:
   it fails again or was cancelled, the watchdog publishes the newest run that gave way.
   A publication that npm refused partway may still land, so that run can stay off npm
   until the failed version settles or is treated as abandoned after 48 hours. The
-  watchdog tries a publication that was kept off npm again every hour, unless a newer
-  RC publishes. Setting the Actions variable `REGISTRY_WATCHDOG_DISABLED` to `true`
+  watchdog tries a publication that was kept off npm again every hour, at most 45 times,
+  unless a newer RC publishes. An RC npm acknowledged but does not show yet counts as
+  published, so the runs that gave way to it are not tried. Setting the Actions variable `REGISTRY_WATCHDOG_DISABLED` to `true`
   turns giving way and these retries off.
 - An acknowledged version npm still does not show after 48 hours is treated as
   abandoned, and later RCs publish again.
