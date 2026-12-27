@@ -114,6 +114,8 @@ describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
     const errorPages =
       "tests/integration/rendering/isolated-error-pages.test.ts";
+    const frameworkImports =
+      "tests/integration/rendering/isolated-page-framework-imports.test.ts";
     const packages =
       "tests/integration/rendering/isolated-page-packages.test.ts";
     const render = "tests/integration/rendering/isolated-page-render.test.ts";
@@ -131,6 +133,7 @@ describe("worker memory accounting", () => {
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       errorPages,
+      frameworkImports,
       packages,
       render,
       pipeline,

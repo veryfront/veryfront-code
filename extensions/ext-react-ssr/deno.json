@@ -19,6 +19,7 @@
   },
   "imports": {
     "react": "https://esm.sh/react@19.2.4?target=es2022&deps=csstype@3.2.3",
+    "react-dom": "https://esm.sh/react-dom@19.2.4?external=react&target=es2022&deps=csstype@3.2.3",
     "react-dom/server": "https://esm.sh/react-dom@19.2.4/server?external=react&target=es2022&deps=csstype@3.2.3",
     "veryfront/extensions": "../../src/extensions/index.ts",
     "veryfront/internal/extensions/rendering": "../../src/extensions/rendering/index.ts",
