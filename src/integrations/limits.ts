@@ -63,7 +63,11 @@ export const MAX_LOCAL_INTEGRATION_CREDENTIAL_NAME_LENGTH = 128;
 /** Maximum caller or environment credential length admitted into an HTTP header. */
 export const MAX_REMOTE_INTEGRATION_API_TOKEN_LENGTH = 16_384;
 
-/** Runtime tool names use the same ceiling as the agent invocation contract. */
+/**
+ * Runtime tool names use the same ceiling as the agent invocation contract.
+ *
+ * @beta
+ */
 export const MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH = 128;
 
 /** Maximum canonical connector-name length at lookup and policy boundaries. */
