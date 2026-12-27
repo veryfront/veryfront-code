@@ -453,8 +453,8 @@ places that result at a different path:
 
 A CLI tool failure with condition slug `provider-not-connected` also includes a
 top-level `next_step` with the connect command for the resolved project, such as
-`veryfront integration connect github --project <PROJECT_SLUG>`. The command exits
-1 and keeps the outcome in `data` without replaying the tool call.
+`veryfront integration connect github --project "<PROJECT_SLUG>"`. The failed
+call exits 1 and keeps the outcome in `data` without replaying the tool call.
 
 A tool failure keeps the native result and sets `isError: true`, with a code in
 `structuredContent.error`:
