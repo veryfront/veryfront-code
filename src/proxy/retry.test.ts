@@ -12,6 +12,7 @@ import {
   getReplayableRequestBodies,
   getUpstreamRetryCount,
   isConnectionRefusedError,
+  isEveryAttemptUnconnected,
   isRefusedRunDispatch,
   isRetryableConnectionError,
   shouldRetryUpstreamRequest,
@@ -451,6 +452,25 @@ describe("upstream retry delay cancellation", () => {
     const waiting = waitForUpstreamRetryDelay(60_000, client.signal);
     client.abort(new Error("client disconnected"));
     await assertRejects(() => waiting, Error, "client disconnected");
+  });
+});
+
+describe("isEveryAttemptUnconnected", () => {
+  const refused = Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" });
+  const unresolved = new TypeError("fetch failed", {
+    cause: new Error("dns error: failed to lookup address information: Name not known"),
+  });
+
+  it("accepts attempts that were refused or whose host did not resolve", () => {
+    assertEquals(isEveryAttemptUnconnected([refused]), true);
+    assertEquals(isEveryAttemptUnconnected([refused, unresolved]), true);
+  });
+
+  it("rejects any attempt that may have been delivered", () => {
+    const reset = Object.assign(new Error("failed"), { code: "ECONNRESET" });
+    assertEquals(isEveryAttemptUnconnected([]), false);
+    assertEquals(isEveryAttemptUnconnected([reset, refused]), false);
+    assertEquals(isEveryAttemptUnconnected([new Error("timed out")]), false);
   });
 });
 
