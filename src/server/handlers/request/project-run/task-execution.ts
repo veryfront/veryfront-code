@@ -32,6 +32,7 @@ import {
   stripTargetPrefix,
   TOOL_APPROVAL_REQUIRED_CODE,
 } from "./contract.ts";
+import { assertProjectRunHasProcess } from "./project-process.ts";
 import type { HostSchemaCapture } from "./schema-capture.ts";
 
 // Captured before project code runs, which shares these globals.
@@ -270,6 +271,7 @@ export async function executeDiscoveredTaskRun(options: {
     lifecycle,
   } = options;
   if (request.kind !== "tool" && isAgentIsolationEnabled()) {
+    assertProjectRunHasProcess(ctx);
     const { executeWorkerTaskRun } = await import("./worker-task-execution.ts");
     const result = await executeWorkerTaskRun({
       ...options,

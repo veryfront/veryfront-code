@@ -1347,6 +1347,25 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(route.sha256 === first.sha256, false);
     });
 
+    it("does not reuse a component built with other package versions", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "pinned-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-pinned" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      let previous = 0;
+      for (const dependencies of [undefined, { a: "1.0.0" }, { a: "2.0.0" }]) {
+        await prepareComponentModule({ ...options, dependencies });
+        assertEquals(reads(modulePath) > previous, true);
+        previous = reads(modulePath);
+      }
+      await prepareComponentModule({ ...options, dependencies: { a: "2.0.0" } });
+      assertEquals(reads(modulePath), previous);
+    });
+
     it("shares one build between concurrent requests for the same module", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();

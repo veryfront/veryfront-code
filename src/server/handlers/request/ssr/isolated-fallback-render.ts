@@ -7,6 +7,7 @@ import {
   type RenderBudget,
 } from "#veryfront/rendering/isolated-worker-render.ts";
 import { projectExecutionUnavailableDetail } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import type { DependencyPinningSnapshot } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
 
@@ -16,7 +17,7 @@ const logger = serverLogger.component("isolated-fallback-render");
 const FALLBACK_RENDER_TIMEOUT_MS = 10_000;
 
 export interface IsolatedFallbackOptions {
-  dependencyPinningCacheKey: string | undefined;
+  dependencySnapshot: DependencyPinningSnapshot;
   nonce?: string;
   timeoutMs?: number;
 }
@@ -99,7 +100,7 @@ export function createIsolatedFallbackRender(
         adapter: ctx.adapter,
         config: ctx.config,
         ...isolatedFallbackWorkerIdentity(ctx),
-        dependencyPinningCacheKey: options.dependencyPinningCacheKey,
+        dependencySnapshot: options.dependencySnapshot,
         budget: attempts.budget,
         nonce: options.nonce,
         signal: req.signal,

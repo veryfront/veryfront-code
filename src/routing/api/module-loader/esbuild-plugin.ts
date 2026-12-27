@@ -137,6 +137,9 @@ async function removeLegacyHTTPModuleCache(projectDir: string | undefined): Prom
   }
 }
 
+/** The esm.sh build a remote import gets. */
+export const ESM_SH_REMOTE_TARGET = "es2020";
+
 export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin {
   const opts: HTTPPluginOptions = Array.isArray(options) ? { allowedHosts: options } : options;
   const { allowedHosts, analyze, resolveImportMetaSpecifier, strict = false } = opts;
@@ -358,7 +361,7 @@ export function createHTTPPlugin(options: HTTPPluginOptions | string[]): Plugin 
             if (u.pathname.includes("/denonext/")) {
               u.pathname = u.pathname.replace("/denonext/", "/");
             }
-            u.searchParams.set("target", "es2020");
+            u.searchParams.set("target", ESM_SH_REMOTE_TARGET);
             u.searchParams.set("bundle", "true");
             logger.debug(
               `[http] esm.sh rewrite: ${describeRemoteModuleUrl(args.path)} -> ${

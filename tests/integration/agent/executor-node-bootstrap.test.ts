@@ -68,7 +68,7 @@ if (typeof Deno !== "undefined") {
   for (const { name: group, pattern, expectedTests } of executorBootstrapTestGroups()) {
     it(
       `runs fixed executor ${group} coverage on Node`,
-      { timeout: 30_000 },
+      { timeout: 65_000 },
       async () => {
         const root = new URL("../../../", import.meta.url);
         const child = spawn("node", [
@@ -83,7 +83,8 @@ if (typeof Deno !== "undefined") {
         let output = "";
         child.stdout.on("data", (chunk) => output += chunk);
         child.stderr.on("data", (chunk) => output += chunk);
-        const timer = setTimeout(() => child.kill(), 25_000);
+        // Loading the framework alone takes up to 20 seconds on a slow machine.
+        const timer = setTimeout(() => child.kill(), 60_000);
         try {
           const code = await new Promise<number | null>((resolve, reject) => {
             child.once("error", reject);

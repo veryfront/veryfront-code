@@ -137,8 +137,21 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
   awk 'tolower($1) == "x-veryfront-project-id:" { print $2 }' | tr -d '\r')
 ```
 
-The CLI equivalent is
-`veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json`.
+In the CLI, search the catalog by name, then use the integration name from
+`data.integrations` to list its tools.
+
+```bash
+veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
+veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
+```
+
+Before you connect Gmail, the second command returns `tools: []` under `data`
+because the project lists only tools from connected integrations. Look for
+`connected: false`, read the tool definitions in `catalog_tools`, and follow
+`next_step` to connect Gmail and run the command again.
+
+The CLI omits these three extra fields if it cannot read the connections or
+catalog entry, or if the integration uses project credentials.
 
 ### Connect the provider account
 
@@ -409,6 +422,14 @@ request must each fit within 4 MiB.
 
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
+
+Without `--tool`, `integration status` adds `next_step` when the requested scope
+has no connected connection. It names the connect command for the resolved
+project, for example `veryfront integration connect github --project "<PROJECT_SLUG>"`.
+For project scope, the command includes `--scope project`.
+Status still exits 0 and preserves `status`, `connections`, and any
+`selected_connection`. Connectors configured through project environment
+variables get no connect hint.
 
 ### Call with MCP
 

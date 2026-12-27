@@ -194,6 +194,7 @@ import {
 } from "#veryfront/task/run-output-limit.ts";
 import { type DiscoveredEval, findEvalById, resolveEvalById } from "#veryfront/eval/discovery.ts";
 import { runHostedEval } from "#veryfront/eval/runner.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import { createToolAdapter, resolveToolTargetId } from "#veryfront/eval/tool-adapter.ts";
 import {
   type AgentServiceEvalAdapterConfig,
@@ -277,6 +278,7 @@ import {
   type WorkflowWaitingDependency,
   type WorkflowWaitingDetails,
 } from "./project-run/contract.ts";
+import { assertProjectRunHasProcess } from "./project-run/project-process.ts";
 import {
   cancelAcknowledgementBody,
   createDirectRunEventAppend,
@@ -472,6 +474,9 @@ function readOwnRecordProperty(value: unknown, key: string): unknown {
 
 /** A resume that releases wait records, as opposed to a manual resume of a paused run. */
 type WorkflowWaitResumeSignal = Exclude<WorkflowResumeSignal, { type: "manual" }>;
+
+/** Loaded only when evals run in the project worker. */
+type WorkerEvalExecution = typeof import("./project-run/worker-eval-execution.ts");
 
 interface EvalReportUploadInput {
   request: ProjectRunExecuteRequest;
@@ -5658,220 +5663,360 @@ function createEvalAdapterConfig(input: {
   };
 }
 
+/** Run an eval. A run its project worker had no room for asks for another attempt. */
 async function executeEvalRun(
-  request: ProjectRunExecuteRequest,
-  ctx: HandlerContext,
-  req: Request,
-  deps: ProjectRunExecuteHandlerDeps,
-  options: {
-    evalId?: string;
-    signal?: AbortSignal;
-    summaryOnly?: boolean;
-    progressLogs?: string[];
-    eventToken?: string;
-    onExecutionOwned?: () => void;
-  } = {},
+  ...args: Parameters<typeof runEvalRequest>
 ): Promise<ProjectRunExecuteResponse> {
+  const deps = args[3];
   const startedAt = deps.now();
-  const evalId = options.evalId ?? request.target;
-  const progressLogs = options.progressLogs ?? [];
-  const progressLogger = options.summaryOnly
-    ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
-    : undefined;
-  assertProjectModulesRunHere("Evals");
-  const discovery = await deps.ensureProjectDiscovery(ctx);
+  try {
+    return await runEvalRequest(...args);
+  } catch (error) {
+    if (!isAgentIsolationEnabled()) throw error;
+    const { WorkerEvalUnavailableError } = await import(
+      "./project-run/worker-eval-execution.ts"
+    );
+    if (!(error instanceof WorkerEvalUnavailableError)) throw error;
+    return {
+      success: false,
+      error: error.message,
+      logs: null,
+      duration_ms: Math.max(0, deps.now() - startedAt),
+      retryable: true,
+    };
+  }
+}
+
+interface EvalRunOptions {
+  evalId?: string;
+  signal?: AbortSignal;
+  summaryOnly?: boolean;
+  progressLogs?: string[];
+  eventToken?: string;
+  onExecutionOwned?: () => void;
+}
+
+/** One eval run, as its steps share it. */
+interface EvalRun {
+  request: ProjectRunExecuteRequest;
+  ctx: HandlerContext;
+  req: Request;
+  deps: ProjectRunExecuteHandlerDeps;
+  options: EvalRunOptions;
+  startedAt: number;
+}
+
+interface GradedEval {
+  report: EvalReport;
+  failedRecords: number;
+  /** Adds the records a project worker sent apart from its report. */
+  completeReportText(text: string): string;
+}
+
+interface StoredEvalReport {
+  artifact: Record<string, unknown> | null;
+  reportPath: string | null;
+  uploadError: string | null;
+}
+
+/** A step either yields a value or ends the run with a response. */
+type EvalStep<T> = { value: T } | { response: ProjectRunExecuteResponse };
+
+function failedEvalResponse(run: EvalRun, error: string): ProjectRunExecuteResponse {
+  return {
+    success: false,
+    error,
+    logs: null,
+    duration_ms: Math.max(0, run.deps.now() - run.startedAt),
+  };
+}
+
+function invalidEvalInputResponse(
+  run: EvalRun,
+  evalId: string,
+  errors: SchemaValidationError[],
+): ProjectRunExecuteResponse {
+  return {
+    success: false,
+    error: `Eval "${evalId}" input failed inputSchema validation: ${
+      formatSchemaValidationErrors(errors)
+    }`,
+    error_code: INPUT_VALIDATION_FAILED_CODE,
+    error_detail: { errors },
+    logs: null,
+    duration_ms: Math.max(0, run.deps.now() - run.startedAt),
+  };
+}
+
+function uncompilableEvalSchemaError(evalId: string): Error {
+  return INVALID_ARGUMENT.create({
+    detail: `Eval "${evalId}" inputSchema could not be compiled`,
+  });
+}
+
+/** The eval to run, found in the project worker when evals run there. */
+async function findRunEval(
+  run: EvalRun,
+  workerEvals: WorkerEvalExecution | undefined,
+): Promise<EvalStep<DiscoveredEval>> {
+  const { ctx, deps } = run;
+  const evalId = run.options.evalId ?? run.request.target;
+  const workerLoader = workerEvals?.createWorkerEvalLoader(ctx);
   const evalLookup = {
     projectDir: ctx.projectDir,
     adapter: ctx.adapter,
     config: ctx.config,
     debug: ctx.debug,
     allowHostProjectCodeExecution: ctx.allowHostProjectCodeExecution,
+    ...(workerLoader ? { moduleLoader: workerLoader.moduleLoader } : {}),
   };
-  let evalItem = await deps.findEvalById(evalId, evalLookup);
+  const evalItem = await deps.findEvalById(evalId, evalLookup);
+  workerLoader?.assertDescribed();
+  if (evalItem) return { value: evalItem };
 
-  if (!evalItem) {
-    // Discovery skips files that fail to load. Resolve again to name the cause.
-    try {
-      evalItem = await (deps.resolveEvalById ?? resolveEvalById)(evalId, evalLookup);
-    } catch (error) {
-      if (
-        !(error instanceof VeryfrontError) ||
-        (error.slug !== EVAL_NOT_FOUND.slug && error.slug !== EVAL_LOAD_FAILED.slug)
-      ) {
-        throw error;
-      }
-      return {
-        success: false,
-        error: error.message,
-        logs: null,
-        duration_ms: 0,
-      };
+  // Discovery skips files that fail to load. Resolve again to name the cause.
+  try {
+    return { value: await (deps.resolveEvalById ?? resolveEvalById)(evalId, evalLookup) };
+  } catch (error) {
+    if (
+      !(error instanceof VeryfrontError) ||
+      (error.slug !== EVAL_NOT_FOUND.slug && error.slug !== EVAL_LOAD_FAILED.slug)
+    ) {
+      throw error;
     }
-  }
-
-  if (evalItem.definition.inputSchema !== undefined) {
-    const check = await checkDeclaredSchema(evalItem.definition.inputSchema, request.input);
-    if (check.outcome === "invalid") {
-      return {
-        success: false,
-        error: `Eval "${evalItem.id}" input failed inputSchema validation: ${
-          formatSchemaValidationErrors(check.errors)
-        }`,
-        error_code: INPUT_VALIDATION_FAILED_CODE,
-        error_detail: { errors: check.errors },
-        logs: null,
-        duration_ms: Math.max(0, deps.now() - startedAt),
-      };
-    }
-    if (check.outcome === "schema_uncompilable") {
-      throw INVALID_ARGUMENT.create({
-        detail: `Eval "${evalItem.id}" inputSchema could not be compiled`,
-      });
-    }
-  }
-
-  const config = request.config ?? {};
-  const definition = withEvalRunConfig(evalItem.definition, config);
-  function createEvalProgressOptions(): Pick<RunEvalOptions, "signal" | "onProgress"> {
     return {
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.summaryOnly
-        ? {
-          onProgress: (event) => {
-            if (event.type !== "record-finished") return;
-            progressLogger?.info("Eval case completed", {
-              case_index: event.index + 1,
-              total_cases: event.total,
-              repetition: event.repetition,
-            });
-          },
-        }
-        : {}),
+      response: { success: false, error: error.message, logs: null, duration_ms: 0 },
     };
   }
+}
 
-  const adapters: RunEvalOptions["adapters"] = {};
+/** The response to an input the eval's schema refuses. A worker checks its own schema. */
+async function checkEvalRunInput(
+  run: EvalRun,
+  evalItem: DiscoveredEval,
+): Promise<ProjectRunExecuteResponse | undefined> {
+  if (evalItem.definition.inputSchema === undefined) return undefined;
+  const check = await checkDeclaredSchema(evalItem.definition.inputSchema, run.request.input);
+  if (check.outcome === "invalid") return invalidEvalInputResponse(run, evalItem.id, check.errors);
+  if (check.outcome === "schema_uncompilable") throw uncompilableEvalSchemaError(evalItem.id);
+  return undefined;
+}
+
+/** What calls the eval's agent or tool. */
+function createEvalRunAdapters(
+  run: EvalRun,
+  definition: EvalDefinition,
+  discovery: DiscoveryResult,
+): EvalStep<RunEvalOptions["adapters"]> {
+  const { request, ctx, req, deps } = run;
   if (definition.targetKind === "agent") {
-    adapters.agent = deps.createEvalAgentAdapter(
+    const agent = deps.createEvalAgentAdapter(
       createEvalAdapterConfig({ request, definition, req, ctx }),
     );
-  } else if (definition.targetKind === "tool") {
-    // Only the current project's discovery snapshot owns this target. A global
-    // registry can also contain tools from other projects or earlier revisions.
-    const toolId = resolveToolTargetId(definition.target);
-    const tool = discovery.tools.get(toolId);
-    if (!tool) {
-      return {
-        success: false,
-        error: `Tool "${toolId}" not found for eval target.`,
-        logs: null,
-        duration_ms: Math.max(0, deps.now() - startedAt),
-      };
-    }
-    const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
-    if (missing) {
-      return {
-        success: false,
-        error: missing,
-        logs: null,
-        duration_ms: Math.max(0, deps.now() - startedAt),
-      };
-    }
-    const execute = createToolAdapter(tool, {
-      projectId: request.projectId,
-      projectSlug: ctx.projectSlug,
-    });
-    adapters.tool = async (context) => {
-      const result = await execute(context);
-      // The task returns only a summary, so its terminal output check never
-      // sees the tool result. Grade and store the same bounded JSON snapshot.
-      const serialized = serializeRunOutput(result.output);
-      const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(serialized));
-      if (tooLarge) throw new Error(tooLarge.message);
-      return {
-        ...result,
-        output: serialized === undefined ? undefined : parseSerializedRunOutput(serialized),
-      };
-    };
+    return { value: { agent } };
   }
-  const projectFs = ctx.adapter.fs;
-  const runOptions: RunEvalOptions = {
-    adapters,
+  if (definition.targetKind !== "tool") return { value: {} };
+
+  // Only the current project's discovery snapshot owns this target. A global
+  // registry can also contain tools from other projects or earlier revisions.
+  const toolId = resolveToolTargetId(definition.target);
+  const tool = discovery.tools.get(toolId);
+  if (!tool) {
+    return { response: failedEvalResponse(run, `Tool "${toolId}" not found for eval target.`) };
+  }
+  const missing = missingToolEnvironmentVariable(tool, ctx.environmentName);
+  if (missing) return { response: failedEvalResponse(run, missing) };
+  const execute = createToolAdapter(tool, {
+    projectId: request.projectId,
+    projectSlug: ctx.projectSlug,
+  });
+  return {
+    value: {
+      tool: async (context) => {
+        const result = await execute(context);
+        // The task returns only a summary, so its terminal output check never
+        // sees the tool result. Grade and store the same bounded JSON snapshot.
+        const serialized = serializeRunOutput(result.output);
+        const tooLarge = checkRunOutputBytes(measureSerializedRunOutputBytes(serialized));
+        if (tooLarge) throw new Error(tooLarge.message);
+        return {
+          ...result,
+          output: serialized === undefined ? undefined : parseSerializedRunOutput(serialized),
+        };
+      },
+    },
+  };
+}
+
+/**
+ * Reads dataset files that live behind the adapter, not on this host's disk.
+ * A disk adapter has none: dataset paths resolve against `baseDir`.
+ * `readOptionalTextFile` reads the exact path (no module extension resolution or
+ * framework-module guard) and forwards cancellation to the remote fetch.
+ */
+function createVirtualDatasetReader(
+  projectFs: RuntimeAdapter["fs"],
+  signal: AbortSignal | undefined,
+): RunEvalOptions["readTextFile"] {
+  if (!isExtendedFSAdapter(projectFs) || !isVirtualFilesystem(projectFs)) return undefined;
+  return (path) => projectFs.readOptionalTextFile(path, signal ? { signal } : {});
+}
+
+/** Run the eval's cases in the project worker, or on this host without one. */
+async function gradeEvalRun(
+  run: EvalRun,
+  evalItem: DiscoveredEval,
+  discovery: DiscoveryResult,
+  workerEvals: WorkerEvalExecution | undefined,
+): Promise<EvalStep<GradedEval>> {
+  const { request, ctx, req, deps, options } = run;
+  const definition = withEvalRunConfig(evalItem.definition, request.config ?? {});
+  const prepared = createEvalRunAdapters(run, definition, discovery);
+  if ("response" in prepared) return prepared;
+  const progressLogger = options.summaryOnly
+    ? createKnowledgeEventLogger(options.progressLogs ?? [], "Eval progress logs were truncated")
+    : undefined;
+  const logFinishedCase = (event: { index: number; total: number; repetition: number }): void =>
+    progressLogger?.info("Eval case completed", {
+      case_index: event.index + 1,
+      total_cases: event.total,
+      repetition: event.repetition,
+    });
+  const readTextFile = createVirtualDatasetReader(ctx.adapter.fs, options.signal);
+  const shared = {
+    adapters: prepared.value,
     // The task deadline covers the entire dataset. Bound each tool case separately.
     ...(definition.targetKind === "tool" ? { recordTimeoutMs: DIRECT_TOOL_TIMEOUT_MS } : {}),
     baseDir: ctx.projectDir,
-    // Virtual-filesystem project files live behind the adapter, not on this host's disk.
-    // A disk adapter keeps resolving dataset paths against `baseDir`.
-    // `readOptionalTextFile` reads the exact path (no module extension resolution or
-    // framework-module guard) and forwards cancellation to the remote fetch.
-    ...(isExtendedFSAdapter(projectFs) && isVirtualFilesystem(projectFs)
-      ? {
-        readTextFile: (path: string) =>
-          projectFs.readOptionalTextFile(
-            path,
-            options.signal ? { signal: options.signal } : {},
-          ),
-      }
-      : {}),
     runId: request.runId,
-    ...createEvalProgressOptions(),
+    ...(options.signal ? { signal: options.signal } : {}),
   };
   options.signal?.throwIfAborted();
-  options.onExecutionOwned?.();
-  const report = await deps.runEval(definition, runOptions);
-  options.signal?.throwIfAborted();
-  const failed = Math.max(report.summary.failed, countFailedEvalRecords(report));
-  const projectReference = ctx.projectSlug ?? request.projectId;
+  if (!workerEvals) {
+    options.onExecutionOwned?.();
+    const report = await deps.runEval(definition, {
+      ...shared,
+      ...(readTextFile ? { readTextFile } : {}),
+      ...(options.summaryOnly
+        ? {
+          onProgress: (event) => {
+            if (event.type === "record-finished") logFinishedCase(event);
+          },
+        }
+        : {}),
+    });
+    const failedRecords = countFailedEvalRecords(report);
+    return { value: { report, failedRecords, completeReportText: (text) => text } };
+  }
+
+  const outcome = await workerEvals.runWorkerEval(definition, {
+    ...shared,
+    input: request.input,
+    readTextFile: readTextFile ??
+      workerEvals.createDatasetFileReader(ctx.adapter.fs, ctx.projectDir),
+    isFailedRecord: evalRecordFailed,
+    ...(options.summaryOnly ? { onProgress: logFinishedCase } : {}),
+    context: {
+      authToken: getRuntimeApiToken(req, ctx),
+      projectId: request.projectId,
+      projectSlug: ctx.projectSlug,
+    },
+    onExecutionOwned: options.onExecutionOwned,
+  });
+  if (outcome.outcome === "invalid-input") {
+    return { response: invalidEvalInputResponse(run, evalItem.id, outcome.errors) };
+  }
+  if (outcome.outcome === "schema-uncompilable") throw uncompilableEvalSchemaError(evalItem.id);
+  return {
+    value: {
+      report: outcome.report,
+      failedRecords: outcome.failedRecords,
+      completeReportText: (text) => workerEvals.insertRecords(text, outcome.records),
+    },
+  };
+}
+
+/** Store the report. A failed upload is reported, not thrown. */
+async function storeEvalRunReport(run: EvalRun, graded: GradedEval): Promise<StoredEvalReport> {
+  const { request, ctx, req, deps, options } = run;
+  const { report } = graded;
   const requestedReportPath = buildEvalReportPath(report, request);
   let artifact: Record<string, unknown> | null = null;
-  let reportPath: string | null = null;
-  let uploadError: string | null = null;
   try {
-    const reportContent = serializeEvalReportFile(report, requestedReportPath);
-    artifact = await createEvalReportArtifact(requestedReportPath, reportContent);
+    const content = graded.completeReportText(
+      serializeEvalReportFile(report, requestedReportPath),
+    );
+    artifact = await createEvalReportArtifact(requestedReportPath, content);
     options.signal?.throwIfAborted();
-    reportPath = await deps.uploadEvalReport({
+    const reportPath = await deps.uploadEvalReport({
       request,
       ctx,
       req,
       report,
-      projectReference,
+      projectReference: ctx.projectSlug ?? request.projectId,
       reportPath: requestedReportPath,
       eventToken: options.eventToken,
-      content: reportContent,
+      content,
       signal: options.signal,
     });
+    return { artifact, reportPath, uploadError: null };
   } catch (error) {
-    uploadError = `Eval report upload failed: ${errorMessage(error)}`;
+    return {
+      artifact,
+      reportPath: null,
+      uploadError: `Eval report upload failed: ${errorMessage(error)}`,
+    };
   }
-  options.signal?.throwIfAborted();
-  function selectEvalResult() {
-    if (options.summaryOnly) return report.summary;
-    if (reportPath) return { ...report, reportPath };
-    return report;
-  }
-  const result = selectEvalResult();
-  const requiredUploadError = options.summaryOnly && !reportPath
-    ? uploadError ?? "Eval report upload failed: report was not stored"
-    : null;
-  function createEvalFailureMessages() {
-    const failureMessages = [
-      ...(failed > 0 ? [`${failed} eval record${failed === 1 ? "" : "s"} failed`] : []),
-      ...(requiredUploadError ? [requiredUploadError] : []),
-    ];
-    return failureMessages;
-  }
-  const failureMessages = createEvalFailureMessages();
-  const logs = [...progressLogs, ...(uploadError ? [uploadError] : [])].join("\n") || null;
+}
 
+function createEvalRunResponse(
+  run: EvalRun,
+  { report, failedRecords }: GradedEval,
+  { artifact, reportPath, uploadError }: StoredEvalReport,
+): ProjectRunExecuteResponse {
+  const { summaryOnly, progressLogs = [] } = run.options;
+  const failed = Math.max(report.summary.failed, failedRecords);
+  const failureMessages: string[] = [];
+  if (failed > 0) failureMessages.push(`${failed} eval record${failed === 1 ? "" : "s"} failed`);
+  // A summary points at the stored report, so the run fails without one.
+  if (summaryOnly && !reportPath) {
+    failureMessages.push(uploadError ?? "Eval report upload failed: report was not stored");
+  }
+  const fullReport = reportPath ? { ...report, reportPath } : report;
   return {
     success: failureMessages.length === 0,
-    result,
+    result: summaryOnly ? report.summary : fullReport,
     ...(reportPath ? { artifacts: [{ __proto__: null, ...artifact, path: reportPath }] } : {}),
     ...(failureMessages.length > 0 ? { error: failureMessages.join("; ") } : {}),
-    logs,
-    duration_ms: Math.max(0, deps.now() - startedAt),
+    logs: [...progressLogs, ...(uploadError ? [uploadError] : [])].join("\n") || null,
+    duration_ms: Math.max(0, run.deps.now() - run.startedAt),
   };
+}
+
+async function runEvalRequest(
+  request: ProjectRunExecuteRequest,
+  ctx: HandlerContext,
+  req: Request,
+  deps: ProjectRunExecuteHandlerDeps,
+  options: EvalRunOptions = {},
+): Promise<ProjectRunExecuteResponse> {
+  const run: EvalRun = { request, ctx, req, deps, options, startedAt: deps.now() };
+  let workerEvals: WorkerEvalExecution | undefined;
+  if (isAgentIsolationEnabled()) {
+    assertProjectRunHasProcess(ctx);
+    workerEvals = await import("./project-run/worker-eval-execution.ts");
+  }
+  const discovery = await deps.ensureProjectDiscovery(ctx);
+  const found = await findRunEval(run, workerEvals);
+  if ("response" in found) return found.response;
+  const refusal = await checkEvalRunInput(run, found.value);
+  if (refusal) return refusal;
+  const graded = await gradeEvalRun(run, found.value, discovery, workerEvals);
+  if ("response" in graded) return graded.response;
+  options.signal?.throwIfAborted();
+  const stored = await storeEvalRunReport(run, graded.value);
+  options.signal?.throwIfAborted();
+  return createEvalRunResponse(run, graded.value, stored);
 }
 
 async function executeEvalTaskRun(

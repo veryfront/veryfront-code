@@ -26,6 +26,8 @@ export interface ExternalAgentWorker {
   worker_key: string;
   display_name?: string | null;
   status?: string;
+  /** Connection state derived from registration and the latest heartbeat. Older APIs omit it. */
+  connection_status?: "online" | "offline" | "disabled";
   metadata?: unknown | null;
   last_heartbeat_at?: string | null;
   created_at?: string;
@@ -98,6 +100,7 @@ function externalAgentWorker(v: SchemaValidator): Schema<ExternalAgentWorker> {
     worker_key: v.string(),
     display_name: v.string().nullable().optional(),
     status: v.string().optional(),
+    connection_status: v.enum(["online", "offline", "disabled"]).optional(),
     metadata: v.unknown().nullable().optional(),
     last_heartbeat_at: v.string().nullable().optional(),
     created_at: v.string().optional(),
