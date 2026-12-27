@@ -7,8 +7,8 @@
 
 import { callAgentHostService } from "#veryfront/agent/hosted/worker-agent-host-service.ts";
 import { enableWorkerProjectApis } from "#veryfront/agent/hosted/worker-project-apis.ts";
-import { enableHostModelProvider } from "#veryfront/agent/runtime/host-model-resolver.ts";
-import { getErrorMessage, INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
+import { refuseHostModelsForAgents } from "#veryfront/agent/runtime/host-model-resolver.ts";
+import { getErrorMessage, INVALID_ARGUMENT } from "#veryfront/errors";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
 import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
@@ -31,12 +31,8 @@ type TaskRun = Extract<WorkerTaskWorkInput, { op: "run" }>;
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
 enableWorkerProjectApis();
-enableHostModelProvider(() =>
-  Promise.reject(
-    NOT_SUPPORTED.create({
-      detail: "A task in a project worker cannot call an agent directly. Use ctx.runChild",
-    }),
-  )
+refuseHostModelsForAgents(
+  "A task in a project worker cannot call an agent directly. Use ctx.runChild",
 );
 
 // Captured before project code runs, which shares these globals.

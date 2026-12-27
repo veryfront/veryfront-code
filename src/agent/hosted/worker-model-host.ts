@@ -30,6 +30,12 @@ import {
   shouldUseApplicationInferenceRuntime,
 } from "../runtime/application-inference-admission.ts";
 import { resolveRuntimeModel, routesDirectWithoutCatalog } from "../runtime/model-resolution.ts";
+import {
+  type AgentModelRuntimeResolver,
+  revokeModelRuntimeResolver,
+  withModelRuntimeResolverCatalog,
+} from "../runtime/model-transport.ts";
+import { createProjectRunInferenceModelResolver } from "../runtime/project-run-inference-credential.ts";
 import { createExecutorModelBroker } from "./executor-model-bridge.ts";
 import { parseExecutorModelData } from "./executor-model-schema.ts";
 import {
@@ -38,9 +44,37 @@ import {
   HOST_AGENT_MODEL_UNARY_OPERATIONS,
   MAX_HOST_AGENT_MODEL_RECORD_CHUNKS,
 } from "./worker-model-bridge.ts";
+import { describeError } from "./worker-agent-host-service.ts";
 
-/** Distinct models one request may route. */
+/** Distinct models one request may route, unless its service allows more. */
 const MAX_MODELS_PER_REQUEST = 8;
+
+export interface HostAgentModelServiceOptions {
+  maxModels?: number;
+  /**
+   * Given a failed call's error as the provider threw it, returns the error the
+   * worker is told instead of the usual curated failure, or undefined.
+   */
+  explainModelFailure?: (error: unknown) => Error | undefined;
+}
+
+/** A failure the service's owner explained, whose details the worker is told. */
+class ExplainedModelFailure extends Error {
+  constructor(override readonly cause: Error) {
+    super(cause.message);
+  }
+}
+
+/** Answer with an explained failure. Any other failure stays a generic one. */
+async function answerExplained(answer: () => Promise<JsonValue>): Promise<unknown> {
+  try {
+    return await answer();
+  } catch (error) {
+    if (error instanceof ExplainedModelFailure) return { error: describeError(error.cause) };
+    throw error;
+  }
+}
+
 /** Admitted application inference runs one request may hold. */
 const MAX_ADMISSIONS_PER_REQUEST = 8;
 /** Model streams one request may hold open. */
@@ -119,6 +153,7 @@ type RunInRequestContext = <T>(fn: () => T) => T;
  */
 export function createHostAgentModelService(
   runInRequestContext: RunInRequestContext,
+  { maxModels = MAX_MODELS_PER_REQUEST, explainModelFailure }: HostAgentModelServiceOptions = {},
 ): WorkerHostServices[string] {
   const binding = Object.freeze({
     allocationId: "project-worker",
@@ -151,6 +186,14 @@ export function createHostAgentModelService(
     deadline: Date.now() + OPERATION_TIMEOUT_MS,
   });
 
+  // The request may be part of a project run, which pays with its own inference
+  // credential. The resolver is drawn once and revoked with the request.
+  let projectRun: { resolver: AgentModelRuntimeResolver | undefined } | undefined;
+  const projectRunResolver = (): AgentModelRuntimeResolver | undefined => {
+    projectRun ??= { resolver: createProjectRunInferenceModelResolver() };
+    return projectRun.resolver;
+  };
+
   const admissionOf = (admissionId: string): PrivateApplicationInferenceRuntime => {
     const admission = admissions.get(admissionId);
     if (!admission) throw new TypeError("Application inference run is not admitted");
@@ -164,12 +207,18 @@ export function createHostAgentModelService(
     const admission = admissionId === undefined ? undefined : admissionOf(admissionId);
     if (model?.startsWith("local/")) return { managed: false };
     // An admitted run calls with its own credential, whatever the request holds.
-    if (!admission && !isVeryfrontCloudEnabled()) return { managed: false };
+    const projectResolver = admission ? undefined : projectRunResolver();
+    if (!admission && !projectResolver && !isVeryfrontCloudEnabled()) return { managed: false };
     let modelId: string;
     try {
       if (admission) {
         // Routed from the served catalog as the admitted run's credential sees it.
         modelId = await admission.prepareAgent(() => resolveRuntimeModel(model));
+      } else if (projectResolver) {
+        modelId = await withModelRuntimeResolverCatalog(
+          projectResolver,
+          () => resolveRuntimeModel(model),
+        );
       } else {
         if (!routesDirectWithoutCatalog(model)) await warmVeryfrontCloudCatalog();
         modelId = resolveRuntimeModel(model);
@@ -181,16 +230,20 @@ export function createHostAgentModelService(
     if (!modelId.startsWith(VERYFRONT_CLOUD_MODEL_PREFIX)) return { managed: false };
     const key = brokerKey(modelId, admissionId);
     if (!brokers.has(key)) {
-      if (brokers.size >= MAX_MODELS_PER_REQUEST) {
+      if (brokers.size >= maxModels) {
         throw new TypeError("Too many managed models for one request");
       }
-      const resolveAdmitted = admission?.runtimeOptions.resolveModelRuntime;
+      const resolvePrivate = admission?.runtimeOptions.resolveModelRuntime ?? projectResolver;
       brokers.set(
         key,
         createExecutorModelBroker({
           resolveModelRuntime: (id) =>
-            runInRequestContext(() => resolveAdmitted ? resolveAdmitted(id) : resolveModel(id)),
+            runInRequestContext(() => resolvePrivate ? resolvePrivate(id) : resolveModel(id)),
           allowedModelIds: new Set([modelId]),
+          explainModelFailure: (error) => {
+            const explained = explainModelFailure?.(error);
+            return explained && new ExplainedModelFailure(explained);
+          },
         }),
       );
     }
@@ -372,6 +425,7 @@ export function createHostAgentModelService(
     const end = () => {
       for (const streamId of streams.keys()) void closeStream(streamId);
       brokers.clear();
+      revokeModelRuntimeResolver(projectRun?.resolver);
       for (const admissionId of admissions.keys()) finish(admissionId, "cancelled");
     };
     if (signal.aborted) end();
@@ -392,14 +446,14 @@ export function createHostAgentModelService(
           finish(call.admissionId, call.status);
           return null;
         case "request":
-          return await request(call, signal);
+          return await answerExplained(() => request(call, signal));
         case "cancel":
           requests.get(call.ref)?.abort();
           return null;
         case "stream-open":
           return openStream(call, signal);
         case "stream-read":
-          return await readStream(call.streamId);
+          return await answerExplained(() => readStream(call.streamId));
         case "stream-close":
           await closeStream(call.streamId);
           return null;
@@ -419,9 +473,10 @@ export function createHostAgentModelService(
  */
 export function withHostAgentModelService(
   services: WorkerHostServices | undefined,
+  options?: HostAgentModelServiceOptions,
 ): WorkerHostServices {
   return {
     ...services,
-    [HOST_AGENT_MODEL_SERVICE]: createHostAgentModelService(AsyncLocalStorage.snapshot()),
+    [HOST_AGENT_MODEL_SERVICE]: createHostAgentModelService(AsyncLocalStorage.snapshot(), options),
   };
 }
