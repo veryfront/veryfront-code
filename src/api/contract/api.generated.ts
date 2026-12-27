@@ -48543,6 +48543,96 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Reused an existing schedule for the source trigger and kept its status. */
+      200: {
+        headers: {
+          /** @description GET path of the schedule. */
+          Location?: string;
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** @description The created schedule. New schedules are active by default. */
+            schedule: {
+              /** Format: uuid */
+              id: string;
+              /** Format: uuid */
+              project_id: string;
+              name: string;
+              /** @enum {string} */
+              status: "active" | "paused" | "deleting";
+              target: {
+                /** @enum {string} */
+                kind: "task" | "workflow" | "agent";
+                id: string;
+                /**
+                 * @description Conversation behaviour for an agent target. Defaults to none. Use create_new for an agent that delegates with invoke_agent - a run with no conversation cannot be paused for delegation. Agent targets run headlessly by default; create_new or existing creates or appends a conversation message.
+                 * @enum {string}
+                 */
+                conversation_mode?: "create_new" | "existing" | "none";
+                /**
+                 * Format: uuid
+                 * @description Existing conversation to continue. Only allowed when conversation_mode is existing, and required in that case.
+                 */
+                conversation_id?: string | null;
+              };
+              schedule: string;
+              timezone: string;
+              /** @enum {string} */
+              runtime_target_kind: "main_branch" | "environment" | "preview_branch";
+              /** Format: uuid */
+              runtime_target_environment_id: string | null;
+              /** Format: uuid */
+              runtime_target_branch_id: string | null;
+              config: {
+                [key: string]: unknown;
+              };
+              timeout_seconds: number;
+              backoff_limit: number;
+              concurrency_policy: string;
+              /** @enum {string} */
+              definition_source: "manual" | "source";
+              source_trigger_id: string | null;
+              source_path: string | null;
+              source_hash: string | null;
+              last_scheduled_at: string | null;
+              last_successful_at: string | null;
+              health: {
+                maxStalenessSeconds: number;
+              } | null;
+              max_runs: number | null;
+              run_count: number;
+              completed_at: string | null;
+              paused_reason: string | null;
+              paused_at: string | null;
+              last_failure_at: string | null;
+              last_failure_code: string | null;
+              last_failure_message: string | null;
+              /** Format: uuid */
+              last_failure_run_id: string | null;
+              /** Format: uuid */
+              created_by: string | null;
+              /** @default [] */
+              integration_requirements: {
+                integration: string;
+                /** @default [] */
+                required_scopes: string[];
+                /** @default [] */
+                resources: {
+                  kind: string;
+                  id: string;
+                  parent?: {
+                    kind: string;
+                    id: string;
+                  };
+                }[];
+              }[];
+              created_at: string;
+              updated_at: string;
+            };
+          };
+        };
+      };
       /** @description Created an active recurring project schedule for a task, workflow, or agent target. */
       201: {
         headers: {
@@ -48765,6 +48855,8 @@ export interface operations {
               max_runs: number | null;
               health: {
                 maxStalenessSeconds: number;
+                /** @description Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run. */
+                max_staleness_seconds?: number;
               } | null;
               /** @enum {string} */
               definition_source: "source";
@@ -48773,6 +48865,13 @@ export interface operations {
               source_hash: string;
               /** @enum {string} */
               edit_mode: "structured" | "source_only";
+              /**
+               * Format: uuid
+               * @description ID of the persisted schedule for this source trigger and runtime target, or null if none exists.
+               */
+              materialized_schedule_id?: string | null;
+              /** @description The same expression as schedule. */
+              cron: string;
             }[];
             page_info: components["schemas"]["PageInfo"] & unknown;
             /** @description Source discovery diagnostics. */

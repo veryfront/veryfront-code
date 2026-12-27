@@ -268,52 +268,16 @@ function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
   return value.length <= maxBytes && utf8ByteLength(value, maxBytes) <= maxBytes;
 }
 
-function isJsonStructureWithin(
-  value: unknown,
-  maxDepth: number,
-  maxNodes: number,
-): boolean {
-  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
-  let nodes = 0;
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) break;
-    if (current.depth > maxDepth || ++nodes > maxNodes) return false;
-
-    if (Array.isArray(current.value)) {
-      for (const child of current.value) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-      continue;
-    }
-    if (isRecord(current.value)) {
-      for (const child of Object.values(current.value)) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-    }
-  }
-  return true;
-}
-
-// A catalog carries one schema per tool, so each extra pass over a schema is
-// paid for every tool in it. The snapshot walk already measures the serialized
-// size, so the byte ceiling reads that instead of reserializing the copy, and
-// the cheap checks run before the structural walk.
+// The defensive snapshot already visits every node and tracks its depth.
+// Apply the MCP ceilings there for both input and output schemas.
 function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefined {
-  const snapshot = snapshotBoundedJsonValueWithByteLength(schema);
-  if (
-    !snapshot.success ||
-    !isRecord(snapshot.value) ||
-    snapshot.serializedBytes > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES ||
-    !isJsonStructureWithin(
-      snapshot.value,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_NODES,
-    )
-  ) {
-    return undefined;
-  }
-  return snapshot.value;
+  const snapshot = snapshotBoundedJsonValueWithByteLength(
+    schema,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    { maxDepth: MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH, maxNodes: MAX_REMOTE_MCP_TOOL_SCHEMA_NODES },
+  );
+  return snapshot.success && isRecord(snapshot.value) ? snapshot.value : undefined;
 }
 
 function normalizeParameters(schema: unknown, toolName: string): JsonSchema {

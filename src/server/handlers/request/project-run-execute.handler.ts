@@ -1,4 +1,3 @@
-import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
 import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
 import {
   readRunReply,
@@ -30,7 +29,6 @@ import {
   type RuntimeConfigurationReference,
   snapshotRuntimeConfigurationReference,
 } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
-import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
@@ -43,20 +41,13 @@ import {
   readRunStopObserverExpiry,
   snapshotRunEgressReply,
 } from "./project-run-cancellation-observer.ts";
-import { captureTaskDefinition } from "#veryfront/task/definition-snapshot.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { captureWorkflowDefinition } from "#veryfront/workflow/executor/workflow-definition-snapshot.ts";
 import type {
   StepExecutorConfig,
   StepLifecycleInfo,
 } from "#veryfront/workflow/executor/step-executor.ts";
-import {
-  captureRunSchemaValidation,
-  type RunSchemaPairSnapshot,
-  serializeCapturedRunSchemaPair,
-  snapshotRunSchemaPair,
-} from "#veryfront/schemas/schema-identity.ts";
-import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
+import { captureRunSchemaValidation } from "#veryfront/schemas/schema-identity.ts";
 import {
   getServiceRuntimeIdentity,
   RUNTIME_ID_HEADER,
@@ -102,8 +93,6 @@ import {
   getErrorMessage,
   INPUT_VALIDATION_FAILED,
   INVALID_ARGUMENT,
-  NOT_SUPPORTED,
-  ORCHESTRATION_ERROR,
   RESOURCE_NOT_FOUND,
   TIMEOUT_ERROR,
   VeryfrontError,
@@ -123,7 +112,6 @@ import {
 } from "#veryfront/config/host-api-base.ts";
 import {
   addAbortSignalListenerOnce,
-  getAbortSignalReason,
   isAbortSignalAborted,
   removeAbortSignalListener,
 } from "#veryfront/platform/compat/abort-signal.ts";
@@ -194,16 +182,9 @@ import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
-import { findProjectRuntimeTask } from "#veryfront/task/project-runtime.ts";
-import { describeToolApproval, MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
-import { provideParsedToolInput, readSelfParsingExecute } from "#veryfront/tool/factory.ts";
-import type { TaskDefinition } from "#veryfront/task/types.ts";
+import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
-import {
-  checkDeclaredSchema,
-  schemaIdentitySha256,
-  type SchemaViolation,
-} from "#veryfront/task/io-contract.ts";
+import { checkDeclaredSchema, schemaIdentitySha256 } from "#veryfront/task/io-contract.ts";
 import {
   checkRunOutputBytes,
   measureSerializedRunOutputBytes,
@@ -287,6 +268,33 @@ import {
 } from "#veryfront/runtime/model-call-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { coerceWireEvent } from "#veryfront/agent/ag-ui/sse-parser.ts";
+import {
+  type ProjectRunExecuteRequest,
+  type ProjectRunExecuteResponse,
+  stripTargetPrefix,
+  type WorkflowResumeSignal,
+  type WorkflowWaitingDependency,
+  type WorkflowWaitingDetails,
+} from "./project-run/contract.ts";
+import {
+  cancelAcknowledgementBody,
+  createDirectRunEventAppend,
+  getProjectRunObservationAbortReason,
+  PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
+  requireProjectRunObservationParent,
+  withProjectRunObservationDeadline,
+} from "./project-run/observation-request.ts";
+import {
+  type CapturedRunSchemas,
+  createHostSchemaCapture,
+  type HostSchemaCapture,
+} from "./project-run/schema-capture.ts";
+import {
+  executeDiscoveredTaskRun,
+  executeTaskRun,
+  type TaskDeadlineControl,
+  type TaskExecutionLifecycle,
+} from "./project-run/task-execution.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { BaseHandler } from "../response/base.ts";
@@ -298,6 +306,15 @@ import {
   type RuntimeOwnershipProbe,
   type RuntimeOwnershipProbeAuthoritySurface,
 } from "./project-run-runtime-ownership-probe.ts";
+
+export {
+  type ProjectRunExecuteRequest,
+  type ProjectRunExecuteResponse,
+  TOOL_APPROVAL_REQUIRED_CODE,
+  type WorkflowResumeSignal,
+  type WorkflowWaitingDependency,
+  type WorkflowWaitingDetails,
+} from "./project-run/contract.ts";
 
 const RuntimeEncodeURIComponent = encodeURIComponent;
 const TaskDate = Date;
@@ -339,7 +356,6 @@ const WORKFLOW_PAUSE_ACK_TIMEOUT_MS = 2_000;
 const WORKFLOW_PAUSE_CHECK_BACKOFF_MS = 30_000;
 /** Overall decision deadline; unknown authority leaves a resumable hold. */
 const DEFAULT_WORKFLOW_PAUSE_DECISION_TIMEOUT_MS = 60_000;
-const PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS = 30_000;
 /**
  * A transient origin error (a rolling restart or node drain dropping the connection) used to fail
  * the whole run. The append carries an Idempotency-Key, so the same request is retried a bounded
@@ -430,8 +446,6 @@ const NativeRequest = Request;
 const RequestPrototypeClone = Request.prototype.clone;
 const RequestPrototypeJson = Request.prototype.json;
 const ParseHostedChatRuntimeOverrides = hostedChatRuntimeOverridesSchema.safeParse;
-/** setTimeout fires at once for a longer delay, so a far deadline is re-armed in steps. */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 function getOwnDataProperty(value: Record<string, unknown>, key: string): unknown {
   const descriptor = ObjectGetOwnPropertyDescriptor(value, key);
@@ -460,157 +474,8 @@ function readOwnRecordProperty(value: unknown, key: string): unknown {
   return getOwnDataProperty(value as Record<string, unknown>, key);
 }
 
-type CapturedRunSchemas = Extract<RunSchemaPairSnapshot, { state: "captured" }>;
-type HostSchemaCapture = (
-  definition: { readonly inputSchema?: unknown; readonly outputSchema?: unknown },
-  signal?: AbortSignal,
-) => Promise<CapturedRunSchemas>;
-
-export interface ProjectRunExecuteRequest {
-  /** Private immutable selection covered by the control-plane signature. */
-  runtimeConfiguration?: RuntimeConfigurationReference;
-  schema_snapshot_protocol?: 1;
-  runId: string;
-  /** Persisted Run UUID authenticated by the control-plane request signature. */
-  canonicalRunId?: string;
-  /** Current dispatch lease identity, included in the signed body for captured execution. */
-  executionAttemptId?: string;
-  kind: "task" | "workflow" | "tool";
-  target: string;
-  projectId: string;
-  runtimeAgUiEndpoint?: string;
-  runtimeTargetKind?: "main_branch" | "environment" | "preview_branch";
-  runtimeTargetEnvironmentId?: string | null;
-  runtimeTargetBranchId?: string | null;
-  deadlineAt?: string;
-  /** 1-based attempt under the run's backoff_limit; tasks read it as ctx.attempt. */
-  attempt?: number;
-  config?: Record<string, unknown>;
-  /** Business input: any JSON value. Absent when the run was created without input. */
-  input?: unknown;
-  parentRunId?: string | null;
-  rootRunId?: string | null;
-  /** Why a waiting workflow run is dispatched again (#2102, #2110). Absent on a first dispatch. */
-  resume?: WorkflowResumeSignal;
-}
-
-/**
- * The decision or deadline that releases a waiting workflow run, sent by the
- * control plane when it re-dispatches the same run id. Approval and event
- * decisions come from `POST /runs/{run_id}/resume` (#2102); `deadline` means
- * the pause's earliest wake-up or timeout has passed (#2110).
- */
-export type WorkflowResumeSignal =
-  | {
-    type: "approval";
-    node_id: string;
-    approved: boolean;
-    comment?: string;
-    /** Structured response for an approval declared with a `responseSchema`. */
-    data?: unknown;
-    approver: string;
-    /** Selectors the control plane resolved and checked for this person. */
-    resolved_approvers?: string[];
-    wait_id?: string;
-  }
-  | { type: "event"; name: string; payload?: unknown; wait_id?: string }
-  | { type: "deadline"; wait_id?: string }
-  | { type: "child_run"; wait_id: string }
-  /** Continue a run that paused at a safe boundary on a manual pause request. It names no wait. */
-  | { type: "manual" };
-
 /** A resume that releases wait records, as opposed to a manual resume of a paused run. */
 type WorkflowWaitResumeSignal = Exclude<WorkflowResumeSignal, { type: "manual" }>;
-
-export interface WorkflowWaitingDependency {
-  kind: "run";
-  run_id: string;
-  correlation: { kind: "workflow_node"; id: string };
-}
-
-/** What a paused workflow run waits on, reported with `status: "waiting"` (#2085, #2102, #2110). */
-export interface WorkflowWaitingDetails {
-  pending_approvals?: string[];
-  /** A separate, lossless list. An empty selection must refuse the step even when its card is withheld. */
-  approval_approvers?: { node_id: string; approvers: readonly string[] }[];
-  /** The first awaited event name; `events` lists every one. */
-  event?: string;
-  events?: string[];
-  /**
-   * Identifies this pause boundary. The control plane sends it back with a
-   * resume decision so a retried dispatch never applies the decision to a
-   * later boundary the run reached in the meantime (#2102).
-   */
-  wait_id?: string;
-  /** Earliest `delay()` wake-up or approval/event timeout, as an ISO timestamp. */
-  resume_at?: string;
-  /**
-   * The `responseSchema` of each pending approval node, keyed by node id
-   * (veryfront-issue-inbox#5586). The control plane checks a resume's `data`
-   * against a reported JSON Schema before it re-dispatches the run:
-   * - a JSON Schema: the node's responseSchema;
-   * - `null`: the node declares one this report cannot carry (too large, not
-   *   expressible, optional, or unreadable); the runtime alone checks the answer;
-   * - no entry: the node declares none, so the control plane refuses `data`.
-   */
-  approval_response_schemas?: Record<string, JsonSchema | null>;
-  /**
-   * What each pending approval step asks its approver, keyed by node id
-   * (veryfront-issue-inbox#5671): its `message` and the `payload` it decides
-   * on. The control plane shows them on the step's Approval card. A payload
-   * past {@link MAX_APPROVAL_PAYLOAD_BYTES} is left out; a step with neither
-   * has no entry.
-   */
-  approval_requests?: Record<string, { message?: string; payload?: unknown }>;
-}
-
-/**
- * A direct run refuses a tool that declares a static or per-call approval policy.
- * `error_detail` carries `{ approval }`, the tool's published approval metadata,
- * so the caller can see who would have to decide (veryfront-issue-inbox#6076).
- */
-export const TOOL_APPROVAL_REQUIRED_CODE = "TOOL_APPROVAL_REQUIRED";
-
-export interface ProjectRunExecuteResponse {
-  success: boolean;
-  /** Lifecycle outcome. Sent for a pause, which `success` alone cannot express (#2085). */
-  status?: "waiting";
-  waiting_reason?: "approval" | "event" | "child_run" | "manual_pause";
-  /** Every independently durable run that must terminate before this workflow continues. */
-  waiting_on?: WorkflowWaitingDependency[];
-  waiting?: WorkflowWaitingDetails;
-  result?: unknown;
-  logs?: string | null;
-  error?: string | null;
-  error_code?:
-    | "RUN_TIMEOUT"
-    | "INPUT_VALIDATION_FAILED"
-    | "OUTPUT_VALIDATION_FAILED"
-    | "OUTPUT_TOO_LARGE"
-    | "TASK_FILESYSTEM_READ_ONLY"
-    | "TASK_EXECUTION_FAILED"
-    /** The tool declares a static or per-call approval policy (#6076). */
-    | typeof TOOL_APPROVAL_REQUIRED_CODE
-    | typeof AGENT_NOT_FOUND_CODE;
-  /**
-   * Structured failure detail, such as schema validation errors, or
-   * `{ size_bytes, limit_bytes }` for `OUTPUT_TOO_LARGE`.
-   */
-  error_detail?: unknown;
-  /**
-   * The task threw a RetryableError, or a knowledge ingest failed only on a
-   * transient provider error; the API may start another attempt.
-   */
-  retryable?: true;
-  duration_ms?: number;
-  artifacts?: unknown[];
-  /** sha256 of the canonical declared input schema (task and workflow runs), or `null` when none. */
-  input_schema_sha256?: string | null;
-  /** sha256 of the canonical declared output schema (task and workflow runs), or `null` when none. */
-  output_schema_sha256?: string | null;
-  /** A recorded, non-fatal schema mismatch (warning phase), or `null`. */
-  schema_violation?: SchemaViolation | null;
-}
 
 interface EvalReportUploadInput {
   request: ProjectRunExecuteRequest;
@@ -1244,10 +1109,6 @@ function getRunId(pathname: string): string | null {
   return EXECUTE_PATH_REGEX.exec(pathname)?.[1] ?? null;
 }
 
-function stripTargetPrefix(target: string, prefix: "task:" | "workflow:" | "tool:"): string {
-  return target.slice(prefix.length);
-}
-
 /** A failure's message, read without the live global Error; never throws. */
 function errorMessage(error: unknown): string {
   return getErrorMessage(error);
@@ -1550,313 +1411,11 @@ function withRuntimeStepRegistries(config?: WorkflowClientConfig): WorkflowClien
   };
 }
 
-interface TaskDeadlineControl {
-  signal: AbortSignal;
-  throwIfExpired(): void;
-}
-
 async function runWhileActive<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   const result = await operation();
   signal.throwIfAborted();
   return result;
-}
-
-async function executeTaskRun(
-  request: ProjectRunExecuteRequest,
-  execute: (control?: TaskDeadlineControl) => Promise<ProjectRunExecuteResponse>,
-  clock: TaskDeadlineClock,
-  acknowledgeStop?: (recheckCancellation?: boolean) => Promise<void>,
-): Promise<ProjectRunExecuteResponse> {
-  let execution: Promise<ProjectRunExecuteResponse> | undefined;
-  const acknowledgeSettlement = async () =>
-    execution !== undefined
-      ? primordialPromiseThen(
-        execution,
-        (result) => acknowledgeStop?.(!result.success),
-        () => acknowledgeStop?.(true),
-      )
-      : acknowledgeStop?.(true);
-  if (!request.deadlineAt) {
-    execution = execute();
-    try {
-      return await execution;
-    } finally {
-      await acknowledgeSettlement();
-    }
-  }
-  const deadline = TaskDateParse(request.deadlineAt);
-  const controller = new TaskAbortController();
-  let expired = false;
-  const signal = controller.signal;
-  const error = TIMEOUT_ERROR.create({
-    detail: request.kind === "tool"
-      ? "Tool exceeded its execution deadline. Tool code that ignores cancellation may keep running."
-      : "Task exceeded its execution deadline; non-cooperative task code may continue inside the runtime process",
-  });
-  let timer: ReturnType<TaskDeadlineClock["setTimer"]> | undefined;
-  // The abort reason and the thrown value are the same error: once the signal
-  // is aborted, the catch below knows the deadline, not the task, failed.
-  const expire = () => {
-    expired = true;
-    ReflectApply(TaskAbort, controller, [error]);
-    return error;
-  };
-  const control: TaskDeadlineControl = {
-    signal,
-    throwIfExpired() {
-      if (clock.now() >= deadline) throw expire();
-    },
-  };
-  try {
-    control.throwIfExpired();
-    const expiration = new Promise<never>((_resolve, reject) => {
-      const arm = () => {
-        const remaining = deadline - clock.now();
-        if (remaining <= 0) {
-          reject(expire());
-        } else {
-          timer = clock.setTimer(arm, Math.min(remaining, MAX_TIMER_DELAY_MS));
-        }
-      };
-      arm();
-    });
-    execution = execute(control);
-    const result = await Promise.race([expiration, execution]);
-    control.throwIfExpired();
-    return result;
-  } catch (error_) {
-    if (!expired && clock.now() >= deadline) expire();
-    if (!expired) throw error_;
-    return { success: false, error: error.message, error_code: "RUN_TIMEOUT" };
-  } finally {
-    clock.clearTimer(timer);
-    // Fix the outcome before status I/O. A timeout does not prove execution stopped.
-    if (expired && execution !== undefined) {
-      void primordialPromiseCatch(acknowledgeSettlement(), () => {});
-    } else {
-      await acknowledgeSettlement();
-    }
-  }
-}
-
-type TaskExecutionLifecycle = {
-  started(): Promise<void>;
-  finished(success: boolean): Promise<void>;
-};
-
-type DiscoveredRun = {
-  task: RunTaskOptions["task"];
-  input: unknown;
-  config: Record<string, unknown>;
-  runChild?: RunTaskOptions["runChild"];
-};
-
-/**
- * Whether the runner's check of `inputSchema` runs the very validator `execute` parses with, so
- * handing its result over replaces that parse rather than skipping it.
- *
- * The runner calls `safeParse` on a contract schema, which is the parser the execute captured from
- * the same object. It checks any other declaration — a raw JSON Schema, a `dynamicTool`'s
- * `inputSchemaJson` — with a compiled JSON Schema validator instead, which admits input the
- * execute's own parser rejects: `{}` accepts null and primitives that a `dynamicTool` refuses as
- * "input must be a non-null object". Such a tool keeps its own parsing step, so a direct run calls
- * project code with exactly the arguments a normal tool call would.
- */
-function runnerValidatesAsExecuteWould(execute: unknown, inputSchema: unknown): boolean {
-  const selfParsing = readSelfParsingExecute(execute);
-  if (selfParsing?.parse === undefined) return false;
-  return inputSchema === selfParsing.inputSchema && isCallableContractSchema(inputSchema);
-}
-
-/** Adapt a source tool to the task runner without granting task configuration or child runs. */
-function resolveToolRun(
-  request: ProjectRunExecuteRequest,
-  discovery: DiscoveryResult,
-  signal: AbortSignal,
-): DiscoveredRun | ProjectRunExecuteResponse {
-  const toolId = stripTargetPrefix(request.target, "tool:");
-  const tool = discovery.tools.get(toolId);
-  // An agent-owned tool is invisible outside its owner's context, so a direct run answers for it
-  // exactly as it does for a tool that does not exist: a caller cannot probe for another agent's
-  // owned tools.
-  if (!tool || tool.ownerAgentId !== undefined) {
-    return { success: false, error: `Tool not found: ${toolId}`, logs: null, duration_ms: 0 };
-  }
-  if (tool.approval) {
-    // A direct run has no approval channel. Report the published approvers or
-    // per-call marker without invoking project code to decide the policy.
-    return {
-      success: false,
-      error: `Tool "${toolId}" requires approval and cannot be run directly`,
-      error_code: TOOL_APPROVAL_REQUIRED_CODE,
-      error_detail: { approval: describeToolApproval(tool.approval) },
-      logs: null,
-      duration_ms: 0,
-    };
-  }
-  // Omitted arguments still go through input validation, even on a run with config. An explicit
-  // null is a supplied argument, not an omission: the request contract carries any JSON value, and
-  // a tool whose schema admits null is called with it rather than with a substituted object.
-  const input = request.input === undefined ? {} : request.input;
-  // A dynamic tool may declare only a JSON Schema, which its own parser does not check. Validate
-  // against it so such a tool still refuses mismatched input before it runs.
-  const inputSchema = tool.inputSchema ?? tool.inputSchemaJson;
-  // A tool() or dynamicTool() parses its own input inside execute. Validating with the same schema
-  // first and handing that result over keeps a stateful transform or default to a single run, as an
-  // agent call does; without the handover the schema would compose twice.
-  const handsParse = runnerValidatesAsExecuteWould(tool.execute, inputSchema);
-  // A dynamic tool declares its result contract in outputSchemaJson only. Carrying it here keeps
-  // the run's output schema identity and violation reporting on such a tool.
-  const outputSchema = tool.outputSchema ?? tool.outputSchemaJson;
-  const definition: TaskDefinition = {
-    name: tool.id,
-    description: tool.description,
-    ...(inputSchema === undefined ? {} : { inputSchema }),
-    ...(outputSchema === undefined ? {} : { outputSchema }),
-    // Pass the original arguments as agents do, so a tool that parses them itself sees the call as
-    // made; the runner's parse of this exact input is handed over so it is not repeated.
-    run: async (ctx) => {
-      if (handsParse) provideParsedToolInput(tool, input, ctx.input);
-      return await tool.execute(input, {
-        runId: request.runId,
-        projectId: request.projectId,
-        abortSignal: signal,
-      });
-    },
-  };
-  return { task: { id: tool.id, name: tool.id, definition }, input, config: {} };
-}
-
-function resolveTaskRun(
-  request: ProjectRunExecuteRequest,
-  discovery: DiscoveryResult,
-  runChild: RunTaskOptions["runChild"],
-): DiscoveredRun | ProjectRunExecuteResponse {
-  const taskId = stripTargetPrefix(request.target, "task:");
-  if (taskId === "knowledge-ingest") {
-    throw NOT_SUPPORTED.create({
-      detail: "Knowledge ingest must be executed through the knowledge ingest executor",
-    });
-  }
-  const task = findProjectRuntimeTask(discovery, taskId);
-  if (!task) {
-    return { success: false, error: `Task not found: ${taskId}`, logs: null, duration_ms: 0 };
-  }
-  return { task, input: request.input, config: request.config ?? {}, runChild };
-}
-
-function observeTaskDefinition(
-  executionDefinition: TaskDefinition,
-  taskSignal: AbortSignal,
-  lifecycle?: TaskExecutionLifecycle,
-): TaskDefinition {
-  const run = executionDefinition.run;
-  return lifecycle
-    ? {
-      ...executionDefinition,
-      run: async (...args: Parameters<typeof run>) => {
-        await lifecycle.started();
-        // Persistence awaited before entry; cancellation during it must not enter project code.
-        if (isAbortSignalAborted(taskSignal)) throw getProjectRunObservationAbortReason(taskSignal);
-        let success = false;
-        try {
-          const value = await IntrinsicReflectApply(run, executionDefinition, args);
-          success = true;
-          return value;
-        } finally {
-          // An abort is not settlement evidence and terminal runs reject new observations.
-          if (!isAbortSignalAborted(taskSignal)) await lifecycle.finished(success);
-        }
-      },
-    }
-    : executionDefinition;
-}
-
-async function executeDiscoveredTaskRun(options: {
-  request: ProjectRunExecuteRequest;
-  ctx: HandlerContext;
-  signal: AbortSignal;
-  deps: ProjectRunExecuteHandlerDeps;
-  control?: TaskDeadlineControl;
-  runChild: ReturnType<typeof createTaskChildRunner>;
-  onCompleted?: () => void;
-  onExecutionOwned?: () => void;
-  captureSchemas?: HostSchemaCapture;
-  lifecycle?: TaskExecutionLifecycle;
-}): Promise<ProjectRunExecuteResponse> {
-  const {
-    request,
-    ctx,
-    signal,
-    deps,
-    control,
-    onCompleted,
-    onExecutionOwned,
-    captureSchemas,
-    lifecycle,
-  } = options;
-  if (request.kind !== "tool") assertProjectModulesRunHere("Tasks");
-  const discovery = await deps.ensureProjectDiscovery(ctx);
-  const resolved = request.kind === "tool"
-    ? resolveToolRun(request, discovery, signal)
-    : resolveTaskRun(request, discovery, options.runChild);
-  if ("success" in resolved) return resolved;
-  control?.throwIfExpired();
-  const { task, input, config, runChild } = resolved;
-  const definition = captureTaskDefinition(task.definition);
-  const pinInput = captureSchemas ? captureRunSchemaValidation(definition.inputSchema) : undefined;
-  const pinOutput = captureSchemas
-    ? captureRunSchemaValidation(definition.outputSchema)
-    : undefined;
-  const schemas = captureSchemas ? await captureSchemas(definition, signal) : undefined;
-  const executionDefinition = schemas
-    ? {
-      ...definition,
-      inputSchema: pinInput!(schemas.input),
-      outputSchema: pinOutput!(schemas.output),
-    }
-    : definition;
-  const observedDefinition = observeTaskDefinition(executionDefinition, signal, lifecycle);
-  const result = await deps.runTask({
-    task: { id: task.id, name: task.name, definition: observedDefinition },
-    targetKind: request.kind === "tool" ? "tool" : "task",
-    onExecutionStarted: onExecutionOwned,
-    ...(runChild === undefined ? {} : { runChild }),
-    ...(request.attempt === undefined ? {} : { attempt: request.attempt }),
-    config,
-    input,
-    runId: request.runId,
-    projectId: request.projectId,
-    environmentId: request.runtimeTargetEnvironmentId === undefined
-      ? ctx.environmentId
-      : request.runtimeTargetEnvironmentId ?? undefined,
-    // The control plane aborts its request when the run is cancelled; the
-    // task sees that, or its deadline, as ctx.signal and can stop cooperatively.
-    signal,
-    debug: ctx.debug,
-  }, schemas);
-
-  if (result.success && !signal.aborted) onCompleted?.();
-
-  return taskRunResponse(result);
-}
-
-function taskRunResponse(result: TaskRunResult): ProjectRunExecuteResponse {
-  return {
-    success: result.success,
-    result: result.result,
-    error: result.error,
-    ...(result.errorCode === undefined ? {} : { error_code: result.errorCode }),
-    ...(result.errorDetail === undefined ? {} : { error_detail: result.errorDetail }),
-    duration_ms: result.durationMs,
-    logs: null,
-    ...(result.retryable ? { retryable: true as const } : {}),
-    // Omitted rather than null, so a schema-less task response is byte-identical to before.
-    ...(result.inputSchemaSha256 ? { input_schema_sha256: result.inputSchemaSha256 } : {}),
-    ...(result.outputSchemaSha256 ? { output_schema_sha256: result.outputSchemaSha256 } : {}),
-    ...(result.schemaViolation ? { schema_violation: result.schemaViolation } : {}),
-  };
 }
 
 interface WorkflowWaitControls {
@@ -3396,131 +2955,6 @@ function readProjectRunInferenceToken(req: Request): string | undefined {
   return requireInferenceProviderCredential(value, "Inference token header");
 }
 
-function getProjectRunObservationAbortReason(signal: AbortSignal): unknown {
-  return getAbortSignalReason(signal) ??
-    new DOMException("This operation was aborted", "AbortError");
-}
-
-async function withProjectRunObservationDeadline<T>(input: {
-  abortSignal: AbortSignal;
-  timeoutMs: number;
-  operationName: "events" | "embedding-contexts" | "schema_snapshot";
-  operation: (signal: AbortSignal, timing: ReturnType<typeof startRequestTiming>) => Promise<T>;
-}): Promise<T> {
-  if (isAbortSignalAborted(input.abortSignal)) {
-    throw getProjectRunObservationAbortReason(input.abortSignal);
-  }
-  const controller = new TaskAbortController();
-  const signal = IntrinsicReflectApply(
-    TaskAbortControllerSignalGetter,
-    controller,
-    [],
-  ) as AbortSignal;
-  const timing = startRequestTiming(signal, input.timeoutMs);
-  const timeout = TaskSetTimeout(() => {
-    const snapshot = timing.snapshot();
-    IntrinsicReflectApply(TaskAbort, controller, [
-      new DurableRunEventPersistenceError("Project run observation append timed out"),
-    ]);
-    executeLogger.warn("Project run observation deadline reached", {
-      operation: input.operationName,
-      ...snapshot,
-    });
-  }, input.timeoutMs);
-  const forwardAbort = () =>
-    IntrinsicReflectApply(TaskAbort, controller, [
-      getProjectRunObservationAbortReason(input.abortSignal),
-    ]);
-  addAbortSignalListenerOnce(input.abortSignal, forwardAbort);
-  let rejectAbort: (reason: unknown) => void = () => {};
-  const onAbort = () => rejectAbort(getProjectRunObservationAbortReason(signal));
-  const aborted = new IntrinsicPromise<never>((_resolve, reject) => {
-    rejectAbort = reject;
-    addAbortSignalListenerOnce(signal, onAbort);
-  });
-  try {
-    return await new IntrinsicPromise<T>((resolve, reject) => {
-      // Observe cancellation before starting work; project code may replace Promise.race.
-      void primordialPromiseThen(aborted, resolve, reject);
-      void primordialPromiseThen(input.operation(signal, timing), resolve, reject);
-    });
-  } finally {
-    TaskClearTimeout(timeout);
-    removeAbortSignalListener(input.abortSignal, forwardAbort);
-    removeAbortSignalListener(signal, onAbort);
-  }
-}
-
-function createDirectRunEventAppend(canonicalRunId: string, eventToken: string): RunEventAppend {
-  const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
-  const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
-  return async (endpoint, body, signal, digest) =>
-    snapshotRunEgressReply(
-      await transport(`${apiUrl}/runs/${canonicalRunId}/${endpoint}`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${eventToken}`,
-          "Content-Type": "application/json",
-          ...(digest === undefined
-            ? {}
-            : { "Idempotency-Key": `project-runtime-observation:${digest}` }),
-        },
-        body,
-        signal,
-      }),
-    );
-}
-
-function createHostSchemaCapture(
-  request: ProjectRunExecuteRequest,
-  eventToken: string | undefined,
-  abortSignal: AbortSignal,
-  hostAppend: RunEventAppend | undefined,
-): HostSchemaCapture {
-  const parent = requireProjectRunObservationParent(request, eventToken);
-  const append = hostAppend ?? createDirectRunEventAppend(parent.canonicalRunId, parent.eventToken);
-  return async (definition, executionSignal) => {
-    const signal = executionSignal === undefined
-      ? abortSignal
-      : ReflectApply(TaskAbortSignalAny, AbortSignal, [[
-        abortSignal,
-        executionSignal,
-      ]]) as AbortSignal;
-    const pair = await snapshotRunSchemaPair(definition);
-    if (pair.state !== "captured") throw new Error("Run schema snapshot is unavailable");
-    await withProjectRunObservationDeadline({
-      operationName: "schema_snapshot",
-      abortSignal: signal,
-      timeoutMs: PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS,
-      operation: async (signal) => {
-        const response = await append(
-          "events",
-          `{"events":[],"schema_snapshot":${serializeCapturedRunSchemaPair(pair)}}`,
-          signal,
-        );
-        if (response.status !== 200) {
-          await cancelAcknowledgementBody(response);
-          throw new Error(`Run schema snapshot acknowledgment failed (HTTP ${response.status})`);
-        }
-        const body = await readRunReply(response);
-        if (
-          !isRecord(body) || body.run_id !== parent.canonicalRunId || body.appended_count !== 0 ||
-          !NumberIsSafeInteger(body.latest_event_id) || typeof body.latest_event_id !== "number" ||
-          body.latest_event_id < 0 ||
-          !isRecord(body.schema_snapshot_ack) || body.schema_snapshot_ack.version !== 1 ||
-          (body.schema_snapshot_ack.outcome !== "stored" &&
-            body.schema_snapshot_ack.outcome !== "exact_replay" &&
-            body.schema_snapshot_ack.outcome !== "mismatch_warning")
-        ) {
-          throw new Error("Run schema snapshot acknowledgment is invalid");
-        }
-        if (isAbortSignalAborted(signal)) throw getProjectRunObservationAbortReason(signal);
-      },
-    });
-    return pair;
-  };
-}
-
 type ProjectRunObservationEvent = Record<string, unknown> & { type: string };
 
 function projectRunObservationBatchRequiresCursor(
@@ -4147,31 +3581,6 @@ function shouldObserveProjectRunRuntime(request: ProjectRunExecuteRequest): bool
   }
 }
 
-function requireProjectRunObservationParent(
-  request: ProjectRunExecuteRequest,
-  eventToken: string | undefined,
-) {
-  if (!eventToken) {
-    throw ORCHESTRATION_ERROR.create({
-      detail: "Project run observation requires run event authority",
-    });
-  }
-  const parent = readProjectExecutionParent(
-    eventToken,
-    request.runId,
-    request.projectId,
-  );
-  if (
-    request.canonicalRunId !== undefined &&
-    (IntrinsicReflectApply(StringToLowerCase, request.canonicalRunId, []) as string) !==
-      (IntrinsicReflectApply(StringToLowerCase, parent.canonicalRunId, []) as string)
-  ) {
-    throw ORCHESTRATION_ERROR.create({ detail: "Project run observation authority mismatch" });
-  }
-
-  return { ...parent, eventToken };
-}
-
 async function withProjectRunRuntimeObservations<T>(
   input: {
     request: ProjectRunExecuteRequest;
@@ -4334,11 +3743,6 @@ async function withProjectRunRuntimeObservations<T>(
     revokeRuntimeObservationWriterCapability(runtimeObservationWriterCapability);
     mirror.dispose();
   }
-}
-
-/** Release acknowledgement bodies through operations captured before project code runs. */
-async function cancelAcknowledgementBody({ body }: RunEgressReply): Promise<void> {
-  if (body) await cancelPrivateStream(body);
 }
 
 const RunStopObserverNow = Date.now;
