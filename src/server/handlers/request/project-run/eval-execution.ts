@@ -7,7 +7,7 @@
 import { type AgUiRuntimeRestrictions, createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { resolveConversationRunTargets } from "#veryfront/agent/conversation/durable-contracts.ts";
-import { hostedChatRuntimeOverridesSchema } from "#veryfront/agent/hosted/chat-request.ts";
+import { getHostedChatRuntimeOverridesSchema } from "#veryfront/agent/hosted/chat-request.ts";
 import { getAgUiRuntimeContextItemSchema } from "#veryfront/agent/runtime/ag-ui-contract.ts";
 import { runWithEvalEnvironmentContext } from "#veryfront/agent/runtime/eval-environment-context-scope.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -138,8 +138,6 @@ const RequestPrototypeClone = Request.prototype.clone;
 
 const RequestPrototypeJson = Request.prototype.json;
 
-const ParseHostedChatRuntimeOverrides = hostedChatRuntimeOverridesSchema.safeParse;
-
 /**
  * The eval environment context in a request's forwarded props. Own data
  * properties only, at each step: project code runs in this realm and can put
@@ -176,7 +174,7 @@ function sanitizePathSegment(value: string, fallback: string): string {
   const normalized = value
     .replace(/^eval:/, "")
     .replace(/[^A-Za-z0-9._-]+/g, "-")
-    .replace(/^-+|(?<!-)-+$/g, "")
+    .replace(/(?:^-+)|(?:(?<!-)-+$)/g, "")
     .slice(0, 120);
   return normalized || fallback;
 }
@@ -206,7 +204,8 @@ async function createEvalReportArtifact(
 }
 
 function getHeaderFirstValue(value: string | null): string | undefined {
-  return value?.split(",")[0]?.trim() || undefined;
+  const first = value?.split(",")[0]?.trim();
+  return first === "" ? undefined : first;
 }
 
 function getForwardedProtocol(req: Request): "http:" | "https:" | undefined {
@@ -342,7 +341,7 @@ async function readLocalEvalRuntimeRestrictions(
   const runtimeOverrides = veryfront.runtimeOverrides;
   if (runtimeOverrides === undefined) return undefined;
 
-  const parsed = ParseHostedChatRuntimeOverrides(runtimeOverrides);
+  const parsed = getHostedChatRuntimeOverridesSchema().safeParse(runtimeOverrides);
   if (!parsed.success) {
     // Fail closed: forwarded restrictions that cannot be read must not degrade
     // into an unrestricted eval run.
@@ -1197,9 +1196,11 @@ export async function executeEvalTaskRun(
   req: Request,
   signal: AbortSignal,
   deps: EvalExecutionDeps,
-  control?: TaskDeadlineControl,
-  retainedEventToken?: string,
-  onExecutionOwned?: () => void,
+  { control, eventToken, onExecutionOwned }: {
+    control?: TaskDeadlineControl;
+    eventToken?: string;
+    onExecutionOwned?: () => void;
+  } = {},
 ): Promise<ProjectRunExecuteResponse> {
   const evalId = getStringConfig(request.config ?? {}, ["eval_id"]);
   if (!evalId) {
@@ -1226,7 +1227,7 @@ export async function executeEvalTaskRun(
             signal: taskContext.signal ?? taskSignal,
             summaryOnly: true,
             progressLogs,
-            eventToken: retainedEventToken,
+            eventToken,
             onExecutionOwned,
           }),
       },

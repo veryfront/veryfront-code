@@ -44,7 +44,7 @@ export function createKnowledgeEventLogger(
       return;
     }
 
-    const line = JSON.stringify({ level, message, ...(metadata ?? {}) });
+    const line = JSON.stringify({ level, message, ...metadata });
     const lineBytes = encoder.encode(line).byteLength;
     const separatorBytes = lines.length > 0 ? 1 : 0;
     if (

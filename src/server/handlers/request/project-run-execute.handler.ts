@@ -28,7 +28,7 @@ import {
   type RuntimeConfigurationReference,
   snapshotRuntimeConfigurationReference,
 } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
-import { getBaseLogger } from "#veryfront/utils";
+import { getBaseLogger, serverLogger } from "#veryfront/utils";
 import {
   PROVIDER_REQUEST_REJECTED_CODE,
   readProviderRequestRejectionMessage,
@@ -188,7 +188,6 @@ import type {
   EvalReport,
   RunEvalOptions,
 } from "#veryfront/eval/types.ts";
-import { serverLogger } from "#veryfront/utils";
 import { computeHash, computeHash as computeObservationHash } from "#veryfront/utils/hash-utils.ts";
 import { agentRegistry } from "#veryfront/agent/composition/index.ts";
 import { type DiscoveredWorkflow, findWorkflowById } from "#veryfront/workflow/discovery";
@@ -5442,9 +5441,7 @@ async function executeProjectRun(
                 req,
                 req.signal,
                 deps,
-                control,
-                retainedEventToken,
-                onExecutionOwned,
+                { control, eventToken: retainedEventToken, onExecutionOwned },
               );
             case "task:knowledge-ingest":
               return await deps.executeKnowledgeIngest({
