@@ -44,6 +44,7 @@ import {
 import { appendDependencyPinningKey } from "#veryfront/transforms/import-rewriter/url-builder.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { assertHostPageRenderingAllowed } from "./ssr-isolation-gate.ts";
 import { resolveProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-runtime-selection.ts";
 
 const logger = rendererLogger.component("snippet-renderer");
@@ -319,6 +320,7 @@ export function renderSnippet(
   return withSpan(
     "rendering.renderSnippet",
     async () => {
+      assertHostPageRenderingAllowed();
       const adapter = options.adapter ?? await getLocalAdapter();
       if (
         requiresIsolatedProjectRuntime({

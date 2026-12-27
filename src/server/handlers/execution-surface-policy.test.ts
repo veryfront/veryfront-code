@@ -35,6 +35,7 @@ const CAPABILITY_GATED_SURFACES = [
   "preview/markdown-preview.handler.ts",
   "request/api/api-handler-wrapper.ts",
   "request/api/app-router-handler.ts",
+  "request/api/project-agents.ts",
   "request/api/project-discovery.ts",
   "request/module/module.handler.ts",
   "request/project-run/project-process.ts",

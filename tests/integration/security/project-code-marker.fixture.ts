@@ -165,12 +165,20 @@ async function request(kind: string, path: string, init: RequestInit = {}): Prom
   console.log(`report ${JSON.stringify(report)}`);
 }
 
-async function signed(kind: string, runId: string, action: string, body: string): Promise<void> {
-  const path = `/api/control-plane/runs/${runId}/${action}`;
+function signed(kind: string, runId: string, action: string, body: string): Promise<void> {
+  return signedPost(kind, `/api/control-plane/runs/${runId}/${action}`, runId, body);
+}
+
+async function signedPost(
+  kind: string,
+  path: string,
+  requestId: string,
+  body: string,
+): Promise<void> {
   const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
     audience: PROJECT_SLUG,
     projectId: PROJECT_ID,
-    requestId: runId,
+    requestId,
     requestPath: path,
   });
   Deno.env.set("CHANNEL_DISPATCH_SIGNING_PUBLIC_KEY", publicKeyPem);
@@ -191,6 +199,12 @@ function execute(kind: string, runKind: string, target: string, config?: Record<
   );
 }
 
+/** A control-plane request about the project itself. No run belongs to it. */
+function describeProject(kind: string, path: string, fields: Record<string, unknown> = {}) {
+  const body = { requestId: kind, projectId: PROJECT_ID, surface: "studio", ...fields };
+  return signedPost(kind, `/api/control-plane/${path}`, kind, JSON.stringify(body));
+}
+
 /** Requests that need to know a project's routes, and do not run them. */
 async function requestRouteDescriptions(): Promise<void> {
   await request("openapi", "/_openapi.json");
@@ -206,6 +220,12 @@ if (project === "app-router") {
   await request("mdx-page", "/notes");
   await request("not-found-page", "/missing");
   await request("error-page", "/broken");
+  await describeProject("control-plane-list", "agents/list");
+  await describeProject("direct-tool", "tools/run", {
+    toolId: "marker",
+    arguments: {},
+    userId: "viewer",
+  });
   await execute("tool", "tool", "tool:marker");
   await execute("task", "task", "task:marker");
   await execute("workflow", "workflow", "workflow:marker");
