@@ -50,7 +50,7 @@ describe("ProductionEnvironmentResolver", () => {
     assertEquals(await resolver.resolve(scope()), "env-production");
     assertEquals(
       requestUrl,
-      "https://api.veryfront.test/projects/project-one/environments",
+      "https://api.veryfront.test/projects/project-one/environments?name=production&limit=100",
       "the lookup must address the scoped project environments endpoint",
     );
     assertEquals(requestInit?.redirect, "error");
@@ -74,7 +74,7 @@ describe("ProductionEnvironmentResolver", () => {
     });
     assertEquals(
       requestUrl,
-      "https://api.veryfront.test/projects/x%2F..%2F..%2Finternal%2Fadmin/environments",
+      "https://api.veryfront.test/projects/x%2F..%2F..%2Finternal%2Fadmin/environments?name=production&limit=100",
       "a slug must be percent-encoded so it cannot re-address the control plane",
     );
   });
@@ -115,12 +115,36 @@ describe("ProductionEnvironmentResolver", () => {
     assertEquals((error as { status?: number }).status, 403);
   });
 
-  it("resolves an exact named environment and verifies its signed ID", async () => {
+  it("filters by the requested name before the API paginates environments", async () => {
+    const environmentName = "Staging & QA";
+    const environments = [
+      ...Array.from({ length: 20 }, (_, i) => ({ id: `env-${i}`, name: `Preview ${i}` })),
+      { id: "env-21", name: environmentName },
+    ];
+    let query: URLSearchParams | undefined;
+    installMockFetch(
+      ((input) => {
+        query = new URL(requestUrlOf(input)).searchParams;
+        const name = query.get("name");
+        const limit = Number(query.get("limit") ?? 20);
+        const matches = environments.filter((env) => name === null || env.name === name);
+        return Promise.resolve(Response.json({ data: matches.slice(0, limit) }));
+      }) as typeof fetch,
+    );
+
+    const resolver = new ProjectEnvironmentIdentityResolver();
+    assertEquals(await resolver.resolveNamed({ ...scope(), environmentName }), "env-21");
+    assertEquals(query?.get("name"), environmentName);
+    assertEquals(query?.get("limit"), "100");
+  });
+
+  it("selects the exact signed environment when the API ignores the filter", async () => {
     installMockFetch(
       (() =>
         Promise.resolve(Response.json({
           data: [
             { id: "env-production", name: "production" },
+            { id: "env-staging-preview", name: "staging-preview" },
             { id: "env-staging", name: "staging" },
           ],
         }))) as typeof fetch,
