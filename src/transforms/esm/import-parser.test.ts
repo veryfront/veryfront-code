@@ -133,6 +133,75 @@ describe("transforms/esm/import-parser", () => {
     );
   });
 
+  it("checks explicit relative paths before adapter extension probes", async () => {
+    const probes: string[] = [];
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none" as const,
+        stat: (path: string) =>
+          Promise.resolve({
+            isFile: path === "/app/app/markdown-renderer.tsx" || path === "/app/app/globals.css",
+          }),
+        resolveFile: (path: string) => {
+          probes.push(path);
+          return Promise.resolve(null);
+        },
+      },
+    } as unknown as RuntimeAdapter;
+    const result = await parseLocalImports(
+      'import "./globals.css"; import "./markdown-renderer.tsx";',
+      "/app/app/page.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(result.missing, []);
+    assertEquals(result.imports.map((entry) => entry.absolutePath), [
+      "/app/app/markdown-renderer.tsx",
+    ]);
+    assertEquals(result.cssImports.map((entry) => entry.absolutePath), ["/app/app/globals.css"]);
+    assertEquals(probes, [], "exact existing files need no extension or index probes");
+  });
+
+  it("keeps exact JavaScript files ahead of source-extension fallbacks", async () => {
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none" as const,
+        stat: (path: string) => Promise.resolve({ isFile: path === "/app/app/helper.js" }),
+        resolveFile: () => Promise.resolve("app/helper.ts"),
+      },
+    } as unknown as RuntimeAdapter;
+    const result = await parseLocalImports(
+      'import "./helper.js";',
+      "/app/app/page.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(result.imports.map((entry) => entry.absolutePath), ["/app/app/helper.js"]);
+  });
+
+  it("retains adapter resolution when an explicit relative file is absent", async () => {
+    const probes: string[] = [];
+    const adapter = {
+      fs: {
+        symlinkSemantics: "none" as const,
+        stat: () => Promise.resolve({ isFile: false }),
+        resolveFile: (path: string) => {
+          probes.push(path);
+          return Promise.resolve("app/helper.ts");
+        },
+      },
+    } as unknown as RuntimeAdapter;
+    const result = await parseLocalImports(
+      'import "./helper.js";',
+      "/app/app/page.tsx",
+      "/app",
+      adapter,
+    );
+    assertEquals(result.missing, []);
+    assertEquals(result.imports.map((entry) => entry.absolutePath), ["app/helper.ts"]);
+    assertEquals(probes, ["app/app/helper.js"]);
+  });
+
   it("resolves explicit .mts and .cts imports", async () => {
     await withProject(
       {

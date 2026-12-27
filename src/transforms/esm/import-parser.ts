@@ -737,8 +737,8 @@ async function resolveLocalImportPath(
 }
 
 /**
- * Path of the file a local import points at: the adapter's own resolution
- * first, then the extension and directory-index probes. Every local import
+ * Path of the file a local import points at: an existing explicit path first,
+ * then the adapter's resolution and extension and directory-index probes. Every local import
  * shape resolves through here, so an extensionless or directory specifier
  * behaves the same however it reached this module.
  */
@@ -746,6 +746,12 @@ async function resolveExistingFilePath(
   basePath: string,
   adapter?: RuntimeAdapter,
 ): Promise<string | null> {
+  // An authored extension already identifies the first candidate. Hosted
+  // adapters can answer its stat from the snapshot without searching every
+  // extension and directory prefix through the API.
+  const hasExtension = regExpTest(HAS_EXTENSION_RE, basePath);
+  if (hasExtension && await checkFileExists(basePath, adapter)) return basePath;
+
   if (adapter?.fs.resolveFile) {
     try {
       const normalizedPath = stringReplace(basePath, /^\/+/, "");
@@ -757,8 +763,6 @@ async function resolveExistingFilePath(
     }
   }
 
-  const hasExtension = regExpTest(HAS_EXTENSION_RE, basePath);
-  if (hasExtension && await checkFileExists(basePath, adapter)) return basePath;
   if (hasExtension && !regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath)) return null;
 
   const sourceSpecifier = regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath);
