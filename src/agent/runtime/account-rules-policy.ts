@@ -56,6 +56,25 @@ function otherSpelling(name: string): string {
 }
 
 /**
+ * Every name a platform tool known by `names` goes by: it is the same tool with and without its prefix. A name that
+ * `isOtherTool` claims means that tool instead.
+ */
+export function platformToolSpellings(
+  names: readonly (string | undefined)[],
+  isOtherTool: (name: string) => boolean,
+): string[] {
+  const spellings: string[] = [];
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index];
+    if (name === undefined) continue;
+    if (!isOtherTool(name)) pushPrivateArray(spellings, name);
+    const other = otherSpelling(name);
+    if (!isOtherTool(other)) pushPrivateArray(spellings, other);
+  }
+  return spellings;
+}
+
+/**
  * What the account's rules together ask of a call to a tool known by any of `names`; undefined when none covers it.
  * The rules hold whatever the project calls the tool, so its real name counts beside the name it is configured as.
  */
