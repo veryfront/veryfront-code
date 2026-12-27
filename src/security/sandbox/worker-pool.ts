@@ -2668,14 +2668,15 @@ export class WorkerPool {
     this.startIdleTimer(projectId, entry);
   }
 
-  /** A retiring worker finishes what it has, and waiting requests get a successor. */
+  /** Retires the worker after its shorter idle time, or a round later if it is being checked then. */
   private startIdleTimer(projectId: string, entry: PoolEntry): void {
     if (entry.idleTimeoutMs === undefined || entry.activeRequests > 0) return;
     clearTimeout(entry.idleTimer);
-    entry.idleTimer = setTimeout(
-      () => this.requestRetirement(projectId, entry, "idle_timeout"),
-      entry.idleTimeoutMs,
-    );
+    entry.idleTimer = setTimeout(() => {
+      // Retiring a busy worker would keep its slot while new requests wait for another.
+      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry);
+      else this.requestRetirement(projectId, entry, "idle_timeout");
+    }, entry.idleTimeoutMs);
     unrefTimer(entry.idleTimer);
   }
 

@@ -1665,7 +1665,7 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     using time = new FakeTime();
     const controlled = createControlledPool({
       maxConcurrentRequestsPerWorker: 2,
-      // A health check in progress would postpone the end.
+      // A health check in progress would postpone the retirement.
       healthCheckIntervalMs: 600_000,
     });
     pool = controlled.pool;
@@ -1681,6 +1681,38 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     worker.complete("a-2");
     await requests[1];
     await time.tickAsync(30_000);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
+  it("takes requests on a worker whose idle time ends during a health check", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({
+      maxWorkersPerProject: 1,
+      healthCheckIntervalMs: 20_000,
+    });
+    pool = controlled.pool;
+    const execute = (id: string) =>
+      pool.execute("scope-a", ["/tmp"], makeWorkRequest(id), { idleTimeoutMs: 30_000 });
+
+    const first = execute("a-1");
+    const worker = latestWorker(controlled.workers, "scope-a");
+    const check = deferred<boolean>();
+    worker.healthCheckResult = check.promise;
+    worker.complete("a-1");
+    await first;
+    await time.tickAsync(30_000);
+    assertEquals(worker.healthCheckCalls, 1);
+
+    // The project may have one worker, so a retiring one would turn this away.
+    const second = execute("a-2");
+    assertEquals(worker.requests.length, 2);
+    worker.healthCheckResult = true;
+    check.resolve(true);
+    worker.complete("a-2");
+    await second;
+    await time.tickAsync(29_000);
+    assertEquals(worker.terminateCalls, 0);
+    await time.tickAsync(60_000);
     assertEquals(worker.terminateCalls, 1);
   });
 
