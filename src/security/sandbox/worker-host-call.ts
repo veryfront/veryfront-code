@@ -24,6 +24,7 @@ const mapGet = Map.prototype.get;
 const mapSet = Map.prototype.set;
 const mapDelete = Map.prototype.delete;
 const mapForEach = Map.prototype.forEach;
+const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size")!.get!;
 const promiseThen = Promise.prototype.then;
 const randomUUID = crypto.randomUUID.bind(crypto);
 
@@ -33,9 +34,19 @@ interface PendingHostCall {
   reject: (error: Error) => void;
 }
 
+interface WaitingHostCall {
+  /** The call starts once fewer than this many are in flight. */
+  maxActive: number;
+  start: () => void;
+  reject: (error: Error) => void;
+}
+
 interface HostCallScope {
   requestId: string;
   active: number;
+  /** Calls waiting for a free slot, by arrival. Absent when the request refuses them instead. */
+  readonly waiting?: Map<number, WaitingHostCall>;
+  arrivals: number;
   /** Work the request stays open for after its response is complete. */
   readonly holds: Promise<void>[];
 }
@@ -44,6 +55,8 @@ type SendHostCall = (message: WorkerHostCall) => void;
 
 const requestScope = createPrivateAsyncLocalStorage<HostCallScope>();
 const pendingCalls = new NativeMap<string, PendingHostCall>();
+const queuedScopes = new NativeMap<string, HostCallScope>();
+const MAX_WAITING_HOST_CALLS = 1_024;
 let sendHostCall: SendHostCall | null = null;
 
 /** Install the control-channel sender. The worker script calls this once. */
@@ -53,7 +66,20 @@ export function installWorkerHostCallSender(send: SendHostCall): void {
 
 /** Run one request so framework code inside it can call host services. */
 export function runWithWorkerHostCalls<T>(requestId: string, fn: () => T): T {
-  return requestScope.run({ requestId, active: 0, holds: [] }, fn);
+  return requestScope.run({ requestId, active: 0, holds: [], arrivals: 0 }, fn);
+}
+
+/** As {@link runWithWorkerHostCalls}, with calls above the in-flight limit waiting their turn. */
+export function runWithQueuedWorkerHostCalls<T>(requestId: string, fn: () => T): T {
+  const scope: HostCallScope = {
+    requestId,
+    active: 0,
+    holds: [],
+    waiting: new NativeMap(),
+    arrivals: 0,
+  };
+  apply(mapSet, queuedScopes, [requestId, scope]);
+  return requestScope.run(scope, fn);
 }
 
 /**
@@ -92,35 +118,69 @@ export function callWorkerHost(
       reject(new NativeError("Host services are only available while a request runs"));
       return;
     }
-    if (scope.active >= Math.min(maxActive, MAX_WORKER_HOST_CALLS_PER_REQUEST)) {
-      reject(new NativeError("Too many concurrent host service calls for one request"));
+    const { waiting } = scope;
+    if (waiting && apply(mapGet, queuedScopes, [scope.requestId]) !== scope) {
+      reject(new NativeError("Request finished before the host service call"));
       return;
     }
 
-    const callId = randomUUID();
-    scope.active++;
-    const settle = (): boolean => {
-      if (!apply(mapDelete, pendingCalls, [callId])) return false;
-      scope.active--;
-      return true;
-    };
-    apply(mapSet, pendingCalls, [callId, {
-      requestId: scope.requestId,
-      resolve: (value: unknown) => {
-        if (settle()) resolve(value);
-      },
-      reject: (error: Error) => {
-        if (settle()) reject(error);
-      },
-    }]);
+    const start = (): void => {
+      const callId = randomUUID();
+      scope.active++;
+      const settle = (): boolean => {
+        if (!apply(mapDelete, pendingCalls, [callId])) return false;
+        scope.active--;
+        if (waiting) startWaitingCall(waiting, scope.active);
+        return true;
+      };
+      apply(mapSet, pendingCalls, [callId, {
+        requestId: scope.requestId,
+        resolve: (value: unknown) => {
+          if (settle()) resolve(value);
+        },
+        reject: (error: Error) => {
+          if (settle()) reject(error);
+        },
+      }]);
 
-    try {
-      send({ type: "host-call", id: scope.requestId, callId, service, payload });
-    } catch {
-      // The payload could not be cloned or the control channel is gone.
-      if (settle()) reject(new NativeError("Host service call could not be sent"));
+      try {
+        send({ type: "host-call", id: scope.requestId, callId, service, payload });
+      } catch {
+        // The payload could not be cloned or the control channel is gone.
+        if (settle()) reject(new NativeError("Host service call could not be sent"));
+      }
+    };
+
+    const limit = Math.min(maxActive, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+    if (scope.active < limit) {
+      start();
+    } else if (waiting && apply(mapSize, waiting, []) < MAX_WAITING_HOST_CALLS) {
+      apply(mapSet, waiting, [scope.arrivals++, { maxActive: limit, start, reject }]);
+    } else {
+      reject(new NativeError("Too many concurrent host service calls for one request"));
     }
   });
+}
+
+/** The first waiting call that may start with `active` calls in flight, removed from the queue. */
+function takeWaitingCall(
+  waiting: Map<number, WaitingHostCall>,
+  active: number,
+): WaitingHostCall | undefined {
+  let first = -1;
+  let call: WaitingHostCall | undefined;
+  // Insertion order is arrival order.
+  apply(mapForEach, waiting, [(value: WaitingHostCall, arrival: number) => {
+    if (call || active >= value.maxActive) return;
+    first = arrival;
+    call = value;
+  }]);
+  if (call) apply(mapDelete, waiting, [first]);
+  return call;
+}
+
+function startWaitingCall(waiting: Map<number, WaitingHostCall>, active: number): void {
+  takeWaitingCall(waiting, active)?.start();
 }
 
 /** Settle the call a `host-call-result` answers. Unknown results are ignored. */
@@ -133,6 +193,14 @@ export function settleWorkerHostCall(callId: string, ok: boolean, value: unknown
 
 /** Reject the calls a finished request left unanswered. */
 export function abandonWorkerHostCalls(requestId: string): void {
+  const scope = apply(mapGet, queuedScopes, [requestId]) as HostCallScope | undefined;
+  apply(mapDelete, queuedScopes, [requestId]);
+  if (scope?.waiting) {
+    const { waiting } = scope;
+    for (let call = takeWaitingCall(waiting, -1); call; call = takeWaitingCall(waiting, -1)) {
+      call.reject(new NativeError("Request finished before the host service call"));
+    }
+  }
   const abandoned: PendingHostCall[] = [];
   apply(mapForEach, pendingCalls, [(pending: PendingHostCall) => {
     if (pending.requestId === requestId) abandoned[abandoned.length] = pending;
