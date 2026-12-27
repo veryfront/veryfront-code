@@ -41,6 +41,7 @@ import { parseWorkflowOutput, type WorkflowExecutionError } from "../output-vali
 import {
   callProjectFunction,
   describeInterruptedProjectCall,
+  interruptionOfResult,
   isInterruptedProjectCall,
   PendingProjectCall,
   startProjectCall,
@@ -2700,11 +2701,12 @@ export class DAGExecutor {
 
     this.config.onNodeComplete?.(node.id, state);
 
+    const interruption = interruptionOfResult(result);
     return {
       state,
       contextPatch: createSetContextPatch(result.success ? { [node.id]: result.output } : {}),
       waiting: false,
-      ...(result.errorCause ? { errorCause: result.errorCause } : {}),
+      ...(interruption ? { errorCause: interruption as WorkflowExecutionError } : {}),
     };
   }
 

@@ -340,6 +340,28 @@ describe("a run whose project code answers from somewhere else", () => {
     assertEquals((await backend.getRun(handle.runId))?.status, "cancelled");
   });
 
+  it("ends a call that does not answer within the workflow timeout", async () => {
+    const stalled = createRemoteProjectFunction((_args, { signal }) =>
+      new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)))
+    );
+    const work = [step("work", { tool: tool(done) })];
+    const outputSchema = createRemoteProjectSchema({
+      optional: false,
+      safeParse: (_args, { signal }) =>
+        new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))),
+    });
+    const definitions: Array<Omit<WorkflowDefinition, "id">> = [
+      { steps: stalled },
+      { steps: work, output: stalled },
+      { steps: work, outputSchema },
+    ];
+    for (const definition of definitions) {
+      const failed = await backend.getRun(await run({ ...definition, timeout: 50 }));
+      assertEquals(failed?.status, "failed");
+      assert(failed?.error?.message.includes("Workflow timed out"), failed?.error?.message);
+    }
+  });
+
   it("refuses an asynchronous step builder of this process as before", async () => {
     const steps = (() => Promise.resolve([step("work", { tool: tool(done) })])) as unknown as () =>
       WorkflowNode[];

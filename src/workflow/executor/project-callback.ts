@@ -53,6 +53,7 @@ export type InvokeProjectFunction = (
 
 const remoteFunctions = new WeakMap<AnyFunction, InvokeProjectFunction>();
 const interruptions = new WeakSet<object>();
+const interruptedResults = new WeakMap<object, Error>();
 
 /** The answer of a remote function that a caller expected at once. */
 export class PendingProjectCall<T> {
@@ -81,6 +82,16 @@ function interruptedCall(detail: string, cause: unknown): Error {
 export function isInterruptedProjectCall(error: unknown): boolean {
   return typeof error === "object" && error !== null &&
     reflectApply(weakSetHas, interruptions, [error]) as boolean;
+}
+
+/** Remember that a failed result reports an interrupted call. Only its message is part of it. */
+export function markInterruptedResult(result: object, interruption: Error): void {
+  reflectApply(weakMapSet, interruptedResults, [result, interruption]);
+}
+
+/** The interruption that made `result` fail, so an enclosing node does not repeat it. */
+export function interruptionOfResult(result: object): Error | undefined {
+  return reflectApply(weakMapGet, interruptedResults, [result]) as Error | undefined;
 }
 
 /** Report an interrupted call with the message of the node or run that made it. */
