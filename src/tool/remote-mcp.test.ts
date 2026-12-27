@@ -1874,6 +1874,40 @@ describe("tool/remote-mcp", () => {
     );
   });
 
+  it("counts the schema root at depth zero and includes it in the node budget", async () => {
+    const nested = (depth: number) => {
+      let schema: Record<string, unknown> = {};
+      for (let index = 0; index < depth; index++) schema = { items: schema };
+      return schema;
+    };
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const list = (inputSchema: unknown, outputSchema: unknown) =>
+      withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: { tools: [{ name: "tool", description: "Tool", inputSchema, outputSchema }] },
+          }),
+        async () => await source.listTools(),
+      );
+
+    const wide = { enum: new Array(4_094).fill(0) };
+    const over = { enum: new Array(4_095).fill(0) };
+    const [accepted] = await list(nested(64), wide);
+    assertEquals(accepted?.parameters, nested(64));
+    assertEquals(accepted?.outputSchema, wide);
+    const [omitted] = await list(wide, nested(65));
+    assertEquals(omitted?.parameters, wide);
+    assertExists(omitted);
+    assertEquals(Object.hasOwn(omitted, "outputSchema"), false);
+    await assertRejects(() => list(nested(65), wide), Error, "malformed input schema");
+    await assertRejects(() => list(over, wide), Error, "malformed input schema");
+  });
+
   it("keeps the remote schema byte ceiling exactly at its boundary", async () => {
     // `{"description":"<padding>"}` is the padding plus 18 bytes of punctuation,
     // so this pair sits either side of the 16 KiB serialized-schema ceiling.
