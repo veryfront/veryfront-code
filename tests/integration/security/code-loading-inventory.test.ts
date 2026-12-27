@@ -40,11 +40,21 @@ const LOADER_MODULES = new Set([
  * - `project`: a project's modules;
  * - `local`: a developer's own machine or this repository's tools;
  * - `browser`: runs in the browser only.
+ *
+ * A project's modules also say where they run: `server` when the server process can load them
+ * itself, `project process` when only the project's own process does.
  */
-const CODE_LOADERS: Record<
-  string,
-  { code: "framework" | "project" | "local" | "browser"; loads: string; count: number }
-> = {
+type CodeLoader =
+  & { loads: string; count: number }
+  & (
+    | { code: "framework" | "local" | "browser" }
+    | { code: "project"; runsIn: "server" | "project process" }
+  );
+
+/** Lower this when a loader moves to the project process. Never raise it. */
+const MAX_PROJECT_LOADERS_IN_SERVER = 15;
+
+const CODE_LOADERS: Record<string, CodeLoader> = {
   "cli/commands/extension/validate-command.ts": {
     code: "local",
     loads: "The extension a developer validates",
@@ -122,11 +132,13 @@ const CODE_LOADERS: Record<
   },
   "src/config/loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Project config and its imports",
     count: 16,
   },
   "src/discovery/transpiler.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Agents, tools and other discovered modules",
     count: 1,
   },
@@ -142,6 +154,7 @@ const CODE_LOADERS: Record<
   },
   "src/extensions/factory-loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Extensions named by config",
     count: 1,
   },
@@ -172,16 +185,19 @@ const CODE_LOADERS: Record<
   },
   "src/modules/react-loader/ssr-module-loader/loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Page components",
     count: 3,
   },
   "src/modules/react-loader/transformed-module-coordinator.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Transformed page components",
     count: 1,
   },
   "src/modules/react-loader/unified-loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Bundled page components",
     count: 1,
   },
@@ -227,6 +243,7 @@ const CODE_LOADERS: Record<
   },
   "src/rendering/orchestrator/module-loader/index.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Pages and layouts",
     count: 3,
   },
@@ -247,16 +264,19 @@ const CODE_LOADERS: Record<
   },
   "src/rendering/script-page-handling.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Script pages",
     count: 3,
   },
   "src/rendering/ssr/mdx-module-loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Compiled MDX pages",
     count: 2,
   },
   "src/routing/api/module-loader/loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "API routes",
     count: 4,
   },
@@ -265,8 +285,19 @@ const CODE_LOADERS: Record<
     loads: "The source analysis worker",
     count: 1,
   },
+  "src/security/guarded-worker-threads.ts": {
+    code: "framework",
+    loads: "Nothing: re-exports node:worker_threads with a guarded Worker",
+    count: 4,
+  },
+  "src/security/module-load-guard.ts": {
+    code: "framework",
+    loads: "Node built-ins, to check every other load",
+    count: 7,
+  },
   "src/security/sandbox/deno-sandbox.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Sandboxed code, in a restricted worker",
     count: 1,
   },
@@ -282,16 +313,19 @@ const CODE_LOADERS: Record<
   },
   "src/security/sandbox/worker-script.ts": {
     code: "project",
+    runsIn: "project process",
     loads: "Project modules, inside the project worker",
     count: 3,
   },
   "src/server/dev-server/middleware.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Project middleware",
     count: 2,
   },
   "src/server/handlers/request/api/app-router-handler.ts": {
     code: "project",
+    runsIn: "server",
     loads: "App Router API routes",
     count: 1,
   },
@@ -317,11 +351,13 @@ const CODE_LOADERS: Record<
   },
   "src/transforms/mdx/esm-module-loader/module-writer.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Compiled MDX modules",
     count: 1,
   },
   "src/transforms/mdx/module-loader/esm-loader.ts": {
     code: "project",
+    runsIn: "server",
     loads: "Compiled MDX modules",
     count: 1,
   },
@@ -547,6 +583,16 @@ describe("code loading inventory", () => {
       ),
       "The code that loads modules at run time changed. Review where the loaded code comes from " +
         "and which process runs it, then update CODE_LOADERS.",
+    );
+  });
+
+  it("does not add a project loader to the server process", () => {
+    const inServer = Object.entries(CODE_LOADERS)
+      .filter(([, entry]) => entry.code === "project" && entry.runsIn === "server");
+    assertEquals(
+      inServer.length,
+      MAX_PROJECT_LOADERS_IN_SERVER,
+      "Load project modules in the project process. When a loader moves there, lower the limit.",
     );
   });
 
