@@ -65,7 +65,7 @@ export function requireIntegrationTarget(options: IntegrationCommandOptions): st
 }
 
 /** The `connect` command for the project the client resolved, by slug, never by local path. */
-function connectCommand(client: IntegrationClient, target: string): string {
+export function connectCommand(client: IntegrationClient, target: string): string {
   const slug = client.project?.slug;
   const selection = slug && /^[a-z0-9][a-z0-9-]*$/.test(slug) ? ` --project ${slug}` : "";
   return `veryfront integration connect ${target}${selection}`;

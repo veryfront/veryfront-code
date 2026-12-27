@@ -1,10 +1,21 @@
 /** Host-private dedicated routing policy. Tenant source never selects this mode. */
 export const REQUIRE_DEDICATED_ROUTING_ENV = "VERYFRONT_REQUIRE_DEDICATED_ROUTING";
 
-export function parseRequiredDedicatedRouting(value: string | undefined): boolean {
-  if (value === undefined || value === "" || value === "false") return false;
-  if (value === "true") return true;
-  throw new TypeError(`${REQUIRE_DEDICATED_ROUTING_ENV} must be true or false`);
+/**
+ * How a dedicated server assignment is applied.
+ *
+ * - `off`: the shared renderer serves a project whose dedicated server cannot be used.
+ * - `assigned`: a project with a dedicated server is served by that server or refused.
+ *   Assignments are cached, and the last confirmed one is used while lookups fail.
+ * - `strict`: as `assigned`, but every request looks up the current assignment.
+ */
+export type DedicatedRoutingMode = "off" | "assigned" | "strict";
+
+export function parseDedicatedRoutingMode(value: string | undefined): DedicatedRoutingMode {
+  if (value === undefined || value === "" || value === "false") return "off";
+  if (value === "true") return "strict";
+  if (value === "assigned") return "assigned";
+  throw new TypeError(`${REQUIRE_DEDICATED_ROUTING_ENV} must be true, false or assigned`);
 }
 
 export function retryDedicatedTarget(
@@ -26,7 +37,7 @@ export function hasDedicatedAssignmentContext(
   return !requireDedicatedRouting || !projectSlug || Boolean(environmentId);
 }
 
-/** In strict mode a verified assignment selects the renderer WebSocket hop. */
+/** When dedicated routing is required, a verified assignment selects the renderer WebSocket hop. */
 export function websocketRendererOrigin(
   sharedOrigin: string,
   assignedOrigin: string | null,
