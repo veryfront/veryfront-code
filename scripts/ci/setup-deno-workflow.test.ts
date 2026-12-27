@@ -2,10 +2,12 @@ import {
   assert,
   assertEquals,
   assertMatch,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#std/assert";
 import { checkPrime, checkPrimeSync } from "node:crypto";
+import { Buffer } from "node:buffer";
 import { describe, it } from "#std/testing/bdd";
 import { parse } from "#std/yaml/parse";
 import { planIntegrationShard, planSuiteFiles } from "../test/run-suite.ts";
@@ -1825,4 +1827,334 @@ describe("registry Docker Deno bootstrap", () => {
     // The exact same generated shell is exercised against canonical failure,
     // official fallback success and corrupt fallback rejection above.
   });
+});
+
+async function nextRcJob() {
+  const workflow = await parseYamlFile(`${WORKFLOWS_DIR}/cicd.yml`);
+  return asRecord(
+    asRecord(workflow.jobs, "jobs")["prepare-next-rc"],
+    "prepare-next-rc",
+  );
+}
+
+it("opens the next RC only after a successful stable publication on main", async () => {
+  const job = await nextRcJob();
+  assertEquals(job.needs, [
+    "version-check",
+    "release",
+    "publish-public-release",
+  ]);
+  assertEquals(
+    job.if,
+    "${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '' && needs.version-check.outputs.is_stable == 'true' && needs.version-check.outputs.stable_release_requested == 'true' && needs.release.result == 'success' && needs.publish-public-release.result == 'success' }}",
+  );
+  assertEquals(job.permissions, {});
+  assertEquals(job.concurrency, {
+    group: "prepare-next-rc",
+    "cancel-in-progress": false,
+  });
+  assertEquals(job["timeout-minutes"], 5);
+  const steps = asSteps(job.steps, "RC preparation steps");
+  assertEquals(
+    steps.length,
+    3,
+    "no checked-out or downloaded code may run with the App key",
+  );
+  assertStringIncludes(
+    String(steps[0].uses),
+    "actions/create-github-app-token@",
+  );
+  assertEquals(steps[0].with, {
+    "client-id": "${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}",
+    "private-key": "${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}",
+    owner: "veryfront",
+    repositories: "veryfront-code",
+    "permission-contents": "write",
+    "permission-pull-requests": "write",
+  });
+  assertStringIncludes(String(steps[1].uses), "actions/github-script@");
+  assertEquals(asRecord(steps[1].with, "script inputs")["retries"], 0);
+  assertEquals(steps[1].env, {
+    STABLE_VERSION: "${{ needs.release.outputs.version }}",
+  });
+  assertEquals(steps[2].if, "${{ steps.prepare.outputs.pr_url != '' }}");
+  assertStringIncludes(
+    String(steps[2].run),
+    'gh pr merge "$PR_URL" --repo "$GITHUB_REPOSITORY" --auto',
+  );
+  assertEquals(String(steps[2].run).includes("--admin"), false);
+});
+
+type NextRcFixtureOptions = {
+  stable?: string;
+  mainVersion?: string;
+  open?: Array<Record<string, unknown>>;
+  openVersions?: Record<string, string>;
+  merged?: Array<Record<string, unknown>>;
+  corrupt?: string;
+  orphan?: string;
+  readError?: number;
+  createError?: number;
+  effects?: string[];
+};
+
+async function runNextRcFixture(options: NextRcFixtureOptions = {}) {
+  const job = await nextRcJob();
+  const step = asSteps(job.steps, "RC steps")[1];
+  const script = String(asRecord(step.with, "RC script").script);
+  const version = options.mainVersion ?? "0.1.1295";
+  const files: Record<string, string> = {
+    "deno.json":
+      `{\n  "name": "veryfront",\n  "version": "${version}",\n  "tasks": {"build": ["generate"]}\n}\n`,
+    "scripts/deno.lock": JSON.stringify(
+      {
+        version: "5",
+        workspace: {
+          links: {
+            [`jsr:veryfront@${version}`]: {
+              dependencies: ["npm:example@1.2.3"],
+            },
+            "jsr:@veryfront/react@0.1.0": {},
+          },
+        },
+      },
+      null,
+      2,
+    ) + "\n",
+    "src/utils/version-constant.ts":
+      `// Version\nexport const VERSION = "${version}";\n`,
+    "src/html/hydration-script-builder/hydration-runtime.generated.ts":
+      `export const HYDRATION_RUNTIME_BUNDLE: string =\n  '// shared version\\nvar VERSION = "${version}";\\nvar unrelated = "1.2.3";';\n`,
+  };
+  if (options.corrupt) files[options.corrupt] = "unexpected source";
+  const writes: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const reads: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const outputs: Record<string, unknown> = {};
+  const recordWrite =
+    (name: string, data: unknown) => (args: Record<string, unknown>) => {
+      writes.push({ name, args });
+      options.effects?.push(name);
+      if (name === "createRef" && options.createError) {
+        throw Object.assign(new Error("branch creation failed"), {
+          status: options.createError,
+        });
+      }
+      return Promise.resolve({ data });
+    };
+  const github = {
+    rest: {
+      pulls: {
+        list: "open-pulls",
+        create: recordWrite("createPull", {
+          html_url: "https://github.com/example/code/pull/42",
+        }),
+      },
+      search: { issuesAndPullRequests: "merged-pulls" },
+      repos: {
+        getContent: (args: Record<string, unknown>) => {
+          reads.push({ name: "getContent", args });
+          if (args.ref !== "main-sha") {
+            assertEquals(args.path, "deno.json");
+            const version = options.openVersions?.[String(args.ref)];
+            if (!version) throw new Error("open PR head is unreadable");
+            return Promise.resolve({
+              data: {
+                type: "file",
+                encoding: "base64",
+                content: Buffer.from(
+                  JSON.stringify({ name: "veryfront", version }),
+                ).toString("base64"),
+              },
+            });
+          }
+          assertEquals(
+            args.ref,
+            "main-sha",
+            "all four reads must use the same immutable snapshot",
+          );
+          return Promise.resolve({
+            data: {
+              type: "file",
+              encoding: "base64",
+              content: Buffer.from(files[String(args.path)]).toString("base64"),
+            },
+          });
+        },
+      },
+      git: {
+        getRef: (args: Record<string, unknown>) => {
+          reads.push({ name: "getRef", args });
+          if (options.readError) {
+            throw Object.assign(new Error("ref lookup failed"), {
+              status: options.readError,
+            });
+          }
+          if (args.ref === "heads/main") {
+            return Promise.resolve({ data: { object: { sha: "main-sha" } } });
+          }
+          if (options.orphan) {
+            return Promise.resolve({ data: { object: { sha: "orphan-sha" } } });
+          }
+          throw Object.assign(new Error("not found"), { status: 404 });
+        },
+        getCommit: (args: Record<string, unknown>) =>
+          Promise.resolve({
+            data: {
+              tree: {
+                sha: args.commit_sha === "main-sha"
+                  ? "main-tree"
+                  : options.orphan,
+              },
+            },
+          }),
+        createTree: recordWrite("createTree", { sha: "next-tree" }),
+        createCommit: recordWrite("createCommit", { sha: "next-sha" }),
+        createRef: recordWrite("createRef", {}),
+      },
+    },
+    paginate: (method: string, args: Record<string, unknown>) => {
+      reads.push({ name: method, args });
+      return Promise.resolve(
+        method === "open-pulls" ? options.open ?? [] : options.merged ?? [],
+      );
+    },
+  };
+  const execute = new Function(
+    "github",
+    "context",
+    "core",
+    "process",
+    "Buffer",
+    `return (async () => {${script}\n})();`,
+  );
+  await execute(
+    github,
+    { repo: { owner: "example", repo: "code" }, runId: 123 },
+    {
+      info: () => {},
+      setOutput: (name: string, value: unknown) => outputs[name] = value,
+    },
+    { env: { STABLE_VERSION: options.stable ?? "0.1.1295" } },
+    Buffer,
+  );
+  return { files, writes, reads, outputs };
+}
+
+it("prepares precisely the four RC version files and opens the normal gated PR", async () => {
+  const { files, writes, outputs } = await runNextRcFixture();
+  assertEquals(writes.map((write) => write.name), [
+    "createTree",
+    "createCommit",
+    "createRef",
+    "createPull",
+  ]);
+  const tree = writes[0].args.tree as Array<
+    { path: string; content: string; mode: string; type: string }
+  >;
+  assertEquals(writes[0].args.base_tree, "main-tree");
+  assertEquals(
+    tree.map((entry) => entry.path).toSorted(),
+    Object.keys(files).toSorted(),
+  );
+  for (const entry of tree) {
+    assertEquals(
+      entry.content,
+      files[entry.path].replaceAll("0.1.1295", "0.1.1296-rc"),
+    );
+    assertEquals(entry.mode, "100644");
+    assertEquals(entry.type, "blob");
+  }
+  assertEquals(writes[1].args.parents, ["main-sha"]);
+  assertStringIncludes(
+    String(writes[1].args.message),
+    "Resume RC publication after stable 0.1.1295",
+  );
+  assertEquals(writes[2].args.ref, "refs/heads/release/prepare-0.1.1296-rc");
+  assertEquals(writes[3].args.base, "main");
+  assertStringIncludes(
+    String(writes[3].args.body),
+    "https://github.com/example/code/actions/runs/123",
+  );
+  assertStringIncludes(
+    String(writes[3].args.body),
+    "\nRefs veryfront/veryfront-issue-inbox#6686\n",
+  );
+  assertEquals(outputs.pr_url, "https://github.com/example/code/pull/42");
+});
+
+it("leaves an existing open or merged preparation PR alone even on a manual branch", async () => {
+  for (const key of ["open", "merged"] as const) {
+    const result = await runNextRcFixture({
+      [key]: [{ title: "chore(release): prepare 0.1.1296-rc" }],
+    });
+    assertEquals(result.writes, []);
+    assertEquals(result.outputs, {});
+  }
+});
+
+it("leaves main alone after its release line has already advanced", async () => {
+  for (const mainVersion of ["0.1.1296-rc", "0.1.1297", "0.2.0-rc"]) {
+    assertEquals((await runNextRcFixture({ mainVersion })).writes, []);
+  }
+});
+
+it("recognizes differently titled preparation PRs by their immutable version file", async () => {
+  const open = [{
+    number: 7,
+    title: "Start the development line",
+    head: { sha: "open-sha" },
+  }];
+  const prepared = await runNextRcFixture({
+    open,
+    openVersions: { "open-sha": "0.1.1296-rc" },
+  });
+  assertEquals(prepared.writes, []);
+  assertEquals(prepared.outputs, {});
+  const unrelated = await runNextRcFixture({
+    open,
+    openVersions: { "open-sha": "0.1.1295" },
+  });
+  assertEquals(unrelated.writes.at(-1)?.name, "createPull");
+  const effects: string[] = [];
+  await assertRejects(
+    () => runNextRcFixture({ open, effects }),
+    Error,
+    "unreadable",
+  );
+  assertEquals(effects, []);
+});
+
+it("can finish an interrupted run without rewriting its prepared branch", async () => {
+  const { writes } = await runNextRcFixture({ orphan: "next-tree" });
+  assertEquals(writes.map((write) => write.name), ["createTree", "createPull"]);
+  await assertRejects(
+    () => runNextRcFixture({ orphan: "foreign-tree" }),
+    Error,
+    "already exists with different content",
+  );
+});
+
+it("fails closed before publishing a branch when a version file is inconsistent", async () => {
+  for (
+    const corrupt of [
+      "scripts/deno.lock",
+      "src/utils/version-constant.ts",
+      "src/html/hydration-script-builder/hydration-runtime.generated.ts",
+    ]
+  ) {
+    await assertRejects(() => runNextRcFixture({ corrupt }));
+  }
+  await assertRejects(
+    () => runNextRcFixture({ stable: "0.1.1295-rc.7" }),
+    Error,
+    "stable version",
+  );
+});
+
+it("does not turn a failed read or an uncertain branch write into a retry", async () => {
+  const effects: string[] = [];
+  await assertRejects(() => runNextRcFixture({ readError: 403, effects }));
+  assertEquals(effects, []);
+  await assertRejects(() => runNextRcFixture({ createError: 503, effects }));
+  assertEquals(effects, ["createTree", "createCommit", "createRef"]);
 });
