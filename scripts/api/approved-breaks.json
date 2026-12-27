@@ -241,5 +241,15 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
     }
+  },
+  {
+    "reason": "Environment responses expose the required serving deployment, hostname and domain metadata returned by the API.",
+    "migration": "Include active_deployment, hostname and domain_metadata when constructing typed Environment response fixtures. For no serving deployment, hostname or domains, use null, null and [] respectively.",
+    "breaks": [
+      "src/api/contract/api.generated#components changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#components changed": "dbc7e0820f33"
+    }
   }
 ]
