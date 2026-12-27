@@ -59,7 +59,7 @@ const FIXTURE_COVERAGE = {
     onComplete: ["onComplete"],
     onError: ["onError"],
   } satisfies FieldCoverage<WorkflowDefinition>,
-  retry: { retryIf: ["flaky.retryIf"] } satisfies FieldCoverage<RetryConfig>,
+  retry: { retryIf: ["flaky.retryIf", "together.retryIf"] } satisfies FieldCoverage<RetryConfig>,
   nodes: {
     step: {
       skip: ["flaky.skip", "skipped.skip"],
@@ -112,6 +112,8 @@ const CALLS_UNTIL_APPROVAL = [
   "ask.agent",
   "together.skip",
   "together.tool",
+  "together.retryIf",
+  "together.tool",
   "choose.skip",
   "choose.condition",
   "choose.then.tool",
@@ -145,7 +147,10 @@ interface ProjectCall {
 }
 
 function coveredCalls(value: unknown): string[] {
-  if (Array.isArray(value)) return value;
+  if (Array.isArray(value)) {
+    assert(value.length > 0, "a field needs at least one call that covers it");
+    return value;
+  }
   return Object.values(value as Record<string, unknown>).flatMap(coveredCalls);
 }
 
@@ -263,7 +268,19 @@ describe("project functions of a workflow", () => {
     assertEquals(newCalls(), CALLS_UNTIL_COMPLETION);
     const completed = await storedRun(runId);
     assertEquals(completed.status, "completed");
-    assertEquals(completed.output, { total: 2, answer: "yes" });
+    const output = { total: 2, answer: "yes" };
+    assertEquals(completed.output, output);
+
+    assertEquals(argsOf("approve.responseSchema"), [{ choice: "yes" }]);
+    const [childRunsContext] = argsOf("children.runIds") as [WorkflowContext];
+    assertEquals(
+      (childRunsContext.approve as { data: unknown }).data,
+      { choice: "yes" },
+      "a resumed run passes what earlier waits received",
+    );
+    assertEquals(argsOf("outputSchema"), [output]);
+    const [result, finalContext] = argsOf("onComplete") as [unknown, WorkflowContext];
+    assertEquals([result, finalContext.finish], [output, { total: 2 }]);
   });
 
   it("covers every field that can hold project code", async () => {
@@ -284,13 +301,26 @@ describe("project functions of a workflow", () => {
     const input = { items: ["a", "b"], label: "defaulted" };
 
     assertEquals(argsOf("inputSchema"), [input], "a custom check sees the parsed input");
-    assertEquals(argsOf("flaky.tool"), [{ label: "defaulted" }]);
+    const step = { agentId: "workflow", abortable: true };
+    assertEquals(argsOf("flaky.tool"), [{ label: "defaulted" }, step]);
     const [retryError] = argsOf("flaky.retryIf");
     assert(retryError instanceof Error);
     assertEquals(retryError.message, "first attempt fails");
-    assertEquals(argsOf("ask.agent"), ["question"]);
+    const [groupError] = argsOf("together.retryIf");
+    assert(groupError instanceof Error);
+    assert(groupError.message.includes("first group attempt fails"));
+    const [question, agentContext, agentCall] = argsOf("ask.agent");
+    assertEquals([question, agentCall], ["question", { abortable: true }]);
+    assertEquals((agentContext as WorkflowContext).input, input);
+    assertEquals((agentContext as WorkflowContext).flaky, { label: "defaulted" });
     assertEquals(argsOf("each.inputSchema", 1), [{ value: "b" }]);
-    assertEquals(argsOf("each.steps", 1), [{ value: "b" }]);
+    const [mappedInput, mappedContext] = argsOf("each.steps", 1);
+    assertEquals(mappedInput, { value: "b" });
+    assertEquals((mappedContext as WorkflowContext).input, input, "steps see the parent context");
+    for (const name of ["each.items", "nested.input"]) {
+      const [context] = argsOf(name) as [WorkflowContext];
+      assertEquals([context.input, context.flaky], [input, { label: "defaulted" }], name);
+    }
     assertEquals(
       argsOf("each.output", 1),
       [{ input: { value: "b" }, "each-work": { value: "b!" } }],
@@ -377,8 +407,9 @@ describe("project functions of a workflow", () => {
       "last.tool",
       "onError",
     ]);
-    const [input, startContext] = argsOf("steps");
+    const [input, startContext, provided] = argsOf("steps");
     assertEquals(input, { names: ["x", "y"] });
+    assertEquals(provided, ["blob", "blobStorage", "context", "input"]);
     assertEquals(startContext, { input: { names: ["x", "y"] } });
     const [, resumeContext] = argsOf("steps", 2) as [unknown, WorkflowContext];
     assertEquals([resumeContext.x, resumeContext.y], [{ name: "x" }, { name: "y" }]);

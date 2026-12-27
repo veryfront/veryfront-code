@@ -58,8 +58,11 @@ function recordingTool(
     type: "function",
     description: `Fixture tool ${name}`,
     inputSchema: getAnySchema(),
-    execute: (input) => {
-      record(name, [input]);
+    execute: (input, context) => {
+      record(name, [input, {
+        agentId: context?.agentId,
+        abortable: context?.abortSignal instanceof AbortSignal,
+      }]);
       return Promise.resolve(execute(input as Record<string, unknown>));
     },
   };
@@ -69,8 +72,8 @@ function recordingTool(
 function recordingAgent(record: RecordProjectCall, name: string): Agent {
   const agent: Pick<Agent, "id" | "generate"> = {
     id: name,
-    generate: ({ input }: AgentGenerateInput): Promise<AgentResponse> => {
-      record(name, [input]);
+    generate: ({ input, context, abortSignal }: AgentGenerateInput): Promise<AgentResponse> => {
+      record(name, [input, context, { abortable: abortSignal instanceof AbortSignal }]);
       return Promise.resolve({
         text: `answered ${String(input)}`,
         messages: [],
@@ -88,11 +91,15 @@ function nestedWorkflow(record: RecordProjectCall, name: string): WorkflowDefini
     id: `${name}-workflow`,
     inputSchema: recordingSchema(record, `${name}.inputSchema`, getNestedInputSchema()),
     outputSchema: recordingSchema(record, `${name}.outputSchema`, getNestedOutputSchema()),
-    steps: ({ input }) => {
-      record(`${name}.steps`, [input]);
+    steps: ({ input, context }) => {
+      record(`${name}.steps`, [input, context]);
       return [
         step(`${name}-work`, {
-          tool: recordingTool(record, `${name}.tool`, (value) => ({ value: `${value.value}!` })),
+          tool: recordingTool(
+            record,
+            `${name}.tool`,
+            (value) => ({ value: `${String(value.value)}!` }),
+          ),
           input: () => input as Record<string, unknown>,
         }),
       ];
@@ -110,6 +117,7 @@ function nestedWorkflow(record: RecordProjectCall, name: string): WorkflowDefini
  */
 export function everyCallbackWorkflow(record: RecordProjectCall): WorkflowDefinition {
   let attempts = 0;
+  let groupAttempts = 0;
   const skip = (name: string) => (context: WorkflowContext): boolean => {
     record(`${name}.skip`, [context]);
     return false;
@@ -158,14 +166,30 @@ export function everyCallbackWorkflow(record: RecordProjectCall): WorkflowDefini
         checkpoint: false,
       }),
       parallel("together", [
-        step("together-only", { tool: recordingTool(record, "together.tool", () => ({})) }),
-      ], { skip: skip("together") }),
+        step("together-only", {
+          tool: recordingTool(record, "together.tool", () => {
+            if (++groupAttempts === 1) throw new Error("first group attempt fails");
+            return {};
+          }),
+        }),
+      ], {
+        skip: skip("together"),
+        retry: {
+          maxAttempts: 2,
+          initialDelay: 0,
+          retryIf: (error) => {
+            record("together.retryIf", [error]);
+            return error.message.includes("first group attempt fails");
+          },
+        },
+      }),
       branch("choose", {
         skip: skip("choose"),
         condition: (context) => {
           record("choose.condition", [context]);
           return Promise.resolve(context.writtenBySkip === "skip");
         },
+        // oxlint-disable-next-line unicorn/no-thenable -- `then` holds the nodes of a branch
         then: [step("chosen", { tool: recordingTool(record, "choose.then.tool", () => ({})) })],
         else: [step("other", { tool: recordingTool(record, "choose.else.tool", () => ({})) })],
       }),
@@ -255,15 +279,16 @@ export function everyCallbackWorkflow(record: RecordProjectCall): WorkflowDefini
 }
 
 /**
- * A workflow whose step list is built from its input. It waits for an approval, then fails unless
- * the input says otherwise.
+ * A workflow whose step list is built from its input. It waits for an approval, then its last step
+ * fails.
  */
 export function dynamicStepsWorkflow(record: RecordProjectCall): WorkflowDefinition {
   return {
     id: "dynamic-steps",
     version: "1",
-    steps: ({ input, context }) => {
-      record("steps", [input, context]);
+    steps: (builder) => {
+      const { input, context } = builder;
+      record("steps", [input, context, Object.keys(builder).sort()]);
       const { names } = input as { names: string[] };
       return [
         ...names.map((name) =>
