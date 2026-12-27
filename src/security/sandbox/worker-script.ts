@@ -115,7 +115,6 @@ import {
   serializeRouteResponse,
   type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
-import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
@@ -4225,6 +4224,15 @@ async function processRunWorkRequest(
   running: RouteRequestState,
 ): Promise<void> {
   survivesUnhandledFaults = true;
+  // Loaded only here: it puts the project environment behind this process's own
+  // environment readers, which workers for other requests do without.
+  const { runWithTrustedProjectEnv } = await import("#veryfront/server/project-env/storage.ts");
+  if (running.cancelled) {
+    sendControlMessage(
+      { type: "route-cancelled", id: request.id, running: false } satisfies WorkerRouteCancelled,
+    );
+    return;
+  }
   const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
   let ended = false;
   let reportEnd: WorkerWorkSettled | undefined;
