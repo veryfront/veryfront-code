@@ -659,11 +659,26 @@ export class WorkflowExecutor {
       throw RESOURCE_NOT_FOUND.create({ detail: `Workflow not found: ${run.workflowId}` });
     }
 
-    const buildController = new AbortController();
-    const nodesCall = this.resolveNodes(workflow, run.context, { signal: buildController.signal });
-    const nodes = nodesCall instanceof PendingProjectCall
-      ? await this.waitForNodes(runId, nodesCall, workflow.timeout, buildController)
-      : nodesCall;
+    const controller = new AbortController();
+    const nodesCall = this.resolveNodes(workflow, run.context, { signal: controller.signal });
+    let nodes: WorkflowNode[];
+    if (nodesCall instanceof PendingProjectCall) {
+      // The run does not execute yet, so its timeout and cancellation have to end this wait. An
+      // execution that is already active stays the one that a cancellation stops.
+      if (!this.activeRunControllers.has(runId)) this.activeRunControllers.set(runId, controller);
+      try {
+        nodes = await this.executeWithTimeout(
+          runId,
+          () => nodesCall.answer,
+          workflow.timeout,
+          controller,
+        );
+      } finally {
+        if (this.isCurrentExecution(runId, controller)) this.activeRunControllers.delete(runId);
+      }
+    } else {
+      nodes = nodesCall;
+    }
     // A waiting run already contains the authoritative event/approval handoff
     // in its persisted context and node states. Restoring an older checkpoint
     // here can erase that decision immediately before execution resumes.
@@ -705,22 +720,6 @@ export class WorkflowExecutor {
     }
 
     await this.executeAsync(runId, resumeInfo?.startFromNode, expectedWorkerId);
-  }
-
-  /** Wait for steps that are built before the run executes, until its timeout or cancellation. */
-  private async waitForNodes(
-    runId: string,
-    call: PendingProjectCall<WorkflowNode[]>,
-    timeout: WorkflowDefinition["timeout"],
-    controller: AbortController,
-  ): Promise<WorkflowNode[]> {
-    // An execution that is already active stays the one that a cancellation stops.
-    if (!this.activeRunControllers.has(runId)) this.activeRunControllers.set(runId, controller);
-    try {
-      return await this.executeWithTimeout(runId, () => call.answer, timeout, controller);
-    } finally {
-      if (this.isCurrentExecution(runId, controller)) this.activeRunControllers.delete(runId);
-    }
   }
 
   /**
