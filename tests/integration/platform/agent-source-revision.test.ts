@@ -2,8 +2,8 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertNotEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { createAdapter } from "./adapter.test-helpers.ts";
-import { resetSourceContentStore } from "./source-content-store.ts";
+import { createAdapter } from "#veryfront/platform/adapters/fs/veryfront/adapter.test-helpers.ts";
+import { resetSourceContentStore } from "#veryfront/platform/adapters/fs/veryfront/source-content-store.ts";
 
 const checks = [
   "agent-source-config-start",
