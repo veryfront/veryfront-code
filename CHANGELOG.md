@@ -39,10 +39,9 @@ upgrade, and the table says what to write instead.
 When you test a tool, pass `signal` in its context. If the tool also runs on an
 earlier release, read `context?.signal ?? context?.abortSignal`.
 
-An agent's context no longer passes an application field named `signal` to tools:
-the tool context's `signal` is always a cancellation signal. If you put an
-`AbortSignal` there, it cancels the tools together with the run's own. Rename the
-field if your tools read something else from it.
+Don't use `signal` for application data in an agent's context: the run's
+cancellation signal replaces it before tools run. If you put an `AbortSignal`
+there, it cancels the tools together with the run's own.
 
 Affected exports
 

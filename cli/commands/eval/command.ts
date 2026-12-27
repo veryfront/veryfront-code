@@ -2,7 +2,6 @@
  * Eval command - Discover and run eval definitions from the evals/ directory.
  */
 
-import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { dirname, isAbsolute, relative, resolve } from "veryfront/internal/platform/path";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { runWithEvalMockToolScope } from "../../../src/agent/runtime/eval-mock-tool-scope.ts";
@@ -876,7 +875,7 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
         repetition,
         runId,
         // A resolver that awaits network work cancels with the case.
-        ...signalFields(signal),
+        ...(signal ? { signal } : {}),
       });
       // A resolver that ignored the signal can return after the deadline. The
       // record is already reported as timed out, so start no model request.
@@ -900,7 +899,8 @@ export function createAgentAdapter(agent: Agent, options: EvalOptions) {
             ? { tools: mockTools ?? {}, retainSkillLoaderTools: true }
             : {}),
           // The runner aborts this when the case passes --record-timeout.
-          ...signalFields(signal),
+          // Under the name used before 0.1.1296 too, which a project's own agent can still read.
+          ...(signal ? { signal, abortSignal: signal } : {}),
         });
       const run = definition.mockTools !== undefined
         ? () => runWithEvalMockToolScope(mockTools ?? {}, generate)

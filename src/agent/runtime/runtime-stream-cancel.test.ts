@@ -544,49 +544,53 @@ describe("agent runtime stream cancellation (#2334)", () => {
     }
   });
 
-  for (const name of ["signal", "abortSignal"]) {
-    it(`cancels tools with the run when the caller's context has its own ${name}`, async () => {
-      const toolId = `waits_${name}`;
-      const contextSignal = new AbortController().signal;
-      const run = new AbortController();
-      const toolStarted = Promise.withResolvers<ToolExecutionContext | undefined>();
-      const toolStopped = Promise.withResolvers<void>();
-      const assistant = agent({
-        model: "hosted/cancel-context-signal",
-        system: "cancel context signal test",
-        tools: {
-          [toolId]: tool({
-            id: toolId,
-            description: "A tool that stays in flight until it is cancelled",
-            inputSchema: defineSchema((v) => v.object({}))(),
-            execute: async (_input, context) => {
-              toolStarted.resolve(context);
-              await toolStopped.promise;
-              return { ok: true };
+  for (const mode of ["stream", "generate"] as const) {
+    for (const name of ["signal", "abortSignal"]) {
+      for (const cancelled of ["run", "context"] as const) {
+        it(`${mode}: the ${cancelled} signal cancels tools when the context has its own ${name}`, async () => {
+          const toolId = `waits_${mode}_${name}_${cancelled}`;
+          const controllers = { run: new AbortController(), context: new AbortController() };
+          const seen: unknown[] = [];
+          const assistant = agent({
+            model: "hosted/cancel-context-signal",
+            system: "cancel context signal test",
+            tools: {
+              [toolId]: tool({
+                id: toolId,
+                description: "Cancels one of the signals and reports what it sees",
+                inputSchema: defineSchema((v) => v.object({}))(),
+                execute: (_input, context) => {
+                  const { signal, abortSignal } = context as ToolExecutionContext & {
+                    abortSignal?: AbortSignal;
+                  };
+                  seen.push(signal?.aborted, abortSignal?.aborted);
+                  controllers[cancelled].abort();
+                  seen.push(signal?.aborted, abortSignal?.aborted);
+                  return { ok: true };
+                },
+              }),
             },
-          }),
-        },
-        resolveModelTransport: async () => ({
-          model: scriptedModel([
-            { toolCalls: [{ id: "slow-1", name: toolId, input: {} }] },
-            { hangUntilAbort: true },
-          ], { modelId: "hosted/cancel-context-signal", only: "stream" }),
-        }),
-      });
-      const response = (await assistant.stream({
-        input: "run the tool",
-        context: { [name]: contextSignal },
-        signal: run.signal,
-      })).toDataStreamResponse();
-      const drained = response.text().catch(() => undefined);
-      const context = await toolStarted.promise as ToolExecutionContext & {
-        abortSignal?: AbortSignal;
-      };
-      run.abort();
-      assertEquals([context.signal?.aborted, context.abortSignal?.aborted], [true, true]);
-      toolStopped.resolve();
-      await drained;
-    });
+            resolveModelTransport: async () => ({
+              model: scriptedModel([
+                { toolCalls: [{ id: "slow-1", name: toolId, input: {} }] },
+                { text: "done" },
+              ], { modelId: "hosted/cancel-context-signal", only: mode }),
+            }),
+          });
+          const input = {
+            input: "run the tool",
+            context: { [name]: controllers.context.signal },
+            signal: controllers.run.signal,
+          };
+          const running = mode === "stream"
+            ? assistant.stream(input).then((result) => result.toDataStreamResponse().text())
+            : assistant.generate(input);
+          // Cancelling the run also ends it.
+          await running.catch(() => undefined);
+          assertEquals(seen, [false, false, true, true]);
+        });
+      }
+    }
   }
 
   it("cancelling while a tool is executing does not raise an unhandled AbortError", async () => {

@@ -112,7 +112,7 @@ Every API route receives a context object:
 
 ```ts
 interface APIContext {
-  req: Request; // Web API Request
+  request: Request; // Web API Request
   params: Record<string, string>; // Route params
   query: URLSearchParams; // Query params
   json: (data: any) => Response; // JSON response helper
@@ -238,8 +238,8 @@ export default async function handler(ctx: APIContext) {
 export const config = { methods: ["POST"] };
 
 export default async function handler(ctx: APIContext) {
-  const signature = ctx.req.headers.get("stripe-signature");
-  const body = await ctx.req.text();
+  const signature = ctx.request.headers.get("stripe-signature");
+  const body = await ctx.request.text();
 
   // Verify signature...
 

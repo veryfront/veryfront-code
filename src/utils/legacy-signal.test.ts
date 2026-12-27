@@ -12,6 +12,7 @@ describe("legacy signal names", () => {
     assertStrictEquals(readSignal(signalFields(signal)), signal);
     assertEquals(readSignal({}), undefined);
     assertEquals(readSignal({ signal: "application data" }), undefined);
+    assertEquals(readSignal({ signal: { aborted: false } }), undefined);
     assertEquals(readSignal(undefined), undefined);
   });
 

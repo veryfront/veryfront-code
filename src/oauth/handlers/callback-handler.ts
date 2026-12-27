@@ -170,7 +170,9 @@ function readOAuthCallbackParameters(url: URL): OAuthCallbackParameterResult {
 }
 
 /** The types don't offer `skipStateValidation`; refuse it from untyped callers. */
-function assertStateValidationEnabled(options: object): void {
+function assertStateValidationEnabled(
+  options: OAuthCallbackHandlerOptions | OAuthCallbackDispatcherOptions,
+): void {
   if ((options as { skipStateValidation?: unknown }).skipStateValidation) {
     throw new Error(
       "OAuth callback state validation cannot be disabled because it binds PKCE and user identity",

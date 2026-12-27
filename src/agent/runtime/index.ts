@@ -1,5 +1,4 @@
-import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
-import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import { eitherSignal, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import {
   type SnapshotAgentToolApprovalRule,
@@ -4825,11 +4824,7 @@ export class AgentRuntime {
           projectId: streamCacheCtx?.projectId,
           ...context,
           // A context copied from another call can carry that call's signal: either one cancels.
-          ...signalFields(
-            contextSignal
-              ? joinPrivateAbortSignals(contextSignal, streamAbortSignal)
-              : streamAbortSignal,
-          ),
+          ...signalFields(eitherSignal(contextSignal, streamAbortSignal)),
         }),
       );
       const textPartId = generateId("text");
@@ -5155,6 +5150,8 @@ export class AgentRuntime {
     abortSignal?: AbortSignal,
     outputSchema?: ResolvedAgentOutputSchema,
   ): Promise<AgentResponse> {
+    // As in a streamed run: a signal in the caller's context cancels its tools, too.
+    const toolSignal = eitherSignal(readSignal(runtimeContext), abortSignal);
     return withSpan("agent.execution_loop", async (loopSpan) => {
       const { maxAgentSteps } = getPlatformCapabilities();
       const runMaxSteps = this.computeMaxSteps(maxAgentSteps);
@@ -5309,7 +5306,7 @@ export class AgentRuntime {
           systemPrompt: currentSystemPrompt,
           toolContextBase: inheritTerminalRunControl(toolContextBase, {
             ...toolContextBase,
-            ...signalFields(abortSignal),
+            ...signalFields(toolSignal),
           }),
           strictConfiguredToolsOnly: hasToolReplacements,
           frameworkLocalTools,
@@ -5506,7 +5503,7 @@ export class AgentRuntime {
               ...(providerOptions ? { providerOptions } : {}),
               ...(reasoning ? { reasoning } : {}),
               ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-              ...signalFields(abortSignal),
+              ...(abortSignal ? { abortSignal } : {}),
             });
           let result: Awaited<ReturnType<typeof generateText>>;
           try {
