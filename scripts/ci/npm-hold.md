@@ -12,6 +12,15 @@ npm stays the public channel:
   an earlier RC that npm acknowledged is not visible yet, so the `rc` tag never moves
   backwards. That refusal, and an RC npm acknowledged but does not show within an
   hour, end the job with a warning instead of a failure.
+- Publications run one at a time. A run that gets its turn while a newer RC on `main`
+  that contains it has passed its checks and waits gives way: it records `superseded by
+  <sha>` in its summary and finishes without writing to npm, so only the newest waiting
+  RC publishes. Its GitHub release and framework pins are not affected. A publication
+  that started always finishes. Stable and maintenance releases never give way, and if
+  the check for a newer RC fails, the run publishes.
+- If that newer publication then fails, the registry gate watchdog runs it once more. If
+  it fails again or was cancelled, the watchdog publishes the newest run that gave way.
+  Setting the Actions variable `REGISTRY_WATCHDOG_DISABLED` to `true` turns both off.
 - An acknowledged version npm still does not show after 48 hours is treated as
   abandoned, and later RCs publish again.
 

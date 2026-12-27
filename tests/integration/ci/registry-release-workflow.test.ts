@@ -2,6 +2,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl } from "#std/path";
+import { PUBLICATION, SUPERSEDED_STEP } from "../../../scripts/ci/rc-publication-queue.ts";
 import { parse } from "#std/yaml/parse";
 import {
   readPropagationBudget,
@@ -1306,6 +1307,49 @@ printf '%064d  %s\n' 0 "$1"
         assertEquals(needs.includes(npmJob), false, `${name} must not wait for ${npmJob}`);
       }
     }
+  });
+
+  it("lets a waiting main RC give way on npm before its first write, and nothing else", async () => {
+    const jobs = await readJobs();
+    const npm = asRecord(jobs["npm-rc-publication"], "npm RC publication job");
+    const npmSteps = steps(npm, "npm RC publication job");
+    const check = namedStep(npm, "Check for a newer waiting RC");
+    assertEquals(
+      check.if,
+      "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.REGISTRY_WATCHDOG_DISABLED != 'true' }}",
+    );
+    assertEquals(check["continue-on-error"], true);
+    assertStringIncludes(String(check.run), "rc-publication-queue.ts superseded");
+    const record = namedStep(npm, SUPERSEDED_STEP);
+    assertEquals(record.if, "${{ steps.superseded.outputs.by != '' }}");
+    assertStringIncludes(String(record.run), "superseded by ${SUPERSEDED_BY}");
+    assertEquals(npm.name, PUBLICATION);
+    // Every later step that can run without an earlier one's output is skipped.
+    for (const step of npmSteps.slice(npmSteps.indexOf(record) + 1)) {
+      if (
+        step.name === "Record deferred RC publication" ||
+        step.name === "Record settled RC publication"
+      ) continue;
+      assertStringIncludes(
+        String(step.if),
+        "steps.superseded.outputs.by == ''",
+        `${String(step.name ?? step.uses)} must not run for a superseded RC`,
+      );
+    }
+    assertStringIncludes(
+      String(asRecord(npm.outputs, "npm outputs").npm_state),
+      "steps.superseded.outputs.by != '' && 'superseded' ||",
+    );
+    // A stable release never enters this queue.
+    assertStringIncludes(String(npm.if), "needs.prerelease.result == 'success'");
+    assertStringIncludes(
+      String(asRecord(jobs.prerelease, "prerelease job").if),
+      "needs.version-check.outputs.is_stable == 'false'",
+    );
+    assertEquals(
+      JSON.stringify(asRecord(jobs.release, "stable release job")).includes("rc-publication-queue"),
+      false,
+    );
   });
 
   it("attaches every package tarball and provenance, attested, to every RC release", async () => {

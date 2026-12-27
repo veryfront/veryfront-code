@@ -59,6 +59,12 @@ newer attempt, even if that attempt failed. The same comment is updated when
 recovery finishes. Manually cancelled runs without this intent are never
 resumed.
 
+A second step keeps the newest RC on npm. `npm RC publication` lets a waiting
+run give way to a newer one, so if that newer publication failed, the step
+reruns that job once; if it failed twice or was cancelled, it reruns the newest
+run that gave way (`scripts/ci/rc-publication-queue.ts`). It does nothing while
+a newer run can still publish. The same kill switch and `dry_run` apply.
+
 Use **Registry gate watchdog** in Actions with `dry_run: true` and a run id to
 inspect a live run. An empty run id scans active main runs. Scheduled runs
 enable recovery. Manual recovery runs only from `main`. Set the repository
