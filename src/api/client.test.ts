@@ -17,6 +17,94 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("declares the served deployment and domain fields in the environment contract", async () => {
+    const { default: contract } = await import("./contract/openapi.sdk.json", {
+      with: { type: "json" },
+    });
+    const schema = contract.components.schemas.Environment;
+    for (const field of ["active_deployment", "hostname", "domain_metadata"]) {
+      assert(field in schema.properties, `Environment is missing ${field}`);
+      assert(schema.required.includes(field), `Environment must require ${field}`);
+    }
+  });
+
+  it("decodes deployment and domain metadata on every environment response", async () => {
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { readVeryfrontApiResponse } = await import(
+      "#veryfront/platform/adapters/veryfront-api-transport.ts"
+    );
+    type Environment =
+      & ApiResult<"listEnvironments", false>["data"][number]
+      & ApiResult<"getEnvironment", false>
+      & ApiResult<"createEnvironment", false>
+      & ApiResult<"updateEnvironment", false>;
+    const projectId = "2b4c6d8e-1f3a-4b5c-8d9e-0a1b2c3d4e5f";
+    const environmentId = "00c9c35d-bd1f-425a-836a-536b21b0662f";
+    const record = {
+      id: environmentId,
+      project_id: projectId,
+      name: "preview",
+      protected: false,
+      domains: ["preview.example.test"],
+      environment_variables: [],
+      deployment: null,
+      created_at: "2026-01-01T00:00:00.123Z",
+      updated_at: "2026-01-01T00:00:00.123Z",
+      active_deployment: {
+        id: "11111111-1111-4111-8111-111111111111",
+        environment_id: environmentId,
+        release_id: "22222222-2222-4222-8222-222222222222",
+        status: "deployed",
+      },
+      hostname: "preview.example.test",
+      domain_metadata: [{
+        id: "33333333-3333-4333-8333-333333333333",
+        domain: "preview.example.test",
+        environment_id: environmentId,
+        project_id: projectId,
+        created_at: null,
+        updated_at: null,
+      }],
+    } satisfies Environment;
+    for (
+      const data of [record, {
+        ...record,
+        active_deployment: null,
+        hostname: null,
+        domain_metadata: [],
+      }]
+    ) {
+      const api = createRuntimeApi({
+        transport: {
+          request(path, init = {}) {
+            const body = init.method === "GET" && path.endsWith("/environments")
+              ? { data: [data], page_info: { has_next_page: false, end_cursor: null } }
+              : data;
+            const response = Response.json(body);
+            return (init.onResponse ?? readVeryfrontApiResponse)(
+              response,
+              init,
+              "https://api.veryfront.org" + path,
+            );
+          },
+        },
+      });
+      const path = { project_reference: "example", environment_id: environmentId };
+      const page = await api.listEnvironments({ path });
+      const results = [
+        page.data[0]!,
+        await api.getEnvironment({ path }),
+        await api.createEnvironment({ path, body: { name: "preview" } }),
+        await api.updateEnvironment({ path, body: { name: "preview" } }),
+      ];
+      for (const result of results) {
+        assertEquals(result.active_deployment, data.active_deployment);
+        assertEquals(result.hostname, data.hostname);
+        assertEquals(result.domain_metadata, data.domain_metadata);
+      }
+    }
+  });
+
   it("sends the exact environment name with the pagination cursor", async () => {
     const { createRuntimeApi } = await import("./runtime.generated.ts");
     const { config, calls } = recorder();
