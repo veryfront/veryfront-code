@@ -122,6 +122,7 @@ describe("worker memory accounting", () => {
     const agent = "tests/integration/security/isolated-agent-api-route.test.ts";
     const work = "tests/integration/security/project-work.test.ts";
     const tools = "tests/integration/security/isolated-agent-tools.test.ts";
+    const tasks = "tests/integration/security/isolated-task-runs.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       render,
@@ -130,6 +131,7 @@ describe("worker memory accounting", () => {
       agent,
       tools,
       streaming,
+      tasks,
       work,
     ];
     for (const limit of [50, 100, null]) {

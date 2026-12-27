@@ -21,9 +21,16 @@ import {
   resolveSandboxAuthToken,
 } from "#veryfront/sandbox/config.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
-import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
-import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
+  MAX_PROJECT_WORK_JSON_BYTES,
+  type WorkerHostServices,
+} from "#veryfront/security/sandbox/worker-types.ts";
+import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { createAgentHostService } from "./worker-agent-host-service.ts";
+import {
+  AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_CANCEL_SERVICE,
+  AGENT_SANDBOX_REQUEST_SERVICE,
   getWorkerKnowledgeSearchSchema,
   getWorkerSandboxRequestIdSchema,
   getWorkerSandboxRequestSchema,
@@ -180,5 +187,24 @@ export async function runWorkerSandboxRequest(
     status: response.status,
     contentType: response.headers.get("Content-Type"),
     body: await readBoundedText(response),
+  };
+}
+
+/**
+ * The host services behind knowledge search and the sandbox API. Create them
+ * inside the call or run whose credential `context` holds.
+ */
+export function createProjectApiServices(
+  context: ToolExecutionContext | undefined,
+): WorkerHostServices {
+  const sandbox = createWorkerSandboxServices(context);
+  return {
+    [AGENT_KNOWLEDGE_SEARCH_SERVICE]: createAgentHostService((input, signal) =>
+      runWorkerKnowledgeSearch(input, context, signal)
+    ),
+    [AGENT_SANDBOX_REQUEST_SERVICE]: createAgentHostService((input, signal) =>
+      sandbox.send(input as Record<string, unknown>, signal)
+    ),
+    [AGENT_SANDBOX_CANCEL_SERVICE]: createAgentHostService(sandbox.cancel),
   };
 }

@@ -4174,6 +4174,7 @@ function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel",
 const WORK_HANDLERS: Record<ProjectWorkKind, () => Promise<ProjectWorkHandler>> = {
   agent: async () =>
     (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork,
+  task: async () => (await import("#veryfront/task/worker-task-work.ts")).runWorkerTaskWork,
 };
 
 function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {

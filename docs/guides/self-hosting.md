@@ -96,9 +96,17 @@ Calls approved in the local chat of `veryfront dev` or through your own approval
 store need no confirmation.
 
 Project environment variables are available while a tool or a `system` function
-runs, not while a module loads. The host evaluates no other project primitive
-while the setting is on: runs of tasks, workflows and evals fail with an error,
-and prompts, resources, schedules and webhooks are not found.
+runs, not while a module loads.
+
+The project worker also runs the project's tasks. The host starts their child
+runs, sends their knowledge and sandbox requests, and records their steps. In
+the worker, `ctx.dataDir` is not set, and a task that calls a Veryfront Cloud
+model through an agent fails with an error that names the reason. Use
+`ctx.runChild` to run an agent from a task.
+
+The host evaluates no other project primitive while the setting is on: runs of
+workflows and evals fail with an error, and prompts, resources, schedules and
+webhooks are not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:
