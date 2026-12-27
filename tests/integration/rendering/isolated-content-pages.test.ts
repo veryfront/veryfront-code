@@ -274,6 +274,19 @@ export { note };
     });
   });
 
+  it("renders a page whose elements only start like a registered component", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "components/p.tsx":
+        `export default function Text({ children }) { return <p>{children}</p>; }`,
+      "app/code/page.mdx": "```\nconst a = 1;\n```\n",
+    }, async (projectDir) => {
+      const isolated = await render(projectDir, "code", true);
+      assertStringIncludes(isolated, "<pre");
+      assertEquals(isolated, await render(projectDir, "code", false));
+    });
+  });
+
   it("marks the elements of the page only with their source, as the host does", async () => {
     await inProject({
       "app/guide/layout.mdx": "## Menu\n\n{props.children}\n",

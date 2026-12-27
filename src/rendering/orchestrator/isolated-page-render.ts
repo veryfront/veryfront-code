@@ -180,6 +180,10 @@ function contentInputs(input: IsolatedPageRenderInput): Map<string, ContentCompi
   return files;
 }
 
+/** The whole name of each component that compiled MDX takes from its props. */
+const COMPONENT_REFERENCE =
+  /_components\.([\w$]+)|(?:_components\[|_missingMdxReference\()"([^"]+)"|wrapper: MDXLayout/g;
+
 /**
  * A component the compiled MDX takes from the ones the host registers for the
  * project. The worker has only those the module imports.
@@ -188,12 +192,13 @@ function registeredComponentUsed(
   names: readonly string[],
   compiledModules: readonly (string | undefined)[],
 ): string | undefined {
-  return names.find((name) => {
-    const key = JSON.stringify(name);
-    const uses = [`_components.${name}`, `_components[${key}]`, `_missingMdxReference(${key}`];
-    if (name === "wrapper") uses.push("wrapper: MDXLayout");
-    return compiledModules.some((code) => uses.some((use) => code?.includes(use)));
-  });
+  const used = new Set<string>();
+  for (const code of compiledModules) {
+    for (const match of (code ?? "").matchAll(COMPONENT_REFERENCE)) {
+      used.add(match[1] ?? match[2] ?? "wrapper");
+    }
+  }
+  return names.find((name) => used.has(name));
 }
 
 /**
