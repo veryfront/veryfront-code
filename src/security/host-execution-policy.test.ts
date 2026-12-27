@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
@@ -8,13 +8,16 @@ import {
   markEnvFileValue,
 } from "#veryfront/platform/compat/process/env.ts";
 import {
+  HOST_ASSIGNED_PROJECTS_ONLY_ENV,
   HOST_DEDICATED_PROJECT_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
+  isAssignedToHost,
   isHostDedicatedProjectConfigured,
   isHostProjectExecutionOverrideEnabled,
   isHostSharedAccountAgentsEnabled,
   readHostDedicatedProjectId,
+  readHostProjectAssignment,
   resolveHostSharedAccountAgents,
 } from "./host-execution-policy.ts";
 
@@ -119,6 +122,75 @@ describe("security/host-execution-policy tenant pin", () => {
       }
       return Promise.resolve();
     });
+  });
+});
+
+describe("security/host-execution-policy assigned projects", () => {
+  const pinned = "10000000-1000-4000-8000-10000000000a";
+  const other = "20000000-2000-4000-8000-20000000000b";
+  const linked = "30000000-3000-4000-8000-30000000000c";
+  const unlinked = "40000000-4000-4000-8000-40000000000d";
+
+  it("limits nothing unless the operator turns it on", () => {
+    for (const value of [undefined, "", "0", "false", "no", " OFF "]) {
+      assertEquals(readHostProjectAssignment(true, value, pinned, linked), undefined);
+    }
+  });
+
+  it("reads the pinned project and the well-formed linked environments", () => {
+    for (const value of ["1", "true", "yes", " ON "]) {
+      assertEquals(
+        readHostProjectAssignment(true, value, pinned, ` ${linked.toUpperCase()} ,,nope`),
+        { projectId: pinned, environmentIds: [linked] },
+      );
+    }
+    assertEquals(readHostProjectAssignment(true, "1", pinned, "")?.environmentIds, []);
+  });
+
+  it("refuses to start when the limit cannot be applied", () => {
+    assertThrows(() => readHostProjectAssignment(true, "maybe", pinned, linked), Error, "1 or 0");
+    assertThrows(() => readHostProjectAssignment(false, "1", pinned, linked), Error, "proxy mode");
+    // No usable pin: `readHostDedicatedProjectId` drops malformed ones.
+    assertThrows(() => readHostProjectAssignment(true, "1"), Error, HOST_DEDICATED_PROJECT_ENV);
+  });
+
+  it("ignores a value copied from a project env file", async () => {
+    await withEnv({
+      [HOST_ASSIGNED_PROJECTS_ONLY_ENV]: "1",
+      [HOST_DEDICATED_PROJECT_ENV]: pinned,
+    }, () => {
+      assertEquals(readHostProjectAssignment(true)?.projectId, pinned);
+      markEnvFileValue(HOST_ASSIGNED_PROJECTS_ONLY_ENV);
+      try {
+        assertEquals(readHostProjectAssignment(true), undefined);
+      } finally {
+        clearEnvFileValueSources();
+      }
+      return Promise.resolve();
+    });
+  });
+
+  it("assigns the pinned project and linked environments only", () => {
+    const assignment = { projectId: pinned, environmentIds: [linked] };
+    const cases: Array<[string | undefined, string | undefined, boolean]> = [
+      [pinned, undefined, true],
+      [pinned.toUpperCase(), unlinked, true],
+      [other, linked, true],
+      [other, linked.toUpperCase(), true],
+      [other, unlinked, false],
+      [other, undefined, false],
+      [undefined, linked, false],
+      [undefined, undefined, false],
+      ["", linked, false],
+      ["project-a", linked, false],
+    ];
+    for (const [project, environment, expected] of cases) {
+      assertEquals(
+        isAssignedToHost(assignment, project, environment),
+        expected,
+        `${project} ${environment}`,
+      );
+    }
   });
 });
 

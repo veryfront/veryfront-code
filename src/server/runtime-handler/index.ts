@@ -44,7 +44,13 @@ import {
 import type { VeryfrontConfig } from "#veryfront/config";
 import { getConfig } from "#veryfront/config/loader.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
-import { errorToRFC9457Response, getErrorMessage, UNKNOWN_ERROR } from "#veryfront/errors";
+import {
+  createErrorResponseFromDefinition,
+  errorToRFC9457Response,
+  getErrorMessage,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  UNKNOWN_ERROR,
+} from "#veryfront/errors";
 import { RouteRegistry } from "#veryfront/routing/registry/index.ts";
 import type { OptionsMiddlewareAdmission as ApiOptionsMiddlewareAdmission } from "#veryfront/routing/api/handler.ts";
 import type { Handler } from "#veryfront/types";
@@ -185,6 +191,10 @@ import {
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import {
+  type HostProjectAssignment,
+  isAssignedToHost,
+} from "#veryfront/security/host-execution-policy.ts";
 import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
 
 // Re-export from dedicated module for lightweight imports
@@ -658,8 +668,23 @@ export interface RuntimeHandlerOptions {
   allowHostProjectCodeExecution?: boolean;
   /** Project the operator pinned this runtime to, fixed when the server starts. */
   dedicatedProjectId?: string;
+  /** Projects the operator limited this runtime to. Requests for others are refused. */
+  projectAssignment?: HostProjectAssignment;
   /** Operator opt-in for shared account agents on an unpinned runtime, fixed when the server starts. */
   sharedAccountAgents?: boolean;
+}
+
+/** The refusal for a project that is not assigned to this server, if any. */
+function refuseUnassignedProject(
+  assignment: HostProjectAssignment | undefined,
+  projectId: string | undefined,
+  environmentId: string | undefined,
+): { detail: string; response: Response } | undefined {
+  if (!assignment || isAssignedToHost(assignment, projectId, environmentId)) return undefined;
+  const detail = "This server does not serve the requested project";
+  const response = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, { detail });
+  response.headers.set("cache-control", "no-store");
+  return { detail, response };
 }
 
 export function createVeryfrontHandler(
@@ -1033,17 +1058,19 @@ export function createVeryfrontHandler(
       // accounting is touched. In particular, isolation creates per-slug
       // state on first access; admitting attacker-controlled slugs there would
       // let rejected requests grow shared-process state indefinitely.
-      if (preparedRequest.proxyGuard) {
+      const refusal = preparedRequest.proxyGuard ??
+        refuseUnassignedProject(opts.projectAssignment, headers.projectId, headers.environmentId);
+      if (refusal) {
         try {
-          logger.warn(preparedRequest.proxyGuard.detail, {
+          logger.warn(refusal.detail, {
             pathname: url.pathname,
             domain: preparedRequest.loggerFacts.domain,
             projectSlug: headers.projectSlug,
             host: req.headers.get("host"),
             forwardedHost: req.headers.get("x-forwarded-host"),
           });
-          endRequestTracing(spanInfo.span, preparedRequest.proxyGuard.response.status);
-          return preparedRequest.proxyGuard.response;
+          endRequestTracing(spanInfo.span, refusal.response.status);
+          return refusal.response;
         } finally {
           endRequestLifecycle(lifecycle);
         }
@@ -1216,6 +1243,13 @@ export function createVeryfrontHandler(
               }),
           );
           updateRequestProfileContext({ projectSlug: projectRes.projectSlug });
+          // A domain lookup can name a different project than the headers did.
+          const refusal = refuseUnassignedProject(
+            opts.projectAssignment,
+            projectRes.projectId,
+            headers.environmentId,
+          );
+          if (refusal) return refusal.response;
 
           setProjectAttributes(
             spanInfo.span,

@@ -18,6 +18,7 @@
  * for the process lifetime and visible in one place.
  */
 
+import { CONFIG_INVALID } from "#veryfront/errors";
 import { getHostEnv, getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 
 export const HOST_PROJECT_EXECUTION_OVERRIDE_ENV = "VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION";
@@ -51,6 +52,7 @@ const dedicatedProjectIdExec = RegExp.prototype.exec;
 const hostApply = Reflect.apply;
 const hostTrim = String.prototype.trim;
 const hostToLowerCase = String.prototype.toLowerCase;
+const hostSplit = String.prototype.split;
 
 function normalizeHostSetting(value: string): string {
   return hostApply(hostToLowerCase, hostApply(hostTrim, value, []), []) as string;
@@ -68,9 +70,7 @@ function normalizeHostSetting(value: string): string {
 export function readHostDedicatedProjectId(
   value: string | undefined = getHostEnvExcludingEnvFile(HOST_DEDICATED_PROJECT_ENV),
 ): string | undefined {
-  if (value === undefined) return undefined;
-  const id = normalizeHostSetting(value);
-  return hostApply(dedicatedProjectIdExec, DEDICATED_PROJECT_ID, [id]) === null ? undefined : id;
+  return value === undefined ? undefined : canonicalId(value);
 }
 
 /**
@@ -82,6 +82,94 @@ export function isHostDedicatedProjectConfigured(
   value: string | undefined = getHostEnvExcludingEnvFile(HOST_DEDICATED_PROJECT_ENV),
 ): boolean {
   return value !== undefined;
+}
+
+export const HOST_ASSIGNED_PROJECTS_ONLY_ENV = "VERYFRONT_HOST_ASSIGNED_PROJECTS_ONLY";
+/** Comma-separated environments the operator linked to this server. */
+export const HOST_LINKED_ENVIRONMENTS_ENV = "ENVIRONMENT_IDS";
+
+/** The projects an operator assigned to this server, fixed when it starts. */
+export interface HostProjectAssignment {
+  /** The project the server is pinned to. All its environments are assigned. */
+  readonly projectId: string;
+  /** Linked environments. They may belong to other projects than the pinned one. */
+  readonly environmentIds: readonly string[];
+}
+
+function canonicalId(value: string): string | undefined {
+  const id = normalizeHostSetting(value);
+  return hostApply(dedicatedProjectIdExec, DEDICATED_PROJECT_ID, [id]) === null ? undefined : id;
+}
+
+/**
+ * Read which projects this server may serve, or `undefined` when the operator
+ * did not limit them. Host environment only, read once at startup.
+ *
+ * Throws when the limit is on but cannot be applied, so a server never starts
+ * without a limit its operator asked for.
+ */
+export function readHostProjectAssignment(
+  proxyMode: boolean,
+  setting: string | undefined = getHostEnvExcludingEnvFile(HOST_ASSIGNED_PROJECTS_ONLY_ENV),
+  projectId: string | undefined = readHostDedicatedProjectId(),
+  linkedEnvironments: string | undefined = getHostEnvExcludingEnvFile(
+    HOST_LINKED_ENVIRONMENTS_ENV,
+  ),
+): HostProjectAssignment | undefined {
+  switch (setting === undefined ? "" : normalizeHostSetting(setting)) {
+    case "":
+    case "0":
+    case "false":
+    case "no":
+    case "off":
+      return undefined;
+    case "1":
+    case "true":
+    case "yes":
+    case "on":
+      break;
+    default:
+      throw CONFIG_INVALID.create({
+        detail: `${HOST_ASSIGNED_PROJECTS_ONLY_ENV} must be 1 or 0`,
+      });
+  }
+  if (!proxyMode || projectId === undefined) {
+    throw CONFIG_INVALID.create({
+      detail: `${HOST_ASSIGNED_PROJECTS_ONLY_ENV} needs a server in proxy mode and a project ` +
+        `id in ${HOST_DEDICATED_PROJECT_ENV}`,
+    });
+  }
+
+  const environmentIds: string[] = [];
+  const entries = hostApply(hostSplit, linkedEnvironments ?? "", [","]) as string[];
+  for (let index = 0; index < entries.length; index++) {
+    const id = canonicalId(entries[index]!);
+    if (id !== undefined) environmentIds[environmentIds.length] = id;
+  }
+  return Object.freeze({ projectId, environmentIds: Object.freeze(environmentIds) });
+}
+
+/**
+ * Whether a request's project is assigned to this server: it is the pinned
+ * project, or the request is for a linked environment. Both ids must come from
+ * the trusted proxy, which takes the environment from the project it resolved.
+ */
+export function isAssignedToHost(
+  assignment: HostProjectAssignment,
+  projectId: string | undefined,
+  environmentId: string | undefined,
+): boolean {
+  // Index loops and captured methods: project code may share this process.
+  if (projectId === undefined) return false;
+  const project = canonicalId(projectId);
+  if (project === undefined) return false;
+  if (project === assignment.projectId) return true;
+  const environment = environmentId === undefined ? undefined : canonicalId(environmentId);
+  if (environment === undefined) return false;
+  for (let index = 0; index < assignment.environmentIds.length; index++) {
+    if (assignment.environmentIds[index] === environment) return true;
+  }
+  return false;
 }
 
 export const HOST_SHARED_ACCOUNT_AGENTS_ENV = "VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS";
