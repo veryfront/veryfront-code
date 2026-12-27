@@ -357,16 +357,20 @@ export function generateCacheKey(
 }
 
 type TransformGateway = NonNullable<ReturnType<typeof getEffectiveCacheGateway>>;
+type TransformReadContext = NonNullable<ReturnType<typeof getRequestCacheContext>>;
 type PendingTransformRead = PromiseWithResolvers<string | null>;
 interface TransformReadQueue {
   pending: Map<string, PendingTransformRead>;
   waiting: Map<string, PendingTransformRead>;
   timer: ReturnType<typeof setTimeout> | null;
 }
-const transformReads = new WeakMap<object, WeakMap<object, Map<string, TransformReadQueue>>>();
+const transformReads = new WeakMap<
+  TransformReadContext,
+  WeakMap<TransformGateway, Map<string, TransformReadQueue>>
+>();
 
 function transformReadQueue(
-  request: object,
+  request: TransformReadContext,
   gateway: TransformGateway,
   scopeKey: string,
 ): TransformReadQueue {
