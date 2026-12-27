@@ -469,6 +469,13 @@ export function createWorkerRenderPlugin(
           return { contents: stylesheetModuleSource(moduleKey), loader: "js" as const };
         }),
       );
+      // Content is linked as the component it compiles to, never as text.
+      build.onLoad({ filter: /\.mdx?$/ }, (args) => {
+        const asked = args.with?.type ?? args.suffix;
+        return asked
+          ? unsupported(`"${asked}" on the import of ${pathHelper.basename(args.path)}`)
+          : undefined;
+      });
       build.onResolve({ filter: /^react(?:\/index(?:\.js)?)?$/ }, () => ({
         path: "react",
         namespace: REACT_NAMESPACE,

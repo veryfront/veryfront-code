@@ -24,6 +24,8 @@ import { UNSUPPORTED_RENDER_PREFIX } from "#veryfront/routing/api/module-loader/
 import { readIsolatedControlResult } from "./isolated-control-result.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
+/** How the worker reports router or page context values it cannot receive. */
+const INVALID_RENDER_DATA = "Invalid worker request render data";
 /** How the worker reports a prepared module that failed to evaluate. */
 const MODULE_LOAD_FAILURE = "Prepared API route module import failed";
 const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
@@ -231,6 +233,9 @@ export async function renderPreparedModuleInWorker(
   throwIfAborted(signal);
   if (response.type === "error") {
     const { message } = response.error;
+    if (message === INVALID_RENDER_DATA) {
+      throw isolatedRenderUnsupported("frontmatter values other than plain data");
+    }
     // The module never loaded, so no component threw: a server error, which
     // the route's error component does not present.
     if (message.startsWith(MODULE_LOAD_FAILURE)) {

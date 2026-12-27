@@ -99,10 +99,16 @@ async function withRenderer<T>(
   );
 }
 
-function render(projectDir: string, slug: string, isolated: boolean): Promise<string> {
+function render(
+  projectDir: string,
+  slug: string,
+  isolated: boolean,
+  extra: { studioEmbed?: boolean } = {},
+): Promise<string> {
   return withRenderer(projectDir, slug, isolated, async (renderer, options) => {
     const { html } = await renderer.renderPage(slug, {
       ...options,
+      ...extra,
       skipCacheCheck: true,
       skipCachePersist: true,
     });
@@ -133,12 +139,12 @@ describe("Markdown and MDX pages rendered in the project worker", () => {
     }],
     ["an MDX page with components, imports and expressions", "guide", {
       "app/layout.tsx": ROOT_LAYOUT,
-      "components/card.tsx": CARD,
+      "ui/card.tsx": CARD,
       "app/guide/layout.tsx": CONTEXT_LAYOUT,
       "app/guide/page.mdx": `---
 title: Guide
 ---
-import { Card } from "../../components/card.tsx";
+import { Card } from "../../ui/card.tsx";
 
 # Hello {frontmatter.title}
 
@@ -157,12 +163,15 @@ import { Card } from "../../components/card.tsx";
     ["an MDX page in the pages directory", "guide", {
       "pages/guide.mdx": "---\ntitle: Guide\n---\n# {frontmatter.title}\n",
     }],
+    ["an MDX page whose name starts with a dot", "docs/.draft", {
+      "pages/docs/.draft.mdx": "# Draft\n",
+    }],
     ["nested MDX layouts", "docs/guide", {
       "app/layout.tsx": ROOT_LAYOUT,
       "app/docs/layout.mdx": `---
 section: Docs
 ---
-import { Card } from "../../components/card.tsx";
+import { Card } from "../../ui/card.tsx";
 
 <nav>{frontmatter.section}</nav>
 
@@ -173,7 +182,7 @@ import { Card } from "../../components/card.tsx";
       "app/docs/guide/layout.mdx":
         `export const MainLayout = ({ children }) => <article>{children}</article>;
 `,
-      "components/card.tsx": CARD,
+      "ui/card.tsx": CARD,
       "app/docs/guide/page.tsx": `export default function Page() { return <h1>Guide</h1>; }`,
     }],
     ["a layout named in the frontmatter", "guide", {
@@ -186,14 +195,14 @@ import { Card } from "../../components/card.tsx";
   for (const [name, slug, files] of PAGES) {
     it(`renders ${name} as the host does`, async () => {
       await inProject(files, async (projectDir) => {
-        const host = await render(projectDir, slug, false);
-        takeEvaluatedOnHost();
-        assertEquals(await render(projectDir, slug, true), host);
+        // The host keeps the modules it evaluates, so the worker goes first.
+        const isolated = await render(projectDir, slug, true);
+        const isolatedData = await pageData(projectDir, slug, true);
         assertEquals(takeEvaluatedOnHost(), []);
-        const hostData = await pageData(projectDir, slug, false);
-        takeEvaluatedOnHost();
-        assertEquals(await pageData(projectDir, slug, true), hostData);
-        assertEquals(takeEvaluatedOnHost(), []);
+        assertEquals(isolated, await render(projectDir, slug, false));
+        assertEquals(isolatedData, await pageData(projectDir, slug, false));
+        const marked = Object.values(files).some((source) => source.includes(EVALUATED));
+        assertEquals(takeEvaluatedOnHost().length > 0, marked);
       });
     });
   }
@@ -230,6 +239,66 @@ export const double = (value) => value * 2;
     });
   });
 
+  it("refuses what it would render differently from the host", async () => {
+    const pages = {
+      registered: ["<Badge />\n", 'the component "Badge" without an import'],
+      heading: ["# Title\n", 'the component "h1" without an import'],
+      query: [`import note from "../../content/note.mdx?raw";\n\n{note}\n`, "?raw"],
+      attribute: [`import { note } from "../../content/note.ts";\n\n{note}\n`, '"text"'],
+      data: ["---\nlimit: .inf\n---\nText\n", "frontmatter values"],
+    };
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "components/Badge.tsx": `export default function Badge() { return <b>new</b>; }`,
+      "components/h1.tsx":
+        `export default function Title({ children }) { return <h1>{children}</h1>; }`,
+      "content/note.mdx": "Note\n",
+      "content/note.ts": `import note from "./note.mdx" with { type: "text" };
+export { note };
+`,
+      ...Object.fromEntries(
+        Object.entries(pages).map(([slug, [source]]) => [`app/${slug}/page.mdx`, source!]),
+      ),
+    }, async (projectDir) => {
+      for (const [slug, [, reason]] of Object.entries(pages)) {
+        const error = await assertRejects(
+          () => render(projectDir, slug, true),
+          Error,
+          undefined,
+          slug,
+        );
+        const failure = resolveSSRFailure(error, { isLocalProject: false });
+        assert(failure.kind === "overloaded", `${slug}: ${error}`);
+        assertStringIncludes(failure.error.message, reason!);
+      }
+    });
+  });
+
+  it("marks the elements of the page only with their source, as the host does", async () => {
+    await inProject({
+      "app/guide/layout.mdx": "## Menu\n\n{props.children}\n",
+      "app/guide/page.mdx": "# Guide\n",
+    }, async (projectDir) => {
+      const [host, isolated] = [
+        await render(projectDir, "guide", false, { studioEmbed: true }),
+        await render(projectDir, "guide", true, { studioEmbed: true }),
+      ].map((html) => html.match(/<h[12][^>]*>/g));
+      assertEquals(isolated, host);
+      assertStringIncludes(String(host), "data-node-line");
+    });
+  });
+
+  it("names an imported content file that does not compile", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "content/note.mdx": "<Open>\n",
+      "app/guide/page.mdx": `import Note from "../../content/note.mdx";\n\n<Note />\n`,
+    }, async (projectDir) => {
+      const error = await assertRejects(() => render(projectDir, "guide", true), Error);
+      assertStringIncludes(String(error), "Expected a closing tag for `<Open>`");
+    });
+  });
+
   it("refuses an MDX page that exports metadata", async () => {
     const page = "\n\n# Page\n";
     await inProject({
@@ -240,9 +309,14 @@ export const double = (value) => value * 2;
       "app/shared/page.mdx": `export * from "../../lib/meta.ts";${page}`,
     }, async (projectDir) => {
       for (const slug of ["constant", "generated", "shared"]) {
-        const error = await assertRejects(() => render(projectDir, slug, true), Error);
+        const error = await assertRejects(
+          () => render(projectDir, slug, true),
+          Error,
+          undefined,
+          slug,
+        );
         const failure = resolveSSRFailure(error, { isLocalProject: false });
-        assert(failure.kind === "overloaded", `${slug}: ${error.message}`);
+        assert(failure.kind === "overloaded", `${slug}: ${error}`);
         assertStringIncludes(failure.error.message, "metadata exported by an MDX page");
       }
     });

@@ -211,7 +211,7 @@ describe("the first isolated render blocker", () => {
   it("stops at the first feature, without running the later checks", async () => {
     let lookups = 0;
     const adapter = failingAdapter(() => lookups++);
-    await firstIsolatedRenderBlocker(input("app/page.mdx", { adapter }));
+    await firstIsolatedRenderBlocker(input("app/page.unknown", { adapter }));
     assertEquals(lookups, 0);
   });
 });

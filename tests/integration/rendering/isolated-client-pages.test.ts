@@ -229,16 +229,13 @@ describe("page data with pages rendered in the project worker", () => {
   it("refuses the data of a page that cannot be rendered", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
-      "app/notes/page.mdx": `${mark("mdx")}\n# Notes`,
       "app/env/page.tsx": `import { getEnv } from "veryfront";
 export default function Page() { return <p>{getEnv("GREETING")}</p>; }
 `,
     }, async (projectDir) => {
-      for (const slug of ["notes", "env"]) {
-        const error = await assertRejects(() => pageData(projectDir, slug, true));
-        assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "overloaded", slug);
-        assertEquals(takeEvaluatedOnHost(), []);
-      }
+      const error = await assertRejects(() => pageData(projectDir, "env", true));
+      assertEquals(resolveSSRFailure(error, { isLocalProject: false }).kind, "overloaded");
+      assertEquals(takeEvaluatedOnHost(), []);
     });
   });
 });

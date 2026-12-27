@@ -8,10 +8,10 @@
  * imported in the host realm on this path.
  *
  * It supports TSX/JSX pages, client pages included, Markdown and MDX pages, the
- * layouts of either kind, the App Router's `loading` and `error` components, the framework's React components,
- * `react-dom` and npm packages that need no React of their own. Anything else
- * is refused with a typed 503 naming the missing feature: a page is never
- * rendered on the host instead.
+ * layouts of either kind, the App Router's `loading` and `error` components, the
+ * framework's React components, `react-dom` and npm packages that need no React
+ * of their own. Anything else is refused with a typed 503 naming the missing
+ * feature: a page is never rendered on the host instead.
  *
  * @module rendering/orchestrator/isolated-page-render
  */
@@ -30,6 +30,7 @@ import {
   type PreparedRenderModule,
   prepareRenderModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
+import type { ContentCompileInput } from "#veryfront/routing/api/module-loader/compiled-content-source.ts";
 import {
   isContentModulePath,
   ISOLATED_CLIENT_LAYOUTS_KEY,
@@ -85,7 +86,10 @@ export interface IsolatedPageRenderInput {
   projectDir: string;
   adapter: RuntimeAdapter;
   config: VeryfrontConfig | undefined;
-  pageRenderer: Pick<PageRenderer, "prepareIsolatedComponentBundle">;
+  pageRenderer: Pick<
+    PageRenderer,
+    "getRegisteredComponentNames" | "prepareIsolatedComponentBundle"
+  >;
   ssrOrchestrator: Pick<SSROrchestrator, "assembleIsolatedDocument">;
   /** The same worker scope and source generation as the page's data fetch. */
   workerScope: string | undefined;
@@ -157,19 +161,39 @@ function layoutFile(layout: LayoutItem): string {
 }
 
 /**
- * The frontmatter the host compiles the page and its layouts with: a content
- * module can read it, and a render sees the values the host resolved.
+ * What the host compiles the page and its layouts with: a content module can
+ * read its frontmatter, and only the page's elements carry source positions.
  */
-function contentFrontmatter(input: IsolatedPageRenderInput): Map<string, Record<string, unknown>> {
+function contentInputs(input: IsolatedPageRenderInput): Map<string, ContentCompileInput> {
   const { path, frontmatter } = input.pageInfo.entity;
-  const files = new Map<string, Record<string, unknown>>();
+  const files = new Map<string, ContentCompileInput>();
   for (const layout of input.nestedLayouts) {
     if (layout.kind === "mdx") {
-      files.set(pathHelper.resolve(layoutFile(layout)), layout.bundle?.frontmatter ?? {});
+      const file = pathHelper.resolve(layoutFile(layout));
+      files.set(file, { frontmatter: layout.bundle?.frontmatter });
     }
   }
-  if (frontmatter) files.set(pathHelper.resolve(path), frontmatter);
+  files.set(pathHelper.resolve(path), {
+    frontmatter,
+    studioEmbed: input.options.studioEmbed,
+  });
   return files;
+}
+
+/**
+ * A component the compiled MDX takes from the ones the host registers for the
+ * project. The worker has only those the module imports.
+ */
+function registeredComponentUsed(
+  names: readonly string[],
+  compiledModules: readonly (string | undefined)[],
+): string | undefined {
+  return names.find((name) => {
+    const key = JSON.stringify(name);
+    const uses = [`_components.${name}`, `_components[${key}]`, `_missingMdxReference(${key}`];
+    if (name === "wrapper") uses.push("wrapper: MDXLayout");
+    return compiledModules.some((code) => uses.some((use) => code?.includes(use)));
+  });
 }
 
 /**
@@ -197,10 +221,7 @@ export function renderPageInProjectWorker(
         adapter: input.adapter,
         config: input.config,
         dependencies: input.options.dependencyPinningDependencies,
-        content: {
-          frontmatter: contentFrontmatter(input),
-          studioEmbed: input.options.studioEmbed,
-        },
+        content: contentInputs(input),
       }));
     const pagePath = input.pageInfo.entity.path;
     const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({
@@ -234,6 +255,13 @@ export function renderPageInProjectWorker(
         abortSignal: signal,
       }))).pageBundle
       : undefined;
+    const registered = registeredComponentUsed(input.pageRenderer.getRegisteredComponentNames(), [
+      contentBundle?.compiledCode,
+      ...input.nestedLayouts.map((layout) => layout.bundle?.compiledCode),
+    ]);
+    if (registered !== undefined) {
+      throw isolatedRenderUnsupported(`the component "${registered}" without an import in MDX`);
+    }
     const prepared = await build(pagePath);
     throwIfAborted(signal);
 

@@ -9,12 +9,16 @@ import { compileContent } from "#veryfront/transforms/mdx/compiler/index.ts";
 import { isContentModulePath } from "./isolated-page-entry.ts";
 import type { ProjectSourceFile, ProjectSourceSnapshot } from "./project-source-snapshot.ts";
 
+/** How the host compiles one of the page's content files. */
 export interface ContentCompileInput {
-  /** Frontmatter the host adds to a file's own, by absolute path. */
-  frontmatter?: ReadonlyMap<string, Record<string, unknown>>;
+  /** Added to the file's own frontmatter. */
+  frontmatter?: Record<string, unknown>;
   /** Mark elements with their source position. */
   studioEmbed?: boolean;
 }
+
+/** A Markdown or MDX file that exists but does not compile. */
+export class ContentCompileError extends Error {}
 
 /**
  * `snapshot`, with every `.md` and `.mdx` module read as compiled JavaScript.
@@ -24,23 +28,30 @@ export interface ContentCompileInput {
 export function withCompiledContent(
   snapshot: ProjectSourceSnapshot,
   projectDir: string,
-  { frontmatter, studioEmbed }: ContentCompileInput = {},
+  /** By absolute path; other files compile with their own frontmatter only. */
+  inputs: ReadonlyMap<string, ContentCompileInput> = new Map(),
 ): ProjectSourceSnapshot {
   const compiled = new Map<string, Promise<string>>();
 
   async function compile({ logicalPath, contents }: ProjectSourceFile): Promise<string> {
-    const { compiledCode } = await compileContent(
-      "production",
-      projectDir,
-      contents,
-      frontmatter?.get(pathHelper.resolve(logicalPath)),
-      logicalPath,
-      "server",
-      undefined,
-      studioEmbed,
-      true,
-    );
-    return compiledCode;
+    const { frontmatter, studioEmbed } = inputs.get(pathHelper.resolve(logicalPath)) ?? {};
+    try {
+      const { compiledCode } = await compileContent(
+        "production",
+        projectDir,
+        contents,
+        frontmatter,
+        logicalPath,
+        "server",
+        undefined,
+        studioEmbed,
+        true,
+      );
+      return compiledCode;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new ContentCompileError(message, { cause: error });
+    }
   }
 
   async function read(path: string): Promise<ProjectSourceFile> {
