@@ -54,7 +54,9 @@ import {
   readHostDedicatedProjectId,
   resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
+import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { requireProjectProcess } from "#veryfront/security/project-process-requirement.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runStartupDiscovery } from "./startup-discovery.ts";
 import { prepareStarterModules } from "./starter-module-preparation.ts";
@@ -434,6 +436,16 @@ export function startProductionServerWithDependencies(
         );
         const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 
+        const serverRunsProjectCode = isolatedRuntimeGrant || operatorGrant;
+        // Resolving the isolation flags here also puts them in the startup log,
+        // including the warning for a master switch that enables no surface.
+        requireProjectProcess({
+          serverRunsProjectCode,
+          isolationInForce: getIsolationPosture().inForce,
+        });
+        // Config and extensions are loaded, so only release modules remain.
+        await installModuleLoadGuard(serverRunsProjectCode);
+
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
           try {
@@ -460,12 +472,6 @@ export function startProductionServerWithDependencies(
         }
 
         logger.info("Starting production server", { projectDir, port, bindAddress });
-
-        // Resolve the isolation flags here rather than leaving them to the
-        // first request, so the posture (including the warning for a master
-        // switch that enables no surface) lands in the startup log where an
-        // operator looks for it.
-        getIsolationPosture();
 
         if (operatorGrant && !isolatedRuntimeGrant) {
           logger.warn("Shared runtime is executing tenant project code by operator grant", {
