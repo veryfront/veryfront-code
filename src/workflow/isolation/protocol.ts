@@ -1,0 +1,469 @@
+/**
+ * Messages that describe a workflow as data and call one of its functions in another process.
+ *
+ * The process that holds the project code describes a definition once. Functions, schemas and
+ * inline tools become references; everything else is plain data. The other side calls a reference
+ * with arguments and receives what the project code answered.
+ *
+ * Values travel as JSON strings, because a workflow context can be nested deeper than a transport
+ * accepts for structured messages.
+ *
+ * @module
+ */
+import {
+  ensureError,
+  type ErrorCategory,
+  INVALID_ARGUMENT,
+  NOT_SUPPORTED,
+  VeryfrontError,
+} from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
+import type { JsonSchema, ValidationIssue } from "#veryfront/extensions/schema/index.ts";
+import {
+  OutputSchemaValidationError,
+  readSchemaValidationErrors,
+  type SchemaValidationError,
+} from "#veryfront/schemas/validation-errors.ts";
+import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
+import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import type { WorkflowDefinition, WorkflowNodeConfig } from "../types.ts";
+
+export const WORKFLOW_CALL_PROTOCOL_VERSION = 1;
+
+/** Largest JSON string one message carries. */
+export const MAX_WORKFLOW_CALL_JSON_BYTES = 16 * 1024 * 1024;
+
+/** Longest reference. The deepest definition that can be captured stays below it. */
+export const MAX_WORKFLOW_REFERENCE_CODE_UNITS = 4_096;
+
+const MAX_ERROR_TEXT_CODE_UNITS = 65_536;
+const MAX_ERROR_CONTEXT_CODE_UNITS = 262_144;
+
+/** What each argument of a call is, by the kind of function. */
+export const WORKFLOW_CALL_ARGUMENTS = {
+  /** `skip`, `condition`, `items`, `payload`, `runIds`, a step's `input`, a workflow's `output`. */
+  context: ["context"],
+  /** `while`, a loop's `steps`, `onMaxIterations` and `onComplete`. */
+  loop: ["context", "value"],
+  /** A workflow's `steps`. */
+  builder: ["builder"],
+  /** A node's `output` and every schema. */
+  value: ["value"],
+  /** A workflow's `onComplete`. */
+  completion: ["value", "context"],
+  /** A workflow's `onError`. */
+  failure: ["error", "context"],
+  /** `retryIf`. */
+  retry: ["error"],
+  /** An inline tool. */
+  tool: ["value", "toolContext"],
+} as const;
+
+export type WorkflowCallKind = keyof typeof WORKFLOW_CALL_ARGUMENTS;
+type ArgumentRole = typeof WORKFLOW_CALL_ARGUMENTS[WorkflowCallKind][number];
+
+export interface FunctionReference {
+  kind: "function";
+  ref: string;
+  call: WorkflowCallKind;
+}
+
+export interface SchemaReference {
+  kind: "schema";
+  ref: string;
+  /** Whether the schema accepts an absent value. */
+  optional: boolean;
+  /** What the schema returns, with its identity. Absent when it has no JSON Schema form. */
+  document?: JsonSchema;
+  sha256?: string;
+  /** What the schema accepts. */
+  inputDocument?: JsonSchema;
+}
+
+export interface ToolReference {
+  kind: "tool";
+  ref: string;
+  id: string;
+  description?: string;
+}
+
+/** A field that holds plain data or a function that computes it. */
+export type DataOrFunction = FunctionReference | { kind: "data"; value: unknown };
+
+export interface RetrySkeleton {
+  maxAttempts?: number;
+  initialDelay?: number;
+  maxDelay?: number;
+  backoff?: string;
+  retryIf?: FunctionReference;
+}
+
+/** A node configuration as data. Which fields it has depends on `type`. */
+export interface NodeConfigSkeleton {
+  type: WorkflowNodeConfig["type"];
+  /** Settings without project code, such as `timeout`, `message` or `maxIterations`. */
+  settings: Record<string, unknown>;
+  retry?: RetrySkeleton;
+  /** Fields that hold a function, or data where a function is allowed. */
+  fields: Record<string, DataOrFunction>;
+  /** Nested step lists: `nodes`, `then`, `else` and a loop's static `steps`. */
+  lists: Record<string, NodeSkeleton[]>;
+  /** A registered tool by its id, or an inline one. */
+  tool?: string | ToolReference;
+  /** A registered agent by its id. */
+  agent?: string;
+  responseSchema?: SchemaReference;
+  /** A nested workflow, or the id of one. */
+  workflow?: string | DefinitionSkeleton;
+  processor?: { kind: "node"; node: NodeSkeleton } | {
+    kind: "workflow";
+    workflow: DefinitionSkeleton;
+  };
+}
+
+export interface NodeSkeleton {
+  id: string;
+  dependsOn?: string[];
+  config: NodeConfigSkeleton;
+}
+
+export interface DefinitionSkeleton {
+  id: string;
+  description?: string;
+  version?: string;
+  timeout?: string | number;
+  introspect?: boolean;
+  integrationRequirements?: WorkflowDefinition["integrationRequirements"];
+  retry?: RetrySkeleton;
+  inputSchema?: SchemaReference;
+  outputSchema?: SchemaReference;
+  output?: FunctionReference;
+  onComplete?: FunctionReference;
+  onError?: FunctionReference;
+  steps: FunctionReference | NodeSkeleton[];
+}
+
+/** A described definition or step list: its JSON and the sha256 of exactly that text. */
+export interface WorkflowSkeletonMessage {
+  version: typeof WORKFLOW_CALL_PROTOCOL_VERSION;
+  skeleton: string;
+  sha256: string;
+}
+
+/**
+ * A step list that a builder function returned.
+ *
+ * References in it exist only in the process that built it. The recipe lets that process, or a new
+ * one, build the list again and check that it is the same list.
+ */
+export interface StepListRecipe {
+  ref: string;
+  within?: StepListRecipe;
+  args: string;
+  sha256: string;
+}
+
+export interface WorkflowCallRequest {
+  version: typeof WORKFLOW_CALL_PROTOCOL_VERSION;
+  /** The described definition the reference belongs to. */
+  definitionSha256: string;
+  ref: string;
+  /** The step list that holds the reference, when a builder returned it. */
+  within?: StepListRecipe;
+  /** Made with {@link encodeCallArguments}. */
+  args: string;
+}
+
+export interface ProjectErrorMessage {
+  name: string;
+  message: string;
+  stack?: string;
+  code?: string;
+  /** Set for an error of the framework's error registry. */
+  registered?: {
+    slug: string;
+    category: ErrorCategory;
+    status: number;
+    title: string;
+    suggestion?: string;
+    detail?: string;
+    instance?: string;
+    context?: unknown;
+  };
+  /** Set for a failed output schema. */
+  outputErrors?: SchemaValidationError[];
+}
+
+/** Top-level context keys that a function changed. Apply them to the caller's context object. */
+export interface ContextWrites {
+  set: Array<[key: string, value: unknown]>;
+  delete: string[];
+}
+
+/**
+ * What a call answered.
+ *
+ * `returned` and `threw` are answers of the project code. `unanswered` is not: the request did not
+ * fit, or the result cannot be sent. Never treat it as the function's decision.
+ */
+export type WorkflowCallReply =
+  | {
+    status: "returned";
+    /** JSON of the returned value. Absent for `undefined`. */
+    value?: string;
+    /** Identity of a returned step list, for a later {@link StepListRecipe}. */
+    stepListSha256?: string;
+    /** JSON of {@link ContextWrites}. */
+    contextWrites?: string;
+  }
+  | { status: "threw"; error: ProjectErrorMessage; contextWrites?: string }
+  | { status: "unanswered"; error: ProjectErrorMessage };
+
+/** The value of a call to a schema. */
+export type SchemaAnswer =
+  | { success: true; data?: unknown }
+  | { success: false; issues: ValidationIssue[]; message?: string };
+
+/** Serialize a value for a message, or `undefined` for a value JSON leaves out. */
+export function toCallJson(value: unknown, label: string): string | undefined {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(value);
+  } catch (cause) {
+    throw NOT_SUPPORTED.create({ detail: `${label} cannot be sent as JSON`, cause });
+  }
+  if (text !== undefined) assertCallJsonSize(text, label);
+  return text;
+}
+
+export function assertCallJsonSize(text: string, label: string): void {
+  if (
+    text.length > MAX_WORKFLOW_CALL_JSON_BYTES ||
+    new TextEncoder().encode(text).byteLength > MAX_WORKFLOW_CALL_JSON_BYTES
+  ) {
+    throw INVALID_ARGUMENT.create({
+      detail: `${label} exceeds ${MAX_WORKFLOW_CALL_JSON_BYTES} bytes`,
+    });
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function withoutTenant(context: unknown): unknown {
+  if (!isRecord(context)) return context;
+  const { _tenant: _tenant, ...shared } = context;
+  return shared;
+}
+
+function refuseBlobStorage(holder: Record<string, unknown>): void {
+  if (holder.blobStorage !== undefined) {
+    throw NOT_SUPPORTED.create({
+      detail: "Blob storage is not available to workflow code in another process",
+    });
+  }
+}
+
+const TOOL_CONTEXT_FIELDS = [
+  "agentId",
+  "projectId",
+  "projectSlug",
+  "productionMode",
+  "releaseId",
+  "branch",
+  "environmentName",
+] as const;
+
+function encodeArgument(role: ArgumentRole, value: unknown): unknown {
+  switch (role) {
+    case "value":
+      return value;
+    case "context":
+      return withoutTenant(value);
+    case "error":
+      return encodeProjectError(value);
+    case "builder": {
+      const builder = value as Record<string, unknown>;
+      refuseBlobStorage(builder);
+      return {
+        input: builder.input,
+        context: withoutTenant(builder.context),
+        // Only the steps function of a run receives a blob resolver, not that of a nested workflow.
+        blob: "blob" in builder,
+      };
+    }
+    case "toolContext": {
+      const context = (value ?? {}) as Record<string, unknown>;
+      refuseBlobStorage(context);
+      return Object.fromEntries(TOOL_CONTEXT_FIELDS.map((field) => [field, context[field]]));
+    }
+  }
+}
+
+/** Serialize the arguments of a call. Request-only tenant fields and credentials stay behind. */
+export function encodeCallArguments(call: WorkflowCallKind, args: readonly unknown[]): string {
+  const encoded = WORKFLOW_CALL_ARGUMENTS[call].map((role, index) => {
+    const value = args[index];
+    // An empty entry keeps an absent argument apart from null.
+    return value === undefined ? [] : [encodeArgument(role, value)];
+  });
+  return toCallJson(encoded, "Arguments of a workflow function")!;
+}
+
+const unavailableBlob = () =>
+  Promise.reject(NOT_SUPPORTED.create({
+    detail: "Blob storage is not available to workflow code in another process",
+  }));
+
+function decodeBuilder(value: unknown): Record<string, unknown> {
+  if (!isRecord(value) || !isRecord(value.context)) throw malformedMessage();
+  const { input, context } = value;
+  if (value.blob !== true) return { input, context };
+  return {
+    input,
+    context,
+    blobStorage: undefined,
+    blob: {
+      getText: unavailableBlob,
+      getBytes: unavailableBlob,
+      getStream: unavailableBlob,
+      stat: unavailableBlob,
+      delete: unavailableBlob,
+    },
+  };
+}
+
+function decodeToolContext(value: unknown, signal?: AbortSignal): ToolExecutionContext {
+  if (!isRecord(value)) throw malformedMessage();
+  // An own `authToken` says that this call has no credential, so nothing falls back to another one.
+  return markWorkflowToolStepContext({ ...value, authToken: undefined, abortSignal: signal });
+}
+
+function malformedMessage(): Error {
+  return INVALID_ARGUMENT.create({ detail: "A workflow call message is malformed" });
+}
+
+export interface DecodedCallArguments {
+  args: unknown[];
+  /** The workflow context among the arguments, whose changes are reported back. */
+  context?: Record<string, unknown>;
+}
+
+/** Read arguments made with {@link encodeCallArguments}, for the function to receive. */
+export function decodeCallArguments(
+  call: WorkflowCallKind,
+  text: string,
+  signal?: AbortSignal,
+): DecodedCallArguments {
+  assertCallJsonSize(text, "Arguments of a workflow function");
+  const roles = WORKFLOW_CALL_ARGUMENTS[call];
+  let entries: unknown;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    throw malformedMessage();
+  }
+  if (!Array.isArray(entries) || entries.length !== roles.length) throw malformedMessage();
+
+  let context: Record<string, unknown> | undefined;
+  const args = roles.map((role, index) => {
+    const entry: unknown = entries[index];
+    if (!Array.isArray(entry) || entry.length > 1) throw malformedMessage();
+    if (entry.length === 0) return undefined;
+    const value: unknown = entry[0];
+    switch (role) {
+      case "value":
+        return value;
+      case "error":
+        return decodeProjectError(value as ProjectErrorMessage);
+      case "toolContext":
+        return decodeToolContext(value, signal);
+      case "builder": {
+        const builder = decodeBuilder(value);
+        context = builder.context as Record<string, unknown>;
+        return builder;
+      }
+      case "context":
+        if (!isRecord(value)) throw malformedMessage();
+        context = value;
+        return value;
+    }
+  });
+  return { args, ...(context ? { context } : {}) };
+}
+
+function sendableErrorContext(context: unknown): unknown {
+  try {
+    const text = JSON.stringify(context);
+    return text !== undefined && text.length <= MAX_ERROR_CONTEXT_CODE_UNITS
+      ? JSON.parse(text)
+      : undefined;
+  } catch {
+    // The rest of the error still says what went wrong.
+    return undefined;
+  }
+}
+
+/** Describe an error so that retry rules and recorded error codes work on the other side. */
+export function encodeProjectError(thrown: unknown): ProjectErrorMessage {
+  const error = ensureError(thrown);
+  const code = (error as { code?: unknown }).code;
+  const message: ProjectErrorMessage = {
+    name: String(error.name).slice(0, MAX_ERROR_TEXT_CODE_UNITS),
+    message: String(error.message).slice(0, MAX_ERROR_TEXT_CODE_UNITS),
+    ...(typeof error.stack === "string"
+      ? { stack: error.stack.slice(0, MAX_ERROR_TEXT_CODE_UNITS) }
+      : {}),
+    ...(typeof code === "string" ? { code: code.slice(0, MAX_ERROR_TEXT_CODE_UNITS) } : {}),
+  };
+  if (error instanceof OutputSchemaValidationError) {
+    return { ...message, outputErrors: error.detail.errors };
+  }
+  const registered = snapshotVeryfrontError(error);
+  if (!registered) return message;
+  const { slug, category, status, title, suggestion, detail, instance } = registered;
+  return {
+    ...message,
+    registered: {
+      slug,
+      category,
+      status,
+      title,
+      suggestion,
+      detail,
+      instance,
+      context: sendableErrorContext(registered.context),
+    },
+  };
+}
+
+function restoreError(message: ProjectErrorMessage): Error {
+  if (message.registered) return new VeryfrontError(message.message, message.registered);
+  const outputErrors = readSchemaValidationErrors(message.outputErrors);
+  if (outputErrors) return new OutputSchemaValidationError(message.message, outputErrors);
+  const error = new Error(message.message);
+  error.name = message.name;
+  return message.code === undefined ? error : Object.assign(error, { code: message.code });
+}
+
+function isProjectErrorMessage(value: unknown): value is ProjectErrorMessage {
+  const isText = (item: unknown) => typeof item === "string";
+  const isOptionalText = (item: unknown) => item === undefined || isText(item);
+  if (!isRecord(value) || !isText(value.name) || !isText(value.message)) return false;
+  if (!isOptionalText(value.stack) || !isOptionalText(value.code)) return false;
+  const { registered } = value;
+  if (registered === undefined) return true;
+  return isRecord(registered) && isText(registered.slug) && isText(registered.category) &&
+    isText(registered.title) && Number.isInteger(registered.status) &&
+    isOptionalText(registered.suggestion) && isOptionalText(registered.detail) &&
+    isOptionalText(registered.instance);
+}
+
+/** Rebuild an error from {@link encodeProjectError}. */
+export function decodeProjectError(message: ProjectErrorMessage): Error {
+  if (!isProjectErrorMessage(message)) throw malformedMessage();
+  const error = restoreError(message);
+  if (message.stack !== undefined) error.stack = message.stack;
+  return error;
+}
