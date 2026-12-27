@@ -1,4 +1,8 @@
-import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
+import {
+  confirmToolStart,
+  markConfirmingExecute,
+  markConfirmingSource,
+} from "#veryfront/tool/approval-start-gate.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { withProjectNameReader } from "#veryfront/tool/project-scoped-remote-tools.ts";
@@ -366,6 +370,7 @@ export function wrapRemoteToolSourceWithMcpPolicy(
       );
     },
   });
+  markConfirmingSource(wrapped, gate.requiresApproval);
   return withProjectNameReader(
     source,
     wrapped,
@@ -472,6 +477,7 @@ export function wrapHostToolSetWithMcpPolicy(
         );
       },
     };
+    if (gate.requiresApproval(toolName)) markConfirmingExecute(wrapped[toolName]!.execute!);
   }
 
   return wrapped;

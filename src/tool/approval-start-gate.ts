@@ -4,8 +4,10 @@
  * @module tool/approval-start-gate
  */
 
+import { awaitTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   isPlatformApprovalGate,
+  markApprovedStartRefusal,
   markPlatformApproval,
   markPlatformApprovalGate,
 } from "./platform-approvals.ts";
@@ -22,7 +24,7 @@ import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.t
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import { inheritAccountApprovalRules } from "./account-approval-rules.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
-import type { ToolExecutionContext } from "./types.ts";
+import type { RemoteToolSource, ToolExecutionContext } from "./types.ts";
 
 /** One approved call that is about to run. */
 export interface ApprovedToolStart {
@@ -111,17 +113,9 @@ const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
 /** Whether this process confirms starts. It holds where the context of a run is lost, too. */
 let confirmsStarts = false;
 
-const startRefusals = createPrivateWeakStore<object, true>();
-
-/** @internal Whether `error` kept an approved call from starting, so nothing of it was sent. */
-export function isApprovedStartRefusal(error: unknown): boolean {
-  return typeof error === "object" && error !== null && startRefusals.get(error) === true;
-}
-
 function refuse(options: { detail: string; cause?: unknown }): never {
   const error = PERMISSION_DENIED.create(options);
-  startRefusals.set(error, true);
-  throw error;
+  throw markApprovedStartRefusal(error);
 }
 
 function refuseStart(toolName: string, cause?: unknown): never {
@@ -253,4 +247,44 @@ export function confirmToolStart(
   // An app's own approval channel, as the local chat of `veryfront dev` has, keeps no starts.
   const gated = isPlatformApprovalGate(context?.requestToolApproval);
   return confirmApprovedToolStart({ toolName, approved: approved && gated, gated, context });
+}
+
+/**
+ * @internal {@link confirmToolStart} for a tool that asks for its approval while it already runs. The run may have
+ * begun to end during the confirmation, so the tool then also waits for that as any other call does.
+ */
+export function confirmRunningToolStart(
+  toolName: string,
+  approved: boolean,
+  context: ToolExecutionContext | undefined,
+): Promise<void> | undefined {
+  const starting = confirmToolStart(toolName, approved, context);
+  return starting && chainPrivatePromise(starting, () => awaitTerminalRunControl(context));
+}
+
+const confirmingExecutes = createPrivateWeakStore<object, true>();
+const confirmingSources = createPrivateWeakStore<object, (toolName: string) => boolean>();
+
+/** @internal Record that `execute` confirms every call it runs, after an approval it may still ask for. */
+export function markConfirmingExecute<T extends object>(execute: T): T {
+  confirmingExecutes.set(execute, true);
+  return execute;
+}
+
+/** @internal Whether `execute` confirms its own calls. A layer around it leaves the start to it. */
+export function isConfirmingExecute(execute: unknown): boolean {
+  return typeof execute === "function" && confirmingExecutes.get(execute) === true;
+}
+
+/** @internal As {@link markConfirmingExecute}, for the tools of a source that `confirms` names. */
+export function markConfirmingSource(
+  source: RemoteToolSource,
+  confirms: (toolName: string) => boolean,
+): void {
+  confirmingSources.set(source, confirms);
+}
+
+/** @internal Whether `source` confirms its own calls of the tool. */
+export function isConfirmingSource(source: RemoteToolSource, toolName: string): boolean {
+  return confirmingSources.get(source)?.(toolName) === true;
 }

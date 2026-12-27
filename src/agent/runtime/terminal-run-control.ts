@@ -1,4 +1,4 @@
-import { isApprovedStartRefusal } from "#veryfront/tool/approval-start-gate.ts";
+import { isApprovedStartRefusal } from "#veryfront/tool/platform-approvals.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";

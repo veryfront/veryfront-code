@@ -1,4 +1,8 @@
-import { confirmToolStart } from "./approval-start-gate.ts";
+import {
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  markConfirmingExecute,
+} from "./approval-start-gate.ts";
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
 import { dynamicTool, markSelfParsingExecute, readSelfParsingExecute, tool } from "./factory.ts";
 import { createError, getErrorMessage, toError } from "#veryfront/errors";
@@ -340,6 +344,7 @@ export function createToolsFromHostDefinitions(
         input,
         normalizeExecutionContext(toolName, context, options),
       ]);
+    if (isConfirmingExecute(definition.execute)) markConfirmingExecute(execute);
 
     try {
       let materializedTool: Tool | undefined;
@@ -395,6 +400,7 @@ export function createToolsFromHostDefinitions(
       // transform it twice. An execute with another schema gets the definition's parsed input, so
       // that schema's defaults and transforms still apply.
       const inner = readSelfParsingExecute(definition.execute);
+      const leavesStart = inner !== undefined || isConfirmingExecute(definition.execute);
       const forwardsAsCalled = inner !== undefined && inner.inputSchema === definition.inputSchema;
       // When the definition runs a gated execute, one request satisfies both gates: each
       // strictness wins, and the grant below covers the inner policy, so the inner gate never
@@ -442,7 +448,10 @@ export function createToolsFromHostDefinitions(
           });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
-          const starting = confirmToolStart(name, true, executionContext);
+          // An execute that confirms its own calls does so after an approval it may still ask for.
+          const starting = leavesStart
+            ? undefined
+            : confirmRunningToolStart(name, true, executionContext);
           if (starting) await starting;
           const receiver = receiverNamed(name);
           // The grant names the input the inner execute receives: a self-parsing execute matches

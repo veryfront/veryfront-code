@@ -15,7 +15,7 @@ import {
   withToolApprovalRefusal,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
-import { confirmToolStart } from "./approval-start-gate.ts";
+import { confirmRunningToolStart, isConfirmingExecute } from "./approval-start-gate.ts";
 import type { Tool, ToolConfig, ToolDiscoveryMetadata, ToolExecutionContext } from "./types.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { snapshotActsForPerson } from "./acts-for-person.ts";
@@ -374,6 +374,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const outputSchema = config.outputSchema;
   const parseInput = captureSchemaParser(inputSchema);
   const execute = config.execute;
+  const leavesStart = isConfirmingExecute(execute);
   if (typeof execute !== "function") {
     schemaError(id, "execute must be a function");
   }
@@ -461,7 +462,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
       if (!approval) {
         const parsed = handed ? handed.parsed as TInput : parse(input);
         // An agent or account rule may have had this call approved.
-        const starting = confirmToolStart(id, false, context);
+        const starting = leavesStart ? undefined : confirmRunningToolStart(id, false, context);
         if (starting) await starting;
         return await execute(parsed, context);
       }
@@ -492,7 +493,9 @@ export function tool<TInput = unknown, TOutput = unknown>(
         if (refusal) return refusal;
       }
       throwIfRunCancelled(context);
-      const starting = confirmToolStart(toolName, resolved.kind === "ask", context);
+      const starting = leavesStart
+        ? undefined
+        : confirmRunningToolStart(toolName, resolved.kind === "ask", context);
       if (starting) await starting;
       return await execute(validated, context);
     },
@@ -552,6 +555,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
   const inputSchema = config.inputSchema;
   const parseInput = captureSchemaParser(inputSchema);
   const execute = config.execute;
+  const leavesStart = isConfirmingExecute(execute);
   const toModelOutput = config.toModelOutput;
   if (typeof execute !== "function") {
     schemaError(id, "execute must be a function");
@@ -652,7 +656,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
       const handed = takeHandedToolCall(this, input);
       if (!approval) {
         const parsed = handed ? handed.parsed : parseDynamicInput(input);
-        const starting = confirmToolStart(id, false, context);
+        const starting = leavesStart ? undefined : confirmRunningToolStart(id, false, context);
         if (starting) await starting;
         const result = await execute(parsed, context);
         return toModelOutput ? toModelOutput(result) : result;
@@ -673,7 +677,9 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
       );
       if (refusal) return refusal;
       throwIfRunCancelled(context);
-      const starting = confirmToolStart(toolName, approved, context);
+      const starting = leavesStart
+        ? undefined
+        : confirmRunningToolStart(toolName, approved, context);
       if (starting) await starting;
       const result = await execute(validated, context);
       return toModelOutput ? toModelOutput(result) : result;

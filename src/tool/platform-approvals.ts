@@ -25,7 +25,7 @@ export function markPlatformApproval<T extends object>(decision: T): T {
 }
 
 /** @internal Whether the platform keeps the approval `decision` tells of. */
-export function isPlatformApproval(decision: object): boolean {
+export function isPlatformApproval(decision: { approved: boolean }): boolean {
   return platformDecisions.get(decision) === true;
 }
 
@@ -33,4 +33,17 @@ export function isPlatformApproval(decision: object): boolean {
 export function isPlatformApprovalGate(gate: unknown): boolean {
   if (gate === null || (typeof gate !== "function" && typeof gate !== "object")) return false;
   return platformGates.get(gate) === true;
+}
+
+const startRefusals = createPrivateWeakStore<object, true>();
+
+/** @internal Record that `error` kept an approved call from starting. */
+export function markApprovedStartRefusal<T extends object>(error: T): T {
+  startRefusals.set(error, true);
+  return error;
+}
+
+/** @internal Whether `error` kept an approved call from starting, so this attempt sent nothing of it. */
+export function isApprovedStartRefusal(error: unknown): boolean {
+  return typeof error === "object" && error !== null && startRefusals.get(error) === true;
 }

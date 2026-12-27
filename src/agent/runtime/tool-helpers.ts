@@ -63,7 +63,11 @@ import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isLogLevelEnabled, LogLevel } from "#veryfront/utils/logger/logger.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
-import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
+import {
+  confirmToolStart,
+  isConfirmingExecute,
+  isConfirmingSource,
+} from "#veryfront/tool/approval-start-gate.ts";
 import {
   combineToolApprovalPolicies,
   coverToolApprovalGate,
@@ -345,7 +349,8 @@ async function executeLocalWrapper(
         if (parsed) provideParsedToolInput(receiver, input, parsed.value, parsed.resolved);
         try {
           // A `tool()` confirms its own start, after the approval it may still ask for.
-          const confirmsItself = readSelfParsingExecute(localTool.execute) !== undefined;
+          const confirmsItself = readSelfParsingExecute(localTool.execute) !== undefined ||
+            isConfirmingExecute(localTool.execute);
           const execute = () =>
             intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]);
           const dispatch = () => dispatchWithTerminalRunControl(context, execute);
@@ -1006,7 +1011,10 @@ async function executeRemoteToolFromSources(
         : dispatchWithTerminalRunControl(context, () => send());
     return {
       handled: true,
-      result: await runConfirmed(toolName, approval !== undefined, context, dispatchCall),
+      // A source that asks under its own policy confirms the start itself, after that approval.
+      result: await (isConfirmingSource(source, toolName)
+        ? dispatchCall()
+        : runConfirmed(toolName, approval !== undefined, context, dispatchCall)),
     };
   }
 

@@ -74,7 +74,10 @@ import {
   type ApprovedCallStartOptions,
   createApprovedCallStart,
 } from "#veryfront/tool/approved-call-start.ts";
-import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  getHostEnvBoolean,
+  isAgentIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   type ConfirmApprovedToolStart,
   createApprovedToolStarts,
@@ -189,7 +192,6 @@ import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limi
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED } from "#veryfront/errors";
 import type { ProviderReplayCheckpointPersister } from "./provider-replay-checkpoint-persister.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
 import { streamWithAgentRuntimeDispatch } from "#veryfront/agent/runtime/index.ts";
 import { restoreTrustedHostedRuntimeHistory } from "#veryfront/agent/runtime/trusted-hosted-history.ts";
@@ -1551,8 +1553,7 @@ function createProviderReplayCheckpointRelay(): {
  */
 function confirmsApprovedStarts(): boolean {
   if (isAgentIsolationEnabled()) return true;
-  const setting = getHostEnv("CONFIRM_APPROVED_TOOL_STARTS")?.trim().toLowerCase();
-  return setting === "1" || setting === "true" || setting === "yes";
+  return getHostEnvBoolean("CONFIRM_APPROVED_TOOL_STARTS");
 }
 
 /** Shorter than the limit for the whole start, so that a request without an answer is sent again. */

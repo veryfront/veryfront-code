@@ -7,6 +7,7 @@ import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpe
 import {
   admitTerminalDispatch,
   createTerminalRunControl,
+  executeTerminalRunTool,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
@@ -201,6 +202,120 @@ describe("an approved tool that runs in the server", () => {
       const gate = createWorkflowApprovalGate({ backend: new MemoryBackend() });
       assertEquals(await run(gate.forRun({ requester: "maker@example.com" }), "none"), ["ran"]);
     });
+  });
+
+  describe("with two approvals that do not cover each other", () => {
+    const owner = { approvers: [role("owner")] };
+    const remote = (execute: () => Promise<unknown>) =>
+      wrapRemoteToolSourceWithMcpPolicy({
+        id: "remote",
+        // An approval decided per call is asked by the source itself.
+        listTools: () =>
+          Promise.resolve([{
+            name: "pay",
+            description: "Pay",
+            parameters: { type: "object" },
+            approval: { perCall: true },
+          }]),
+        executeTool: execute,
+      } as RemoteToolSource, { approval: "always", approvalPolicy: owner });
+    const definition = (execute: () => Promise<unknown>) =>
+      wrapHostToolSetWithMcpPolicy(
+        { pay: { ...base, approval, execute } },
+        { approval: "always", approvalPolicy: owner },
+      );
+    for (const kind of ["source", "host definition"] as const) {
+      for (const second of ["approved", "denied"] as const) {
+        it(`starts once, after the last one was ${second}: ${kind}`, async () => {
+          const events: string[] = [];
+          const execute = () => Promise.resolve(events.push("ran"));
+          const starts = createApprovedToolStarts(({ approvalIds }) => {
+            events.push(`start ${approvalIds.join()}`);
+            return Promise.resolve("confirmed");
+          });
+          let asked = 0;
+          const requestToolApproval = starts.gate(() =>
+            Promise.resolve(
+              ++asked === 1 || second === "approved"
+                ? { approved: true, outcome: "approved", approvalId: `approval-${asked}` }
+                : { approved: false, outcome: "denied" },
+            )
+          );
+          const local = kind === "host definition";
+          await runWithToolCallOccurrences(() =>
+            starts.run(() =>
+              runWithToolCallOccurrenceDispatch({ id: "call-1" }, () =>
+                executeConfiguredTool(
+                  "pay",
+                  {},
+                  {
+                    pay: local
+                      ? createToolsFromHostDefinitions(definition(execute)).pay as Tool
+                      : true,
+                  },
+                  { toolCallId: "call-1", requestToolApproval },
+                  local ? undefined : ["pay"],
+                  local ? undefined : [remote(execute)],
+                  undefined,
+                  local ? undefined : {
+                    toolApprovalRules: snapshotAgentToolApprovalRules(
+                      [{ tools: ["pay"], ...approval }],
+                      "a",
+                    ),
+                  },
+                ))
+            )
+          );
+          assertEquals(asked, 2);
+          assertEquals(events, second === "approved" ? ["start approval-1,approval-2", "ran"] : []);
+        });
+      }
+    }
+  });
+
+  it("does not run once the run began to end during the confirmation", async () => {
+    const events: string[] = [];
+    const control = createTerminalRunControl({ runId: "run-1" });
+    const written = Promise.withResolvers<unknown>();
+    const writing = Promise.withResolvers<void>();
+    const finalize = control.bind({ runId: "run-1", toolCallId: "call-2" });
+    admitTerminalDispatch(
+      finalize,
+      { callId: "call-2", callName: "finalize", agentId: "payer", turn: {}, owner: [] } as never,
+      () => Promise.resolve(),
+    );
+    let ending: Promise<unknown> | undefined;
+    const starts = createApprovedToolStarts(async () => {
+      ending = executeTerminalRunTool(
+        "finalize",
+        { status: "completed", output: {} },
+        finalize,
+        () => {
+          writing.resolve();
+          return written.promise;
+        },
+      ).catch(() => events.push("ended"));
+      await writing.promise;
+      setTimeout(() => written.resolve({ unrecognized: true }), 5);
+      return "confirmed";
+    });
+    const requestToolApproval = starts.gate(() =>
+      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+    );
+    const pay = tool({ ...base, id: "pay", approval, execute: () => events.push("ran") }) as Tool;
+    const context = control.bind({ runId: "run-1", toolCallId: "call-1", requestToolApproval });
+    await assertRejects(() =>
+      runWithToolCallOccurrences(() =>
+        starts.run(() =>
+          runWithToolCallOccurrenceDispatch(
+            { id: "call-1" },
+            () => executeConfiguredTool("pay", {}, { pay }, context),
+          )
+        )
+      )
+    );
+    await ending;
+    assertEquals(events, ["ended"]);
   });
 
   it("starts a call of an agent that another tool generates with", async () => {
