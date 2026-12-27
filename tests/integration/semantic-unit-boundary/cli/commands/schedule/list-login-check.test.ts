@@ -115,7 +115,7 @@ describe("schedule and webhook listings skip the linked-login check", () => {
     });
   }
 
-  function stored(source_trigger_id: string, status: string) {
+  function stored(source_trigger_id: string | null, status: string) {
     return {
       id: crypto.randomUUID(),
       definition_source: "source",
@@ -125,7 +125,12 @@ describe("schedule and webhook listings skip the linked-login check", () => {
     };
   }
 
-  for (const mode of ["local", "malformed response", "repeated cursor"]) {
+  for (const [mode, expectedRequests] of [
+    ["local", 0],
+    ["malformed response", 1],
+    ["missing trigger ID", 1],
+    ["repeated cursor", 2],
+  ] as const) {
     it(`keeps the original line for a nonempty listing with ${mode}`, async () => {
       const dir = await linkedProject(["daily"]);
       if (mode === "local") Deno.env.set("VERYFRONT_SERVICE_LAYER", "local");
@@ -133,19 +138,20 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       cliLogger.info = (line) => lines.push(String(line));
       let requests = 0;
       const cursor = crypto.randomUUID();
+      const trigger = mode === "missing trigger ID" ? null : "daily";
       installMockFetch(
         (() => {
           requests++;
           if (requests > 2) throw new Error("Repeated cursor");
           return Promise.resolve(Response.json({
-            data: [stored("daily", mode === "malformed response" ? "unknown" : "active")],
+            data: [stored(trigger, mode === "malformed response" ? "unknown" : "active")],
             page_info: { next: mode === "repeated cursor" ? cursor : null },
           }));
         }) as typeof fetch,
       );
       await handleSchedulesCommand({ _: ["schedules"] }, dir);
       assertEquals(lines, ["daily -> task:digest (0 8 * * *)"]);
-      assertEquals(requests, mode === "local" ? 0 : mode === "repeated cursor" ? 2 : 1);
+      assertEquals(requests, expectedRequests);
     });
   }
 
@@ -170,6 +176,7 @@ describe("schedule and webhook listings skip the linked-login check", () => {
               : {
                 data: [
                   daily,
+                  stored("weekly", "deleting"),
                   { ...stored("local", "paused"), runtime_target_kind: "environment" },
                   {
                     ...stored("local", "active"),
@@ -211,7 +218,7 @@ describe("schedule and webhook listings skip the linked-login check", () => {
       await list(dir);
       assertEquals(lines, [
         "daily -> task:digest (0 8 * * *) [stored: active]",
-        "local -> task:digest (0 8 * * *) [not stored]",
+        "local -> task:digest (0 8 * * *) [not stored on main]",
         "old -> task:digest (0 8 * * *) [stored: deleting]",
         "weekly -> task:digest (0 8 * * *) [stored: paused]",
       ]);

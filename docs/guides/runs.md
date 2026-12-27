@@ -339,7 +339,7 @@ definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
 Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
 For a linked project, each line shows the stored schedule status on the main
-branch (`active`, `paused`, or `deleting`) or `[not stored]` when no match exists.
+branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
 The CLI matches by source trigger ID, so a match does not confirm that you
 pushed your latest edits.
 

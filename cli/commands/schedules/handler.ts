@@ -45,6 +45,22 @@ function scheduleReader() {
   }
 }
 
+function indexSourceSchedules(
+  rows: StoredPage["data"],
+  stored: Map<string, StoredSchedule>,
+): boolean {
+  for (const row of rows) {
+    // Activation uses the main branch. A replacement can coexist with a deleting row.
+    const id = row.source_trigger_id;
+    if (row.definition_source !== "source" || row.runtime_target_kind !== "main_branch") continue;
+    if (!id) return false;
+    if (row.status !== "deleting" || !stored.has(id)) {
+      stored.set(id, { id: row.id, status: row.status });
+    }
+  }
+  return true;
+}
+
 async function listStoredSchedules(
   client: ApiClient,
   path: string,
@@ -57,15 +73,7 @@ async function listStoredSchedules(
     const page = getStoredPage().parse(
       await client.get(path, cursor ? { cursor } : undefined, { signal, retryPolicy: "none" }),
     );
-    for (const row of page.data) {
-      // Activation uses the main branch. A replacement can coexist with a deleting row.
-      const id = row.source_trigger_id;
-      if (row.definition_source !== "source" || row.runtime_target_kind !== "main_branch") continue;
-      if (!id) return;
-      if (row.status !== "deleting" || !stored.has(id)) {
-        stored.set(id, { id: row.id, status: row.status });
-      }
-    }
+    if (!indexSourceSchedules(page.data, stored)) return;
     cursor = page.page_info.next;
     if (cursor && seen.has(cursor)) return;
     if (cursor) seen.add(cursor);
@@ -78,7 +86,7 @@ function formatSchedule(schedule: ListedSchedule): string {
     `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
   const stored = schedule.storedSchedule;
   if (stored === undefined) return local;
-  return stored ? `${local} [stored: ${stored.status}]` : `${local} [not stored]`;
+  return stored ? `${local} [stored: ${stored.status}]` : `${local} [not stored on main]`;
 }
 
 export async function handleSchedulesCommand(
