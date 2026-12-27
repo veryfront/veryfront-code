@@ -205,10 +205,12 @@ workerSuite("project work in a project worker", () => {
 
   it("survives a promise a tool forgot, and an error thrown from a timer", async () => {
     const running = startWorker();
-    const { outcome } = await startEndless(running, callRequest("slow", { timeoutMs: 1_500 }));
+    // The deadline covers the start of the worker too, so start it before.
+    await resultOf(running, callRequest("echo"));
+    const { outcome } = await startEndless(running, callRequest("slow", { timeoutMs: 3_000 }));
     assertEquals(await resultOf(running, callRequest("forgets")), "finished");
     // The other call was not disturbed: it ends at its own deadline.
-    await assertRejects(() => outcome, VeryfrontError, "timed out after 1500ms");
+    await assertRejects(() => outcome, VeryfrontError, "timed out after 3000ms");
     assertEquals(await resultOf(running, callRequest("forgets")), "finished");
   });
 
@@ -311,8 +313,10 @@ workerSuite("project work in a project worker", () => {
 
   it("replaces a worker whose code blocks past a call's deadline", async () => {
     const running = startWorker(100);
-    const { outcome } = await startEndless(running, callRequest("spins", { timeoutMs: 1_000 }));
-    await assertRejects(() => outcome, VeryfrontError, "timed out after 1000ms");
+    // The deadline covers the start of the worker too, so start it before.
+    await resultOf(running, callRequest("echo"));
+    const { outcome } = await startEndless(running, callRequest("spins", { timeoutMs: 3_000 }));
+    await assertRejects(() => outcome, VeryfrontError, "timed out after 3000ms");
     assertEquals(running.status, "terminated");
   });
 });
