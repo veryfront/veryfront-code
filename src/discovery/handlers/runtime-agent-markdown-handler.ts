@@ -6,6 +6,7 @@ import {
 import { agentRegistry, registerAgent } from "../../agent/composition/index.ts";
 import { ensureError } from "#veryfront/errors";
 import type { DiscoveryResult, FileDiscoveryContext } from "../types.ts";
+import { DiscoveryUnavailableError } from "../types.ts";
 import { recordAgentSource } from "../agent-sources.ts";
 import { trackAgentPath } from "../discovery-utils.ts";
 import {
@@ -165,6 +166,7 @@ async function discoverMarkdownAgentCandidate(
       namespaceOwners,
     );
   } catch (error) {
+    if (error instanceof DiscoveryUnavailableError) throw error;
     result.errors.push({ file: candidate.file, error: ensureError(error) });
   }
 }

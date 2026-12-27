@@ -248,6 +248,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
   "tests/integration/security/isolated-agent-api-route.test.ts",
+  "tests/integration/security/isolated-agent-tools.test.ts",
   "tests/integration/security/isolated-streaming-api-route.test.ts",
   "tests/integration/security/project-work.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",

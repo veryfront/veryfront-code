@@ -103,7 +103,7 @@ class SkillRegistryInternal extends ScopedRegistryFacade<Skill> {
         scope?.agentId !== undefined && skill.ownerAgentId === scope.agentId,
       getSourcePath: (skill) => `${skill.rootPath}/SKILL.md`,
     });
-    assertResolvedSkillSelector(snapshot);
+    if (!skillsResolvedElsewhere) assertResolvedSkillSelector(snapshot);
     return snapshot;
   }
 
@@ -261,6 +261,16 @@ class SkillRegistry extends ScopedRegistryView<Skill> {
   hasVisibleSkills(scope?: AgentCapabilityScope): boolean {
     return this.#registry.hasVisibleSkills(scope);
   }
+}
+
+let skillsResolvedElsewhere = false;
+
+/**
+ * Accept skill selectors this process cannot resolve. For a process that has
+ * no skills and only describes agents: whoever runs them checks the selector.
+ */
+export function leaveSkillSelectorsUnresolved(): void {
+  skillsResolvedElsewhere = true;
 }
 
 export const skillRegistry = new SkillRegistry(skillRegistryInternal);

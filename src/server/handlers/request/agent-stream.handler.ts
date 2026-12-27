@@ -1,6 +1,8 @@
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
 import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   type CachedSourceObservation,
   observeCachedSource,
@@ -2190,6 +2192,7 @@ export class AgentStreamHandler extends BaseHandler {
           ? await observeCachedSource(projectScopedContext.adapter.fs)
           : undefined;
         const runtimeBaseAgent = resolveRuntimeBaseAgent(payload, agent);
+        if (isAgentIsolationEnabled()) assertWorkerAgentSupported(runtimeBaseAgent as Agent);
         const runtimeInput = sanitizeRuntimeRunAgentInput(
           toRuntimeRunAgentInput(payload),
           runtimeBaseAgent as Agent,
