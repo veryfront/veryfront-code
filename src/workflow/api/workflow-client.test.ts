@@ -2494,6 +2494,68 @@ describe("WorkflowClient", () => {
       });
     });
 
+    describe("bearer of a resumed run (veryfront-issue-inbox#4516)", () => {
+      const tokens: Array<string | undefined> = [];
+      const tokenTool: Tool = {
+        id: "token-tool",
+        type: "function",
+        description: "Capture the workflow tool bearer",
+        inputSchema: defineSchema((v) => v.object({}).passthrough())(),
+        execute: (_input, context) => {
+          tokens.push(context?.authToken);
+          return Promise.resolve({ ok: true });
+        },
+      };
+      const tenant = (token: string, projectId = "project-1", projectSlug = "tests-1d0745b0") => ({
+        projectSlug,
+        projectId,
+        token,
+        productionMode: false,
+        branch: "main",
+      });
+
+      beforeEach(() => {
+        tokens.length = 0;
+        client.register(workflow({
+          id: "tenant-resume-token-workflow",
+          steps: [
+            step("before", { tool: tokenTool }),
+            waitForApproval("handoff", { message: "Continue", approvers: ["bob@example.com"] }),
+            step("after", { tool: tokenTool }),
+          ],
+        }));
+      });
+
+      async function startAndApproveUnder(resumeContext?: ReturnType<typeof tenant>) {
+        const handle = await runWithRequestContext(
+          tenant("attempt-1-token"),
+          () =>
+            client.start("tenant-resume-token-workflow", {}, { startedBy: "alice@example.com" }),
+        );
+        await handle.settled();
+        const [approval] = await backend.getPendingApprovals(handle.runId);
+        assertExists(approval);
+        const approve = () => client.approve(handle.runId, approval.id, "bob@example.com");
+        await (resumeContext ? runWithRequestContext(resumeContext, approve) : approve());
+        await waitFor(async () => (await backend.getRun(handle.runId))?.status === "completed");
+      }
+
+      it("sends the resuming execution's bearer, not the first attempt's", async () => {
+        await startAndApproveUnder(tenant("attempt-2-token"));
+        assertEquals(tokens, ["attempt-1-token", "attempt-2-token"]);
+      });
+
+      it("keeps the stored bearer when another project resumes the run", async () => {
+        await startAndApproveUnder(tenant("other-project-token", "project-2", "other-project"));
+        assertEquals(tokens, ["attempt-1-token", "attempt-1-token"]);
+      });
+
+      it("keeps the stored bearer when the resume carries no request context", async () => {
+        await startAndApproveUnder();
+        assertEquals(tokens, ["attempt-1-token", "attempt-1-token"]);
+      });
+    });
+
     it("resolves project-scoped tools from stored tenant context when resuming a run", async () => {
       const scopedTool = createMockTool("scoped-tool", { result: "ok" });
       const scopedBackend = new MemoryBackend();

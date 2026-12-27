@@ -2,6 +2,10 @@ import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/test
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ToolApprovalGate, ToolApprovalRequest } from "#veryfront/tool/approval.ts";
 import { DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS, role } from "#veryfront/tool/approval.ts";
+import {
+  bindAccountApprovalRules,
+  readAccountApprovalRules,
+} from "#veryfront/tool/account-approval-rules.ts";
 import { APPROVAL_WAIT_REPORT_MARGIN_MS } from "./approval-wait-budget.ts";
 import { holdToolApprovalWaits, type ToolApprovalWaitClock } from "./tool-approval-wait.ts";
 
@@ -74,6 +78,15 @@ function pendingGate() {
 }
 
 describe("project tool approval waits", () => {
+  it("applies the account rules of the gate it holds", async () => {
+    const rules = [{ tools: ["refund"], policy: { quorum: 2 } }];
+    const { gate } = pendingGate();
+    bindAccountApprovalRules(gate, () => Promise.resolve(rules));
+    const held = holdToolApprovalWaits(gate, { holdApprovalWait: () => () => {} });
+    assertEquals(held === gate, false);
+    assertEquals(await readAccountApprovalRules(held), rules);
+  });
+
   it("pauses the session's budget until the checker decides, by the request's own expiry", async () => {
     for (
       const [expiresInSeconds, expiresInMs] of [

@@ -1267,3 +1267,57 @@ it("previews signatures for available and deferred group members without loading
   ]);
   assert(preview.nextStep.includes("query"));
 });
+
+it("offers a listing query that loads only one of eight Evals schemas", async () => {
+  const name = "veryfront__list_evals";
+  const names = [
+    "create_eval",
+    "get_eval",
+    "list_eval_runs",
+    "list_evals",
+    "get_eval_run",
+    "get_eval_source",
+    "run_eval",
+    "update_eval",
+  ].map((id) => `veryfront__${id}`);
+  const model = scriptedModel([
+    { toolCalls: [{ id: "search", name: "veryfront__tool_search", input: { query: name } }] },
+    { toolCalls: [{ id: "list", name, input: {} }] },
+    { text: "Done." },
+  ], { modelId: "hosted/list-evals", only: "generate" });
+  const executed: string[] = [];
+  const assistant = agent(
+    {
+      id: "list-evals",
+      model: "hosted/list-evals",
+      system: "Use tools.",
+      skills: false,
+      tools: true,
+      __vfAllowedRemoteTools: names,
+      __vfRemoteToolSources: [markTrustedPlatformSource({
+        id: "platform",
+        listTools: () =>
+          Promise.resolve(names.map((id): ToolDefinition => ({
+            name: id,
+            discovery: { version: 1, type: "platform", domain: "agents", resource: "Evals" },
+            description: "Eval operation",
+            parameters: { type: "object", properties: { limit: { type: "integer" } } },
+          }))),
+        executeTool: (id: string) => {
+          executed.push(id);
+          return Promise.resolve({ data: [] });
+        },
+      })],
+      maxSteps: 3,
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig & RuntimeToolFilterConfig,
+  );
+  const response = await assistant.generate({ input: "Which evals are defined in this project?" });
+  assert(model.systemPrompts()[0]!.includes(
+    'query: "veryfront__agents__evals__" (8 tools), list only: "veryfront__list_evals"',
+  ));
+  assertEquals(model.systemPrompts()[1]!.includes("list only:"), false);
+  assertEquals(model.toolNames(1).filter((id) => names.includes(id)), [name]);
+  assertEquals(response.toolCalls.map((call) => call.status), ["completed", "completed"]);
+  assertEquals(executed, [name]);
+});

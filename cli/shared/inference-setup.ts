@@ -13,3 +13,5 @@ export {
   NO_INFERENCE_HEADING,
   PROVIDER_KEY_ENV_NAMES,
 } from "../../src/agent/inference-setup.ts";
+
+export { missingCloudProjectHint } from "../../src/agent/inference-diagnostics.ts";

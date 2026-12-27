@@ -1,4 +1,6 @@
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
+import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import { privateArtifactText as privateText } from "./private-artifact-text.ts";
 import {
   filterPrivateArray,
@@ -12,7 +14,10 @@ import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { isErroredToolExecutionResult, type RemoteToolSource } from "#veryfront/tool";
 import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
-import { isHostedChildCreateFileAlreadyExistsResult } from "../hosted/child-artifact-support.ts";
+import {
+  isApprovalRefusal,
+  isHostedChildCreateFileAlreadyExistsResult,
+} from "../hosted/child-artifact-support.ts";
 import {
   buildDefaultResearchArtifactPathReminder,
   buildDefaultResearchArtifactPaths,
@@ -344,6 +349,21 @@ export function shouldRetryCreateResearchArtifactAsUpdate(input: {
   return path === topicRootPath || privateText.startsWith(path, `${topicRootPath}/`);
 }
 
+/** Whether no account rule covers a copy with `toolName`. Rules that cannot be read leave it out: the write is done. */
+async function mayCopy(
+  context: Record<string, unknown> | undefined,
+  toolName: string,
+): Promise<boolean> {
+  try {
+    return await accountRulesAllowFallback(context, toolName);
+  } catch (error) {
+    agentLogger.warn("Left out the run's copy of a research report: account rules unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 /** Mirror default research run artifact helper. */
 export async function mirrorDefaultResearchRunArtifact(input: {
   toolName: string;
@@ -380,6 +400,9 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     return;
   }
 
+  // The copy is a write of its own that nobody was asked about, so an account rule on the tool leaves it out.
+  if (!await mayCopy(input.executeContext, input.toolName)) return;
+
   const mirroredInput: Record<string, unknown> = {
     ...input.toolInput,
     [pathFieldOf(input.toolInput)]: canonicalRunPath,
@@ -394,7 +417,8 @@ export async function mirrorDefaultResearchRunArtifact(input: {
   } catch (error) {
     if (
       platformMcpLegacyName(input.toolName) === "create_file" &&
-      isHostedChildCreateFileAlreadyExistsResult(error)
+      isHostedChildCreateFileAlreadyExistsResult(error) &&
+      await accountRulesAllowFallback(input.executeContext, "update_file")
     ) {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
@@ -434,7 +458,10 @@ export function createDefaultResearchRunArtifactMirrorHandler(input: {
     context?: Record<string, unknown>;
   }): Promise<void> => {
     const remoteToolSource = input.remoteToolSource;
-    if (!remoteToolSource || isErroredToolExecutionResult(request.result)) {
+    if (
+      !remoteToolSource || isErroredToolExecutionResult(request.result) ||
+      isApprovalRefusal(request.result)
+    ) {
       return;
     }
 

@@ -408,6 +408,40 @@ import {
 | `EvalReportExportSuccess`      | Successful exporter result.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/eval/eval-report-exporter.ts) |
 | `EvalReportExportTraceContext` | Trace correlation fields that connect eval exports to runtime spans.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/eval/eval-report-exporter.ts) |
 
+### `veryfront/extensions/ext-eval-report-mlflow`
+
+**Beta:** this import path can change in a minor release.
+
+ext-eval-report-mlflow: MLflow Tracking transport for eval report exports. The extension resolves the core `EvalReportExporterRegistry` contract during setup and registers one `EvalReportExporter` that writes a completed Veryfront `EvalReport` to MLflow as a run.
+
+```ts
+import {
+  createEvalReportMlflowExporter,
+  default as defaultExport,
+  EvalReportMlflowExporter,
+} from "veryfront/extensions/ext-eval-report-mlflow";
+```
+
+#### Functions
+
+| Name                             | Description                                                            | Source                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `createEvalReportMlflowExporter` | Create a report exporter for an explicitly configured MLflow endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+| `default`                        | Register the MLflow report exporter in a Veryfront project config.     | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+
+#### Classes
+
+| Name                       | Description                                       | Source                                                                                                         |
+| -------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `EvalReportMlflowExporter` | Writes completed eval reports to MLflow Tracking. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+
+#### Types
+
+| Name                              | Description                                               | Source                                                                                                         |
+| --------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `EvalReportMlflowExtensionConfig` | Settings for registering the MLflow eval report exporter. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+| `MlflowArtifactUploadResult`      | Location returned by an MLflow artifact upload.           | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+
 ### `veryfront/extensions/image`
 
 **Beta:** this import path can change in a minor release.
