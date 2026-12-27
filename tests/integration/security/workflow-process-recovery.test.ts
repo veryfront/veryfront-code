@@ -85,13 +85,13 @@ class Server {
   }
 
   /** Wait for a line that `pattern` matches, after the last one this found. */
-  async #next(pattern: RegExp): Promise<RegExpMatchArray> {
+  async #next(pattern: RegExp): Promise<RegExpExecArray> {
     const { promise: late, reject } = Promise.withResolvers<never>();
     const timer = setTimeout(() => reject(new Error(`No ${pattern}\n${this.log}`)), TIMEOUT_MS);
     try {
       while (true) {
         for (let index = this.#used; index < this.#lines.length; index++) {
-          const match = this.#lines[index]!.match(pattern);
+          const match = pattern.exec(this.#lines[index]!);
           if (match) {
             this.#used = index + 1;
             return match;

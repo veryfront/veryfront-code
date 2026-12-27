@@ -199,6 +199,32 @@ export async function discoverWorkflows(
   });
 }
 
+/** Read the exports of one file in the order of their names. */
+function readFileExports<T extends { id: string }>(
+  exports: WorkflowFileExport<T>[],
+  filePath: string,
+  { workflows, errors }: WorkflowDiscoveryResult<T & FoundWorkflow>,
+  debug: boolean,
+): void {
+  sortValues(exports, (left, right) => compareText(left.exportName, right.exportName));
+  for (let index = 0; index < exports.length; index++) {
+    const { exportName, read } = exports[index]!;
+    try {
+      const workflow = read();
+      if (!workflow) continue;
+      append(workflows, { ...workflow, filePath, exportName });
+
+      if (debug) {
+        logger.info(
+          `[WorkflowDiscovery] Found workflow "${workflow.id}" in ${filePath} (export: ${exportName})`,
+        );
+      }
+    } catch (error) {
+      append(errors, { filePath, error: toErrorMessage(error) });
+    }
+  }
+}
+
 /**
  * Discover the workflows of a project from files that `readFile` reads. It may evaluate them in
  * another process. A `DiscoveryUnavailableError` ends the discovery, because it says nothing about
@@ -218,26 +244,6 @@ export async function discoverWorkflowsWith<T extends { id: string }>(
 
   const workflows: (T & FoundWorkflow)[] = [];
   const errors: Array<{ filePath: string; error: string }> = [];
-
-  const acceptFileExports = (exports: WorkflowFileExport<T>[], file: { path: string }) => {
-    sortValues(exports, (left, right) => compareText(left.exportName, right.exportName));
-    for (let exportIndex = 0; exportIndex < exports.length; exportIndex++) {
-      const { exportName, read } = exports[exportIndex]!;
-      try {
-        const workflow = read();
-        if (!workflow) continue;
-        append(workflows, { ...workflow, filePath: file.path, exportName });
-
-        if (debug) {
-          logger.info(
-            `[WorkflowDiscovery] Found workflow "${workflow.id}" in ${file.path} (export: ${exportName})`,
-          );
-        }
-      } catch (error) {
-        append(errors, { filePath: file.path, error: toErrorMessage(error) });
-      }
-    }
-  };
 
   let baseDir = configuredWorkflowsDir;
 
@@ -278,7 +284,7 @@ export async function discoverWorkflowsWith<T extends { id: string }>(
     for (let fileIndex = 0; fileIndex < files.length; fileIndex++) {
       const file = files[fileIndex]!;
       try {
-        acceptFileExports(await readFile(file.path), file);
+        readFileExports(await readFile(file.path), file.path, { workflows, errors }, debug);
       } catch (error) {
         if (error instanceof DiscoveryUnavailableError) throw error;
         const errorMsg = toErrorMessage(error);
