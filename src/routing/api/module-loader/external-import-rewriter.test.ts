@@ -24,6 +24,18 @@ import {
   rewriteExternalImports,
   rewriteNodeExternalImports,
 } from "./external-import-rewriter.ts";
+import { ProjectBoundaryViolationError } from "./project-source-snapshot.ts";
+
+const reducedPackage = {
+  packageUrl: new URL("file:///opt/host/node_modules/veryfront/package.json"),
+  exports: {
+    "./agent": { import: "./esm/src/agent/public.js" },
+    "./tool": { import: "./esm/src/tool/index.js" },
+  },
+};
+
+const rewriteNodeImports: typeof rewriteDenoVeryfrontImports = (code, projectDir, fs, options) =>
+  rewriteNodeExternalImports(code, projectDir, fs, new Map(), options);
 
 function createFakeFileSystem(files: Record<string, string>): FileSystem {
   return {
@@ -395,7 +407,7 @@ describe("external-import-rewriter", () => {
         `const agentModule = import("veryfront/agent");`,
       ].join("\n");
 
-      const out = await rewriteDenoVeryfrontImports(source);
+      const out = await rewriteDenoVeryfrontImports(source, "/srv/app", createFakeFileSystem({}));
 
       assertStringIncludes(
         out,
@@ -529,36 +541,56 @@ describe("external-import-rewriter", () => {
       assertEquals(out.includes(`"veryfront/knowledge"`), false);
     });
 
-    it("keeps earlier framework imports of a project without its own copy", async () => {
-      const runningPackage = {
-        packageUrl: new URL("file:///opt/host/node_modules/veryfront/package.json"),
-        exports: { "./agent": { import: "./esm/src/agent/public.js" } },
-      };
-      const rewrite = (files: Record<string, string>) =>
-        rewriteNodeExternalImports(
+    for (
+      const [host, rewriteImports] of [
+        ["Node", rewriteNodeImports],
+        ["Deno", rewriteDenoVeryfrontImports],
+      ] as const
+    ) {
+      it(`keeps earlier framework imports of a hosted project on ${host}`, async () => {
+        const out = await rewriteImports(
           [
             `import { createConversationRecord } from "veryfront/agent";`,
             `import { NOT_FOUND } from "veryfront/errors/general";`,
           ].join("\n"),
           "/srv/app",
-          createFakeFileSystem(files),
-          new Map(),
-          { loadRunningPackage: () => Promise.resolve(runningPackage) },
+          createFakeFileSystem({}),
+          { loadRunningPackage: () => Promise.resolve(reducedPackage) },
         );
-
-      const hosted = await rewrite({});
-      assertStringIncludes(hosted, "/opt/host/node_modules/veryfront/esm/src/agent/index.js");
-      assertStringIncludes(hosted, "veryfront/esm/src/errors/error-registry/general.js");
-
-      // A project that installs the package gets the exports of its version.
-      const installed = await rewrite({
-        "/srv/app/node_modules/veryfront/package.json": JSON.stringify({
-          exports: { "./agent": { import: "./esm/src/agent/public.js" } },
-        }),
+        assertStringIncludes(out, "/opt/host/node_modules/veryfront/esm/src/agent/index.js");
+        assertStringIncludes(out, "veryfront/esm/src/errors/error-registry/general.js");
       });
-      assertStringIncludes(installed, "/opt/host/node_modules/veryfront/esm/src/agent/public.js");
-      assertStringIncludes(installed, `from "veryfront/errors/general"`);
-    });
+
+      it(`gives a project with its own package the reduced exports on ${host}`, async () => {
+        const out = await rewriteImports(
+          `import { agent } from "veryfront/agent";`,
+          "/srv/app",
+          createFakeFileSystem({
+            "/srv/app/node_modules/veryfront/package.json": JSON.stringify({
+              exports: { "./agent": { import: "./esm/src/agent/public.js" } },
+            }),
+          }),
+          { loadRunningPackage: () => Promise.resolve(reducedPackage) },
+        );
+        assertStringIncludes(out, "/opt/host/node_modules/veryfront/esm/src/agent/public.js");
+      });
+
+      it(`resolves imports when the project links its package from outside on ${host}`, async () => {
+        const fs = createFakeFileSystem({});
+        fs.readTextFile = () => Promise.reject(new ProjectBoundaryViolationError("outside"));
+        const out = await rewriteImports(
+          [
+            `import { agent } from "veryfront/agent";`,
+            `import { tool } from "veryfront/tool";`,
+          ].join("\n"),
+          "/srv/app",
+          fs,
+          { loadRunningPackage: () => Promise.resolve(reducedPackage) },
+        );
+        assertStringIncludes(out, "/opt/host/node_modules/veryfront/esm/src/agent/public.js");
+        assertStringIncludes(out, "/opt/host/node_modules/veryfront/esm/src/tool/index.js");
+      });
+    }
 
     it("still falls back when the running package throws an unprintable value", async () => {
       // The warning converts what was thrown to text; a value that cannot be

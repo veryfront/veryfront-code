@@ -201,7 +201,9 @@ function getInstalledVeryfrontPackageUrl(moduleUrl: string): string | null {
 
 /** @internal Resolve from the same package scope that rewrites discovery modules. */
 export function resolveDiscoveryRuntimeImport(specifier: string): string {
-  return (isNode ? resolveEarlierFrameworkImport(specifier) : null) ??
+  // Only the npm package lacks the import map that keeps earlier imports working.
+  const usesPackageExports = isNode || import.meta.url.endsWith(".js");
+  return (usesPackageExports ? resolveEarlierFrameworkImport(specifier) : null) ??
     import.meta.resolve(specifier);
 }
 
