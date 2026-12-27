@@ -116,6 +116,7 @@ import {
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  ProjectWorkKind,
   RenderSSRRequest,
   RouteStreamBreach,
   RouteStreamLimits,
@@ -415,22 +416,42 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
   ? Deno.realPathSync.bind(Deno)
   : undefined;
 
+/** Separates a worker key from the number of the worker that succeeds it. */
+const SUCCESSOR_KEY_SEPARATOR = "#successor=";
+
+/** The key callers use for a worker, whether it is the first or a successor. */
+function callerWorkerKey(workerKey: string): string {
+  const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
+  return index === -1 ? workerKey : workerKey.slice(0, index);
+}
+
 /** The kind of work a worker does; thread limits are counted per kind. */
-type WorkerWorkKind = "api" | "data" | "render";
+type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
+
+const PROJECT_WORK_KINDS = ["agent"] as const satisfies readonly ProjectWorkKind[];
+
+function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
+  return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
+}
 
 function workKindOf(request: WorkerRequest): WorkerWorkKind {
   if (request.type === "render-ssr") return "render";
   if (request.type === "fetch-data") return "data";
+  if (request.type === "run-work") return request.kind;
   return "api";
 }
 
 interface PoolEntry {
+  /** The key this worker is pooled under; for work it may be a successor's. */
+  workerKey: string;
   worker: ProjectWorker;
   lastAccessedAt: number;
   createdAt: number;
   readPaths: string[];
   rendererModuleUrl: string | null;
   activeRequests: number;
+  /** Active requests that were cancelled and whose project code did not stop in time. */
+  overdueRequests: number;
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
@@ -865,14 +886,17 @@ function captureIsolatedSsrRendererAdmission(value: unknown): IsolatedSsrRendere
   });
 }
 
-function isRouteRequest(request: WorkerRequest): boolean {
-  return request.type === "execute-app-route" || request.type === "execute-pages-route";
+/** Requests a worker can stop on their own, without being replaced. */
+function isCancellableRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route" ||
+    request.type === "run-work";
 }
 
-function isPreparedApiRequest(request: WorkerRequest): boolean {
+function hasPreparedModule(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
     request.type === "inspect-api-route-methods" ||
+    request.type === "run-work" ||
     (request.type === "fetch-data" && request.module !== undefined);
 }
 
@@ -1165,12 +1189,14 @@ export class WorkerPool {
       resolveRetired = resolve;
     });
     const entry: PoolEntry = {
+      workerKey: projectId,
       worker,
       lastAccessedAt: now,
       createdAt: now,
       readPaths: normalizedReadPaths,
       rendererModuleUrl,
       activeRequests: 0,
+      overdueRequests: 0,
       retirementRequested: false,
       releaseIdleListener: () => {},
       shutdown: null,
@@ -1238,11 +1264,13 @@ export class WorkerPool {
         const projectKey = callerProjectKey ??
           projectKeyOf(projectId, normalizeReadPaths(readPaths));
         const kind = workKindOf(request);
-        const canRetryCapacity = isPreparedApiRequest(request);
+        const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
 
+        const isWork = request.type === "run-work";
         while (true) {
-          const retiringEntry = this.pool.get(projectId);
+          // Work never waits for a worker to retire; admission picks a successor.
+          const retiringEntry = isWork ? undefined : this.pool.get(projectId);
           if (
             canRetryCapacity &&
             retiringEntry?.preparedModuleCapacityReached
@@ -1273,6 +1301,7 @@ export class WorkerPool {
             const current = this.pool.get(projectId);
             if (
               canRetryCapacity &&
+              !isWork &&
               !capacityRolloverConsumed &&
               current?.preparedModuleCapacityReached
             ) {
@@ -1284,7 +1313,7 @@ export class WorkerPool {
           }
 
           const response = await this.runForCaller(
-            projectId,
+            entry.workerKey,
             entry,
             request,
             signal,
@@ -1305,11 +1334,31 @@ export class WorkerPool {
           }
 
           capacityRolloverConsumed = true;
-          await entry.retired;
+          if (!isWork) await entry.retired;
         }
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /**
+   * The key of the worker that takes a new work request. A worker that has to
+   * be replaced first finishes what it runs, which can take minutes for work.
+   * New work then starts on a successor.
+   */
+  private workerKeyForWork(workerKey: string): string {
+    let free: string | undefined;
+    for (let number = 1; number <= this.config.maxWorkersPerProject; number++) {
+      const key = number === 1 ? workerKey : `${workerKey}${SUCCESSOR_KEY_SEPARATOR}${number}`;
+      const entry = this.pool.get(key);
+      if (entry && !entry.retirementRequested && !this.isTerminal(entry)) {
+        if (!this.shouldRecycle(entry)) return key;
+        if (this.isBusy(entry)) this.requestRetirement(key, entry, this.recycleReason(entry));
+      }
+      // Admission replaces a worker that is idle and due.
+      if (!entry || !this.isBusy(entry)) free ??= key;
+    }
+    return free ?? workerKey;
   }
 
   /**
@@ -1438,11 +1487,11 @@ export class WorkerPool {
    * Evict a specific project's worker.
    */
   evictWorker(projectId: string): void {
-    this.markQueuedForRetirement((workerKey) => workerKey === projectId);
-    const entry = this.pool.get(projectId);
-    if (!entry) return;
-
-    this.requestRetirement(projectId, entry, "explicit");
+    this.markQueuedForRetirement((workerKey) => callerWorkerKey(workerKey) === projectId);
+    for (const [workerKey, entry] of [...this.pool.entries()]) {
+      if (callerWorkerKey(workerKey) !== projectId) continue;
+      if (this.pool.get(workerKey) === entry) this.requestRetirement(workerKey, entry, "explicit");
+    }
   }
 
   /**
@@ -1456,12 +1505,13 @@ export class WorkerPool {
     if (!scopeId) return;
 
     this.markQueuedForRetirement((workerKey) =>
-      workerKey === scopeId || isWorkerGenerationInScope(workerKey, scopeId)
+      callerWorkerKey(workerKey) === scopeId ||
+      isWorkerGenerationInScope(callerWorkerKey(workerKey), scopeId)
     );
     for (const [projectId, entry] of [...this.pool.entries()]) {
       if (
-        projectId !== scopeId &&
-        !isWorkerGenerationInScope(projectId, scopeId)
+        callerWorkerKey(projectId) !== scopeId &&
+        !isWorkerGenerationInScope(callerWorkerKey(projectId), scopeId)
       ) {
         continue;
       }
@@ -1908,10 +1958,15 @@ export class WorkerPool {
     return count;
   }
 
-  /** Busy worker threads a project holds for one kind of work. */
+  /**
+   * Busy worker threads a project holds for one kind of work. A worker that
+   * only finishes work its successor no longer takes is left out, or the
+   * successor could not start.
+   */
   private countProjectBusyThreads(projectKey: string, kind: WorkerWorkKind): number {
     let count = 0;
     for (const entry of this.pool.values()) {
+      if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
         count++;
       }
@@ -2019,12 +2074,14 @@ export class WorkerPool {
   }
 
   private admitRequest(
-    projectId: string,
+    callerKey: string,
     readPaths: string[],
     renderer: IsolatedSsrRendererAdmission | undefined,
     projectKey: string,
     kind: WorkerWorkKind,
   ): PoolEntry {
+    // Chosen at admission, so queued work follows a worker that retires meanwhile.
+    const projectId = isProjectWorkKind(kind) ? this.workerKeyForWork(callerKey) : callerKey;
     const existing = this.pool.get(projectId);
     const reusable = existing !== undefined &&
       this.canReuseFor(existing, readPaths, renderer);
@@ -2248,7 +2305,7 @@ export class WorkerPool {
       if (queued.retireAfterAdmission) {
         // Its scope was evicted while it waited: serve it, then retire the
         // worker so the obsolete generation does not stay resident.
-        this.requestRetirement(queued.workerKey, entry, "scope_eviction");
+        this.requestRetirement(entry.workerKey, entry, "scope_eviction");
       }
       queued.resolve(entry);
       return true;
@@ -2295,9 +2352,10 @@ export class WorkerPool {
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
-    const workerCancels = isRouteRequest(request);
+    const workerCancels = isCancellableRequest(request);
     let bodyEnded: Promise<unknown> | undefined;
     let workerSettled: Promise<void> | undefined;
+    let lingers: Promise<void> | undefined;
     let released = false;
     const onAbort = () => {
       if (!signal) return;
@@ -2312,7 +2370,14 @@ export class WorkerPool {
       const pending = entry.worker.execute(request, {
         hostServices,
         ...(workerCancels
-          ? { signal, onStreamBreach: (kind) => this.breachStream(projectId, entry, kind) }
+          ? {
+            signal,
+            onStreamBreach: (kind) => this.breachStream(projectId, entry, kind),
+            onWorkLingers: (settled) => {
+              lingers = settled;
+              this.watchLingeringWork(projectId, entry, settled);
+            },
+          }
           : {}),
       });
       workerSettled = settlementOf(pending);
@@ -2321,16 +2386,69 @@ export class WorkerPool {
     try {
       signal?.throwIfAborted();
       signal?.addEventListener("abort", onAbort, { once: true });
-      const response = await this.runAdmitted(projectId, entry, run, release.promise);
+      const response = await this.runAdmitted(
+        projectId,
+        entry,
+        run,
+        release.promise,
+        this.workWallTimeMs(request),
+      );
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
+      }
+      // Alone on its worker, a failed module gets a fresh worker for its next use.
+      if (response.type === "error" && response.moduleFailed && entry.activeRequests === 1) {
+        this.requestRetirement(projectId, entry, "module_failed");
       }
       if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      this.completeAfter(projectId, entry, bodyEnded ?? (released ? workerSettled : undefined));
+      const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      this.completeAfter(projectId, entry, bodyEnded ?? settled);
     }
+  }
+
+  /**
+   * Bound cancelled work whose project code keeps running. After the grace
+   * period its worker takes no new work, and it stops as soon as only such
+   * code is left. Other requests on the worker finish first.
+   */
+  private watchLingeringWork(
+    projectId: string,
+    entry: PoolEntry,
+    settled: Promise<void>,
+  ): void {
+    let overdue = false;
+    const timer = setTimeout(() => {
+      overdue = true;
+      entry.overdueRequests++;
+      this.requestRetirement(projectId, entry, "cancelled_work_running");
+      this.stopOverdueWorker(entry);
+    }, this.config.streamCancelGraceMs);
+    void settled.then(() => {
+      clearTimeout(timer);
+      if (overdue) entry.overdueRequests--;
+    });
+  }
+
+  private stopOverdueWorker(entry: PoolEntry): void {
+    if (entry.overdueRequests === 0 || entry.activeRequests > entry.overdueRequests) return;
+    if (this.isTerminal(entry)) return;
+    logger.warn("Worker terminated because cancelled work did not stop");
+    void this.terminateEntry(entry);
+  }
+
+  /**
+   * The wall-time budget of a work request, which brings its own deadline. Its
+   * worker stops it at that deadline; the budget covers a worker that does not.
+   */
+  private workWallTimeMs(request: WorkerRequest): number | undefined {
+    if (request.type !== "run-work") return undefined;
+    return Math.min(
+      request.timeoutMs + 2 * this.config.streamCancelGraceMs,
+      MAX_TIMER_DELAY_MS,
+    );
   }
 
   /**
@@ -2391,8 +2509,8 @@ export class WorkerPool {
     projectId: string,
     entry: PoolEntry,
     onOverrun: (error: WorkerPoolLimitError) => void,
+    budgetMs: number = this.config.requestWallTimeMs,
   ): ReturnType<typeof setTimeout> {
-    const budgetMs = this.config.requestWallTimeMs;
     return setTimeout(() => {
       if (entry.limitBreach) return;
       onOverrun(
@@ -2422,11 +2540,12 @@ export class WorkerPool {
     entry: PoolEntry,
     work: () => Promise<T>,
     released?: Promise<never>,
+    budgetMs?: number,
   ): Promise<T> {
     let overrun: WorkerPoolLimitError | undefined;
     const timer = this.startWallTimeBudget(projectId, entry, (error) => {
       overrun = error;
-    });
+    }, budgetMs);
     let pending: Promise<T> | undefined;
     let callerReleased = false;
     try {
@@ -2480,6 +2599,7 @@ export class WorkerPool {
       entry.busySince = null;
     }
     try {
+      this.stopOverdueWorker(entry);
       this.settleCompletedRequest(projectId, entry);
     } finally {
       this.pumpQueue();

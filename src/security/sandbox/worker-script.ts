@@ -25,7 +25,10 @@ import type {
   InspectApiRouteMethodsRequest,
   IsolatedHeadRegistration,
   PreparedWorkerModule,
+  ProjectWorkEnvironment,
+  ProjectWorkKind,
   RenderSSRRequest,
+  RunWorkRequest,
   SerializedDataContext,
   SerializedDataResult,
   SerializedError,
@@ -51,8 +54,11 @@ import type {
   WorkerStreamCredit,
   WorkerStreamEnd,
   WorkerStreamFrame,
+  WorkerWorkResultResponse,
+  WorkerWorkSettled,
 } from "./worker-types.ts";
 import {
+  MAX_PROJECT_WORK_JSON_BYTES,
   MAX_WORKER_BODY_BYTES,
   MAX_WORKER_HOST_CALL_NAME_CHARS,
   MAX_WORKER_MODULE_SOURCE_BYTES,
@@ -109,6 +115,8 @@ import {
   serializeRouteResponse,
   type StreamedRouteResponse,
 } from "#veryfront/routing/api/response-normalization.ts";
+import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import type { ProjectWorkHandler } from "./project-work-handler.ts";
 import { installWorkerConsole, runWithWorkerConsole } from "./worker-console.ts";
 import { createWorkerExitControls } from "./worker-exit-controls.ts";
 import { composeIsolatedPage, publishWorkerRenderReact } from "./worker-page-render.ts";
@@ -143,6 +151,7 @@ import {
   callWorkerHost,
   holdWorkerRequest,
   installWorkerHostCallSender,
+  runWithQueuedWorkerHostCalls,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
   settleWorkerRequestHolds,
@@ -158,6 +167,7 @@ type InitializeEgressMessage = {
 };
 
 const apply = Reflect.apply;
+const nativeConsoleError = console.error.bind(console);
 const cloneStructuredValue = globalThis.structuredClone.bind(globalThis);
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const eventTargetAddEventListener = EventTarget.prototype.addEventListener;
@@ -242,6 +252,7 @@ const setAdd = Set.prototype.add;
 const setHas = Set.prototype.has;
 const setSizeGetter = getOwnPropertyDescriptor(Set.prototype, "size")?.get;
 const NULL_BODY_STATUSES = new NativeSet([101, 103, 204, 205, 304]);
+const jsonParse = JSON.parse;
 const jsonStringify = JSON.stringify;
 const functionHasInstance = Function.prototype[Symbol.hasInstance];
 const arraySort = Array.prototype.sort;
@@ -303,6 +314,8 @@ let postControlPortMessage:
 let closeWorkerProcess: (() => void) | null = null;
 let workerWireGeneration: string | null = null;
 let unhandledWorkerFaultClosed = false;
+/** Set by the first work request. Only that work leaves faults to outlive its request. */
+let survivesUnhandledFaults = false;
 
 interface SSRExecutionContext {
   readonly id: string;
@@ -327,6 +340,11 @@ const MAX_SSR_WIRE_TOKEN_CHARS = 256;
 
 function containUnhandledWorkerFault(event: Event): void {
   apply(eventPreventDefault, event, []);
+  if (survivesUnhandledFaults) {
+    // One forgotten promise must not stop the other work this worker runs.
+    logUnhandledProjectFault();
+    return;
+  }
   if (unhandledWorkerFaultClosed) return;
   unhandledWorkerFaultClosed = true;
 
@@ -339,6 +357,15 @@ function containUnhandledWorkerFault(event: Event): void {
     }
   } catch {
     // The protected close wrapper invokes the native close in a finally block.
+  }
+}
+
+/** The fault's text is project data and may hold secrets, so only the event is logged. */
+function logUnhandledProjectFault(): void {
+  try {
+    nativeConsoleError("[project-worker] Unhandled error in project code; the worker continues");
+  } catch {
+    // Logging must not fail the worker.
   }
 }
 
@@ -2049,17 +2076,21 @@ function readRouteWorkerRequest(
   return { request, sourceIntegrationPolicy, applicationIdentity };
 }
 
-function snapshotRouteWorkerRequestHead(request: DataRecord) {
+function snapshotConsoleLevelMask(request: DataRecord): number | undefined {
   const mask = readOptionalDataProperty(request, "consoleLevelMask");
+  if (!mask.present || mask.value === undefined) return undefined;
   if (
-    mask.present &&
-    (typeof mask.value !== "number" || mask.value < 0 || mask.value > 15 ||
-      (mask.value | 0) !== mask.value)
+    typeof mask.value !== "number" || mask.value < 0 || mask.value > 15 ||
+    (mask.value | 0) !== mask.value
   ) {
     return invalidWorkerRequest("consoleLevelMask");
   }
+  return mask.value;
+}
+
+function snapshotRouteWorkerRequestHead(request: DataRecord) {
   return {
-    consoleLevelMask: mask.present ? mask.value as number : undefined,
+    consoleLevelMask: snapshotConsoleLevelMask(request),
     traceparent: readOptionalDataProperty(request, "traceparent").present
       ? requireString(readDataProperty(request, "traceparent"), "traceparent", 55, false)
       : undefined,
@@ -2359,6 +2390,62 @@ function snapshotPreparedPageRender(
  *
  * @internal Exported for deterministic boundary regression tests.
  */
+function snapshotWorkEnvironment(value: unknown): ProjectWorkEnvironment {
+  const record = requireRecordShape(
+    value,
+    [],
+    ["projectId", "projectSlug", "environmentId"],
+    "environment",
+  );
+  const read = (key: keyof ProjectWorkEnvironment): string | undefined =>
+    snapshotOptionalString(record, key, MAX_WORKER_REQUEST_ID_CHARS);
+  const projectId = read("projectId");
+  const projectSlug = read("projectSlug");
+  const environmentId = read("environmentId");
+  return {
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(projectSlug === undefined ? {} : { projectSlug }),
+    ...(environmentId === undefined ? {} : { environmentId }),
+  };
+}
+
+function snapshotRunWorkRequest(cloned: unknown, envelope: DataRecord): RunWorkRequest {
+  const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(envelope);
+  const request = requireRecordShape(
+    cloned,
+    ["type", "id", "kind", "module", "input", "timeoutMs", "sourceIntegrationPolicy"],
+    ["projectEnv", "environment", "skills", "consoleLevelMask"],
+    "payload",
+  );
+  const kind = readDataProperty(request, "kind");
+  if (kind !== "agent") return invalidWorkerRequest("kind");
+  const input = requireString(readDataProperty(request, "input"), "input", MAX_SAFE_INTEGER);
+  if (byteLengthOf(encodeUtf8(input)) > MAX_PROJECT_WORK_JSON_BYTES) {
+    return invalidWorkerRequest("input");
+  }
+  const timeoutMs = readDataProperty(request, "timeoutMs");
+  if (typeof timeoutMs !== "number" || !numberIsSafeInteger(timeoutMs) || timeoutMs <= 0) {
+    return invalidWorkerRequest("timeoutMs");
+  }
+  const projectEnv = readOptionalDataProperty(request, "projectEnv");
+  const environment = readOptionalDataProperty(request, "environment");
+  return {
+    type: "run-work",
+    id: requireString(readDataProperty(request, "id"), "id", MAX_WORKER_REQUEST_ID_CHARS, false),
+    kind,
+    module: snapshotPreparedWorkerModule(readDataProperty(request, "module")),
+    input,
+    timeoutMs,
+    sourceIntegrationPolicy,
+    projectEnv: snapshotProjectEnv(projectEnv.present ? projectEnv.value : undefined),
+    ...(environment.present && environment.value !== undefined
+      ? { environment: snapshotWorkEnvironment(environment.value) }
+      : {}),
+    ...snapshotWorkerSkillCatalogField(request),
+    consoleLevelMask: snapshotConsoleLevelMask(request),
+  };
+}
+
 export function snapshotWorkerRequest(value: unknown): WorkerRequest {
   prevalidateWorkerRequestApplicationIdentity(value);
 
@@ -2467,6 +2554,8 @@ export function snapshotWorkerRequest(value: unknown): WorkerRequest {
       ...snapshotWorkerSkillCatalogField(request),
     };
   }
+
+  if (type === "run-work") return snapshotRunWorkRequest(cloned, envelope);
 
   if (type === "render-ssr") return snapshotRenderWorkerRequest(cloned, envelope);
 
@@ -3210,6 +3299,7 @@ function preparedModuleDigest(request: WorkerRequest): string | undefined {
     case "execute-app-route":
     case "execute-pages-route":
     case "inspect-api-route-methods":
+    case "run-work":
       return request.module.sha256;
     case "fetch-data":
       return request.module?.sha256;
@@ -4074,6 +4164,101 @@ function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel",
   }
 }
 
+/** Load the framework's handler for one kind of work. A worker loads only the kinds it runs. */
+async function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {
+  switch (kind) {
+    case "agent":
+      return (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork;
+  }
+}
+
+/** Run one work request until it ends or the host cancels it. */
+async function handleRunWork(
+  request: RunWorkRequest,
+  running: RouteRequestState,
+  signal: AbortSignal,
+): Promise<string> {
+  const handler = await loadWorkHandler(request.kind);
+  return await runWithTrustedProjectEnv(
+    request.projectEnv ?? {},
+    request.environment ?? {},
+    async () => {
+      applyWorkerSkillCatalog(request.skills);
+      const module = await loadPreparedModule(request.module, {
+        logicalModuleId: `work:${request.kind}`,
+        sourceIntegrationPolicy: request.sourceIntegrationPolicy,
+        projectEnv: request.projectEnv,
+        kind: "page",
+      });
+      if (running.cancelled) throw new NativeError("The request was cancelled");
+      const output = await handler({
+        module,
+        moduleId: request.module.sha256,
+        input: jsonParse(request.input),
+        signal,
+      });
+      // Host calls the work started without waiting for them still belong to it.
+      await settleWorkerRequestHolds();
+      const text = jsonStringify(output) ?? "null";
+      if (byteLengthOf(encodeUtf8(text)) > MAX_PROJECT_WORK_JSON_BYTES) {
+        throw new NativeError("Project work returned more than the worker limit");
+      }
+      return text;
+    },
+  );
+}
+
+/**
+ * Settle with the work, or as soon as the host cancels it. Project code may
+ * ignore its signal, so a cancelled request does not wait for it. The host
+ * keeps counting the request until the code ends.
+ */
+function untilCancelled(work: Promise<string>, signal: AbortSignal): Promise<string | undefined> {
+  return new NativePromise<string | undefined>((resolve, reject) => {
+    apply(eventTargetAddEventListener, signal, ["abort", () => resolve(undefined)]);
+    apply(promiseThen, work, [resolve, reject]);
+  });
+}
+
+async function processRunWorkRequest(
+  request: RunWorkRequest,
+  running: RouteRequestState,
+): Promise<void> {
+  survivesUnhandledFaults = true;
+  const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
+  let ended = false;
+  let reportEnd: WorkerWorkSettled | undefined;
+  const output = await runWithQueuedWorkerHostCalls(
+    request.id,
+    () =>
+      runWithWorkerConsole(
+        request.id,
+        () =>
+          runWithWorkerSourceIntegrationPolicy(request.sourceIntegrationPolicy, () => {
+            stopRouteRequestInThisContext(running);
+            const work = handleRunWork(request, running, signal);
+            const onEnd = (): void => {
+              ended = true;
+              if (reportEnd) sendControlMessage(reportEnd);
+            };
+            apply(promiseThen, work, [onEnd, onEnd]);
+            return untilCancelled(work, signal);
+          }),
+        request.consoleLevelMask,
+      ),
+  );
+  if (output === undefined || running.cancelled) {
+    sendControlMessage(
+      { type: "route-cancelled", id: request.id, running: !ended } satisfies WorkerRouteCancelled,
+    );
+    if (!ended) reportEnd = { type: "work-settled", id: request.id };
+    return;
+  }
+  sendControlMessage(
+    { type: "work-result", id: request.id, output } satisfies WorkerWorkResultResponse,
+  );
+}
+
 async function processWorkerRequest(
   request: WorkerRequest,
   ssrExecution?: SSRExecutionContext,
@@ -4117,6 +4302,12 @@ async function processWorkerRequest(
         methods: await handleInspectApiRouteMethods(request),
       };
       sendControlMessage(response);
+      return;
+    }
+
+    if (request.type === "run-work") {
+      route = openRouteRequest(request.id);
+      await processRunWorkRequest(request, route);
       return;
     }
 
@@ -4215,9 +4406,11 @@ async function processWorkerRequest(
         preparedFailure.failed ? preparedFailure.cause : error,
         dataModuleDigest,
       ),
+      // Other work of this worker may run for minutes, so the host replaces it.
+      ...(preparedFailure.failed && request.type === "run-work" ? { moduleFailed: true } : {}),
     };
     sendControlMessage(errorResponse);
-    if (preparedFailure.failed) {
+    if (preparedFailure.failed && request.type !== "run-work") {
       closeWorkerProcess?.();
     }
   } finally {

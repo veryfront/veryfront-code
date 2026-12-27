@@ -22,6 +22,7 @@ import { getActiveTraceparent, withSpan } from "#veryfront/observability/tracing
 import { validateIsolatedSsrRendererModuleUrl } from "#veryfront/extensions/rendering/index.ts";
 import {
   INVALID_ARGUMENT,
+  PROJECT_WORKER_RESTARTED,
   SSR_OUTPUT_LIMIT_EXCEEDED,
   TIMEOUT_ERROR,
   UNKNOWN_ERROR,
@@ -345,8 +346,10 @@ interface PendingRequest {
   activeHostCalls: number;
   /** Ends the host service work this request started; set by its first call. */
   hostCallAbort?: AbortController;
-  /** Streaming and cancellation state of an API route request. */
+  /** Streaming and cancellation state of an API route or work request. */
   route?: RouteRequestStream;
+  /** A work request learns that its worker stopped, apart from its own failures. */
+  isWork?: boolean;
 }
 
 function endPendingRequest(pending: PendingRequest | undefined): void {
@@ -374,7 +377,7 @@ class PendingRequests extends Map<string, PendingRequest> {
 export interface ProjectWorkerExecuteOptions {
   hostServices?: WorkerHostServices;
   /**
-   * Cancels an API route request: the worker is told to stop that request and
+   * Cancels an API route or work request: the worker is told to stop that request and
    * is replaced only if it does not answer in time. Other request kinds
    * ignore it.
    */
@@ -385,10 +388,17 @@ export interface ProjectWorkerExecuteOptions {
    * request ends with.
    */
   onStreamBreach?: (kind: RouteStreamBreach) => Error | undefined;
+  /**
+   * Called when a cancelled work request ends while its project code still
+   * runs. `settled` resolves once that code has ended or the worker stopped.
+   */
+  onWorkLingers?: (settled: Promise<void>) => void;
 }
 
-function isRouteRequest(request: WorkerRequest): boolean {
-  return request.type === "execute-app-route" || request.type === "execute-pages-route";
+/** Requests the worker can stop on their own, and whose console output is forwarded. */
+function isCancellableRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route" ||
+    request.type === "run-work";
 }
 
 function createStreamBreachError(kind: RouteStreamBreach): Error {
@@ -595,6 +605,8 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
         : ["data-result", "prepared-module-capacity", "error"];
     case "render-ssr":
       return ["ssr-wire-result", "ssr-wire-error", "ssr-output-limit"];
+    case "run-work":
+      return ["work-result", "prepared-module-capacity", "error"];
     default:
       // Runtime callers can still cross the TypeScript boundary. The worker
       // owns validation and reports unknown request kinds as a typed error.
@@ -609,6 +621,8 @@ export class ProjectWorker {
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
   private readonly pending = new PendingRequests();
+  /** Cancelled work whose project code still runs, by request id. */
+  private readonly lingeringWork = new Map<string, () => void>();
   private streamHandlers = new Map<string, StreamHandler>();
   private idleListeners = new Set<() => void>();
   private suppressIdleNotifications = false;
@@ -879,7 +893,7 @@ export class ProjectWorker {
             }),
           );
         }
-        const signal = isRouteRequest(request) ? options.signal : undefined;
+        const signal = isCancellableRequest(request) ? options.signal : undefined;
         if (signal?.aborted) {
           const reason: unknown = signal.reason;
           return Promise.reject(reason instanceof Error ? reason : new Error(String(reason)));
@@ -891,14 +905,22 @@ export class ProjectWorker {
 
         return new Promise<WorkerResponse>((resolve, reject) => {
           const ssr = request.type === "render-ssr" ? this.createSSRWireState("string") : undefined;
+          const timeoutMs = request.type === "run-work"
+            ? requireRequestTimeoutMs(request.timeoutMs)
+            : this.requestTimeoutMs;
           const timer = setTimeout(() => {
-            this.pending.delete(requestId);
             const timeoutError = TIMEOUT_ERROR.create({
-              detail: `Worker request timed out after ${this.requestTimeoutMs}ms`,
+              detail: `Worker request timed out after ${timeoutMs}ms`,
             });
+            if (request.type === "run-work") {
+              // Only this request is late. The worker's other work keeps running.
+              this.pending.get(requestId)?.route?.cancel(timeoutError);
+              return;
+            }
+            this.pending.delete(requestId);
             this.terminate();
             reject(timeoutError);
-          }, this.requestTimeoutMs);
+          }, timeoutMs);
 
           const traceparent = getActiveTraceparent();
           const entry: PendingRequest = {
@@ -907,7 +929,7 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             consoleProject: getRequestContext()?.projectId ?? this.projectId,
-            consoleLogger: isRouteRequest(request)
+            consoleLogger: isCancellableRequest(request)
               ? getRequestLogger()?.child({
                 ...(traceparent
                   ? { trace_id: traceparent.split("-")[1], span_id: traceparent.split("-")[2] }
@@ -920,14 +942,15 @@ export class ProjectWorker {
             hostServices: options.hostServices,
             activeHostCalls: 0,
           };
-          if (isRouteRequest(request)) {
+          if (isCancellableRequest(request)) {
             entry.route = this.openRouteRequest(requestId, entry, options);
+            entry.isWork = request.type === "run-work";
           }
           this.pending.set(requestId, entry);
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
             this.postToWorker(
-              isRouteRequest(request)
+              isCancellableRequest(request)
                 ? {
                   ...request,
                   consoleLevelMask: entry.consoleLogger ? getWorkerConsoleLevelMask() : 0,
@@ -1291,6 +1314,11 @@ export class ProjectWorker {
         this.updateIdleStatus();
       },
       fail: (reason) => this.failWorker("crashed", reason),
+      linger: () => {
+        const settled = Promise.withResolvers<void>();
+        this.lingeringWork.set(id, settled.resolve);
+        options.onWorkLingers?.(settled.promise);
+      },
       breach: (kind) => {
         const error = options.onStreamBreach?.(kind) ?? createStreamBreachError(kind);
         this.terminate();
@@ -1465,6 +1493,11 @@ export class ProjectWorker {
     const id = readOwnDataProperty(data, "id");
     if (typeof id !== "string") {
       this.failWorker("crashed", "Worker returned an invalid control response");
+      return;
+    }
+    if (type === "work-settled") {
+      this.lingeringWork.get(id)?.();
+      this.lingeringWork.delete(id);
       return;
     }
     const pending = this.pending.get(id);
@@ -1737,9 +1770,17 @@ export class ProjectWorker {
   }
 
   private rejectAllPending(reason: string): void {
+    for (const settle of this.lingeringWork.values()) settle();
+    this.lingeringWork.clear();
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
-      pending.reject(UNKNOWN_ERROR.create({ detail: reason }));
+      pending.reject(
+        pending.isWork
+          ? PROJECT_WORKER_RESTARTED.create({
+            detail: "The project's worker stopped while this request was running",
+          })
+          : UNKNOWN_ERROR.create({ detail: reason }),
+      );
       this.pending.delete(id);
     }
 
