@@ -42,7 +42,8 @@ export function readRegisteredMcpServer(value: unknown): ToolDefinition["registe
 
 // Only the dispatch that waited on this request can carry its correlation to the API.
 // The API verifies the stored decision and arguments, and any registration, before consuming it.
-// A call made inside the approved tool goes out under another name, so it carries nothing.
+// A call made inside the approved tool carries it only when both have the same name, and then
+// the arguments must still be the approved ones.
 const approvals = createPrivateWeakStore<
   object,
   { name: string; toolCallId: string; occurrenceId: string }
@@ -80,5 +81,5 @@ export function registeredToolCall(name: string): RegisteredToolCall | undefined
       : undefined;
   }
   const broker = brokerCall.getStore();
-  return broker?.name === name ? broker.call : undefined;
+  return broker && isSamePlatformToolName(broker.name, name) ? broker.call : undefined;
 }
