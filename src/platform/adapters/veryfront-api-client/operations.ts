@@ -15,6 +15,7 @@ import type {
 } from "#veryfront/release-assets/dependency-artifact-contracts.ts";
 import {
   createCanonicalVeryfrontApiTransport,
+  readVeryfrontApiResponse,
   type TransportRequestInit,
   type TransportRetryConfig,
   type VeryfrontApiTransport,
@@ -309,7 +310,15 @@ function requireBoundedFileContentBytes(raw: unknown, maximumBytes: number): Uin
 
 export type TokenProvider = () => string;
 
+/** One request's validator. Only a consistent set of pages can supply a new tag. */
+export interface SourceRevision {
+  ifNoneMatch?: string;
+  etag?: string;
+  notModified?: boolean;
+}
+
 export interface ListFilesOptions {
+  sourceRevision?: SourceRevision;
   cursor?: string;
   limit?: number;
   path?: string;
@@ -702,7 +711,44 @@ export class VeryfrontAPIOperations {
     const url = this.#branchFilesUrl(projectRef, branchRef, undefined, options);
     logger.debug("listBranchFiles", { projectRef, branchRef, pattern: options.pattern });
 
-    const raw = await this.request(url, { signal: options.signal });
+    const revision = options.sourceRevision;
+    const conditional = !options.cursor && options.withoutContent
+      ? revision?.ifNoneMatch
+      : undefined;
+    let needsListing = false;
+    let raw = await this.request(url, {
+      signal: options.signal,
+      ...(revision && {
+        headers: {
+          "X-Veryfront-Source-Revision": "1",
+          ...(conditional && { "If-None-Match": conditional }),
+        },
+        onResponse: async (response, init, url, signal) => {
+          const tag = response.headers.get("etag");
+          const etag = tag && /^W\/"vf-source-v1-[a-f0-9]{64}"$/.test(tag) ? tag : undefined;
+          if (conditional && response.status === 304) {
+            // An intermediary may strip or rewrite the tag. A bodyless reply
+            // cannot be used as a listing or certify the previous snapshot.
+            needsListing = etag !== conditional;
+            revision.etag = needsListing ? undefined : etag;
+            revision.notModified = !needsListing;
+            return null;
+          }
+          const body = await readVeryfrontApiResponse(response, init, url, signal);
+          // A generic page ETag, a missing tag or a change between pages
+          // cannot certify this listing on a subsequent request.
+          revision.etag = !options.cursor || revision.etag === etag ? etag : undefined;
+          revision.notModified = false;
+          return body;
+        },
+      }),
+    });
+    if (needsListing) {
+      raw = await this.request(url, { signal: options.signal });
+    }
+    if (revision?.notModified) {
+      return { files: [], page_info: { self: null, first: null, next: null, prev: null } };
+    }
     const response = options.withoutContent
       ? getListBranchFileMetadataResponseSchema().parse(raw)
       : getListBranchFilesResponseSchema().parse(raw);

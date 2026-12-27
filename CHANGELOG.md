@@ -57,6 +57,18 @@ Affected exports
 
 - `./runs#ActivatedSourceSchedule changed`
 
+### Added: Conditional branch source checks
+
+Branch agent startup revalidates unchanged source snapshots instead of listing
+all files at every setup boundary. Each credential still obtains its own listing,
+and source changes still trigger the existing consistency checks.
+
+`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
+
 ## 0.1.1295 - 2026-12-27
 
 ### Breaking
