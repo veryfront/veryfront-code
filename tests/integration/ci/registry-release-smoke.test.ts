@@ -681,6 +681,9 @@ exit 0
         log,
         `args=install --no-fund --no-audit --loglevel=error --ignore-scripts --save-exact --prefer-online @veryfront/ext-auth-jwt@${version}`,
       );
+      // The packed ai-agent manifest replaces the consumer's package.json
+      // after these installs. Its exact React pair must already be on disk.
+      assertStringIncludes(log, " react@19.2.4 react-dom@19.2.4");
       assertEquals(
         log.match(new RegExp(`registry=${registryUrl}`, "g"))?.length,
         2,

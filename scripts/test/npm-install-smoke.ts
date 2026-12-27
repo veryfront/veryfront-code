@@ -1166,7 +1166,14 @@ async function checkAuthExtensionLoads(
   plan: InstallPlan,
 ): Promise<void> {
   console.log("== 4. with @veryfront/ext-auth-jwt installed: extension loads");
-  await npmInstall(workDir, plan, plan.authInstallSpecs);
+  // Keep the root install's automatic peer resolution under test. The next
+  // scaffold replaces package.json without another install, so include its
+  // exact React pair now, while npm still has the tested first-party specs.
+  await npmInstall(workDir, plan, [
+    ...plan.authInstallSpecs,
+    `react@${MINIMUM_REACT_VERSION}`,
+    `react-dom@${MINIMUM_REACT_VERSION}`,
+  ]);
   const loaded = await run("node", ["-e", AUTH_LOADED_SCRIPT], {
     cwd: workDir,
     timeoutMs: 120_000,
