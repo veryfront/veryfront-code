@@ -568,12 +568,17 @@ export class RenderPipeline {
     modulePath: string,
     options: RenderOptions | undefined,
   ): Promise<PreparedWorkerModule> {
+    // The page renders in the worker with these versions, so its data does too.
+    const dependencies = isSSRIsolationEnabled()
+      ? options?.dependencyPinningDependencies
+      : undefined;
     const prepare = () =>
       prepareDataModule({
         projectDir: this.config.projectDir,
         modulePath,
         adapter: this.config.adapter,
         config: this.config.config,
+        dependencies,
       });
     if (this.config.mode === "development") return prepare();
 
@@ -582,6 +587,7 @@ export class RenderPipeline {
       options?.contentSourceId ?? this.config.contentSourceId ?? null,
       options?.releaseId ?? null,
       modulePath,
+      dependencies ? Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1) : null,
     ]);
     const cached = this.preparedDataModules.get(key);
     if (cached) return cached;

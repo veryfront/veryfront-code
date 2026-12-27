@@ -206,8 +206,8 @@ export function prepareHandlerModule(options: LoadModuleOptions): Promise<Prepar
  * inert stub, and any other package resolves only if a data function uses
  * it, as it would in an API route.
  */
-export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "data");
+export function prepareDataModule(options: RenderModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "data", { renderDependencies: options.dependencies });
 }
 
 export interface RenderModuleOptions extends LoadModuleOptions {
@@ -282,7 +282,7 @@ const PREPARED_MODULE_SPANS = {
   component: "api.prepareComponentModule",
 } as const;
 
-/** What only a render build takes. */
+/** What only a build for a page render takes. */
 interface RenderBuildOptions {
   renderLayoutPaths?: readonly string[];
   renderStylesheets?: CSSImportReference[];

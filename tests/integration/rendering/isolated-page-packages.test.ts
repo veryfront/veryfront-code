@@ -48,6 +48,8 @@ const PACKAGES: Record<string, string> = {
   "example-markdown@2.0.0": markdown("2.0.0"),
   "example-markdown@1.0.0": markdown("1.0.0"),
   "example-gfm@4.0.1": `export default function gfm(text) { return text.replaceAll("~", ""); }\n`,
+  "example-version@1.0.0": `export default "1.0.0";\n`,
+  "example-version@2.0.0": `export default "2.0.0";\n`,
   "example-portal@1.0.0":
     `import { createPortal } from "react-dom";\nexport const portal = createPortal;\n`,
   // A module the registry has already built names its React by path.
@@ -94,7 +96,16 @@ async function renderHome(
   files: Record<string, string>,
   options: Partial<ReturnType<typeof pinned>> = {},
 ): Promise<string> {
-  let html = "";
+  const [html] = await renderHomeEach(files, [options]);
+  return html!;
+}
+
+/** Render the home page once with each of these options, on one renderer. */
+async function renderHomeEach(
+  files: Record<string, string>,
+  requests: Partial<ReturnType<typeof pinned>>[],
+): Promise<string[]> {
+  const pages: string[] = [];
   await withTestContext("isolated-packages", async ({ projectDir }) => {
     for (const [path, source] of Object.entries(files)) {
       await mkdir(dirname(join(projectDir, path)), { recursive: true });
@@ -102,24 +113,26 @@ async function renderHome(
     }
     const url = new URL("http://localhost/");
     const renderer = await createRenderer({ projectDir, mode: "production" });
-    const result = await withMockFetch(
-      registry,
-      () =>
-        runWithExactSourceIntegrationPolicy(
-          { schemaVersion: 1, mode: "unrestricted" },
-          () =>
-            renderer.renderPage("", {
-              url,
-              request: new Request(url),
-              skipCacheCheck: true,
-              skipCachePersist: true,
-              ...options,
-            }),
-        ),
-    );
-    html = result.html;
+    for (const options of requests) {
+      const result = await withMockFetch(
+        registry,
+        () =>
+          runWithExactSourceIntegrationPolicy(
+            { schemaVersion: 1, mode: "unrestricted" },
+            () =>
+              renderer.renderPage("", {
+                url,
+                request: new Request(url),
+                skipCacheCheck: true,
+                skipCachePersist: true,
+                ...options,
+              }),
+          ),
+      );
+      pages.push(result.html);
+    }
   });
-  return html;
+  return pages;
 }
 
 const markdownPage = (markdownSpecifier: string, gfmSpecifier: string) => ({
@@ -191,6 +204,24 @@ export default function Page({ text }) { return <Markdown plugins={[gfm]}>{text}
       );
       assertStringIncludes(html, `<article data-version="${version}">hello</article>`);
     }
+  });
+
+  it("fetches data with the versions each request pinned", async () => {
+    const files = {
+      "pages/index.tsx": `import version from "example-version";
+export function getServerData() { return { props: { data: version } }; }
+export default function Page({ data }) { return <p id="versions">{data + " " + version}</p>; }
+`,
+      "package.json": JSON.stringify({ dependencies: { "example-version": "2.0.0" } }),
+    };
+    const pages = await renderHomeEach(
+      files,
+      ["1.0.0", "2.0.0"].map((version) =>
+        pinned({ react: REACT_DEFAULT_VERSION, "example-version": version })
+      ),
+    );
+    assertStringIncludes(pages[0]!, '<p id="versions">1.0.0 1.0.0</p>');
+    assertStringIncludes(pages[1]!, '<p id="versions">2.0.0 2.0.0</p>');
   });
 
   it("refuses a page pinned to another React version, naming it", async () => {
