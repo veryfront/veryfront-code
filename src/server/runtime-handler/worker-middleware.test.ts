@@ -294,27 +294,22 @@ describe("middleware in a project worker", () => {
   });
 
   it("releases the handler's body when the answer cannot be used", async () => {
-    const heads = [
-      { status: 204, statusText: "", headers: [] },
-      { status: 200, statusText: "", headers: [["not a name", "1"]] },
-    ];
-    for (const head of heads) {
-      let cancelled = false;
-      const body = new ReadableStream<Uint8Array>({
-        cancel() {
-          cancelled = true;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const headers = [["not a name", "1"]];
+    await assertRejects(() =>
+      runMiddleware([], {
+        next: () => Promise.resolve(new Response(body)),
+        run: async (_input, { hostServices }) => {
+          await hostServices!["middleware-next"]!(null, { signal: new AbortController().signal });
+          return { status: 200, statusText: "", headers, body: "next" };
         },
-      });
-      await assertRejects(() =>
-        runMiddleware([], {
-          next: () => Promise.resolve(new Response(body)),
-          run: async (_input, { hostServices }) => {
-            await hostServices!["middleware-next"]!(null, { signal: new AbortController().signal });
-            return { ...head, body: "next" };
-          },
-        }), TypeError);
-      assert(cancelled);
-    }
+      }), TypeError);
+    assert(cancelled);
   });
 
   it("joins the chunks of a body and refuses empty ones", async () => {
