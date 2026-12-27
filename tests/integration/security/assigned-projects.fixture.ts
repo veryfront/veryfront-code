@@ -192,6 +192,7 @@ if (limited) {
       };
     },
     () => {
+      // oxlint-disable-next-line unicorn/no-thenable -- the test needs an inherited `then`
       Object.defineProperty(Object.prototype, "then", {
         configurable: true,
         get(this: { headers?: { projectId?: string; environmentId?: string } }) {
