@@ -927,12 +927,33 @@ function invokeLoggerMethod(
   }
 }
 
+const METHOD_LOG_LEVEL: Readonly<Record<ContextAwareLogMethod, LogLevel>> = {
+  debug: LogLevel.DEBUG,
+  info: LogLevel.INFO,
+  warn: LogLevel.WARN,
+  error: LogLevel.ERROR,
+};
+
+/**
+ * True when the call can be dropped before any logger is constructed: the
+ * level is disabled and every logger that would receive it is a ConsoleLogger,
+ * whose dispatch returns at the same level check before emitting anything.
+ * Custom request loggers are still invoked so their behavior is unchanged.
+ */
+function isDisabledForConsoleLoggers(base: Logger, method: ContextAwareLogMethod): boolean {
+  if (!(base instanceof ConsoleLogger)) return false;
+  if (isLogLevelEnabled(METHOD_LOG_LEVEL[method])) return false;
+  const requestLogger = withRequestLogger(base);
+  return requestLogger === base || requestLogger instanceof ConsoleLogger;
+}
+
 function invokeContextAwareLog(
   base: Logger,
   method: ContextAwareLogMethod,
   message: string,
   args: unknown[],
 ): void {
+  if (isDisabledForConsoleLoggers(base, method)) return;
   invokeSelectedLoggerMethod(selectContextLogger(base), method, message, args);
 }
 
@@ -955,6 +976,7 @@ function invokeContextAwareComponentLog(
   message: string,
   args: unknown[],
 ): void {
+  if (isDisabledForConsoleLoggers(base, method)) return;
   invokeSelectedLoggerMethod(
     selectComponentLoggers(base, componentName),
     method,

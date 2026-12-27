@@ -28,8 +28,10 @@ import { getProjectReact } from "#veryfront/react";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { extractComponent } from "#veryfront/modules/react-loader/extract-component.ts";
 import { extract } from "#std/front-matter/yaml.ts";
-import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
-import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import {
+  readFrameworkProviderSources,
+  readProductionFrameworkProviderSources,
+} from "./framework-provider-sources.ts";
 import { loadModuleFromSource } from "#veryfront/modules/react-loader/index.ts";
 import type { loadComponentFromSource } from "#veryfront/modules/react-loader/component-loader.ts";
 import {
@@ -407,27 +409,14 @@ export class LayoutApplicator {
   private async loadLegacyFrameworkProviders(): Promise<
     [Record<string, unknown>, Record<string, unknown>]
   > {
-    const fs = createFileSystem();
     const decoder = new TextDecoder();
-    const [contextModuleInfo, routerModuleInfo] = await awaitAbortable(
-      Promise.all([
-        resolveFrameworkSourcePath("react/context"),
-        resolveFrameworkSourcePath("react/router"),
-      ]),
-      this.signal,
-    );
-
-    if (!contextModuleInfo?.path || !routerModuleInfo?.path) {
-      throw new Error("Failed to resolve framework context or router source modules");
-    }
-
-    const [contextSource, routerSource] = await awaitAbortable(
-      Promise.all([
-        fs.readFile(contextModuleInfo.path),
-        fs.readFile(routerModuleInfo.path),
-      ]),
-      this.signal,
-    );
+    const { contextModuleInfo, routerModuleInfo, contextSource, routerSource } =
+      await awaitAbortable(
+        this.mode === "production"
+          ? readProductionFrameworkProviderSources()
+          : readFrameworkProviderSources(),
+        this.signal,
+      );
 
     const loadOptions = {
       projectId: this.projectId,

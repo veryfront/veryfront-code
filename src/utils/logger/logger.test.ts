@@ -1689,4 +1689,109 @@ describe("logger", () => {
       }
     });
   });
+
+  describe("disabled log levels", () => {
+    async function withLogLevel(level: string, fn: () => Promise<void>): Promise<void> {
+      const previous = Deno.env.get("LOG_LEVEL");
+      Deno.env.set("LOG_LEVEL", level);
+      __resetLoggerConfigForTests();
+      try {
+        await fn();
+      } finally {
+        if (previous === undefined) Deno.env.delete("LOG_LEVEL");
+        else Deno.env.set("LOG_LEVEL", previous);
+        __resetLoggerConfigForTests();
+      }
+    }
+
+    function countComponentCalls(logger: Logger): { count: () => number } {
+      let calls = 0;
+      const component = logger.component.bind(logger);
+      Object.defineProperty(logger, "component", {
+        value: (name: string) => {
+          calls++;
+          return component(name);
+        },
+      });
+      return { count: () => calls };
+    }
+
+    it("skips request logger construction for a component call below the active level", async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      const reqLogger = getBaseLogger("SERVER").child({ requestId: "req-disabled" });
+      const componentCalls = countComponentCalls(reqLogger);
+
+      try {
+        await withLogLevel(
+          "ERROR",
+          () =>
+            runWithRequestContextAsync({ logger: reqLogger, requestId: "req-disabled" }, () => {
+              serverLogger.component("ssr").debug("suppressed debug");
+              serverLogger.component("ssr").info("suppressed info");
+              serverLogger.debug("suppressed context debug");
+              return Promise.resolve();
+            }),
+        );
+
+        assertEquals(componentCalls.count(), 0);
+        assertEquals(entries.length, 0);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("still emits enabled component calls through the request logger", async () => {
+      const entries: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+      const reqLogger = getBaseLogger("SERVER").child({ requestId: "req-enabled" });
+      const componentCalls = countComponentCalls(reqLogger);
+      const originalError = console.error;
+      console.error = () => {};
+
+      try {
+        await withLogLevel(
+          "ERROR",
+          () =>
+            runWithRequestContextAsync({ logger: reqLogger, requestId: "req-enabled" }, () => {
+              serverLogger.component("ssr").error("emitted error");
+              return Promise.resolve();
+            }),
+        );
+
+        assertEquals(componentCalls.count(), 1);
+        assertEquals(entries.map((entry) => entry.message), ["emitted error"]);
+        assertEquals(entries[0]?.requestId, "req-enabled");
+      } finally {
+        console.error = originalError;
+        unsubscribe();
+      }
+    });
+
+    it("still forwards disabled-level calls to a custom request logger", async () => {
+      const received: string[] = [];
+      const record = (message: string) => received.push(message);
+      const customLogger: Logger = {
+        debug: record,
+        info: record,
+        warn: record,
+        error: record,
+        time: (_label, fn) => fn(),
+        child: () => customLogger,
+        component: () => customLogger,
+      };
+
+      await withLogLevel(
+        "ERROR",
+        () =>
+          runWithRequestContextAsync({ logger: customLogger, requestId: "req-custom" }, () => {
+            serverLogger.component("ssr").debug("custom debug");
+            serverLogger.info("custom info");
+            return Promise.resolve();
+          }),
+      );
+
+      assertEquals(received, ["custom debug", "custom info"]);
+    });
+  });
 });
