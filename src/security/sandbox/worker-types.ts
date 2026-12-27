@@ -234,7 +234,7 @@ export interface FetchDataRequest {
 }
 
 /** Handlers a {@link RunWorkRequest} can name. */
-export const PROJECT_WORK_KINDS = ["agent"] as const;
+export const PROJECT_WORK_KINDS = ["agent", "task"] as const;
 
 /** What a {@link RunWorkRequest} runs. The worker has one handler per kind. */
 export type ProjectWorkKind = (typeof PROJECT_WORK_KINDS)[number];

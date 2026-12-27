@@ -137,8 +137,21 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
   awk 'tolower($1) == "x-veryfront-project-id:" { print $2 }' | tr -d '\r')
 ```
 
-The CLI equivalent is
-`veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json`.
+In the CLI, search the catalog by name, then use the integration name from
+`data.integrations` to list its tools.
+
+```bash
+veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
+veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
+```
+
+Before you connect Gmail, the second command returns `tools: []` under `data`
+because the project lists only tools from connected integrations. Look for
+`connected: false`, read the tool definitions in `catalog_tools`, and follow
+`next_step` to connect Gmail and run the command again.
+
+The CLI omits these three extra fields if it cannot read the connections or
+catalog entry, or if the integration uses project credentials.
 
 ### Connect the provider account
 
@@ -387,6 +400,25 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --connection "$CONNECTION_ID" --expected-generation "$CONNECTION_GENERATION_ID" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
+
+To avoid shell quoting, save the JSON object in a UTF-8 file named
+`args.json`.
+
+```json
+{ "q": "in:inbox", "maxResults": 1 }
+```
+
+Use `--args-file args.json` in place of `--args`. To read the same object
+from standard input, use `--args-file -`.
+
+```bash
+veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --expected-generation "$CONNECTION_GENERATION_ID" \
+  --args-file args.json --json
+```
+
+Use only one argument source per call. The input and the complete serialized
+request must each fit within 4 MiB.
 
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.

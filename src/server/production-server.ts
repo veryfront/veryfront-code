@@ -48,10 +48,12 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
   HOST_DEDICATED_PROJECT_ENV,
+  HOST_LINKED_ENVIRONMENTS_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
   readHostDedicatedProjectId,
+  readHostProjectAssignment,
   resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
 import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts";
@@ -429,6 +431,9 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
+        const projectAssignment = readHostProjectAssignment(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
         const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
           allowHostProjectCodeExecution,
@@ -492,10 +497,18 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (projectAssignment?.ignoredEnvironments) {
+          logger.warn("Ignoring malformed entries in the list of linked environments", {
+            linkedEnvironmentsEnv: HOST_LINKED_ENVIRONMENTS_ENV,
+            ignored: projectAssignment.ignoredEnvironments,
+          });
+        }
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
             dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
+            refusesOtherProjects: projectAssignment !== undefined,
+            linkedEnvironments: projectAssignment?.environmentIds.length,
             proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
           });
         }
@@ -511,6 +524,7 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           dedicatedProjectId,
+          projectAssignment,
           sharedAccountAgents,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,

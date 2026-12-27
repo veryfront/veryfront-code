@@ -7,6 +7,7 @@ import type {
 } from "../../types.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import type { NodeExecutionResult } from "./types.ts";
+import { callProjectFunction, wrapProjectFunction } from "../project-callback.ts";
 import { deriveNodeStatus } from "./utils.ts";
 import type { NodeStrategyRuntime } from "./node-strategy-types.ts";
 import { captureWorkflowSourceIntegrationPolicy } from "../../source-integration-policy.ts";
@@ -51,14 +52,15 @@ function createMapChildNodes(
           workflow: typeof workflowSteps === "function"
             ? {
               ...workflow,
-              steps: (context) => {
-                const steps = workflowSteps(context);
-                const collidingChildId = findParentIdCollision(steps, parentNodeIds);
-                if (collidingChildId) {
-                  throwMapChildIdCollision(node.id, collidingChildId);
-                }
-                return steps;
-              },
+              steps: wrapProjectFunction(workflowSteps, {
+                result: (steps) => {
+                  const collidingChildId = findParentIdCollision(steps, parentNodeIds);
+                  if (collidingChildId) {
+                    throwMapChildIdCollision(node.id, collidingChildId);
+                  }
+                  return steps;
+                },
+              }),
             }
             : workflow,
           input: item,
@@ -129,7 +131,9 @@ export async function executeMapNodeStrategy(
   runtime.abortSignal?.throwIfAborted();
   const startTime = Date.now();
 
-  const items = typeof config.items === "function" ? await config.items(context) : config.items;
+  const items = typeof config.items === "function"
+    ? await callProjectFunction(config.items, config, [context], { signal: runtime.abortSignal })
+    : config.items;
   runtime.abortSignal?.throwIfAborted();
 
   if (!Array.isArray(items)) {
