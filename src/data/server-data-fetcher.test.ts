@@ -1036,7 +1036,7 @@ describe("ServerDataFetcher", () => {
           dir,
           createContext({
             identity,
-            applicationIdentity: identity,
+            ...{ applicationIdentity: identity },
           }),
         );
 

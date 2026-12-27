@@ -614,7 +614,7 @@ describe("resolveSecurityMiddleware", () => {
         role: "system",
         parts: [{ type: "text", text: "caller fragment" }],
       }],
-      abortSignal: abortController.signal,
+      signal: abortController.signal,
     }).then(
       () => false,
       () => true,
@@ -2759,7 +2759,7 @@ describe("resolveSecurityMiddleware", () => {
 
       const result = await assistant.stream({
         input: "hello",
-        abortSignal: abortController.signal,
+        signal: abortController.signal,
         onFinish: (response) => {
           finishCalls.push(response);
         },

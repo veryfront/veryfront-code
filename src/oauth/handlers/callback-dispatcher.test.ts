@@ -415,7 +415,7 @@ Deno.test("callback dispatcher validates its allowlist and shared route eagerly"
     () =>
       createOAuthCallbackDispatcher([ALPHA_CONFIG], {
         ...options,
-        skipStateValidation: true,
+        ...{ skipStateValidation: true },
       }),
     Error,
     "state validation cannot be disabled",

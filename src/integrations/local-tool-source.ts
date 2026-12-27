@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
 import { getEnv } from "#veryfront/platform/compat/process/env.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
@@ -1057,7 +1058,7 @@ function createLocalIntegrationToolSourceInternal(
       args: Record<string, unknown>,
       context?: ToolExecutionContext,
     ): Promise<unknown> {
-      throwIfCallerAborted(context?.abortSignal);
+      throwIfCallerAborted(readSignal(context));
       const tool = mapValue(admitted, toolName);
       if (!tool) {
         configurationError(
@@ -1114,7 +1115,7 @@ function createLocalIntegrationToolSourceInternal(
       const auth = await mintLocalCredentialAuth(
         await resolveLocalCredentialAuth(authPlan, credentialProvider),
         toolName,
-        context?.abortSignal,
+        readSignal(context),
         transport,
       );
       if (tool.connector.name === "salesforce") {
@@ -1144,7 +1145,7 @@ function createLocalIntegrationToolSourceInternal(
         requiresWrite: tool.tool.requiresWrite,
         authHeaders: auth.headers,
         allowedOrigin,
-        signal: context?.abortSignal,
+        signal: readSignal(context),
         transport,
       });
     },

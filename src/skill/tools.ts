@@ -9,6 +9,7 @@
  * @module
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { LOAD_SKILL_POLICY_CLAUSES } from "./load-skill-policy.ts";
 import { tool } from "#veryfront/tool/factory.ts";
@@ -175,7 +176,7 @@ function requireExactSkillReader(
 
 function createFileBudget(context: ToolExecutionContext | undefined, timeoutMs?: number) {
   return createSkillOperationBudget({
-    abortSignal: context?.abortSignal,
+    abortSignal: readSignal(context),
     timeoutMs: timeoutMs ?? SKILL_FILE_OPERATION_TIMEOUT_MS,
   });
 }

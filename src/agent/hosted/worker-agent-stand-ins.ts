@@ -13,6 +13,8 @@
  * @module agent/hosted/worker-agent-stand-ins
  */
 
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { INVALID_ARGUMENT, NOT_SUPPORTED, PERMISSION_DENIED } from "#veryfront/errors";
 import { agent as createAgent } from "#veryfront/agent/factory.ts";
 import { getAgent } from "#veryfront/agent/composition/index.ts";
@@ -93,7 +95,7 @@ const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
     // Only shown in listings.
     "suggestions",
     "version",
-  ] satisfies (keyof AgentConfig | "version")[],
+  ] satisfies (keyof RuntimeAgentConfig | "version")[],
 );
 
 function readUnsupported(value: Agent | Tool): readonly string[] {
@@ -181,7 +183,7 @@ function createToolStandIn(
           input: input as never,
           approved,
           context: toToolContext(context),
-        }, { signal: context?.abortSignal, hostServices: createToolHostServices(context) });
+        }, { signal: readSignal(context), hostServices: createToolHostServices(context) });
         return (output as { result?: unknown }).result;
       },
     } as DynamicToolConfig),

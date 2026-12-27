@@ -105,7 +105,8 @@ export type PrepareDefaultHostedChildForkSandboxToolSourcesInput =
   & PrepareDefaultHostedChildForkToolSourcesInput
   & {
     apiUrl: string;
-    getAuthToken?: AgentServiceSandboxToolsOptions["getAuthToken"];
+    /** Reads the current credential when the child run renews it. */
+    getAuthToken?: () => string;
     createBashTool: AgentServiceSandboxToolsOptions["createBashTool"];
     createAgentServiceSandboxTools?: (
       input: AgentServiceSandboxToolsOptions,
@@ -302,8 +303,7 @@ export async function prepareDefaultHostedChildForkSandboxToolSources(
   const createSandboxTools = createAgentServiceSandboxToolsOverride ??
     createAgentServiceSandboxTools;
   const sandboxResult = await createSandboxTools({
-    authToken: input.authToken,
-    ...(getAuthToken ? { getAuthToken } : {}),
+    authToken: getAuthToken ?? input.authToken,
     apiUrl,
     getProjectId: input.getProjectId,
     createBashTool,

@@ -1,3 +1,4 @@
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
 import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
@@ -152,7 +153,7 @@ export type RuntimeToolLoadingResolution = {
  * knowledge, delegates, MCP servers, startup tools or skill, or tool-result
  * reader. Every one of those runs through or exposes a callable tool.
  */
-export function closeAgentConfigToolSelector(config: AgentConfig): void {
+export function closeAgentConfigToolSelector(config: RuntimeAgentConfig): void {
   config.skills = false;
   config.knowledge = undefined;
   config.delegates = undefined;

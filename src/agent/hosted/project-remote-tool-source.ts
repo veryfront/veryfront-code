@@ -1,3 +1,4 @@
+import { readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
 import {
   inheritRemoteCallPreparation,
@@ -197,7 +198,7 @@ function createRunCachedRemoteToolSource(
     context: ToolExecutionContext | undefined,
     scope: RemoteToolCatalogScope,
   ): InFlightRemoteToolCatalog {
-    const entry: InFlightRemoteToolCatalog = { scope, signal: context?.abortSignal };
+    const entry: InFlightRemoteToolCatalog = { scope, signal: readSignal(context) };
     inFlight = entry;
     entry.promise = (async () => {
       try {
@@ -230,7 +231,7 @@ function createRunCachedRemoteToolSource(
   }
 
   async function listTools(context?: ToolExecutionContext): Promise<ToolDefinition[]> {
-    context?.abortSignal?.throwIfAborted();
+    readSignal(context)?.throwIfAborted();
     const scope = resolveRemoteToolCatalogScope(context, options);
     // A call named a tool no cached catalog lists: refetch once, unless this
     // catalog was fetched for that call and not served from the cache since.
@@ -247,13 +248,13 @@ function createRunCachedRemoteToolSource(
         // Wait for the fetch to settle even when this caller is cancelled, so
         // the source's discovery work never outlives the caller that holds it.
         const definitions = await entry.promise!;
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         return definitions;
       } catch (error) {
-        context?.abortSignal?.throwIfAborted();
+        readSignal(context)?.throwIfAborted();
         // A shared fetch ended because the caller that started it was
         // cancelled. This caller was not, so it fetches for itself once.
-        if (attempt === 0 && entry.signal !== context?.abortSignal && entry.signal?.aborted) {
+        if (attempt === 0 && entry.signal !== readSignal(context) && entry.signal?.aborted) {
           continue;
         }
         throw error;
@@ -366,7 +367,7 @@ export async function resolveHostedStudioProjectToolInput(input: {
 
   const resolved = await input.resolveProjectReference({
     projectReference: reference.trim(),
-    ...(input.context?.abortSignal ? { abortSignal: input.context.abortSignal } : {}),
+    ...(readSignal(input.context) ? { abortSignal: readSignal(input.context) } : {}),
   });
   const prepared = {
     ...input.toolInput,

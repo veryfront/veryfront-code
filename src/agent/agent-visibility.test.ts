@@ -6,6 +6,13 @@ import { resolveAgentListed, resolveAgentVisibility } from "./agent-visibility.t
 import { parseRuntimeAgentMarkdownDefinition } from "./runtime/agent-definition.ts";
 import { createRuntimeAgentFromMarkdownDefinition } from "./runtime/agent-markdown-adapter.ts";
 import { createRuntimeAgentDefinitionFromAgent } from "./project/agent-runtime.ts";
+import type { Agent } from "./types.ts";
+import type { RuntimeResolvedAgentConfig } from "./runtime-agent-config.ts";
+
+/** Deployed agents still set `visibility`, which the public config type doesn't declare. */
+function runtimeConfig(value: Agent): RuntimeResolvedAgentConfig {
+  return value.config;
+}
 
 function parseMarkdown(frontmatter: string) {
   return parseRuntimeAgentMarkdownDefinition({
@@ -58,7 +65,7 @@ describe("agent visibility and listed", () => {
     const runtimeAgent = createRuntimeAgentFromMarkdownDefinition(
       parseMarkdown("visibility: project\nlisted: false\n"),
     );
-    assertEquals(runtimeAgent.config.visibility, "project");
+    assertEquals(runtimeConfig(runtimeAgent).visibility, "project");
     assertEquals(runtimeAgent.config.listed, false);
   });
 
@@ -67,17 +74,17 @@ describe("agent visibility and listed", () => {
       id: "vis-code-agent",
       system: "Help.",
       model: "openai/gpt-5.4",
-      visibility: "project",
+      ...{ visibility: "project" },
       listed: false,
     });
-    assertEquals(codeAgent.config.visibility, "project");
-    assertEquals(resolveAgentVisibility(codeAgent.config), "project");
+    assertEquals(runtimeConfig(codeAgent).visibility, "project");
+    assertEquals(resolveAgentVisibility(runtimeConfig(codeAgent)), "project");
     const definition = await createRuntimeAgentDefinitionFromAgent(codeAgent);
     assertEquals(definition.visibility, "project");
     assertEquals(definition.listed, false);
 
     const defaultAgent = agent({ id: "vis-default-agent", system: "Help." });
-    assertEquals(resolveAgentVisibility(defaultAgent.config), "account");
+    assertEquals(resolveAgentVisibility(runtimeConfig(defaultAgent)), "account");
     const defaultDefinition = await createRuntimeAgentDefinitionFromAgent(defaultAgent);
     assertEquals("visibility" in defaultDefinition, false);
     assertEquals("listed" in defaultDefinition, false);
@@ -89,7 +96,7 @@ describe("agent visibility and listed", () => {
         agent({
           id: "vis-bad-agent",
           system: "Help.",
-          visibility: "hidden" as never,
+          ...{ visibility: "hidden" },
         }),
       Error,
       'Agent "vis-bad-agent" "visibility" must be "account" or "project".',
@@ -110,14 +117,14 @@ describe("agent visibility and listed", () => {
     const inherited = Object.create({ visibility: "project", listed: false });
     Object.assign(inherited, { id: "vis-inherited-agent", system: "Help." });
     const inheritedAgent = agent(inherited);
-    assertEquals(inheritedAgent.config.visibility, undefined);
+    assertEquals(runtimeConfig(inheritedAgent).visibility, undefined);
     assertEquals(inheritedAgent.config.listed, undefined);
-    assertEquals(resolveAgentVisibility(inheritedAgent.config), "account");
+    assertEquals(resolveAgentVisibility(runtimeConfig(inheritedAgent)), "account");
 
     const ownAgent = agent({
       id: "vis-frozen-agent",
       system: "Help.",
-      visibility: "project",
+      ...{ visibility: "project" },
       listed: false,
     });
     const config = ownAgent.config as { visibility?: string; listed?: boolean };
@@ -127,7 +134,7 @@ describe("agent visibility and listed", () => {
     assertThrows(() => {
       config.listed = true;
     }, TypeError);
-    assertEquals(ownAgent.config.visibility, "project");
+    assertEquals(runtimeConfig(ownAgent).visibility, "project");
   });
 
   it("pins omitted fields and ignores non-enumerable ones", () => {

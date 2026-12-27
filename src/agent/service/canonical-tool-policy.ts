@@ -1,3 +1,4 @@
+import { definedSignals, readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { isHostedDelegationToolAllowed } from "../runtime/delegation-tool-policy.ts";
 import {
   getForwardedHostedRuntimeOverrides,
@@ -85,7 +86,7 @@ export async function prepareCanonicalBrokerTools(input: {
   const context: ToolExecutionContext = {
     ...identity,
     authToken: input.ingress.privateAuthority.apiAuthToken,
-    abortSignal: signal,
+    ...signalFields(signal),
   };
   const pending = new Set<Promise<unknown>>();
   let raw: RemoteToolSource[] = [];
@@ -102,7 +103,7 @@ export async function prepareCanonicalBrokerTools(input: {
   };
   const check = (requested?: ToolExecutionContext) => {
     signal.throwIfAborted();
-    requested?.abortSignal?.throwIfAborted();
+    readSignal(requested)?.throwIfAborted();
     for (
       const field of [
         "agentId",
@@ -201,10 +202,7 @@ export async function prepareCanonicalBrokerTools(input: {
             source.listTools(copyToolContext(requested, context, {
               ...requested,
               ...context,
-              abortSignal: AbortSignal.any([
-                signal,
-                ...(requested?.abortSignal ? [requested.abortSignal] : []),
-              ]),
+              ...signalFields(AbortSignal.any([signal, ...definedSignals(readSignal(requested))])),
             }))
           );
           check(requested);
@@ -220,10 +218,9 @@ export async function prepareCanonicalBrokerTools(input: {
               copyToolContext(requested, context, {
                 ...requested,
                 ...context,
-                abortSignal: AbortSignal.any([
-                  signal,
-                  ...(requested?.abortSignal ? [requested.abortSignal] : []),
-                ]),
+                ...signalFields(
+                  AbortSignal.any([signal, ...definedSignals(readSignal(requested))]),
+                ),
               }),
             )
           );

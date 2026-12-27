@@ -9,6 +9,7 @@
  * `veryfront eval` runs an agent target.
  */
 
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import type { Agent, AgentResponse } from "veryfront/agent";
 import { trustOperatorConfiguredVeryfrontApiOrigins } from "#cli/outbound-fetch";
@@ -351,7 +352,7 @@ async function sendChatMessage(
       }, timeoutMs);
     });
 
-    const generated = agent.generate({ ...request, abortSignal: controller.signal });
+    const generated = agent.generate({ ...request, ...signalFields(controller.signal) });
     // A rejection that arrives after the deadline already won the race is
     // nobody's to report, and an unobserved one would take the process down.
     generated.catch(() => {});

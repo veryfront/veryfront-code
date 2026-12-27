@@ -569,7 +569,7 @@ Deno.test("authored cancellation listeners retain the captured environment when 
     undefined,
     async (context) => {
       assert(context?.abortSignal);
-      context.abortSignal.addEventListener("abort", () => {
+      context.signal!.addEventListener("abort", () => {
         observed.push({ value: getEnv("CAPTURED_SETTING"), host: getEnv("PATH") ?? null });
         cancelled.resolve();
       }, { once: true });

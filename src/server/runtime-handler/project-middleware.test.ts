@@ -723,7 +723,7 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           async (c, next) => {
             calls.push("first:before");
-            if (c.req.headers.get("x-block") === "1") {
+            if (c.request.headers.get("x-block") === "1") {
               return new Response("blocked", { status: 401 });
             }
             const response = await next();
@@ -775,13 +775,13 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           (c) =>
             Response.json({
-              authorization: c.req.headers.get("authorization"),
-              cookie: c.req.headers.get("cookie"),
-              proxyAuthorization: c.req.headers.get("proxy-authorization"),
-              forwardedHost: c.req.headers.get("x-forwarded-host"),
-              projectId: c.req.headers.get("x-project-id"),
-              platformToken: c.req.headers.get("x-token"),
-              dispatchSignature: c.req.headers.get("x-veryfront-dispatch-jws"),
+              authorization: c.request.headers.get("authorization"),
+              cookie: c.request.headers.get("cookie"),
+              proxyAuthorization: c.request.headers.get("proxy-authorization"),
+              forwardedHost: c.request.headers.get("x-forwarded-host"),
+              projectId: c.request.headers.get("x-project-id"),
+              platformToken: c.request.headers.get("x-token"),
+              dispatchSignature: c.request.headers.get("x-veryfront-dispatch-jws"),
             }),
         ]),
     });
@@ -869,10 +869,10 @@ describe("ProjectMiddlewareRuntime", () => {
         Promise.resolve([
           (c) =>
             Response.json({
-              subjectLower: c.req.headers.get("x-auth-subject"),
-              subjectMixed: c.req.headers.get("X-Auth-Subject"),
-              email: c.req.headers.get("x-auth-email"),
-              authorization: c.req.headers.get("authorization"),
+              subjectLower: c.request.headers.get("x-auth-subject"),
+              subjectMixed: c.request.headers.get("X-Auth-Subject"),
+              email: c.request.headers.get("x-auth-email"),
+              authorization: c.request.headers.get("authorization"),
             }),
         ]),
     });
@@ -911,8 +911,8 @@ describe("ProjectMiddlewareRuntime", () => {
       loadMiddleware: () =>
         Promise.resolve([
           async (c, next) => {
-            assertEquals(c.req === request, false);
-            assertEquals(c.req.headers.get("upgrade"), "websocket");
+            assertEquals(c.request === request, false);
+            assertEquals(c.request.headers.get("upgrade"), "websocket");
             middlewareSawRequest = true;
             return await next();
           },

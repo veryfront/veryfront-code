@@ -1,3 +1,4 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
 import type { ModelRuntime } from "#veryfront/provider";
 import { generateText } from "#veryfront/runtime/runtime-bridge.ts";
 
@@ -379,7 +380,7 @@ function createLlmRubricJudge(
           maxOutputTokens,
           temperature: options.temperature ?? 0,
           ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
-          ...(input.signal ? { abortSignal: input.signal } : {}),
+          ...(input.signal ? { ...signalFields(input.signal) } : {}),
         }));
 
       return parseJudgeResponse(response.text, threshold);
@@ -443,7 +444,7 @@ function createLlmGroundednessJudge(
             ...(validatedOptions.providerOptions
               ? { providerOptions: validatedOptions.providerOptions }
               : {}),
-            ...(input.signal ? { abortSignal: input.signal } : {}),
+            ...(input.signal ? { ...signalFields(input.signal) } : {}),
           }),
       );
 

@@ -8487,7 +8487,7 @@ describe("RedisBackend", () => {
       const ttlBackend = new RedisBackend({
         client: mockRedis as unknown as RedisAdapter,
         prefix: "ttl:",
-        runTtl: 3600,
+        ...{ runTtl: 3600 },
       });
       await ttlBackend.createRun(createTestRun("run-ttl"));
       await ttlBackend.updateRun("run-ttl", { status: "waiting" });

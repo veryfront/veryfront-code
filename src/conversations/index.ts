@@ -10,8 +10,8 @@
  * import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
  *
  * const transport = createConversationsApiTransport({
- *   baseUrl: "<API_ORIGIN>",
- *   getToken: () => process.env.VERYFRONT_API_KEY!,
+ *   apiUrl: "<API_ORIGIN>",
+ *   authToken: process.env.VERYFRONT_API_KEY!,
  * });
  *
  * const conversation = await Conversation.create(
@@ -29,8 +29,8 @@
  * import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
  *
  * const transport = createConversationsApiTransport({
- *   baseUrl: "<API_ORIGIN>",
- *   getToken: () => process.env.VERYFRONT_API_KEY!,
+ *   apiUrl: "<API_ORIGIN>",
+ *   authToken: process.env.VERYFRONT_API_KEY!,
  * });
  *
  * const page = await Conversation.list({ projectReference: "<PROJECT_ID>", limit: 20 }, { transport });
@@ -47,8 +47,8 @@
  * import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
  *
  * const transport = createConversationsApiTransport({
- *   baseUrl: "<API_ORIGIN>",
- *   getToken: () => process.env.VERYFRONT_API_KEY!,
+ *   apiUrl: "<API_ORIGIN>",
+ *   authToken: process.env.VERYFRONT_API_KEY!,
  * });
  * // attach() uses a known conversation ID without reading the conversation first.
  * const conversation = Conversation.attach("<CONVERSATION_ID>", { transport });
@@ -80,8 +80,8 @@
  * } from "veryfront/conversations";
  *
  * const transport = createConversationsApiTransport({
- *   baseUrl: "<API_ORIGIN>",
- *   getToken: () => process.env.VERYFRONT_API_KEY!,
+ *   apiUrl: "<API_ORIGIN>",
+ *   authToken: process.env.VERYFRONT_API_KEY!,
  * });
  * const conversation = Conversation.attach("<CONVERSATION_ID>", { transport });
  *

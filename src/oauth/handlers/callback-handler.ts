@@ -52,15 +52,6 @@ export interface OAuthCallbackHandlerOptions {
   /** Custom error callback */
   onError?: (serviceId: string, error: string) => void | Promise<void>;
 
-  /** @deprecated State validation cannot be disabled; `true` is rejected. */
-  skipStateValidation?: boolean;
-
-  /**
-   * @deprecated Callback identity is always recovered from the one-shot state
-   * row. This option is retained only for source compatibility and is ignored.
-   */
-  getUserId?: (request: Request) => string | null | Promise<string | null>;
-
   /** EnvironmentConfig for test isolation (defaults to getEnvironmentConfig()) */
   env?: EnvironmentConfig;
 
@@ -178,8 +169,9 @@ function readOAuthCallbackParameters(url: URL): OAuthCallbackParameterResult {
   };
 }
 
-function assertStateValidationEnabled(skipStateValidation: boolean): void {
-  if (skipStateValidation) {
+/** The types don't offer `skipStateValidation`; refuse it from untyped callers. */
+function assertStateValidationEnabled(options: object): void {
+  if ((options as { skipStateValidation?: unknown }).skipStateValidation) {
     throw new Error(
       "OAuth callback state validation cannot be disabled because it binds PKCE and user identity",
     );
@@ -381,12 +373,11 @@ export function createOAuthCallbackHandler(
     errorRedirect = "/",
     onSuccess,
     onError,
-    skipStateValidation = false,
     env = getEnvironmentConfig(),
     envReader = getEnv,
   } = options;
 
-  assertStateValidationEnabled(skipStateValidation);
+  assertStateValidationEnabled(options);
   const tokenStore = resolveOAuthHandlerTokenStore(configuredTokenStore, env);
   const service = new OAuthService(config, tokenStore, envReader);
   const appUrl = resolveOAuthApplicationUrl(baseUrl, env);
@@ -427,7 +418,6 @@ export function createOAuthCallbackDispatcher(
     errorRedirect = "/",
     onSuccess,
     onError,
-    skipStateValidation = false,
     env = getEnvironmentConfig(),
     envReader = getEnv,
   } = options;
@@ -435,7 +425,7 @@ export function createOAuthCallbackDispatcher(
     throw new Error("OAuth callback dispatcher requires a nonempty callbackRouteId");
   }
 
-  assertStateValidationEnabled(skipStateValidation);
+  assertStateValidationEnabled(options);
   const tokenStore = resolveOAuthHandlerTokenStore(configuredTokenStore, env);
   const services = new Map<string, OAuthService>();
   for (const config of configSnapshot) {

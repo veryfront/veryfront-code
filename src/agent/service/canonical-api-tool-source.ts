@@ -1,3 +1,4 @@
+import { definedSignals, readSignal } from "#veryfront/utils/legacy-signal.ts";
 import { isHostedDelegationToolAllowed } from "../runtime/delegation-tool-policy.ts";
 import { getServerResolvedProjectToolNames } from "../runtime/server-resolved-project-tools.ts";
 import { AGENT_ERROR } from "#veryfront/errors";
@@ -65,7 +66,7 @@ export function createCanonicalApiToolSource<T>(input: {
   const pending = new Set<string>();
   const assertOwner = (context?: ToolExecutionContext) => {
     lifetime.throwIfAborted();
-    context?.abortSignal?.throwIfAborted();
+    readSignal(context)?.throwIfAborted();
     if (
       context?.agentId !== identity.agentId || context.runId !== identity.runId ||
       context.projectId !== identity.projectId || context.userId !== identity.userId
@@ -90,7 +91,7 @@ export function createCanonicalApiToolSource<T>(input: {
       try {
         const result = await wait(
           callId,
-          AbortSignal.any([lifetime, ...(context?.abortSignal ? [context.abortSignal] : [])]),
+          AbortSignal.any([lifetime, ...definedSignals(readSignal(context))]),
         );
         assertOwner(context);
         if (result.isError) {

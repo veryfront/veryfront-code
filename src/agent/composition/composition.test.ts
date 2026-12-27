@@ -21,7 +21,12 @@ import {
   runWithApplicationInferenceAdmission,
 } from "../runtime/application-inference-admission.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type Agent, type AgentResponse, type AgentStreamResult } from "../types.ts";
+import {
+  type Agent,
+  type AgentResponse,
+  type AgentStreamInput,
+  type AgentStreamResult,
+} from "../types.ts";
 import type { ToolExecutionContext } from "#veryfront/tool";
 
 // Side-effect import: registers the globalThis bridges
@@ -460,7 +465,7 @@ describe("agentAsTool", () => {
       }),
       async stream(input): Promise<AgentStreamResult> {
         streamedInput = input.input;
-        streamedAbortSignal = input.abortSignal;
+        streamedAbortSignal = input.signal;
         input.onFinish?.(childResponse);
         return {
           toDataStreamResponse() {
@@ -487,7 +492,10 @@ describe("agentAsTool", () => {
     const controller = new AbortController();
     const result = await tool.execute(
       { input: "Review article 30" },
-      { abortSignal: controller.signal } as ToolExecutionContext,
+      {
+        signal: controller.signal,
+        abortSignal: controller.signal,
+      } as ToolExecutionContext,
     );
 
     assertEquals(generated, false);
@@ -495,7 +503,7 @@ describe("agentAsTool", () => {
     assertStrictEquals(
       streamedAbortSignal,
       controller.signal,
-      "the parent tool abortSignal must reach the child agent stream unchanged",
+      "the parent tool signal must reach the child agent stream unchanged",
     );
     assertEquals(result, {
       text: "streamed child result",
@@ -1164,6 +1172,34 @@ describe("agentAsTool", () => {
     ]);
   });
 
+  it("keeps the parent's signal out of the child's context, under both names", async () => {
+    const child = createMinimalAgent("research");
+    const parent = new AbortController();
+    const own = new AbortController();
+    let received: AgentStreamInput | undefined;
+    const originalStream = child.stream;
+    child.stream = (input) => {
+      received = input;
+      return originalStream(input);
+    };
+    await withLocalChildExecution(
+      (invocation) => invocation.execute({ runId: "child-run", signal: own.signal }),
+      async () =>
+        await agentAsTool(child, "Research").execute({ input: "Find facts" }, {
+          toolCallId: "call-1",
+          projectId: "project-1",
+          signal: parent.signal,
+          abortSignal: parent.signal,
+        }),
+    );
+    assertStrictEquals(received?.signal, own.signal);
+    assertEquals(received?.context, {
+      projectId: "project-1",
+      runId: "child-run",
+      runIdBindsToolAuthorization: true,
+    });
+  });
+
   it("routes the real generic delegation through its request-scoped owner exactly once", async () => {
     const child = createMinimalAgent("research");
     let streams = 0;
@@ -1313,9 +1349,9 @@ describe("agentAsTool", () => {
     }
   });
 
-  it("falls back to the deprecated snake_case avatar field", async () => {
+  it("falls back to the earlier snake_case avatar field", async () => {
     const childAgent = createMinimalAgent("case-ingest");
-    childAgent.config.avatar_url = "https://cdn.example.com/legacy.png";
+    Object.assign(childAgent.config, { avatar_url: "https://cdn.example.com/legacy.png" });
     childAgent.stream = (input) => {
       input.onFinish?.({ text: "ok", messages: [], toolCalls: [], status: "completed" });
       return Promise.resolve({

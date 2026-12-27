@@ -1,8 +1,9 @@
 import { CONFIG_INVALID } from "#veryfront/errors";
 import type { AgentConfig } from "./types.ts";
+import type { UndeclaredAgentSettings } from "./runtime-agent-config.ts";
 
 /** @deprecated Preserved for compatibility. The account publication controls availability. */
-export type AgentVisibility = NonNullable<AgentConfig["visibility"]>;
+export type AgentVisibility = NonNullable<UndeclaredAgentSettings["visibility"]>;
 
 /** The visibility an agent has when its definition does not set one. */
 export const DEFAULT_AGENT_VISIBILITY: AgentVisibility = "account";
@@ -46,7 +47,7 @@ export function resolveAgentListed(config: { listed?: boolean }): boolean {
  * The result is validated and frozen, so no later read can see another value.
  */
 export function readOwnAgentVisibility(
-  config: Pick<AgentConfig, "visibility" | "listed">,
+  config: Pick<AgentConfig, "listed"> & Pick<UndeclaredAgentSettings, "visibility">,
   agentId: string | undefined,
 ): Readonly<{ visibility?: AgentVisibility; listed?: boolean }> {
   const own = (key: "visibility" | "listed"): unknown => {

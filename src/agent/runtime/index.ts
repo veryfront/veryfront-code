@@ -1,3 +1,6 @@
+import { readSignal, signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
+import type { RuntimeAgentConfig } from "#veryfront/agent/runtime-agent-config.ts";
 import {
   type SnapshotAgentToolApprovalRule,
   snapshotAgentToolApprovalRules,
@@ -3918,7 +3921,7 @@ export class AgentRuntime {
   readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
   readonly #finalAnswerStep: boolean;
   private id: string;
-  private config: AgentConfig;
+  private config: RuntimeAgentConfig;
   private memory: Memory<Message>;
   private status: AgentStatus = "idle";
 
@@ -4811,6 +4814,7 @@ export class AgentRuntime {
 
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
+      const contextSignal = readSignal(context);
       const streamCacheCtx = tryGetCacheKeyContext();
       // The caller's own terminal associations, when it has any, win over
       // this invocation's, as its other fields do.
@@ -4818,9 +4822,14 @@ export class AgentRuntime {
         context,
         terminalControl.bind({
           agentId: this.id,
-          abortSignal: streamAbortSignal,
           projectId: streamCacheCtx?.projectId,
           ...context,
+          // A context copied from another call can carry that call's signal: either one cancels.
+          ...signalFields(
+            contextSignal
+              ? joinPrivateAbortSignals(contextSignal, streamAbortSignal)
+              : streamAbortSignal,
+          ),
         }),
       );
       const textPartId = generateId("text");
@@ -5197,7 +5206,7 @@ export class AgentRuntime {
         __vfToolLoadingMode: hasToolReplacements ? "eager" : toolLoadingResolution.mode,
       };
       if (ObjectGetPrototypeOf(this.config) === null) ObjectSetPrototypeOf(runConfig, null);
-      const runtimeStepConfig: AgentConfig = hasToolReplacements
+      const runtimeStepConfig: RuntimeAgentConfig = hasToolReplacements
         ? {
           ...runConfig,
           tools: runtimeToolsConfig,
@@ -5300,7 +5309,7 @@ export class AgentRuntime {
           systemPrompt: currentSystemPrompt,
           toolContextBase: inheritTerminalRunControl(toolContextBase, {
             ...toolContextBase,
-            abortSignal,
+            ...signalFields(abortSignal),
           }),
           strictConfiguredToolsOnly: hasToolReplacements,
           frameworkLocalTools,
@@ -5497,7 +5506,7 @@ export class AgentRuntime {
               ...(providerOptions ? { providerOptions } : {}),
               ...(reasoning ? { reasoning } : {}),
               ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-              abortSignal,
+              ...signalFields(abortSignal),
             });
           let result: Awaited<ReturnType<typeof generateText>>;
           try {

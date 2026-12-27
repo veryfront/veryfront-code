@@ -149,7 +149,7 @@ describe("agent runtime generate cancellation", () => {
     });
 
     await assertRejects(
-      () => assistant.generate({ input: "run", abortSignal: controller.signal }),
+      () => assistant.generate({ input: "run", signal: controller.signal }),
       Error,
       reason.message,
     );

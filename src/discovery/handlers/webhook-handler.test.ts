@@ -21,7 +21,7 @@ describe("discovery/webhook-handler", () => {
       },
       agentMessage: {
         promptTemplate: "Triage {{payload.project.id}}.",
-        conversationMode: "none",
+        ...{ conversationMode: "none" },
       },
     });
 
@@ -38,23 +38,26 @@ describe("discovery/webhook-handler", () => {
     definition.agentMessage!.promptTemplate = "Mutated.";
 
     assertStrictEquals(registered === definition, false);
-    assertEquals(registered, {
-      id: "ticket-created",
-      target: { kind: "agent", id: "support-agent" },
-      eventFilter: {
-        mode: "all",
-        conditions: [
-          {
-            path: "project",
-            operator: "equals",
-            value: { id: "project-1" },
-          },
-        ],
-      },
-      agentMessage: {
-        promptTemplate: "Triage {{payload.project.id}}.",
-        conversationMode: "none",
-      },
-    });
+    assertEquals(
+      registered,
+      {
+        id: "ticket-created",
+        target: { kind: "agent", id: "support-agent" },
+        eventFilter: {
+          mode: "all",
+          conditions: [
+            {
+              path: "project",
+              operator: "equals",
+              value: { id: "project-1" },
+            },
+          ],
+        },
+        agentMessage: {
+          promptTemplate: "Triage {{payload.project.id}}.",
+          conversationMode: "none",
+        },
+      } as typeof definition,
+    );
   });
 });

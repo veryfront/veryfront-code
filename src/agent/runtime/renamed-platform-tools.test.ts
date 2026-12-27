@@ -35,6 +35,7 @@ import {
   searchToolExposureMetadata,
 } from "./tool-exposure.ts";
 import { executeConfiguredTool, getAvailableTools } from "./tool-helpers.ts";
+import type { RuntimeAgentConfig } from "../runtime-agent-config.ts";
 
 const PREVIOUS = "read_sandbox_file";
 const CURRENT = "get_sandbox_file";
@@ -767,7 +768,7 @@ describe("renamed platform tools in tool exposure", () => {
 
 describe("renamed platform tools in startup tool selection", () => {
   function stepInput(
-    config: Partial<AgentConfig>,
+    config: Partial<RuntimeAgentConfig>,
   ): Parameters<typeof prepareAgentRuntimeStep>[0] {
     return {
       agentId: "agent_1",
@@ -815,7 +816,7 @@ describe("renamed platform tools in startup tool selection", () => {
   it("matches a bare startup name outside the platform namespace exactly", async () => {
     // `write_state` style tools are not platform tools, so a bare startup name
     // is never read as the other name of a renamed pair.
-    const input = (config: Partial<AgentConfig>) => ({
+    const input = (config: Partial<RuntimeAgentConfig>) => ({
       ...stepInput(config),
       getAvailableTools: () =>
         Promise.resolve([definition(CURRENT), definition(`veryfront__${OTHER}`)]),
@@ -830,7 +831,7 @@ describe("renamed platform tools in startup tool selection", () => {
   });
 
   it("accepts startup tools stored under either name when only the previous name is listed", async () => {
-    const input = (config: Partial<AgentConfig>) => ({
+    const input = (config: Partial<RuntimeAgentConfig>) => ({
       ...stepInput(config),
       getAvailableTools: () =>
         Promise.resolve([definition(`veryfront__${PREVIOUS}`), definition(`veryfront__${OTHER}`)]),

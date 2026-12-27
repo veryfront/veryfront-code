@@ -1,3 +1,7 @@
+import {
+  readAgentAvatarUrl,
+  type RuntimeAgentConfig,
+} from "#veryfront/agent/runtime-agent-config.ts";
 import { describeAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { isKnowledgeEnabled } from "#veryfront/agent/runtime/knowledge-tools.ts";
@@ -337,7 +341,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
   if (markdownDefinition) {
     return markdownDefinition;
   }
-  const config = { ...getAgentExecutionConfig(runtimeAgent.config) };
+  const config: RuntimeAgentConfig = { ...getAgentExecutionConfig(runtimeAgent.config) };
   objectSetPrototypeOf(config, null);
   const toolNames = resolveAgentToolNames(config.tools, config.knowledge);
   const deniedToolNames = resolveAgentDeniedToolNames(config.tools);
@@ -351,9 +355,7 @@ export async function createRuntimeAgentDefinitionFromAgent(
     description: config.description ?? "",
     ...(config.visibility === undefined ? {} : { visibility: config.visibility }),
     ...(config.listed === undefined ? {} : { listed: config.listed }),
-    ...(config.avatarUrl ?? config.avatar_url
-      ? { avatarUrl: config.avatarUrl ?? config.avatar_url }
-      : {}),
+    ...(readAgentAvatarUrl(config) ? { avatarUrl: readAgentAvatarUrl(config) } : {}),
     instructions: typeof system === "string" ? system : flattenSystemInstructions(system),
     ...(typeof system === "string" ? {} : { system }),
     model: config.model,

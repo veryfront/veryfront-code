@@ -336,8 +336,7 @@ it("callback-handler: rejects the unsafe state-validation bypass", () => {
       createOAuthCallbackHandler(TEST_CONFIG, {
         tokenStore: new MemoryTokenStore(),
         baseUrl: "http://localhost:3000",
-        skipStateValidation: true,
-        getUserId: () => "alice",
+        ...{ skipStateValidation: true },
         envReader: (key) => ENV[key],
       }),
     Error,

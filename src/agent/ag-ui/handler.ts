@@ -1,3 +1,5 @@
+import { signalFields } from "#veryfront/utils/legacy-signal.ts";
+import { readAgentAvatarUrl } from "#veryfront/agent/runtime-agent-config.ts";
 import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
 import { forwardFormAnswer } from "./form-answer.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
@@ -478,7 +480,7 @@ function createAgUiInjectedStreamDispatch(
         onFinish: callbacks?.onFinish,
         model,
         maxOutputTokens,
-        abortSignal,
+        ...signalFields(abortSignal),
       });
       const body = result.toDataStreamResponse().body;
       if (!body) throw new Error("Agent stream is unavailable");
@@ -769,7 +771,7 @@ async function createDirectAgentUpstream(options: {
           onFinish: options.onFinish,
           model: options.request.model,
           maxOutputTokens: options.request.maxOutputTokens,
-          abortSignal: privateRuntime.signal,
+          ...signalFields(privateRuntime.signal),
         }),
     );
     const upstream = result.toDataStreamResponse();
@@ -792,7 +794,7 @@ async function createDirectAgentUpstream(options: {
         ? { maxOutputTokens: options.request.maxOutputTokens }
         : {}),
       onFinish: options.onFinish,
-      ...(options.localRun ? { abortSignal: options.localRun.signal } : {}),
+      ...(options.localRun ? { ...signalFields(options.localRun.signal) } : {}),
     });
   const result = await (options.localRun ? options.localRun.execute(startStream) : startStream());
 
@@ -945,7 +947,7 @@ async function createAgUiDirectStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: readAgentAvatarUrl(agent.config),
       request,
       runId: prepared.effectiveRunId,
       threadId,
@@ -1111,7 +1113,7 @@ async function createAgUiInjectedToolsStreamResponse(
     return await createAgUiStreamResponse({
       agentId: agent.id,
       agentName: agent.config.name ?? agent.id,
-      agentAvatarUrl: agent.config.avatarUrl ?? agent.config.avatar_url,
+      agentAvatarUrl: readAgentAvatarUrl(agent.config),
       request,
       runId: effectiveRunId,
       threadId,

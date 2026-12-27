@@ -22,6 +22,7 @@ import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.
 import { createSkillTestAdapter } from "#veryfront/skill/testing.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
+import type { RuntimeResolvedAgentConfig } from "../runtime-agent-config.ts";
 
 describe("startup skill and tool bootstrap", () => {
   it("startup supports the Code framework's flat-input skill loader", async () => {
@@ -43,7 +44,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "bootstrap-code-loader",
       system: "Help with the task.",
       model: model.modelId,
-      bootstrapSkill: "code-plan",
+      eagerSkills: ["code-plan"],
       skills: ["code-plan"],
       tools: { load_skill: createLoadSkillTool() },
       maxSteps: 1,
@@ -84,7 +85,7 @@ describe("startup skill and tool bootstrap", () => {
       resolveModelTransport: () => ({ model }),
     });
     try {
-      assertEquals(assistant.config.bootstrapSkill, "code-plan");
+      assertEquals((assistant.config as RuntimeResolvedAgentConfig).bootstrapSkill, "code-plan");
       assertEquals(Object.hasOwn(assistant.config, "eagerSkills"), false);
       const response = await assistant.generate({ input: "Plan the task" });
       assertEquals(response.toolCalls?.[0]?.args, { skillId: "code-plan" });
@@ -136,7 +137,7 @@ describe("startup skill and tool bootstrap", () => {
           id: "eager-conflict",
           system: "Help.",
           eagerSkills: ["plan"],
-          bootstrapSkill: "cite",
+          ...{ bootstrapSkill: "cite" },
         }),
       VeryfrontError,
     );
@@ -163,7 +164,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "researcher",
       system: "Help with the task.",
       model: model.modelId,
-      bootstrapSkill: "cite",
+      eagerSkills: ["cite"],
       skills: ["cite"],
       tools: { load_skill: createLoadSkillTool() },
       maxSteps: 1,
@@ -220,7 +221,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "researcher",
       system: "Help with the task.",
       model: model.modelId,
-      bootstrapSkill: "cite",
+      eagerSkills: ["cite"],
       skills: ["cite"],
       tools: createToolsFromHostDefinitions({ load_skill: loader }),
       maxSteps: 1,
@@ -259,7 +260,7 @@ describe("startup skill and tool bootstrap", () => {
         id: `bootstrap-text-only-${mode}`,
         system: "Help with the task.",
         model: model.modelId,
-        bootstrapSkill: "code-plan",
+        eagerSkills: ["code-plan"],
         skills: ["code-plan"],
         tools: { load_skill: markTrustedHostToolProvenance(createLoadSkillTool()) },
         maxSteps: 1,
@@ -296,7 +297,7 @@ describe("startup skill and tool bootstrap", () => {
     const runtime = new AgentRuntime("bootstrap-stream-lifecycle", {
       system: "Help with the task.",
       model: model.modelId,
-      bootstrapSkill: "code-plan",
+      eagerSkills: ["code-plan"],
       skills: ["code-plan"],
       tools: { load_skill: markTrustedHostToolProvenance(createLoadSkillTool()) },
       maxSteps: 1,
@@ -355,7 +356,7 @@ describe("startup skill and tool bootstrap", () => {
         id: "bootstrap-success",
         system: "Help with the task.",
         model: model.modelId,
-        bootstrapSkill: "plan",
+        eagerSkills: ["plan"],
         toolLoading: "deferred",
         toolResultContext: { maxInlineBytes: 8192, previewBytes: 2048, maxSectionBytes: 8192 },
         tools: createToolsFromHostDefinitions(traceHostTools({ load_skill: loader }, {
@@ -397,7 +398,7 @@ describe("startup skill and tool bootstrap", () => {
         const runtime = new AgentRuntime(`bootstrap-knowledge-search-first-${mode}`, {
           system: "Answer from knowledge.",
           model: model.modelId,
-          bootstrapSkill: "code-plan",
+          eagerSkills: ["code-plan"],
           skills: ["code-plan"],
           knowledge: true,
           tools: {
@@ -435,7 +436,7 @@ describe("startup skill and tool bootstrap", () => {
       skills: false,
       system: "Help with the task.",
       model: model.modelId,
-      bootstrapSkill: "plan",
+      eagerSkills: ["plan"],
       tools: {
         load_skill: tool({
           id: "load_skill",
@@ -509,7 +510,7 @@ describe("startup skill and tool bootstrap", () => {
         id: "bootstrap-reference",
         system: "Help with the task.",
         model: model.modelId,
-        bootstrapSkill: "plan",
+        eagerSkills: ["plan"],
         tools: { load_skill: loader },
         maxSteps: 2,
         resolveModelTransport: () => ({ model }),
@@ -539,7 +540,7 @@ describe("startup skill and tool bootstrap", () => {
       system: "Help",
       model: model.modelId,
       tools: { configured },
-      bootstrapTools: ["configured"],
+      eagerTools: ["configured"],
       maxSteps: 1,
       resolveModelTransport: () => ({ model }),
     });
@@ -566,7 +567,7 @@ describe("startup skill and tool bootstrap", () => {
     const config = {
       system: "Help",
       model: model.modelId,
-      bootstrapSkill: "pause-plan",
+      eagerSkills: ["pause-plan"],
       skills: ["pause-plan"],
       tools: { load_skill: markTrustedHostToolProvenance(createLoadSkillTool()) },
       maxSteps: 1,
@@ -635,7 +636,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "shared-bootstrap",
       model: model.modelId,
       system: "Help",
-      bootstrapSkill: "plan",
+      eagerSkills: ["plan"],
       tools: createToolsFromHostDefinitions({ load_skill: loader }),
       maxSteps: 1,
       resolveModelTransport: () => ({ model }),
@@ -674,7 +675,7 @@ describe("startup skill and tool bootstrap", () => {
         id: "text-only-startup",
         system: "Help",
         model: model.modelId,
-        bootstrapSkill: "plan",
+        eagerSkills: ["plan"],
         tools: createToolsFromHostDefinitions({ load_skill: loader }),
         maxSteps: 1,
         resolveModelTransport: () => ({
@@ -708,7 +709,7 @@ describe("startup skill and tool bootstrap", () => {
         system: "Help",
         model: model.modelId,
         tools: { lookup },
-        bootstrapTools: ["lookup"],
+        eagerTools: ["lookup"],
         maxSteps: 1,
         resolveModelTransport: () => ({
           model: { ...model, runtimeCapabilities: { toolCalling: false } },
@@ -737,7 +738,7 @@ describe("startup skill and tool bootstrap", () => {
         skills: false,
         tools: {},
         providerTools: ["web_search"],
-        bootstrapTools: ["web_search"],
+        eagerTools: ["web_search"],
         maxSteps: 1,
         resolveModelTransport: () => ({
           model: { ...model, runtimeCapabilities: { toolCalling: false } },
@@ -779,7 +780,7 @@ describe("startup skill and tool bootstrap", () => {
         id: "form-continuation-startup",
         system: "Help",
         model: model.modelId,
-        bootstrapSkill: "plan",
+        eagerSkills: ["plan"],
         tools: createToolsFromHostDefinitions({ load_skill: loader }),
         maxSteps: 1,
         resolveModelTransport: () => ({ model }),
@@ -805,7 +806,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "observed-startup",
       system: "Help",
       model: model.modelId,
-      bootstrapSkill: "observed-plan",
+      eagerSkills: ["observed-plan"],
       skills: ["observed-plan"],
       tools: { load_skill: createLoadSkillTool() },
       maxSteps: 1,
@@ -841,7 +842,7 @@ describe("startup skill and tool bootstrap", () => {
     const runtime = new AgentRuntime("bootstrap-throwing-observer", {
       system: "Help",
       model: model.modelId,
-      bootstrapSkill: "throwing-observer-plan",
+      eagerSkills: ["throwing-observer-plan"],
       skills: ["throwing-observer-plan"],
       tools: { load_skill: markTrustedHostToolProvenance(createLoadSkillTool()) },
       memory: { type: "conversation" },
@@ -903,7 +904,7 @@ describe("startup skill and tool bootstrap", () => {
     const config = {
       system: "Help",
       model: model.modelId,
-      bootstrapSkill: "held-plan",
+      eagerSkills: ["held-plan"],
       skills: ["held-plan"],
       knowledge: true,
       tools: {
@@ -984,7 +985,7 @@ describe("startup skill and tool bootstrap", () => {
       skills: false,
       tools,
       toolLoading: "eager",
-      bootstrapTools: ["cap_139"],
+      eagerTools: ["cap_139"],
       maxSteps: 1,
       resolveModelTransport: () => ({ model }),
     });
@@ -1015,7 +1016,7 @@ describe("startup skill and tool bootstrap", () => {
         id: "eval-startup",
         system: "Help",
         model: model.modelId,
-        bootstrapSkill: "eval-plan",
+        eagerSkills: ["eval-plan"],
         skills: ["eval-plan"],
         tools: { load_skill: createLoadSkillTool() },
         maxSteps: 1,
@@ -1052,7 +1053,7 @@ describe("startup skill and tool bootstrap", () => {
       id: "eval-carried-startup",
       system: "Help",
       model: model.modelId,
-      bootstrapSkill: "carried-plan",
+      eagerSkills: ["carried-plan"],
       skills: ["carried-plan"],
       tools: { load_skill: loader },
       maxSteps: 1,
