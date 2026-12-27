@@ -64,8 +64,8 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   task: {
     project: "app-router",
-    runs: "refused",
-    answer: "Tasks cannot run",
+    runs: "own process",
+    answer: "task output",
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   workflow: {
