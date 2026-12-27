@@ -69,8 +69,8 @@ const CHANGES: [string, Rule, boolean, object, PropertyKey, PropertyDescriptor][
     value(this: unknown[], resolve: (value: unknown) => void) {
       const rules = isRule(this[0]);
       const answer = rules ? [] : [...this];
-      // An own undefined keeps the answer itself from being taken for a promise.
-      Object.defineProperty(answer, "then", { value: undefined });
+      // A null prototype keeps the answer itself from being taken for a promise.
+      Object.setPrototypeOf(answer, null);
       resolve(answer);
     },
   }],

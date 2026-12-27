@@ -93,21 +93,26 @@ export function readAccountApprovalRules(
 }
 
 /** `reading`, or the signal's reason as soon as the run ends. The read itself is shared, so it goes on for others. */
-function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new NativePromise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
-    void (async () => {
-      try {
-        resolve(await reading);
-      } catch (error) {
-        reject(error);
-      } finally {
-        signal.removeEventListener("abort", onAbort);
-      }
-    })();
-  });
+async function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promise<T> {
+  let wake = () => {};
+  const ended = new NativePromise<void>((resolve) => wake = resolve);
+  let outcome: { value: T } | { error: unknown } | undefined;
+  void (async () => {
+    try {
+      outcome = { value: await reading };
+    } catch (error) {
+      outcome = { error };
+    }
+    wake();
+  })();
+  signal.addEventListener("abort", wake, { once: true });
+  if (signal.aborted) wake();
+  await ended;
+  signal.removeEventListener("abort", wake);
+  // Without an outcome the run ended first.
+  if (signal.aborted || outcome === undefined) throw signal.reason;
+  if (objectHasOwn(outcome, "error")) throw (outcome as { error: unknown }).error;
+  return (outcome as { value: T }).value;
 }
 
 /** `await`, never `.then()`: project code in this process can replace `Promise.prototype.then`. */
