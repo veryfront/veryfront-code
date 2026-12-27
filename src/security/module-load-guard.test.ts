@@ -125,6 +125,11 @@ describe("module load guard", () => {
           beside(specifier, IMPORT).url,
         );
       }
+      // The import map can point a package name at the file next to its importer.
+      assertEquals(
+        guard.resolve("start.ts", IMPORT, beside).url,
+        `${ROOT}src/server/start.ts`,
+      );
       assertEquals(guard.resolve("http://[", IMPORT, beside).url, null);
       const url = `${ROOT}node_modules/pkg/index.js`;
       assertEquals(guard.resolve("pkg", IMPORT, () => ({ url })).url, url);

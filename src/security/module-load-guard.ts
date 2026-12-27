@@ -149,7 +149,11 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       // Not a valid URL. The import fails after this hook.
       if (url === null) return result;
       const via = context.conditions?.includes("require") ? "require" : "import";
-      if (via === "import" && isUnresolved(specifier, url, context.parentURL)) {
+      if (
+        via === "import" && isBesideImporter(specifier, url, context.parentURL) &&
+        // An import map can name an embedded file next to its importer.
+        (!isEmbedded(url) || /^(?:[?#]|$)/.test(specifier))
+      ) {
         // With a hook, the runtime turns a package it cannot find into a path
         // next to the importer. Keep the error it has without one.
         const message = `Import "${specifier}" not a dependency and not in import map ` +
@@ -248,8 +252,8 @@ function parseUrl(value: string): string | undefined {
   return url !== null && url.protocol.length > 2 ? url.href : undefined;
 }
 
-/** Whether `url` is only a package name placed next to its importer. */
-function isUnresolved(specifier: string, url: string, parentUrl: string | undefined): boolean {
+/** Whether `url` is what a package name gives when it is read as a path. */
+function isBesideImporter(specifier: string, url: string, parentUrl: string | undefined): boolean {
   return !/^(?:\.{0,2}\/|\.{1,2}$|[a-z][a-z0-9+.-]*:)/i.test(specifier) &&
     url === URL.parse(specifier, parentUrl)?.href;
 }
