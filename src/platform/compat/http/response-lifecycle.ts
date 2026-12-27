@@ -43,6 +43,8 @@ export function completeOnResponseBodyConsumption(
     cancellationTimeoutMs?: number;
     /** Error the returned body on abort instead of making an unfinished stream look complete. */
     errorOnAbort?: boolean;
+    /** Fail an unfinished stream if its producer exits, independently of client cancellation. */
+    failureSignal?: AbortSignal;
     /** Optional terminal notification. It does not change ownership of pending cancellation work. */
     onOutcome?: (outcome: ResponseBodyOutcome) => void;
     /** Complete on source close/error even if no consumer reads the returned body. */
@@ -64,7 +66,11 @@ export function completeOnResponseBodyConsumption(
   }
 
   const runDeferredOperation = options.runDeferredOperation ?? ((operation) => operation());
-  const errorOnAbort = options.errorOnAbort === true;
+  const { failureSignal } = options;
+  if (failureSignal) {
+    signal = signal ? AbortSignal.any([signal, failureSignal]) : failureSignal;
+  }
+  const errorOnAbort = () => options.errorOnAbort === true || failureSignal?.aborted === true;
   const completeOnSourceClose = options.completeOnSourceClose !== false &&
     options.waitForConsumption !== true;
   let bodyController: ReadableStreamDefaultController<Uint8Array> | undefined;
@@ -109,7 +115,7 @@ export function completeOnResponseBodyConsumption(
     return cancellationPromise;
   };
   abortBody = (): void => {
-    if (errorOnAbort) bodyController?.error(signal?.reason);
+    if (errorOnAbort()) bodyController?.error(signal?.reason);
     void primordialPromiseCatch(
       runInCallerContext(() => cancelBody(signal?.reason)),
       () => undefined,
@@ -144,7 +150,7 @@ export function completeOnResponseBodyConsumption(
     body = new ReadableStream<Uint8Array>({
       start(controller) {
         bodyController = controller;
-        if (errorOnAbort && signal?.aborted) controller.error(signal.reason);
+        if (signal?.aborted && errorOnAbort()) controller.error(signal.reason);
       },
       async pull(controller) {
         try {
