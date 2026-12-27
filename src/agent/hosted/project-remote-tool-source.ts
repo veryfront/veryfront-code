@@ -581,15 +581,16 @@ function createRunCachedHostedProjectRemoteToolSource(
     };
   }
 
-  /** Send a prepared call and act on its result. */
-  async function runCall(
-    call: Omit<Awaited<ReturnType<typeof prepareCall>>, "executeContext">,
+  type PreparedCall = Omit<Awaited<ReturnType<typeof prepareCall>>, "executeContext">;
+
+  /** Send a prepared call, or the retry tool in its place when the policy asks for it. */
+  async function sendCall(
+    call: PreparedCall,
+    activeBranchId: string | null,
     context: ToolExecutionContext | undefined,
     send: () => Promise<unknown>,
   ): Promise<unknown> {
-    const { toolName, hostResolvedProject, trustedToolInput, activeProjectId, hydratedToolInput } =
-      call;
-    const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
+    const { toolName, trustedToolInput, activeProjectId, hydratedToolInput } = call;
     let result: unknown;
     try {
       const execute = () =>
@@ -621,27 +622,41 @@ function createRunCachedHostedProjectRemoteToolSource(
         error: result,
       }) && await accountRulesAllowFallback(context, retryToolName)
     ) {
-      result = await executeRetryTool({
-        toolInput: trustedToolInput,
-        context,
-      });
+      return await executeRetryTool({ toolInput: trustedToolInput, context });
     }
+    return result;
+  }
+
+  /** The project a successful navigation call switched to, or null when its answer does not confirm one. */
+  function confirmedProjectSwitch(call: PreparedCall, result: unknown) {
+    // A project the host resolved itself is confirmed against that
+    // resolution alone: Studio only has to open it, may answer without
+    // naming it, and cannot retarget the run by naming another one.
+    if (call.hostResolvedProject) {
+      return getProjectContextSwitchConfirmedByResolution(result, call.hostResolvedProject);
+    }
+    const requested = call.trustedToolInput.project_reference;
+    return typeof requested === "string"
+      ? getConfirmedProjectContextSwitch(result, requested)
+      : null;
+  }
+
+  /** Send a prepared call and act on its result. */
+  async function runCall(
+    call: PreparedCall,
+    context: ToolExecutionContext | undefined,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const { toolName, hostResolvedProject, activeProjectId, hydratedToolInput } = call;
+    const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
+    const result = await sendCall(call, activeBranchId, context, send);
 
     if (!isSuccessfulProjectSteeringMutationResult(result)) {
       return result;
     }
 
     if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
-      const requestedProjectReference = trustedToolInput.project_reference;
-      // A project the host resolved itself is confirmed against that
-      // resolution alone: Studio only has to open it, may answer without
-      // naming it, and cannot retarget the run by naming another one.
-      const confirmedProject = hostResolvedProject
-        ? getProjectContextSwitchConfirmedByResolution(result, hostResolvedProject)
-        : typeof requestedProjectReference === "string"
-        ? getConfirmedProjectContextSwitch(result, requestedProjectReference)
-        : null;
-
+      const confirmedProject = confirmedProjectSwitch(call, result);
       if (confirmedProject) {
         await input.onProjectSwitch?.(confirmedProject.projectId, confirmedProject);
         return result;

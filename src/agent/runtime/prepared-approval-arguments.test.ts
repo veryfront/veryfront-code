@@ -214,7 +214,7 @@ describe("the arguments an approval of a remote call shows", () => {
         defaultProjectId: PROJECT,
         prepareToolInput: ({ toolName, toolInput }) => {
           hooked.push(toolName);
-          return { ...toolInput, file_path: `${toolInput.file_path}#${hooked.length}` };
+          return { ...toolInput, file_path: `${String(toolInput.file_path)}#${hooked.length}` };
         },
       });
       const { asked, result } = run({
