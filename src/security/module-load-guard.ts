@@ -153,15 +153,13 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       if (url === null) return result;
       const via = context.conditions?.includes("require") ? "require" : "import";
       if (
-        via === "import" && isBesideImporter(specifier, url, context.parentURL) &&
-        // An import map can name an embedded file next to its importer.
-        (!isEmbedded(url) || /^(?:[?#]|$)/.test(specifier))
+        via === "import" &&
+        (url.startsWith("npm:") || isBesideImporter(specifier, url, context.parentURL))
       ) {
         // With a hook, the runtime turns a package it cannot find into a path
-        // next to the importer. Keep the error it has without one.
-        const message = `Import "${specifier}" not a dependency and not in import map ` +
-          `from "${context.parentURL}"`;
-        throw Object.assign(new TypeError(message), { name: "" });
+        // next to the importer. Without a result, it resolves the import itself,
+        // which finds an import map entry or fails with its usual error.
+        return { url: null, shortCircuit: true };
       }
       if (url === "node:worker_threads") {
         return via === "import" && context.parentURL !== options.workerThreadsUrl

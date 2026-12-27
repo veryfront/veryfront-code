@@ -104,15 +104,10 @@ describe("module load guard", () => {
       url: URL.parse(specifier, context.parentURL)?.href ?? null,
     });
 
-    for (const specifier of ["pkg", "@scope/pkg/part", "#name", ""]) {
-      it(`keeps the runtime's error for the package name ${JSON.stringify(specifier)}`, () => {
+    for (const specifier of ["pkg", "@scope/pkg/part", "start.ts", "#name", "", "npm:pkg@1"]) {
+      it(`leaves ${JSON.stringify(specifier)} to the runtime when no package has it`, () => {
         const { guard, loads } = createGuard("block");
-        const error = assertThrows(() => guard.resolve(specifier, IMPORT, beside), TypeError);
-        // The runtime puts the text of this error in its own.
-        assertEquals(
-          String(error),
-          `Import "${specifier}" not a dependency and not in import map from "${IMPORT.parentURL}"`,
-        );
+        assertEquals(guard.resolve(specifier, IMPORT, beside), { url: null, shortCircuit: true });
         assertEquals(loads, []);
       });
     }
@@ -125,11 +120,6 @@ describe("module load guard", () => {
           beside(specifier, IMPORT).url,
         );
       }
-      // The import map can point a package name at the file next to its importer.
-      assertEquals(
-        guard.resolve("start.ts", IMPORT, beside).url,
-        `${ROOT}src/server/start.ts`,
-      );
       assertEquals(guard.resolve("http://[", IMPORT, beside).url, null);
       const url = `${ROOT}node_modules/pkg/index.js`;
       assertEquals(guard.resolve("pkg", IMPORT, () => ({ url })).url, url);
