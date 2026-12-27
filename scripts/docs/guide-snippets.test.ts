@@ -1,3 +1,4 @@
+import { generateIntegrationSnapshot } from "./generate-integrations-graphql-schema.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -265,4 +266,98 @@ describe("guide snippet checks", () => {
       assertEquals(nodeStripsTypes(version), false, version);
     }
   });
+});
+
+const COMMIT = "d".repeat(40);
+
+Deno.test("SDL refresh retains the type subset and excludes the legacy mutation", () => {
+  const previous = {
+    String: { kind: "SCALAR" },
+    JSON: { kind: "SCALAR" },
+    Input: { kind: "INPUT_OBJECT", inputFields: { removed: "String" } },
+    Page: { kind: "OBJECT", fields: { next: { type: "String", args: {} } } },
+    Query: {
+      kind: "OBJECT",
+      fields: { tools: { type: "Page", args: { order: "String" } } },
+    },
+    Mutation: {
+      kind: "OBJECT",
+      fields: {
+        runIntegrationTool: { type: "JSON", args: {} },
+        executeIntegrationTool: { type: "JSON", args: {} },
+      },
+    },
+  };
+  const snapshot = generateIntegrationSnapshot(
+    `
+    scalar JSON
+    input Input { args: JSON toolName: String! }
+    """Description with { braces } and # text."""
+    type Page { "A cursor" endCursor: String nodes: [String!]! }
+    type Query {
+      unrelated(limit: Int = 20): Other
+      tools(input: Input!, cursor: String): Page!
+    }
+    type Mutation { runIntegrationTool(input: Input!): JSON executeIntegrationTool: JSON }
+    type Other { field: String }
+  `,
+    previous,
+    COMMIT,
+  );
+  assertEquals(Object.keys(snapshot), [
+    "_source",
+    "Input",
+    "JSON",
+    "Mutation",
+    "Page",
+    "Query",
+    "String",
+  ]);
+  assertEquals(snapshot.Input, {
+    kind: "INPUT_OBJECT",
+    inputFields: { args: "JSON", toolName: "String!" },
+  });
+  assertEquals(snapshot.Page, {
+    kind: "OBJECT",
+    fields: {
+      endCursor: { type: "String", args: {} },
+      nodes: { type: "[String!]!", args: {} },
+    },
+  });
+  assertEquals(snapshot.Query, {
+    kind: "OBJECT",
+    fields: {
+      tools: { type: "Page!", args: { cursor: "String", input: "Input!" } },
+    },
+  });
+  assertEquals(snapshot.Mutation, {
+    kind: "OBJECT",
+    fields: {
+      runIntegrationTool: { type: "JSON", args: { input: "Input!" } },
+    },
+  });
+});
+
+Deno.test("SDL refresh fails for missing types, unsupported declarations and missing provenance", () => {
+  assertThrows(() => generateIntegrationSnapshot("", { Missing: { kind: "OBJECT" } }, COMMIT));
+  assertThrows(() =>
+    generateIntegrationSnapshot("input Input { limit: Int = 20 }", {
+      Input: { kind: "INPUT_OBJECT" },
+    }, COMMIT)
+  );
+  assertThrows(() => generateIntegrationSnapshot("", {}, ""));
+});
+
+Deno.test("SDL refresh rejects unsupported selected root declarations", () => {
+  const previous = {
+    Query: { kind: "OBJECT", fields: { tools: { type: "String", args: {} } } },
+  };
+  for (
+    const sdl of [
+      "type Query { tools: [[String!]!]! }",
+      "type Query implements Node { tools: String }",
+    ]
+  ) {
+    assertThrows(() => generateIntegrationSnapshot(sdl, previous, COMMIT));
+  }
 });
