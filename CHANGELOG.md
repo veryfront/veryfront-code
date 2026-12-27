@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Environment response types require deployment and domain fields
+
+If you construct environment responses in tests or adapters, add
+`active_deployment`, `hostname` and `domain_metadata`. For an environment
+with no active deployment, hostname or domains, use `null`, `null` and `[]`,
+respectively. Existing code that only reads responses needs no changes.
+
+Affected exports
+
+- `src/api/contract/api.generated#components changed`
+
 ### Added: Schedule activation reports whether a schedule already existed
 
 Each result from `activateSourceSchedules` can now include `created`. It is
