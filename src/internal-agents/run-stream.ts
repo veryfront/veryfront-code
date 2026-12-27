@@ -1544,9 +1544,15 @@ function createProviderReplayCheckpointRelay(): {
   };
 }
 
+/** Shorter than the limit for the whole start, so that a request without an answer is sent again. */
+const START_REQUEST_TIMEOUT_MS = 8_000;
+
 /** Lets an approved call start only on the platform's yes. A platform that cannot say so refuses it. */
 function confirmStartWithPlatform(options: ApprovedCallStartOptions): ConfirmApprovedToolStart {
-  const ask = createApprovedCallStart(options);
+  const ask = createApprovedCallStart({
+    ...options,
+    requestTimeoutMs: START_REQUEST_TIMEOUT_MS,
+  });
   return async ({ approvalIds, attemptId, toolName }, signal) => {
     const answer = await ask({ approvalIds, attemptId }, signal);
     if (answer === "unsupported") {
