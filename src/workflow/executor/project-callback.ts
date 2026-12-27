@@ -84,13 +84,15 @@ export function isInterruptedProjectCall(error: unknown): boolean {
     reflectApply(weakSetHas, interruptions, [error]) as boolean;
 }
 
+type FailedResult = { readonly success: boolean };
+
 /** Remember that a failed result reports an interrupted call. Only its message is part of it. */
-export function markInterruptedResult(result: object, interruption: Error): void {
+export function markInterruptedResult(result: FailedResult, interruption: Error): void {
   reflectApply(weakMapSet, interruptedResults, [result, interruption]);
 }
 
 /** The interruption that made `result` fail, so an enclosing node does not repeat it. */
-export function interruptionOfResult(result: object): Error | undefined {
+export function interruptionOfResult(result: FailedResult): Error | undefined {
   return reflectApply(weakMapGet, interruptedResults, [result]) as Error | undefined;
 }
 
