@@ -1,6 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { createEphemeralAgentWithRuntimeOptions } from "#veryfront/agent/factory.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import { snapshotAgentToolApprovalRules } from "#veryfront/agent/tool-approval-rules.ts";
 import {
@@ -8,8 +10,16 @@ import {
   runWithToolCallOccurrences,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import type { RemoteToolSource, Tool } from "#veryfront/tool";
+import {
+  wrapHostToolSetWithMcpPolicy,
+  wrapRemoteToolSourceWithMcpPolicy,
+} from "#veryfront/agent/mcp-tool-policy.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
+import { MemoryBackend } from "#veryfront/workflow/backends/memory.ts";
+import { createWorkflowApprovalGate } from "#veryfront/workflow/tool-approval-gate.ts";
+import type { HostToolSet, RemoteToolSource, Tool } from "#veryfront/tool";
 import { role, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import { createCallbackApprovalGate } from "#veryfront/tool/approval-callback-gate.ts";
 import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { dynamicTool, tool } from "#veryfront/tool/factory.ts";
@@ -18,7 +28,20 @@ const approval = { approvers: [role("admin")] };
 const inputSchema = defineSchema((v) => v.object({}))();
 const base = { description: "Pay", inputSchema };
 
-type Kind = "tool" | "ruled tool" | "dynamic tool" | "plain tool" | "remote tool" | "free tool";
+type Kind =
+  | "tool"
+  | "ruled tool"
+  | "dynamic tool"
+  | "plain tool"
+  | "host definition"
+  | "ruled host definition"
+  | "host tool of an MCP server"
+  | "remote tool"
+  | "tool of an MCP server"
+  | "ruled tool of an MCP server"
+  | "free tool";
+
+const mcpPolicy = { approval: "always" as const, approvalPolicy: approval };
 
 /** Calls one tool of `kind` in a run and returns, in order, what happened. */
 async function callTool(kind: Kind, answer: "confirmed" | "refused"): Promise<string[]> {
@@ -35,26 +58,37 @@ async function callTool(kind: Kind, answer: "confirmed" | "refused"): Promise<st
     events.push("approved");
     return Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" });
   });
-  const tools: Record<Exclude<Kind, "remote tool">, Tool> = {
+  const host = (definitions: HostToolSet) =>
+    createToolsFromHostDefinitions(definitions).pay as Tool;
+  const tools: Partial<Record<Kind, Tool>> = {
     "tool": tool({ ...base, id: "pay", approval, execute }) as Tool,
     "ruled tool": tool({ ...base, id: "pay", execute }) as Tool,
     "dynamic tool": dynamicTool({ ...base, id: "pay", approval, execute }) as Tool,
     "plain tool": { ...base, id: "pay", type: "function", execute } as Tool,
+    "host definition": host({ pay: { ...base, approval, execute } }),
+    "ruled host definition": host({ pay: { ...base, approval, execute } }),
+    "host tool of an MCP server": host(
+      wrapHostToolSetWithMcpPolicy({ pay: { ...base, execute } }, mcpPolicy),
+    ),
     "free tool": tool({ ...base, id: "pay", execute }) as Tool,
   };
-  const source: RemoteToolSource = {
+  const plainSource: RemoteToolSource = {
     id: "remote",
     listTools: () =>
       Promise.resolve([{ name: "pay", description: "Pay", parameters: { type: "object" } }]),
     executeTool: execute,
   };
-  const ruled = kind === "ruled tool" || kind === "plain tool" || kind === "remote tool";
-  const remote = kind === "remote tool";
+  const remote = kind === "remote tool" || kind.endsWith("tool of an MCP server") &&
+      !kind.startsWith("host");
+  const source = kind === "remote tool"
+    ? plainSource
+    : wrapRemoteToolSourceWithMcpPolicy(plainSource, mcpPolicy);
+  const ruled = kind.startsWith("ruled") || kind === "plain tool" || kind === "remote tool";
   const call = () =>
     executeConfiguredTool(
       "pay",
       {},
-      { pay: remote ? true : tools[kind] },
+      { pay: remote ? true : tools[kind]! },
       { toolCallId: "call-1", requestToolApproval: gate },
       remote ? ["pay"] : undefined,
       remote ? [source] : undefined,
@@ -75,7 +109,18 @@ async function callTool(kind: Kind, answer: "confirmed" | "refused"): Promise<st
 }
 
 describe("an approved tool that runs in the server", () => {
-  const kinds: Kind[] = ["tool", "ruled tool", "dynamic tool", "plain tool", "remote tool"];
+  const kinds: Kind[] = [
+    "tool",
+    "ruled tool",
+    "dynamic tool",
+    "plain tool",
+    "host definition",
+    "ruled host definition",
+    "host tool of an MCP server",
+    "remote tool",
+    "tool of an MCP server",
+    "ruled tool of an MCP server",
+  ];
   for (const kind of kinds) {
     it(`starts once its start is confirmed: ${kind}`, async () => {
       assertEquals(await callTool(kind, "confirmed"), ["approved", "start 1", "ran"]);
@@ -90,18 +135,115 @@ describe("an approved tool that runs in the server", () => {
     assertEquals(await callTool("free tool", "refused"), ["ran"]);
   });
 
-  // The process confirms the starts of other runs by now.
-  it("still runs a call the app's own store approved", async () => {
-    createApprovedToolStarts(() => Promise.resolve("refused"));
-    const ran: string[] = [];
-    const requestToolApproval = createCallbackApprovalGate({
-      requester: "maker@example.com",
-      resolveApprovers: () => ["checker@example.com"],
-      open: () => "ticket-1",
-      wait: () => Promise.resolve({ approved: true, responder: "checker@example.com" }),
+  describe("whose approvals the app keeps", () => {
+    const callback = () =>
+      createCallbackApprovalGate({
+        requester: "maker@example.com",
+        resolveApprovers: () => ["checker@example.com"],
+        open: () => "ticket-1",
+        wait: () => Promise.resolve({ approved: true, responder: "checker@example.com" }),
+      });
+    const gates: [string, () => ToolApprovalGate][] = [
+      ["a callback gate", callback],
+      [
+        "the app's own function",
+        () => () => Promise.resolve({ approved: true, outcome: "approved" }),
+      ],
+    ];
+    const run = async (gate: ToolApprovalGate, gated: "tool" | "rule" | "none") => {
+      // The process confirms the starts of other runs by now.
+      createApprovedToolStarts(() => Promise.resolve("refused"));
+      const ran: string[] = [];
+      const execute = () => ran.push("ran");
+      const pay = gated === "tool"
+        ? tool({ ...base, id: "pay", approval, execute })
+        : tool({ ...base, id: "pay", execute });
+      await executeConfiguredTool(
+        "pay",
+        {},
+        { pay: pay as Tool },
+        { toolCallId: "call-1", requestToolApproval: gate },
+        undefined,
+        undefined,
+        undefined,
+        gated === "rule"
+          ? {
+            toolApprovalRules: snapshotAgentToolApprovalRules(
+              [{ tools: ["pay"], ...approval }],
+              "a",
+            ),
+          }
+          : undefined,
+      );
+      return ran;
+    };
+    for (const [name, gate] of gates) {
+      for (const gated of ["tool", "rule", "none"] as const) {
+        it(`runs as before with ${name}, approval of: ${gated}`, async () => {
+          assertEquals(await run(gate(), gated), ["ran"]);
+        });
+      }
+      it(`runs inside a run that confirms its own starts, with ${name}`, async () => {
+        const starts = createApprovedToolStarts(() => Promise.resolve("refused"));
+        const nested = () =>
+          runWithToolCallOccurrenceDispatch({ id: "call-1" }, () => run(gate(), "tool"));
+        assertEquals(await runWithToolCallOccurrences(() => starts.run(nested)), ["ran"]);
+      });
+    }
+
+    it("runs a free tool of a workflow step", async () => {
+      const gate = createWorkflowApprovalGate({ backend: new MemoryBackend() });
+      assertEquals(await run(gate.forRun({ requester: "maker@example.com" }), "none"), ["ran"]);
     });
-    const pay = tool({ ...base, id: "pay", approval, execute: () => ran.push("ran") }) as Tool;
-    await executeConfiguredTool("pay", {}, { pay }, { toolCallId: "call-1", requestToolApproval });
-    assertEquals(ran, ["ran"]);
+  });
+
+  it("starts a call of an agent that another tool generates with", async () => {
+    const events: string[] = [];
+    const starts = createApprovedToolStarts(({ approvalIds }) => {
+      events.push(`start ${approvalIds.join()}`);
+      return Promise.resolve("confirmed");
+    });
+    const requestToolApproval = starts.gate(() =>
+      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+    );
+    const pay = tool({ ...base, id: "pay", approval, execute: () => events.push("ran") });
+    const model = scriptedModel([
+      { toolCalls: [{ id: "inner-call", name: "pay", input: {} }] },
+      { text: "paid" },
+    ], { only: "generate" });
+    const assistant = createEphemeralAgentWithRuntimeOptions({
+      id: "payer",
+      model: "anthropic/claude-sonnet-4-5",
+      system: "Pay.",
+      skills: false,
+      tools: { pay },
+      resolveModelTransport: () => Promise.resolve({ model }),
+    }, {});
+    await runWithToolCallOccurrences(() =>
+      starts.run(() =>
+        runWithToolCallOccurrenceDispatch(
+          { id: "outer-call" },
+          () => assistant.generate({ input: "pay", context: { requestToolApproval } }),
+        )
+      )
+    );
+    assertEquals(events, ["start approval-1", "ran"]);
+  });
+
+  it("does not run with a platform approval that is not tracked", async () => {
+    createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const pay = tool({ ...base, id: "pay", execute: () => "done" }) as Tool;
+    const requestToolApproval = createInputRequestApprovalGate({
+      apiUrl: "https://api.example.com",
+      runId: "11111111-1111-4111-8111-111111111111",
+      authToken: "run-token",
+      fetch: () => Promise.resolve(Response.json({ data: [] })),
+    });
+    await assertRejects(
+      () =>
+        executeConfiguredTool("pay", {}, { pay }, { toolCallId: "call-1", requestToolApproval }),
+      Error,
+      "cannot tell whether it was approved",
+    );
   });
 });

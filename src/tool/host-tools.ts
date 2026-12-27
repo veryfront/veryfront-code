@@ -1,3 +1,4 @@
+import { confirmToolStart } from "./approval-start-gate.ts";
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
 import { dynamicTool, markSelfParsingExecute, readSelfParsingExecute, tool } from "./factory.ts";
 import { createError, getErrorMessage, toError } from "#veryfront/errors";
@@ -441,6 +442,8 @@ export function createToolsFromHostDefinitions(
           });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
+          const starting = confirmToolStart(name, true, executionContext);
+          if (starting) await starting;
           const receiver = receiverNamed(name);
           // The grant names the input the inner execute receives: a self-parsing execute matches
           // it against the input as called, anything else gets the validated input. Validated

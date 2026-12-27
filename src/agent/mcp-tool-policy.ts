@@ -1,3 +1,4 @@
+import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { withProjectNameReader } from "#veryfront/tool/project-scoped-remote-tools.ts";
@@ -189,6 +190,8 @@ async function runApprovedMcpToolCall(
   const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
   if (refusal) return refusal;
   throwIfRunCancelled(context);
+  const starting = confirmToolStart(toolName, true, context);
+  if (starting) await starting;
   return await run(input);
 }
 

@@ -20,7 +20,6 @@ import {
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { INTERNAL_ENDPOINTS } from "#veryfront/utils/constants/server.ts";
 import type { ToolApprovalDecision, ToolApprovalGate, ToolApprovalRequest } from "./approval.ts";
-import { markLocalApprovalGate } from "./approval-start-gate.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 
 /** Where the local chat posts a decision: this prefix, then the call's approval id. */
@@ -99,12 +98,12 @@ export function devApprovalGateFor(
     : crypto.randomUUID();
   // A call waits only as long as the chat request: when the developer stops the chat, it is withdrawn.
   const chatSignal = request.signal;
-  return markLocalApprovalGate((toolRequest, signal) => {
+  return (toolRequest, signal) => {
     // The dev server stopped after this run took the gate: nobody can answer any more.
     if (installed !== pending) return Promise.resolve({ approved: false, outcome: "withdrawn" });
     const lifetime = signal ? AbortSignal.any([chatSignal, signal]) : chatSignal;
     return waitForDeveloper(pending, toolRequest, run.runId, conversationId, lifetime);
-  });
+  };
 }
 
 /**

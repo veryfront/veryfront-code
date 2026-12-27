@@ -62,6 +62,7 @@ import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalo
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
 import { isLogLevelEnabled, LogLevel } from "#veryfront/utils/logger/logger.ts";
+import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import { confirmToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import {
   combineToolApprovalPolicies,
@@ -172,10 +173,15 @@ function requireDirectCall(name: string): never {
   });
 }
 
-/** Runs `start` once `starting` resolved, and never when it rejected. */
-async function runAfter<T>(starting: Promise<void>, start: () => T): Promise<Awaited<T>> {
-  await starting;
-  return await start();
+/** Runs the call once its start is confirmed. A call that needs no confirmation runs at once. */
+function runConfirmed(
+  toolName: string,
+  approved: boolean,
+  context: ToolExecutionContext | undefined,
+  run: () => Promise<unknown>,
+): Promise<unknown> {
+  const starting = confirmToolStart(toolName, approved, context);
+  return starting ? chainPrivatePromise(starting, run) : run();
 }
 
 async function executeLocalWrapper(
@@ -340,15 +346,12 @@ async function executeLocalWrapper(
         try {
           // A `tool()` confirms its own start, after the approval it may still ask for.
           const confirmsItself = readSelfParsingExecute(localTool.execute) !== undefined;
-          const run = () =>
-            dispatchWithTerminalRunControl(context, () => {
-              const start = () =>
-                intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]);
-              const starting = confirmsItself
-                ? undefined
-                : confirmToolStart(toolName, approved !== undefined, context);
-              return starting ? runAfter(starting, start) : start();
-            });
+          const execute = () =>
+            intrinsicReflectApply(localTool.execute, receiver, [input, executionContext]);
+          const dispatch = () => dispatchWithTerminalRunControl(context, execute);
+          const run = confirmsItself
+            ? dispatch
+            : () => runConfirmed(toolName, approved !== undefined, context, dispatch);
           return await (approved && coversSource
             ? withCoveredApproval(executionContext, toolName, approved.policy, approved.input, run)
             : run());
@@ -982,7 +985,7 @@ async function executeRemoteToolFromSources(
     const approval = await dispatch?.approve?.(source);
     if (approval && "refusal" in approval) return { handled: true, result: approval.refusal };
     if (approval) input = approval.input;
-    const send = (args: Record<string, unknown>) => {
+    const send = (args: Record<string, unknown> = input) => {
       // Discovery and terminal admission can both suspend. The owner may have
       // settled during either await, so check at the actual effect boundary.
       dispatch?.assertAuthority?.();
@@ -997,16 +1000,13 @@ async function executeRemoteToolFromSources(
         () => source.executeTool(toolName, args, context),
       );
     };
-    const execute = (args: Record<string, unknown> = input) => {
-      const starting = confirmToolStart(toolName, approval !== undefined, context);
-      return starting ? runAfter(starting, () => send(args)) : send(args);
-    };
+    const dispatchCall = () =>
+      hasTrustedPlatformSource(source)
+        ? executeTerminalRunTool(toolName, input, context, send)
+        : dispatchWithTerminalRunControl(context, () => send());
     return {
       handled: true,
-      result: await (hasTrustedPlatformSource(source)
-        ? executeTerminalRunTool(toolName, input, context, execute)
-        : dispatchWithTerminalRunControl(context, () =>
-          execute())),
+      result: await runConfirmed(toolName, approval !== undefined, context, dispatchCall),
     };
   }
 
@@ -1410,20 +1410,19 @@ async function executeConfiguredToolImplementation(
     const approval = await askRemoteRules?.(undefined);
     if (approval && "refusal" in approval) return approval.refusal;
     const integrationInput = approval ? approval.input : input;
-    return await dispatchWithTerminalRunControl(
+    const send = () =>
+      runRemoteIntegrationToolForAgent(
+        toolName,
+        integrationInput,
+        context,
+        undefined,
+        approval?.catalogApproval,
+      );
+    return await runConfirmed(
+      toolName,
+      approval !== undefined,
       context,
-      () => {
-        const send = () =>
-          runRemoteIntegrationToolForAgent(
-            toolName,
-            integrationInput,
-            context,
-            undefined,
-            approval?.catalogApproval,
-          );
-        const starting = confirmToolStart(toolName, approval !== undefined, context);
-        return starting ? runAfter(starting, send) : send();
-      },
+      () => dispatchWithTerminalRunControl(context, send),
     );
   }
 

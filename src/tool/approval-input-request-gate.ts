@@ -27,6 +27,7 @@ import {
 import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
+  markPlatformApprovalGate,
   parseAccountApprovalRules,
   type ReadAccountApprovalRules,
 } from "./account-approval-rules.ts";
@@ -236,7 +237,7 @@ export function createInputRequestApprovalGate(
     read = reader;
   });
   if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
-  return gate;
+  return markPlatformApprovalGate(gate);
 }
 
 /** The gate itself; `serveRules` receives how its run's account rules are read. */

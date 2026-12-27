@@ -56,13 +56,31 @@ export function bindAccountApprovalRules(
   readers.set(gate, read);
 }
 
-/** @internal `target` works for the same run as `source`, so it applies the same rules. */
+/** Gates whose approvals the platform keeps, so it can confirm the start of a call they approved. */
+const platformGates = createPrivateWeakStore<object, true>();
+
+/** @internal Record that the platform keeps the approvals of `gate`. */
+export function markPlatformApprovalGate(gate: ToolApprovalGate): ToolApprovalGate {
+  platformGates.set(gate, true);
+  return gate;
+}
+
+/** @internal Whether the platform keeps the approvals of `gate`, also when a host wrapped it. */
+export function isPlatformApprovalGate(gate: unknown): boolean {
+  return typeof gate === "function" && platformGates.get(gate) === true;
+}
+
+/**
+ * @internal `target` works for the same run as `source`, so it applies the same rules, and its approvals are kept
+ * where those of `source` are.
+ */
 export function inheritAccountApprovalRules<T extends AccountRulesCarrier>(
   target: T,
   source: AccountRulesCarrier | undefined,
 ): T {
   const read = source === undefined ? undefined : readers.get(source);
   if (read) readers.set(target, read);
+  if (source !== undefined && platformGates.get(source)) platformGates.set(target, true);
   return target;
 }
 

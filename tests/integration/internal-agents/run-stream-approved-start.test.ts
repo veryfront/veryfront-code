@@ -123,6 +123,9 @@ describe("the start of a call that the run's checker approved", () => {
   it("is not confirmed while agents run in the server", async () => {
     const { asked, outcomes } = await runApprovedCall(undefined);
     assertEquals([asked, outcomes], [[], [undefined, "ran"]]);
+    setEnv("CONFIRM_APPROVED_TOOL_STARTS", "false");
+    const off = await runApprovedCall(undefined);
+    assertEquals([off.asked, off.outcomes], [[], [undefined, "ran"]]);
   });
 
   it("is confirmed by the host when it brings its own confirmation", async () => {
@@ -167,11 +170,12 @@ describe("the start of a call that the run's checker approved", () => {
     });
   }
 
-  for (const [setting, asks] of [["1", true], ["false", false]] as const) {
-    it(`${asks ? "is" : "is not"} confirmed with CONFIRM_APPROVED_TOOL_STARTS=${setting}`, async () => {
-      setEnv("CONFIRM_APPROVED_TOOL_STARTS", setting);
-      const { asked } = await runApprovedCall(undefined, (id) => Response.json({ attempt_id: id }));
-      assertEquals(asked.length, asks ? 1 : 0);
-    });
-  }
+  it("is confirmed for agents in the server with CONFIRM_APPROVED_TOOL_STARTS=1", async () => {
+    setEnv("CONFIRM_APPROVED_TOOL_STARTS", "1");
+    const { asked, outcomes } = await runApprovedCall(
+      undefined,
+      (id) => Response.json({ attempt_id: id }),
+    );
+    assertEquals([asked.length, outcomes], [1, [undefined, "ran"]]);
+  });
 });
