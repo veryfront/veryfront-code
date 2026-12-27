@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "befa3c40b5d633f52db5684c1a2aa72c1c91c46fa3a77cd41761fd3fe95ffc47",
+  "sha256": "be17c9b0301456b0488cf289b8abd0667dc1ca71f83313e4809808d237cc162e",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -51,6 +51,14 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
     "change": "Apply only the optional exact name query parameter on listEnvironments."
+  },
+  "sourceScheduleMaterialization": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10439,
+    "commit": "2bafb45a7df56613aa97681e51425d41ac89e54b",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "8568d04df70c9a90e04b39afe2aa0562daa99d2652b61ea8edd98c0ead7036ef",
+    "change": "Apply only source schedule cron, optional nullable materialized_schedule_id, optional health.max_staleness_seconds and the createSchedule 200 reuse response; retain the pinned stored schedule body."
   },
   "scheduleResponses": {
     "repository": "veryfront/veryfront-api",

@@ -64,3 +64,9 @@ export function createEmptyDiscoveryResult(): DiscoveryResult {
     errors: [],
   };
 }
+
+/** Joins a discovery directory onto the project base; an empty base is project-relative. */
+export function resolveDiscoveryDir(baseDir: string, dir: string): string {
+  if (baseDir === "") return dir;
+  return `${baseDir}/${dir}`;
+}

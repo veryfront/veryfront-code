@@ -26,6 +26,7 @@ function createPipeline(
       persistResult: async () => {},
     } as any,
     pageRenderer: {
+      preloadComponentPage: async () => {},
       preparePageBundles: (
         _pageInfo: unknown,
         _slug: string,
@@ -34,6 +35,7 @@ function createPipeline(
       ) => preparePageBundles(options),
     } as any,
     layoutOrchestrator: {
+      preloadFrameworkProviders: async () => {},
       collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
     } as any,
     ssrOrchestrator: {

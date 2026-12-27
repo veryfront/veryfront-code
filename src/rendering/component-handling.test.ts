@@ -3,6 +3,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import { stop as stopEsbuild } from "veryfront/extensions/bundler";
+import { PageRenderer } from "./page-renderer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { ensureDefaultParserContracts } from "#veryfront/extensions/parser/defaults.ts";
@@ -441,6 +442,44 @@ describe("rendering/component-handling client hydration compile mode", () => {
     assert(clientModuleCode !== undefined, "Expected a client hydration bundle");
     return clientModuleCode;
   }
+
+  it("builds a preloaded page with its props without loading it again", async () => {
+    const path = "/compile-mode-project/app/preloaded.tsx";
+    const adapter = createMockAdapter();
+    adapter.fs.files.set(path, HYDRATION_SOURCE);
+    const readFile = adapter.fs.readFile.bind(adapter.fs);
+    let reads = 0;
+    adapter.fs.readFile = (file: string) => {
+      if (file === path) reads += 1;
+      return readFile(file);
+    };
+    const renderer = new PageRenderer({
+      projectDir: "/compile-mode-project",
+      mode: "production",
+      environment: "production",
+      config: { react: { version: "19.2.4" } },
+      adapter: adapter as unknown as RuntimeAdapter,
+      componentRegistry: {} as never,
+      compileMDX: () => Promise.resolve({ compiledCode: "", frontmatter: {}, headings: [] }),
+    });
+    const options = { projectId: "compile-mode-project", contentSourceId: "release-preloaded" };
+
+    const loadedPage = await renderer.preloadComponentPage(pageEntity(path), undefined, options);
+    const readsWhilePreloading = reads;
+    const result = await renderer.preparePageBundles(
+      pageEntity(path),
+      "preloaded",
+      undefined,
+      { ...options, props: { title: "from data" } },
+      loadedPage,
+    );
+
+    assert(readsWhilePreloading > 0, "Expected the preload to read the page");
+    assertEquals(reads, readsWhilePreloading);
+    assertEquals(result.pageElement?.type, loadedPage?.PageComponent);
+    assertEquals(result.pageElement?.props, { title: "from data" });
+    assertEquals(result.clientModuleCode, loadedPage?.clientModuleCode);
+  });
 
   it("emits a production hydration bundle without an inline sourcemap", async () => {
     const code = await renderClientModule("production");

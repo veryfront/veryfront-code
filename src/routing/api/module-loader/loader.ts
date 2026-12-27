@@ -28,11 +28,8 @@ import {
   isPackageInstalled,
 } from "./dependency-store-plugin.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
-import {
-  BUNDLED_FRAMEWORK_SPECIFIERS,
-  createIsolatedPageEntrySource,
-  createWorkerRenderPlugin,
-} from "./worker-render-plugin.ts";
+import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
+import { BUNDLED_FRAMEWORK_SPECIFIERS, createWorkerRenderPlugin } from "./worker-render-plugin.ts";
 import {
   isSeparator,
   redactedErrorMessage,

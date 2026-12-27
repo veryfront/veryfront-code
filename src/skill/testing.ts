@@ -77,6 +77,9 @@ export function createSkillTestAdapter(files: Record<string, string>): FileSyste
     async stat(path: string) {
       const isFile = path in files;
       const isDirectory = !isFile && allPaths.some((filePath) => filePath.startsWith(`${path}/`));
+      if (!isFile && !isDirectory) {
+        throw FILE_NOT_FOUND.create({ detail: `Path not found: ${path}` });
+      }
       return {
         size: isFile ? (files[path] ?? "").length : 0,
         isFile,
