@@ -1,3 +1,5 @@
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { serverLogger } from "#veryfront/utils";
 import { join } from "#veryfront/compat/path/index.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
@@ -255,13 +257,15 @@ export class APIRouteHandler {
 
         const pagesDir = this.config?.directories?.pages ?? "pages";
         const apiDir = join(this.projectDir, pagesDir, "api");
-        const apiDirExists = await adapter.fs.exists(apiDir);
+        const apiDirExists = await routeDirectoryExists(adapter, apiDir);
 
         logger.debug("Checking API directory", { apiDir, exists: apiDirExists });
 
         if (apiDirExists) {
           const deps = getDeps();
-          await deps.discoverPagesRoutes(this.router, apiDir, "/api", adapter);
+          await readRouteSource(() =>
+            deps.discoverPagesRoutes(this.router, apiDir, "/api", adapter)
+          );
           const discoveredRoutes = this.router.listRoutes();
           logger.debug("Discovered Pages API routes", {
             count: discoveredRoutes.length,
@@ -271,13 +275,13 @@ export class APIRouteHandler {
 
         const appDirName = this.config?.directories?.app ?? "app";
         const appDir = join(this.projectDir, appDirName);
-        const appDirExists = await adapter.fs.exists(appDir);
+        const appDirExists = await routeDirectoryExists(adapter, appDir);
 
         logger.debug("Checking App directory", { appDir, exists: appDirExists });
 
         if (appDirExists) {
           const deps = getDeps();
-          await deps.discoverAppRoutes(this.router, appDir, "", adapter);
+          await readRouteSource(() => deps.discoverAppRoutes(this.router, appDir, "", adapter));
           const allRoutes = this.router.listRoutes();
           logger.debug("All discovered routes after App Router", {
             count: allRoutes.length,
@@ -960,3 +964,23 @@ export {
 } from "#veryfront/http/responses";
 
 const logger = serverLogger.component("api");
+
+async function readRouteSource<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw new DiscoveryUnavailableError("API route source could not be read", { cause: error });
+  }
+}
+
+async function routeDirectoryExists(adapter: RuntimeAdapter, path: string): Promise<boolean> {
+  return await readRouteSource(async () => {
+    try {
+      await adapter.fs.stat(path);
+      return true;
+    } catch (error) {
+      if (isNotFoundError(error)) return false;
+      throw error;
+    }
+  });
+}
