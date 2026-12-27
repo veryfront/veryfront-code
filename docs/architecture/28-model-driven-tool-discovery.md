@@ -162,8 +162,9 @@ does not identify a capability. If only parameter text matches a multiword
 phrase, the runtime also evaluates individual terms across the catalog.
 Canonical integration queries retain their separate catalog navigation rules.
 
-The term pass uses BM25 with `k1 = 1.2` and `b = 0.75`. Each term contributes
-through its strongest matching field. Names and descriptions use their own
+The term pass sums inverse document frequency times the weight of each
+term's strongest matching field. BM25 with `k1 = 1.2` and `b = 0.75` orders
+tools with equal sums. Names and descriptions use their own
 average word counts for length normalization. A repeated parameter example
 contributes once per term regardless of schema size. The visible copy of a
 tool takes precedence over a deferred copy of the same name.
@@ -235,8 +236,9 @@ authorized reference path. Result retrieval does not widen file access.
   A literal exact name loads only that authorized tool. Capability phrases retain
   broad matching. A complete action after a namespace outranks an action
   prefix, followed by other name matches, descriptions and parameter text.
-  An already-visible tool wins when it matches more strongly. Equally relevant
-  deferred tools still load, so a visible catalog reader does not hide actions.
+  An already-visible tool wins when it matches more strongly. A prefix or
+  BM25 advantage affects display order only. A deferred tool with the same
+  field evidence still loads within the schema budget.
 - Bounded on every axis: query bytes, candidate count, per-schema depth, node
   count and byte size, and total loaded schema budget. See the `TOOL_SEARCH_*`
   constants in `tool-exposure.ts`.

@@ -332,6 +332,11 @@ An exact canonical integration query such as `gmail__list_emails` never loads a
 sibling action when that action is unavailable. It can return an authorized
 catalog reader with integration guidance, or report a miss.
 
+For example, a preview for `send message` ranks `send_message_draft` ahead of
+`bulk_send_message`. If you can already call the first tool, a loading query
+still loads the second. A shorter description also cannot hide a deferred tool
+that matches the same words in the same fields.
+
 Ties favor deferred tools, then ASCII tool-name order. A phrase query returns up to five
 matches. A group query returns up to ten and reports how many remain.
 The `search`, `query` and `names` modes return the tool name, description,
