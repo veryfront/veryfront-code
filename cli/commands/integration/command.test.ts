@@ -260,6 +260,101 @@ describe("complete CLI collection output", () => {
   }
 });
 
+describe("integration status connect hints", () => {
+  const options = {
+    subcommand: "status" as const,
+    target: "github",
+    scope: "user" as const,
+    noBrowser: false,
+    timeout: 300,
+  };
+  const connection = { id: "selected", scope: "user", status: "expired" };
+
+  function fixture({
+    connected = false,
+    connections = [] as unknown[],
+    mode = "connect",
+    catalogFails = false,
+  } = {}) {
+    const calls: unknown[] = [];
+    const status = { connected, integration: "github", scope: "user" };
+    const client = {
+      project: { slug: "acme-support" },
+      status: (...args: unknown[]) => {
+        calls.push(["status", ...args]);
+        return Promise.resolve(status);
+      },
+      listConnections: async function* (target: string) {
+        calls.push(["connections", target]);
+        yield* connections;
+      },
+      getIntegration: (target: string) => {
+        calls.push(["catalog", target]);
+        return catalogFails
+          ? Promise.reject(new Error("catalog unavailable"))
+          : Promise.resolve({ credential_requirement: { mode } });
+      },
+    } as unknown as IntegrationClient;
+    return { client, calls, status, connections };
+  }
+
+  it("adds the resolved project connect command without repeating status or connections", async () => {
+    const { client, calls, status, connections } = fixture();
+    assertEquals(await runIntegrationOperation(options, client), {
+      status,
+      connections,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support, then run this command again.",
+    });
+    assertEquals(calls, [["status", "github", "user"], ["connections", "github"], [
+      "catalog",
+      "github",
+    ]]);
+  });
+
+  it("preserves a selected expired connection and ignores connected rows in another scope", async () => {
+    const { client, status, connections } = fixture({
+      connections: [connection, { id: "other", scope: "project", status: "connected" }],
+    });
+    const result = await runIntegrationOperation({ ...options, connectionId: "selected" }, client);
+    assertEquals(result, {
+      status,
+      connections,
+      selected_connection: connection,
+      next_step:
+        "Connect github first: run veryfront integration connect github --project acme-support, then run this command again.",
+    });
+  });
+
+  for (const connected of [true, false]) {
+    it(`omits the hint and catalog lookup when connected in scope (status=${connected})`, async () => {
+      const { client, calls, status, connections } = fixture({
+        connected,
+        connections: [{ ...connection, status: "connected" }],
+      });
+      assertEquals(await runIntegrationOperation(options, client), { status, connections });
+      assertEquals(calls, [["status", "github", "user"], ["connections", "github"]]);
+    });
+  }
+
+  for (const setup of [{ mode: "project_credentials" }, { catalogFails: true }]) {
+    it(`preserves successful output when metadata is ${JSON.stringify(setup)}`, async () => {
+      const { client, status, connections } = fixture(setup);
+      assertEquals(await runIntegrationOperation(options, client), { status, connections });
+    });
+  }
+
+  it("keeps invalid selected connections as errors before reading the catalog", async () => {
+    const { client, calls } = fixture();
+    await assertRejects(
+      () => runIntegrationOperation({ ...options, connectionId: "missing" }, client),
+      Error,
+      "not visible in the requested scope",
+    );
+    assertEquals(calls, [["status", "github", "user"], ["connections", "github"]]);
+  });
+});
+
 describe("tools for an unconnected integration", () => {
   const catalogTools = [
     {

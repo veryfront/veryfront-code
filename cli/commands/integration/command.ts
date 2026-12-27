@@ -232,7 +232,28 @@ export async function runIntegrationOperation(
           detail: "The selected connection is not visible in the requested scope.",
         });
       }
-      return { status, connections, ...(selected ? { selected_connection: selected } : {}) };
+      let nextStep: string | undefined;
+      if (
+        !status.connected &&
+        !connections.some((row) => row.scope === options.scope && row.status === "connected")
+      ) {
+        try {
+          const details = await client.getIntegration(target);
+          if (details.credential_requirement?.mode !== "project_credentials") {
+            nextStep = `Connect ${target} first: run ${
+              connectCommand(client, target)
+            }, then run this command again.`;
+          }
+        } catch {
+          // Advisory only: keep a successful status result when metadata is unavailable.
+        }
+      }
+      return {
+        status,
+        connections,
+        ...(selected ? { selected_connection: selected } : {}),
+        ...(nextStep ? { next_step: nextStep } : {}),
+      };
     }
     case "call": {
       const args = callArguments ?? await readIntegrationCallArguments(options);
