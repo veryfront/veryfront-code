@@ -34,6 +34,7 @@ import {
 	patchDntDenoShim,
 } from "./dnt-polyfill.ts";
 import { NPM_DNT_COMPILER_OPTIONS } from "./dnt-compiler-options.ts";
+import { compactNpmIndentation } from "./npm-indentation.ts";
 import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeNpmPackageMetadata } from "./npm-package-metadata.ts";
 import { verifyNpmRealDenoPaths } from "./npm-real-deno-paths.ts";
@@ -407,6 +408,7 @@ await build({
 		addTypesExportEntries(pkg.exports);
 		normalizeNpmPackageMetadata(pkg);
 		prunePrivateDeclarations("./npm", pkg);
+		compactNpmIndentation("./npm/esm");
 		await Deno.writeTextFile(pkgPath, JSON.stringify(pkg, null, 2));
 	},
 });
