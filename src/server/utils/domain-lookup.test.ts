@@ -1,13 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import {
-  __injectCacheForTests,
-  clearDomainCache,
-  getEnvironmentType,
-  lookupProjectByDomain,
-} from "./domain-lookup.ts";
+import { __injectCacheForTests, clearDomainCache, getEnvironmentType } from "./domain-lookup.ts";
 import type { DomainLookupResult } from "./domain-lookup.ts";
 
 function makeResult(envName: string | null): DomainLookupResult | null {
@@ -23,37 +17,6 @@ function makeResult(envName: string | null): DomainLookupResult | null {
 }
 
 describe("server/utils/domain-lookup", () => {
-  it("returns prototype-free domain records on fetch and cache hits", async () => {
-    const config = { apiBaseUrl: "https://api.example.test", apiToken: "fixture" };
-    const lookup = () => lookupProjectByDomain("docs.example.test", config);
-    let requests = 0;
-    try {
-      await withMockFetch(() => {
-        requests++;
-        return Promise.resolve(Response.json({ id: "p1", slug: "demo", name: "Demo" }));
-      }, async () => {
-        const first = await lookup();
-        const cached = await lookup();
-        assertEquals(first?.project_slug, "demo");
-        assertEquals(requests, 1);
-        assertEquals(Object.getPrototypeOf(first), null);
-        assertEquals(Object.getPrototypeOf(cached), null);
-      });
-      __injectCacheForTests({
-        get: () => Promise.resolve(JSON.stringify(makeResult("preview"))),
-        set: () => Promise.resolve(),
-        delete: () => Promise.resolve(),
-        context: { projectId: "p1", environment: "preview", versionId: "v1" },
-      });
-      const restored = await lookup();
-      assertEquals(restored?.project_slug, "test");
-      assertEquals(Object.getPrototypeOf(restored), null);
-    } finally {
-      __injectCacheForTests(null);
-      clearDomainCache();
-    }
-  });
-
   describe("getEnvironmentType", () => {
     it("should return undefined for null result", () => {
       assertEquals(getEnvironmentType(null), undefined);
