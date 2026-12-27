@@ -46,7 +46,9 @@ import {
   getWorkerEvalTargetCallSchema,
   getWorkerEvalTargetCancelSchema,
   isWorkerEvalRecord,
+  MAX_REPORT_RECORDS_LENGTH,
   parseWorkerEvalOutcome,
+  REPORT_TOO_LARGE,
   type WorkerEvalModuleDescription,
   type WorkerEvalOutcome,
   type WorkerEvalWorkInput,
@@ -74,8 +76,6 @@ import {
 const MAX_TARGET_CALLS = 64;
 /** Distinct models the judges of one eval may use. */
 const MAX_JUDGE_MODELS = 64;
-/** Memory the records of one report may take in the server, which keeps them as JSON text. */
-const MAX_REPORT_RECORDS_LENGTH = 32 * 1024 * 1024;
 
 /** How to run the eval a stand-in was described from. Copies of a stand-in keep it. */
 const WORKER_EVAL = Symbol("worker-eval");
@@ -247,9 +247,7 @@ function createEvalHostServices(
       const text = JSON.stringify(record);
       recordsLength += text.length;
       if (recordsLength > MAX_REPORT_RECORDS_LENGTH) {
-        throw INVALID_ARGUMENT.create({
-          detail: "The eval's report is too large. Split its dataset into several evals",
-        });
+        throw INVALID_ARGUMENT.create({ detail: REPORT_TOO_LARGE });
       }
       progress.records.push(text);
       progress.timings.push(readEvalRecordTiming(record));

@@ -10,6 +10,7 @@ import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-sche
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
+import { refuseHostModelsForAgents } from "#veryfront/agent/runtime/host-model-resolver.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
@@ -38,6 +39,9 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 ensureBuiltinSchemaValidator();
 leaveSkillSelectorsUnresolved();
 enableWorkerProjectApis();
+refuseHostModelsForAgents(
+  "A tool in a project worker cannot call an agent directly. Let the agent that uses the tool delegate to it",
+);
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;

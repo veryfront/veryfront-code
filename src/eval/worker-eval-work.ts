@@ -12,12 +12,14 @@ import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
+import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { checkDeclaredSchema } from "#veryfront/task/io-contract.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import { isEvalDefinition } from "./factory.ts";
 import { explainHostModelFailuresWith } from "./judge-model.ts";
 import { readModelAccessDenialReport, ReportedModelAccessDenialError } from "./model-access.ts";
 import { runHostedEval } from "./runner.ts";
-import type { EvalExample, RunEvalOptions } from "./types.ts";
+import type { EvalExample, EvalRecord, RunEvalOptions } from "./types.ts";
 import { readOwnEvalEnvironmentContextText } from "./validation.ts";
 import {
   EVAL_CASE_FINISHED_SERVICE,
@@ -27,6 +29,8 @@ import {
   EVAL_TARGET_CANCEL_SERVICE,
   EVAL_TARGET_SERVICE,
   getWorkerEvalWorkInputSchema,
+  MAX_REPORT_RECORDS_LENGTH,
+  REPORT_TOO_LARGE,
   type WorkerEvalCaseFinished,
   type WorkerEvalModuleDescription,
   type WorkerEvalOutcome,
@@ -52,6 +56,27 @@ explainHostModelFailuresWith((error) => {
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, hasOwn } = Object;
+const { stringify } = JSON;
+
+/**
+ * Ends an eval at the first case whose result the server could not take, before
+ * the remaining cases run. The server checks the same limits when it gets them.
+ */
+function createRecordLimit(): (record: EvalRecord) => void {
+  let length = 0;
+  return (record) => {
+    const text = stringify(record);
+    if (utf8ByteLength(text) > MAX_PROJECT_WORK_JSON_BYTES) {
+      throw INVALID_ARGUMENT.create({
+        detail: `The result of eval case "${record.id}" is larger than 10 MiB`,
+      });
+    }
+    length += text.length;
+    if (length > MAX_REPORT_RECORDS_LENGTH) {
+      throw INVALID_ARGUMENT.create({ detail: REPORT_TOO_LARGE });
+    }
+  };
+}
 
 function describeModule(module: ModuleExports): WorkerEvalModuleDescription {
   const evals: WorkerEvalModuleDescription["evals"] = [];
@@ -151,7 +176,7 @@ async function runExportedEval(
       : {}),
   };
   await callAgentHostService(EVAL_STARTED_SERVICE, null);
-  const report = await runHostedEval(definition, options);
+  const report = await runHostedEval(definition, options, createRecordLimit());
   await notices;
   for (const record of report.records) await callAgentHostService(EVAL_RECORD_SERVICE, record);
   return { outcome: "report", report: { ...report, records: [] } };
