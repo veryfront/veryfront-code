@@ -17,6 +17,8 @@ import {
   summaryShowsSensitiveArgument,
 } from "./sensitive-arguments.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { isPlatformApproval } from "./platform-approvals.ts";
+import { recordApprovedToolCall } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
@@ -271,6 +273,8 @@ export function withToolApprovalRefusalOutput<T>(
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
 const objectHasOwn = Object.hasOwn;
+const objectCreate = Object.create;
+const objectAssign = Object.assign;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
@@ -303,6 +307,9 @@ const APPROVER_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
  * while a tool that declares `approvers: []` is still rejected when it is defined.
  */
 const approvesNobody = new NativeWeakSet<readonly ApproverTarget[]>();
+/** The empty list a published approval carries when its gates name nobody in common. */
+const NOBODY: readonly ApproverTarget[] = objectFreeze([]);
+apply(weakSetAdd, approvesNobody, [NOBODY]);
 
 /** Name one person, by user ID (a UUID, as Veryfront user IDs are), who may approve the call. */
 export function user(userId: string): ApproverTarget {
@@ -640,7 +647,8 @@ function copyEscalation(escalation: ToolApprovalEscalation): ToolApprovalEscalat
 
 /**
  * @internal The policy a source's published approval describes: the per-call marker for `{ perCall: true }`, else the
- * static policy, validated as `tool()` validates one. Throws on anything else.
+ * static policy, validated as `tool()` validates one. An empty approver list is what gates with nobody in common
+ * publish, so it keeps refusing the call. Throws on anything else.
  */
 export function readToolApprovalMetadata(value: unknown, toolId: string): ToolApprovalPolicy {
   if (value !== null && typeof value === "object" && !isArray(value)) {
@@ -655,7 +663,13 @@ export function readToolApprovalMetadata(value: unknown, toolId: string): ToolAp
       throw INVALID_ARGUMENT.create({ detail: `Tool "${toolId}" approval metadata is invalid` });
     }
   }
-  const policy = snapshotToolApprovalPolicy(value, toolId);
+  const approvers = (value as { approvers?: unknown } | null | undefined)?.approvers;
+  const policy = snapshotToolApprovalPolicy(
+    isArray(approvers) && approvers.length === 0
+      ? { ...(value as ToolApprovalPolicy), approvers: NOBODY }
+      : value,
+    toolId,
+  );
   if (policy === undefined) {
     throw INVALID_ARGUMENT.create({ detail: `Tool "${toolId}" approval metadata is invalid` });
   }
@@ -956,7 +970,10 @@ export async function requireToolApproval(
     },
     context?.abortSignal,
   );
-  if (decision.approved === true && decision.outcome === "approved") return undefined;
+  if (decision.approved === true && decision.outcome === "approved") {
+    if (context && isPlatformApproval(decision)) recordApprovedToolCall(context);
+    return undefined;
+  }
   // A decision that contradicts itself (approved, but not "approved") fails closed as a denial, and
   // both the outcome and its message come from that one normalized value.
   const outcome = decision.outcome === "approved" ? "denied" : decision.outcome;
@@ -1139,6 +1156,11 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
   return a < b ? a : b;
 }
 
+/** The policy's own fields alone. */
+function ownPolicy(policy: ToolApprovalPolicy): ToolApprovalPolicy {
+  return objectAssign(objectCreate(null), policy);
+}
+
 /**
  * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
  * runs. Each strictness wins (the shorter step-up, the shorter wait and only the approvers both
@@ -1147,9 +1169,11 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
  * outer summary is shown.
  */
 export function combineToolApprovalPolicies(
-  outer: ToolApprovalPolicy,
-  inner: ToolApprovalPolicy,
+  outerPolicy: ToolApprovalPolicy,
+  innerPolicy: ToolApprovalPolicy,
 ): ToolApprovalPolicy {
+  const outer = ownPolicy(outerPolicy);
+  const inner = ownPolicy(innerPolicy);
   const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
   const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
   const quorum = maxDefined(outer.quorum, inner.quorum);
@@ -1236,10 +1260,10 @@ export function coverToolApprovalGate(
   policy: ToolApprovalPolicy,
   input: Record<string, unknown>,
 ): ToolApprovalGate {
-  let granted: GrantedToolCall | undefined = grantOf(toolName, policy, input);
-  return (request, signal) => {
-    const grant = granted;
-    granted = undefined;
+  const covered: { grant?: GrantedToolCall } = { grant: grantOf(toolName, policy, input) };
+  const covering: ToolApprovalGate = (request, signal) => {
+    const grant = covered.grant;
+    covered.grant = undefined;
     if (
       grant !== undefined && request.toolName === grant.toolName &&
       grantCovers(grant, request.policy) && privateJsonStringify(request.input) === grant.input
@@ -1248,6 +1272,28 @@ export function coverToolApprovalGate(
     }
     return gate(request, signal);
   };
+  coveredCalls.set(covering, covered);
+  return covering;
+}
+
+/** The unused approval each covering gate still carries. */
+const coveredCalls = createPrivateWeakStore<ToolApprovalGate, { grant?: GrantedToolCall }>();
+
+/**
+ * @internal The host itself completed an approved call's arguments, from `before` to `after`, before the tool's source
+ * asks. The approval `gate` carries for exactly `before` then covers `after`, so the same call is not asked twice.
+ */
+export function carryCoveredToolCall(
+  gate: unknown,
+  toolName: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): void {
+  if (typeof gate !== "function") return;
+  const covered = coveredCalls.get(gate as ToolApprovalGate);
+  const grant = covered?.grant;
+  if (grant?.toolName !== toolName || grant.input !== privateJsonStringify(before)) return;
+  covered!.grant = { ...grant, input: privateJsonStringify(after)! };
 }
 
 /** @internal Withdraw an approval recorded with `grantToolCallApproval`. */

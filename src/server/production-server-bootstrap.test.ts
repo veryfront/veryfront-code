@@ -9,6 +9,7 @@ import {
   stopMemoryMonitoring,
 } from "#veryfront/utils/memory/profiler.ts";
 import type { BootstrapResult } from "./bootstrap.ts";
+import { isServerInitialized, setServerInitialized } from "./handlers/monitoring/health.handler.ts";
 import { startProductionServerWithDependencies } from "./production-server.ts";
 
 function createAdapter(): RuntimeAdapter {
@@ -41,6 +42,62 @@ function createBootstrap(adapter: RuntimeAdapter, dispose: () => void): Bootstra
     dispose,
   };
 }
+
+describe("starter module preparation at server start", () => {
+  const start = (
+    { proxyMode, localCli }: { proxyMode: boolean; localCli: boolean },
+    prepareStarterModules: () => Promise<boolean>,
+  ) => {
+    const adapter = createAdapter();
+    const bootstrapResult = createBootstrap(adapter, () => {});
+    bootstrapResult.config = { fs: { veryfront: { proxyMode } } };
+    return startProductionServerWithDependencies({
+      projectDir: "/app",
+      port: 0,
+      adapter,
+      bootstrapResult,
+      unhandledRejectionGuard: false,
+    }, {
+      bootstrap: () => Promise.reject(new Error("unexpected bootstrap")),
+      isLocalCliProxyMode: () => localCli,
+      prepareStarterModules,
+    });
+  };
+
+  it("keeps a hosted server unready until the modules are prepared", async () => {
+    setServerInitialized(false);
+    const prepared = Promise.withResolvers<boolean>();
+    const server = await start({ proxyMode: true, localCli: false }, () => prepared.promise);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assertEquals(isServerInitialized(), false);
+      // False means preparation failed or timed out. The server still starts.
+      prepared.resolve(false);
+      await server.ready;
+      assertEquals(isServerInitialized(), true);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  for (
+    const mode of [{ proxyMode: false, localCli: false }, { proxyMode: true, localCli: true }]
+  ) {
+    it(`does not run outside a hosted server ${JSON.stringify(mode)}`, async () => {
+      let calls = 0;
+      const server = await start(mode, () => {
+        calls++;
+        return Promise.resolve(true);
+      });
+      try {
+        await server.ready;
+        assertEquals(calls, 0);
+      } finally {
+        await server.stop();
+      }
+    });
+  }
+});
 
 describe("production server bootstrap ownership", () => {
   for (const provider of [undefined, null]) {

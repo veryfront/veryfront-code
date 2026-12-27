@@ -1875,6 +1875,8 @@ jobs:
     # GitHub release and framework pins go ahead from the release assets, this
     # job ends with a warning, and the npm hold watch alerts a person.
     # Serialize npm publication and RC tag writes independently of dispatch.
+    # A run that gets the lock while a newer admitted RC waits for it gives way,
+    # so only the newest waiting RC publishes (scripts/ci/npm-hold.md).
     concurrency:
       group: veryfront-rc-publication
       queue: max
@@ -1885,8 +1887,8 @@ jobs:
     outputs:
       # published: npm shows this RC and its rc tags; pending: npm acknowledged
       # it but does not show it yet; deferred: an earlier RC npm has not shown
-      # kept this one off npm.
-      npm_state: ${{ steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
+      # kept this one off npm; superseded: a newer waiting RC publishes instead.
+      npm_state: ${{ steps.superseded.outputs.by != '' && 'superseded' || steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
     permissions:
       actions: read
       contents: read
@@ -1899,18 +1901,49 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
+      # Nothing has been written to npm yet, so giving way here cancels nothing.
+      # Any doubt (an API error included) publishes this RC. The watchdog publishes
+      # again when the newer one fails, so without it no RC gives way.
+      - name: Check for a newer waiting RC
+        id: superseded
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.REGISTRY_WATCHDOG_DISABLED != 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          # Lists runs and jobs (actions: read) and compares commits.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deno run --no-config --allow-net=api.github.com \
+            --allow-env=GITHUB_REPOSITORY,GITHUB_RUN_ID,GITHUB_OUTPUT,GH_TOKEN \
+            --allow-write="$GITHUB_OUTPUT" \
+            scripts/ci/rc-publication-queue.ts superseded
+
+      # The registry gate watchdog reads this step's result: do not rename it.
+      - name: Record superseded RC publication
+        if: ${{ steps.superseded.outputs.by != '' }}
+        env:
+          SUPERSEDED_BY: ${{ steps.superseded.outputs.by }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
+        run: |
+          message="npm does not get ${VERSION}: superseded by ${SUPERSEDED_BY}. Its GitHub release and framework pins use the release assets and are not affected."
+          echo "::notice::${message}"
+          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ steps.superseded.outputs.by == '' }}
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
       - name: Pin npm CLI for publication
+        if: ${{ steps.superseded.outputs.by == '' }}
         env:
           NPM_CLI_VERSION: "11.12.1"
         run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}" # zizmor: ignore[adhoc-packages] pinned exact npm CLI, as in the stable release job
 
       - name: Download tested npm compatibility artifact
+        if: ${{ steps.superseded.outputs.by == '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1922,6 +1955,7 @@ jobs:
       # record this run's version and packages (issue-inbox#4564).
       - name: Check earlier RC publications
         id: rc-check
+        if: ${{ steps.superseded.outputs.by == '' }}
         # prior 6m + unsettled 8m, plus materialize
         timeout-minutes: 20
         env:
@@ -1994,7 +2028,7 @@ jobs:
       # A re-run keeps its earlier attempt's identical intent instead of
       # replacing it, because a replacement deletes it before uploading.
       - name: Record RC publication intent
-        if: ${{ steps.rc-check.outputs.deferred != 'true' && steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' && steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-intent
@@ -2004,7 +2038,7 @@ jobs:
 
       - name: Publish tested RC npm artifact
         id: publish
-        if: ${{ steps.rc-check.outputs.deferred != 'true' }}
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' }}
         # publish 8m + own 62m
         timeout-minutes: 72
         env:
@@ -3104,6 +3138,8 @@ jobs:
         run: |
           if [ "$NPM_RESULT" != "success" ]; then
             echo "::warning::npm RC publication finished with $NPM_RESULT; npm registry validation is skipped. The release and its pins use the release assets." >&2
+          elif [ "$NPM_STATE" = "superseded" ]; then
+            echo "::notice::A newer RC publishes to npm instead of this one; npm registry validation is skipped."
           elif [ "$NPM_STATE" != "published" ]; then
             echo "::warning::npm does not show this RC yet ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
           fi

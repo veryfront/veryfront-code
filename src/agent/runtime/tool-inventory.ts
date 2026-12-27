@@ -1,9 +1,10 @@
-import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import {
   appToolGroups,
+  compactPlatformQuery,
   isPlatformResourceGroup,
   platformToolRanges,
   toolGroupPrefix,
@@ -77,12 +78,14 @@ const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
 
 // Keep the map bounded without hiding short catalog keys after the first twenty.
 const RESOURCE_GROUP_TEXT_LIMIT = 2_560;
+const LIST_HINT_TEXT_LIMIT = 384;
 
 interface ToolGroupSummary {
   prefix: string;
   count: number;
   subgroup: string | undefined;
   displayed: boolean;
+  listName: string | undefined;
 }
 
 function countToolGroup(
@@ -98,50 +101,89 @@ function countToolGroup(
       return group;
     }
   }
-  const group = { prefix, count: 1, subgroup, displayed: false };
+  const group = { prefix, count: 1, subgroup, listName: undefined, displayed: false };
   groups[groups.length] = group;
   return group;
+}
+
+function groupLine(group: ToolGroupSummary, namespace: boolean, compact: boolean): string {
+  const label = group.subgroup ? `, ${group.subgroup}` : "";
+  if (compact) return `${compactPlatformQuery(group.prefix)} (${group.count}${label})`;
+  const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
+  return namespace
+    ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".`
+    : `- query: "${group.prefix}" (${count}${label})`;
 }
 
 function renderToolGroups(
   groups: readonly ToolGroupSummary[],
   kind: "namespace" | "resource" | "app" | "platform range",
+  compact = false,
 ): string {
   if (groups.length === 0) return "";
-  let entries = "";
+  const lines: string[] = [];
+  let length = 0;
   let displayed = 0;
   for (; displayed < groups.length; displayed++) {
     const group = groups[displayed]!;
-    const count = `${group.count} tool${group.count === 1 ? "" : "s"}`;
     if (kind === "namespace" && displayed === 20) break;
-    const label = group.subgroup ? `, ${group.subgroup}` : "";
-    const line = kind === "namespace"
-      ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".\n`
-      : `- query: "${group.prefix}" (${count}${label})\n`;
-    if (kind !== "namespace" && entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
+    const line = groupLine(group, kind === "namespace", compact);
+    const nextLength = length + line.length + 1;
+    if (kind !== "namespace" && nextLength > RESOURCE_GROUP_TEXT_LIMIT) break;
     group.displayed = true;
-    entries += line;
+    length = nextLength;
+    lines[displayed] = line;
   }
+  const hasListHints = kind === "resource" && addListHints(groups, lines, length);
   const omitted = groups.length - displayed;
   const remaining = omitted ? `\n${omitted} additional ${kind} groups are omitted.` : "";
-  return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
-    privateTextTrimEnd(entries)
-  }${remaining}`;
+  const guide = compact ? "copy query before the count" : "load before calling";
+  let heading = `Authorized tool ${kind} groups (${guide}):`;
+  if (compact && hasListHints) {
+    heading = `Authorized tool resource groups:
+For questions about which resources exist or are defined, prefer the "list only" tool over inspecting files. First call veryfront__tool_search with only {"names":["<exact list only name>"]}, then call the loaded tool. To load a whole group, pass its key before the count as query.`;
+  }
+  return `\n\n${heading}\n\n${joinPrivateArray(lines, "\n")}${remaining}`;
+}
+
+// Spend only spare space on shortcuts. Never displace a group or its fallback summary.
+function addListHints(
+  groups: readonly ToolGroupSummary[],
+  lines: string[],
+  length: number,
+): boolean {
+  const budget = Math.min(LIST_HINT_TEXT_LIMIT, RESOURCE_GROUP_TEXT_LIMIT - length);
+  let spare = budget;
+  for (let i = 0; i < lines.length && spare > 0; i++) {
+    const group = groups[i]!;
+    if (!group.listName || group.count < 2) continue;
+    const hint = `, list only: "${group.listName}"`;
+    if (hint.length > spare) continue;
+    lines[i] += hint;
+    spare -= hint.length;
+  }
+  return spare < budget;
 }
 
 function renderSubgroups(
   catalogs: Map<string, string[]>,
   kind: "app" | "platform range",
+  compact = false,
 ) {
   const subgroups: ToolGroupSummary[] = [];
   const split = kind === "app" ? appToolGroups : platformToolRanges;
   for (const [prefix, names] of catalogs) {
     const groups = split(prefix, names);
     for (let i = 0; i < groups.length; i++) {
-      subgroups[subgroups.length] = { ...groups[i]!, subgroup: undefined, displayed: false };
+      subgroups[subgroups.length] = {
+        ...groups[i]!,
+        subgroup: undefined,
+        listName: undefined,
+        displayed: false,
+      };
     }
   }
-  return renderToolGroups(subgroups, kind);
+  return renderToolGroups(subgroups, kind, compact);
 }
 
 function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
@@ -171,11 +213,22 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
       const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
         ? subgroup
         : undefined;
-      toolGroups[index] = countToolGroup(resources, prefix, label);
+      const group = countToolGroup(resources, prefix, label);
+      // A resource may also have narrower listings such as list_eval_runs.
+      // Offer only the exact resource listing present in this deferred catalog.
+      if (privateTextStartsWith(tool.name, "veryfront__list_")) {
+        const key = privateTextSlice(prefix, 0, -2);
+        const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
+        const id = replacePrivateRegExp(/-/g, resource, "_");
+        if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
+      }
+      toolGroups[index] = group;
     }
   }
-  const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource") +
-    renderSubgroups(apps, "app") + renderSubgroups(platform, "platform range");
+  const compact = resources.length > MAX_DEFERRED_TOOL_SUMMARIES;
+  const map = renderToolGroups(namespaces, "namespace") +
+    renderToolGroups(resources, "resource", compact) +
+    renderSubgroups(apps, "app") + renderSubgroups(platform, "platform range", compact);
   // For broad catalogs, reserve descriptions for tools without a displayed
   // query. A generic namespace does not replace an omitted resource entry.
   const summaries = deferredTools.length <= MAX_DEFERRED_TOOL_SUMMARIES

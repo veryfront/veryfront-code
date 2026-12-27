@@ -2,12 +2,14 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ProjectWorker } from "./project-worker.ts";
 import {
   abandonWorkerHostCalls,
   callWorkerHost,
   holdWorkerRequest,
   installWorkerHostCallSender,
+  runWithQueuedWorkerHostCalls,
   runWithWorkerHostCalls,
   settleWorkerHostCall,
   settleWorkerRequestHolds,
@@ -394,6 +396,51 @@ describe("worker-side host calls", () => {
     });
     abandonWorkerHostCalls("request-5");
     await Promise.allSettled(calls);
+  });
+
+  bddIt("keeps the slots a waiting call left free for the calls that end the work", async () => {
+    const sent = captureCalls();
+    const waiting = runWithQueuedWorkerHostCalls("work-2", () => {
+      const calls: Promise<unknown>[] = [];
+      for (let index = 0; index < 3; index++) calls.push(callWorkerHost("model", index, 2));
+      calls.push(callWorkerHost("finish", "a"));
+      return calls;
+    });
+    assertEquals(sent.map((call) => call.payload), [0, 1, "a"]);
+    settleWorkerHostCall(sent[2]!.callId, true, undefined);
+    await waiting[3];
+    assertEquals(sent.length, 3);
+    settleWorkerHostCall(sent[0]!.callId, true, undefined);
+    assertEquals(sent.at(-1)!.payload, 2);
+    abandonWorkerHostCalls("work-2");
+    await Promise.allSettled(waiting);
+  });
+
+  bddIt("queues calls above the limit for a request that asks for it, in order", async () => {
+    const sent = captureCalls();
+    const calls: Promise<unknown>[] = [];
+    const callNow = runWithQueuedWorkerHostCalls("work-1", () => {
+      for (let index = 0; index < MAX_WORKER_HOST_CALLS_PER_REQUEST + 3; index++) {
+        calls.push(callWorkerHost("echo", index));
+      }
+      return AsyncLocalStorage.bind(() => callWorkerHost("echo", "late"));
+    });
+    assertEquals(sent.length, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+
+    settleWorkerHostCall(sent[3]!.callId, true, "third");
+    assertEquals(await calls[3], "third");
+    assertEquals(sent.length, MAX_WORKER_HOST_CALLS_PER_REQUEST + 1);
+    assertEquals(sent.at(-1)!.payload, MAX_WORKER_HOST_CALLS_PER_REQUEST);
+
+    // Calls still waiting when the request ends are never sent, nor are later ones.
+    abandonWorkerHostCalls("work-1");
+    const outcomes = await Promise.allSettled(calls);
+    assertEquals(
+      outcomes.filter((outcome) => outcome.status === "rejected").length,
+      calls.length - 1,
+    );
+    await assertRejects(callNow, Error, "Request finished");
+    assertEquals(sent.length, MAX_WORKER_HOST_CALLS_PER_REQUEST + 1);
   });
 
   bddIt("rejects a payload that cannot be sent", async () => {

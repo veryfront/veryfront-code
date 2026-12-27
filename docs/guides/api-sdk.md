@@ -51,6 +51,10 @@ are omitted. For `listEmbeddings` and `getChunkEmbedding`, explicit
 `branch_id: null` selects current main by sending `environment=PREVIEW` when no
 environment is supplied. Omitting all selectors retains project-wide reads.
 
+For `listEnvironments`, set `query.name` to match a name exactly, including case.
+Several environments can share a name. If the response includes `page_info.next`,
+pass it as `query.cursor` and keep the same `query.name` on the next request.
+
 The second argument accepts `signal`, `timeoutMs`, `maxResponseBytes` and
 `onHeaders`. For operations with non-JSON responses, it also accepts `accept`.
 Read `ETag` with `onHeaders` before passing it as the required

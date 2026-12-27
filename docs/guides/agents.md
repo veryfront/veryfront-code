@@ -231,6 +231,16 @@ count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
 
+With more than 20 platform resources, the map uses short queries. For example,
+`@identity-access/users (2, Project members)` lists two tools. Pass
+`@identity-access/users` as `query`. The full `veryfront__identity-access__users__`
+query still works, even if the map changes between turns.
+
+For a listing, look for a `list only` name beside the group. For example,
+pass `veryfront__list_evals` as `query` to load just the listing tool. The
+map shows this shortcut when the exact resource listing is deferred alongside
+other tools and space remains after listing the groups.
+
 When a group lookup misses, `query` and `search` can return a `suggestedGroup`.
 For example, `veryfront__identity-access__usres__` can suggest
 `veryfront__identity-access__users__`. The hint requires a single typo with
@@ -241,7 +251,9 @@ exact tool names stay literal.
 For platform resources with ten or more deferred tools, look for a range
 after the resource prefix, such as
 `veryfront__projects__files__#veryfront__get_file..veryfront__list_files`.
-Copy the entire query to load up to nine deferred tools in that resource.
+The short form is `@projects/files#get_file..list_files`. Ranges with a local
+tool at either end keep the full form. Copy the entire query to load up to
+nine deferred tools in that resource.
 The endpoints are inclusive and case-sensitive. If the inventory omits a
 range, use the whole resource prefix. The model's schema limit still applies.
 
@@ -403,8 +415,9 @@ model supports. Provider-native entries contain only a name and description
 until a search loads them. The runtime attaches the provider's native schema on
 the next model step.
 
-Search ranks an exact tool name first, followed by normalized substrings in the
-tool name, description, and input parameter descriptions. A phrase query returns
+Search ranks an exact tool name first, then an exact action after a namespace.
+For example, `get run` ranks `veryfront__get_run` ahead of
+`veryfront__get_run_event`. A phrase query returns
 up to five matches. A group query returns up to ten. The `search`, `query`
 and `names` modes include a compact signature when the runtime can summarize
 the inputs. For example, `(user_id: string, project_reference?: string)`

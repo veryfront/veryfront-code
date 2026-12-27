@@ -2,9 +2,11 @@
  * Approval channel backed by Veryfront input requests: each gated call becomes a decision form
  * on its run that someone other than the run's starter must answer, and the call waits for it.
  */
+import { markPlatformApproval, markPlatformApprovalGate } from "./platform-approvals.ts";
 import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import {
@@ -23,6 +25,20 @@ import {
   type ToolApprovalGate,
   toolApprovalTitle,
 } from "./approval.ts";
+import {
+  bindAccountApprovalRules,
+  cacheAccountApprovalRules,
+  parseAccountApprovalRules,
+  type ReadAccountApprovalRules,
+} from "./account-approval-rules.ts";
+import {
+  connectApprovalApi,
+  isRetryableFailure,
+  isTransientStatus,
+  isTransportFailure,
+  TransientApprovalFailure,
+  wait,
+} from "./approval-api.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
@@ -101,8 +117,8 @@ interface InputRequestPage {
   page_info?: { next?: string | null };
 }
 
-const DEFAULT_POLL_INTERVAL_MS = 1000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Tries to read the account's rules before the call that needs them is refused. */
+const RULES_READ_ATTEMPTS = 3;
 /** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
 const HELD_POLL_SECONDS = 20;
 /** Room a held check leaves under the request timeout for the API's answer to arrive. */
@@ -127,9 +143,7 @@ function withinWindow(item: InputRequestResource, windowMs: number): boolean {
 
 // Captured before project code runs: what the checker sees, what recovery compares and where the gate
 // sends its requests must not depend on globals project code can replace.
-const nativeFetch = fetch;
 const encodeSegment = encodeURIComponent;
-const responseText = Response.prototype.text;
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as (
   this: Response,
 ) => Headers;
@@ -148,14 +162,7 @@ const dateParse = Date.parse;
 const dateNow = Date.now;
 const IntrinsicDate = Date;
 const dateToISOString = Date.prototype.toISOString;
-const signalTimeout = AbortSignal.timeout;
-const signalAny = AbortSignal.any;
-const nativeSetTimeout = setTimeout;
-const nativeClearTimeout = clearTimeout;
-const numberIsFinite = Number.isFinite;
 const stringStartsWith = String.prototype.startsWith;
-const stringEndsWith = String.prototype.endsWith;
-const stringSlice = String.prototype.slice;
 const stringToLowerCase = String.prototype.toLowerCase;
 const objectHasOwn = Object.hasOwn;
 const NativeSet = Set;
@@ -225,52 +232,22 @@ function wireArgumentVisibility(
 export function createInputRequestApprovalGate(
   options: InputRequestApprovalGateOptions,
 ): ToolApprovalGate {
-  const doFetch = options.fetch ?? nativeFetch;
-  let base = options.apiUrl;
-  while (apply(stringEndsWith, base, ["/"])) base = apply(stringSlice, base, [0, -1]) as string;
-  const pollIntervalMs = positiveMs(
-    "pollIntervalMs",
-    options.pollIntervalMs,
-    DEFAULT_POLL_INTERVAL_MS,
-  );
-  const requestTimeoutMs = positiveMs(
-    "requestTimeoutMs",
-    options.requestTimeoutMs,
-    DEFAULT_REQUEST_TIMEOUT_MS,
-  );
-  const send = async (path: string, init: RequestInit = {}) => {
-    // A response that never completes fails after the timeout instead of holding the call forever.
-    const timeout = apply(signalTimeout, AbortSignal, [requestTimeoutMs]) as AbortSignal;
-    const response = await doFetch(`${base}${path}`, {
-      ...init,
-      signal: init.signal
-        ? apply(signalAny, AbortSignal, [[init.signal, timeout]]) as AbortSignal
-        : timeout,
-      headers: {
-        Authorization: `Bearer ${options.authToken}`,
-        "Content-Type": "application/json",
-        ...init.headers,
-      },
-    });
-    // A body that fails to arrive is a transport failure, never an empty answer.
-    const text = await (apply(responseText, response, []) as Promise<string>);
-    let body: unknown = {};
-    try {
-      body = privateJsonParse(text);
-    } catch (error) {
-      // Only an error response may carry a body that is not JSON.
-      if (response.ok) throw error;
-    }
-    return { response, body };
-  };
-  const failure = (response: Response, body: unknown) =>
-    INVALID_ARGUMENT.create({
-      detail: `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    });
+  let read: ReadAccountApprovalRules | undefined;
+  const gate = createGate(options, (reader) => {
+    read = reader;
+  });
+  if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
+  return markPlatformApprovalGate(gate);
+}
+
+/** The gate itself; `serveRules` receives how its run's account rules are read. */
+function createGate(
+  options: InputRequestApprovalGateOptions,
+  serveRules: (read: ReadAccountApprovalRules) => void,
+): ToolApprovalGate {
+  const { failure, pollIntervalMs, requestTimeoutMs, send } = connectApprovalApi(options);
   const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
-    const { response, body } = await send(path, init);
+    const { response, body } = await observePrivatePromise(send(path, init));
     if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
     if (!response.ok) throw failure(response, body);
     return body;
@@ -294,10 +271,10 @@ export function createInputRequestApprovalGate(
     waitSeconds: number,
   ): Promise<{ latest: InputRequestResource | undefined; held: boolean }> => {
     try {
-      const { response, body } = await send(
+      const { response, body } = await observePrivatePromise(send(
         path,
         waitSeconds > 0 ? { signal, headers: { Prefer: `wait=${waitSeconds}` } } : { signal },
-      );
+      ));
       if (response.ok) {
         const applied = apply(headersGet, apply(responseHeaders, response, []), [
           "Preference-Applied",
@@ -370,7 +347,8 @@ export function createInputRequestApprovalGate(
     occurrence: string | undefined | null,
     signal?: AbortSignal,
   ) => {
-    const matches: InputRequestResource[] = [];
+    const exact: InputRequestResource[] = [];
+    const stricter: InputRequestResource[] = [];
     const seen = new NativeSet<string>();
     let cursor: string | undefined;
     // The whole run is read: the list has no tool call filter, and an older request still counts.
@@ -388,13 +366,15 @@ export function createInputRequestApprovalGate(
           // tool's call on a server (a request without a server id was asked for no server).
           item.metadata?.mcp_server_id === request.mcpServerId &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
-          // A request asked under another policy (a shorter step-up, say) never stands in for this one.
+          // A request asked under a looser policy (a longer step-up, say) never stands in for this one.
           sameRules(item.responder_rules, rules) &&
           // Nor does one that stayed open longer than this call's expiry allows.
           withinWindow(item, windowMs) &&
           // Nor one another occurrence of a reused provider call id opened.
           (occurrence === null || item.metadata?.tool_call_occurrence === occurrence);
-        if (matchesCall) matches[matches.length] = item;
+        if (!matchesCall) continue;
+        const matches = sameRules(rules, item.responder_rules ?? {}) ? exact : stricter;
+        matches[matches.length] = item;
       }
       cursor = listed.page_info?.next ?? undefined;
       if (cursor && apply(setHas, seen, [cursor])) {
@@ -402,7 +382,8 @@ export function createInputRequestApprovalGate(
       }
       if (cursor) apply(setAdd, seen, [cursor]);
     } while (cursor);
-    return matches;
+    // A request asked under exactly these rules counts before one the platform tightened.
+    return exact.length > 0 ? exact : stricter;
   };
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -468,6 +449,22 @@ export function createInputRequestApprovalGate(
       return undefined;
     }
   };
+
+  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
+  serveRules(async () => {
+    for (let attempt = 1;; attempt++) {
+      try {
+        return parseAccountApprovalRules(
+          await observePrivatePromise(
+            call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+          ),
+        );
+      } catch (error) {
+        if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
+        await wait(pollIntervalMs);
+      }
+    }
+  });
 
   return async (request, signal) => {
     if (request.toolName.length > MAX_RUNS_IDENTIFIER_LENGTH) {
@@ -728,8 +725,8 @@ export function createInputRequestApprovalGate(
       throw error;
     }
     await announce("updated", current);
-    const decision = toDecision(current);
-    if (decision.approved && request.mcpServerId && occurrence) {
+    const decision = markPlatformApproval(toDecision(current));
+    if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;
       if (typeof asked === "string") {
@@ -746,30 +743,6 @@ export function createInputRequestApprovalGate(
  */
 export function toolCallRequestSha256(toolName: string, input: unknown): Promise<string> {
   return computeHash(canonicalJson({ name: toolName, arguments: input }));
-}
-
-function positiveMs(name: string, value: number | undefined, fallback: number): number {
-  const ms = value ?? fallback;
-  // Zero, negative or non-finite values would poll back to back or never wait at all.
-  if (!numberIsFinite(ms) || ms <= 0) {
-    throw INVALID_ARGUMENT.create({
-      detail: `Approval ${name} must be a positive, finite number of milliseconds`,
-    });
-  }
-  return ms;
-}
-
-/** A failure to reach the API at all (network or timeout), which a later poll may not hit. */
-/** A 429 or 5xx answer, which a later attempt may not get. */
-class TransientApprovalFailure extends Error {
-  constructor(response: Response, body: unknown) {
-    super(
-      `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    );
-    this.name = "TransientApprovalFailure";
-  }
 }
 
 /** The API refused to open a request because of the approvers the tool named. */
@@ -821,20 +794,6 @@ function approversKey(approvers: readonly WireApprover[] | undefined): string | 
   return apply(arrayJoin, apply(arrayMap, approvers, [wireApproverKey]), ["|"]) as string;
 }
 
-function isTransientStatus(status: number): boolean {
-  return status === 429 || status >= 500;
-}
-
-function isRetryableFailure(error: unknown): boolean {
-  return isTransportFailure(error) || error instanceof TransientApprovalFailure;
-}
-
-function isTransportFailure(error: unknown): boolean {
-  return error instanceof TypeError ||
-    (error instanceof DOMException &&
-      (error.name === "TimeoutError" || error.name === "AbortError"));
-}
-
 function toDecision(request: InputRequestResource): ToolApprovalDecision {
   const approvalId = request.input_request_id;
   if (request.status === "expired") return { approved: false, outcome: "expired", approvalId };
@@ -856,12 +815,16 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
   };
 }
 
-/** Whether a stored request was asked under exactly these rules. */
+/**
+ * Whether a stored request was asked under these rules. The platform may have tightened them when it opened the
+ * request (an account rule can raise the quorum), so a larger quorum or a shorter step-up still matches.
+ */
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null) &&
-    (stored?.quorum ?? 1) === (wanted.quorum ?? 1) &&
+    ((wanted.step_up_seconds ?? null) === null ||
+      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds!) &&
+    (stored?.quorum ?? 1) >= (wanted.quorum ?? 1) &&
     escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
 }
 
@@ -898,19 +861,4 @@ function canonicalJson(value: unknown): string {
     return `{${apply(arrayJoin, entries, [","])}}`;
   }
   return privateJsonStringify(value) ?? "undefined";
-}
-
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timer = nativeSetTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    const abort = () => {
-      nativeClearTimeout(timer);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-  });
 }

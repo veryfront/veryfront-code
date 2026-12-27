@@ -57,6 +57,7 @@ import {
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runStartupDiscovery } from "./startup-discovery.ts";
+import { prepareStarterModules } from "./starter-module-preparation.ts";
 import { runRequestInterceptor } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import {
   awaitBeforeDeadline,
@@ -240,13 +241,18 @@ interface StartProductionServerDependencies {
   bootstrap: typeof bootstrapProd;
   /** Whether the CLI's local `start` command set this process up; defaults to the env marker. */
   isLocalCliProxyMode?: () => boolean;
+  /** Compiles the starter's shared modules before a hosted server reports ready. */
+  prepareStarterModules?: typeof prepareStarterModules;
 }
 
 /** Starts production server. */
 export function startProductionServer(
   options: StartProductionServerOptions,
 ): Promise<ServerHandle> {
-  return startProductionServerWithDependencies(options, { bootstrap: bootstrapProd });
+  return startProductionServerWithDependencies(options, {
+    bootstrap: bootstrapProd,
+    prepareStarterModules,
+  });
 }
 
 /** @internal Starts a production server with explicit lifecycle dependencies. */
@@ -543,8 +549,25 @@ export function startProductionServerWithDependencies(
           resolveListenReady = resolve;
         });
 
+        // Only a hosted server renders new projects. Health checks answer while
+        // this runs; a failure or timeout resolves too, so it cannot keep the
+        // server from becoming ready.
+        const preparationStop = new AbortController();
+        const starterModulesReady =
+          bootstrap.config.fs?.veryfront?.proxyMode === true && !localCliProxyMode
+            ? dependencies.prepareStarterModules?.({
+              projectDir,
+              config: bootstrap.config,
+              signal: preparationStop.signal,
+            })
+            : undefined;
+
         const ready = (async () => {
-          await Promise.all([listenReady, handler.ready ?? Promise.resolve()]);
+          await Promise.all([
+            listenReady,
+            handler.ready ?? Promise.resolve(),
+            starterModulesReady,
+          ]);
           // Readiness can settle after a signal or memory-pressure shutdown has
           // already entered lame-duck mode. Never publish ready again then.
           if (!signal?.aborted && !isServerShuttingDown()) {
@@ -575,6 +598,7 @@ export function startProductionServerWithDependencies(
         const stop = (): Promise<void> =>
           stopping ??= (async () => {
             setServerInitialized(false);
+            preparationStop.abort();
             if (ownsMemoryMonitoring) stopMemoryMonitoring();
             eventLoopStallDetector.stop();
             workflowRetention?.stop();

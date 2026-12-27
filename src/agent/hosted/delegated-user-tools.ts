@@ -436,6 +436,8 @@ const getRunsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list runs across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only runs of this account's projects. Only without project_reference."),
     status: v.array(v.string().min(1).max(64)).max(16).optional(),
     conversation_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Only without project_reference."),
@@ -449,6 +451,8 @@ const getConversationsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only conversations of this account's projects."),
     search: v.string().min(1).max(MAX_SEARCH_CHARS).optional(),
     sort_by: v.enum(["updated_at", "created_at", "title", "message_count"]).optional(),
     sort_order: v.enum(["asc", "desc"]).optional(),
@@ -657,6 +661,7 @@ type ProjectsSearchInput = PageInput & {
 type ProjectGetInput = { project_reference: string };
 type RunsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   status?: string[];
   conversation_id?: string;
   sort_by?: "created_at" | "status" | "duration";
@@ -664,6 +669,7 @@ type RunsListInput = PageInput & {
 };
 type ConversationsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   search?: string;
   sort_by?: "updated_at" | "created_at" | "title" | "message_count";
   sort_order?: "asc" | "desc";
@@ -2389,7 +2395,7 @@ export function createHostedDelegatedUserTools(
     user_runs_list: tool<RunsListInput, unknown>({
       id: "user_runs_list",
       description:
-        "List runs the person can see, across their projects or in one project. Newest first unless sorted.",
+        "List runs the person can see, across their projects, in one account or in one project. Newest first unless sorted.",
       inputSchema: getRunsListSchema(),
       execute: (input, context) => {
         const query = {
@@ -2402,13 +2408,22 @@ export function createHostedDelegatedUserTools(
         if (input.project_reference === undefined) {
           return readJson(
             api,
-            buildPath("/runs", { ...query, conversation_id: input.conversation_id }),
+            buildPath("/runs", {
+              ...query,
+              account_id: input.account_id,
+              conversation_id: input.conversation_id,
+            }),
             context,
           );
         }
         if (input.conversation_id !== undefined) {
           throw INVALID_ARGUMENT.create({
             detail: "conversation_id cannot be combined with project_reference",
+          });
+        }
+        if (input.account_id !== undefined) {
+          throw INVALID_ARGUMENT.create({
+            detail: "account_id cannot be combined with project_reference",
           });
         }
         return readJson(
@@ -2424,13 +2439,14 @@ export function createHostedDelegatedUserTools(
     user_conversations_list: tool<ConversationsListInput, unknown>({
       id: "user_conversations_list",
       description:
-        "List the person's conversations, across their projects or in one project, optionally matching a search text.",
+        "List the person's conversations, across their projects, in one account or in one project, optionally matching a search text.",
       inputSchema: getConversationsListSchema(),
       execute: (input, context) =>
         readJson(
           api,
           buildPath("/conversations", {
             project_reference: input.project_reference,
+            account_id: input.account_id,
             search: input.search,
             sort_by: input.sort_by,
             sort_order: input.sort_order,

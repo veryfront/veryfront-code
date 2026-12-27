@@ -1433,7 +1433,7 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
     return sorted[Math.floor(sorted.length / 2)]!;
   }
 
-  it("serves another project promptly while one project's page data spins in its worker", async () => {
+  async function measureDataIsolation() {
     const root = await createTwoProjectRoot(false);
     await withServer(
       root,
@@ -1474,9 +1474,9 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
         VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
-  });
+  }
 
-  it("renders each project's pages in its own worker under SSR isolation", async () => {
+  async function measureRenderIsolation() {
     const root = await createTwoProjectRoot(true);
     await withServer(
       root,
@@ -1539,7 +1539,17 @@ export default function Page({ realm: dataRealm }: { realm: string }) {
         VERYFRONT_ENABLE_SERVER_TIMING: "1",
       },
     );
-  });
+  }
+
+  // Both probes spin a CPU during warm-up and measurement. Run them in sequence
+  // so neither probe measures contention from the other on the four-vCPU runner.
+  it.group(
+    [
+      "serves another project promptly while one project's page data spins in its worker",
+      measureDataIsolation,
+    ],
+    ["renders each project's pages in its own worker under SSR isolation", measureRenderIsolation],
+  );
 
   it("should drain an active SSE response before production serve exits on SIGTERM", async () => {
     const projectDir = await createTestProject(
@@ -4395,6 +4405,43 @@ export function GET() {
         }
       }, "production", { DENO_TESTING: "0" });
     } finally {
+      await cleanupBinaryTestCache();
+    }
+  },
+);
+
+it(
+  "loads the bundled MLflow exporter from a compiled CLI config",
+  COMPILED_BINARY_E2E_OPTIONS,
+  async () => {
+    await ensureBinaryCompiled();
+    const projectDir = await makeTempDir({ prefix: "compiled-mlflow-config-" });
+    try {
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.config.ts"),
+        `
+import extEvalReportMlflow from "veryfront/extensions/ext-eval-report-mlflow";
+import { defineConfig } from "veryfront";
+export default defineConfig({
+  extensions: [extEvalReportMlflow({ trackingUri: "https://mlflow.example.test" })],
+});
+`,
+      );
+      const result = await new Deno.Command(BINARY_PATH, {
+        args: ["eval", "--list"],
+        cwd: projectDir,
+        env: { LOG_FORMAT: "text", VERYFRONT_NO_UPDATE_CHECK: "1", NO_COLOR: "1" },
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+        signal: AbortSignal.timeout(120_000),
+      }).output();
+      const output = new TextDecoder().decode(result.stdout) +
+        new TextDecoder().decode(result.stderr);
+      assertEquals(result.code, 0, output);
+      assertStringIncludes(output, "No evals found.");
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
       await cleanupBinaryTestCache();
     }
   },

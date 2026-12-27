@@ -22973,7 +22973,6 @@ export const FRAMEWORK_CANDIDATES: readonly string[] = [
   "ui/focus-management.ts",
   "ui/icon-button.tsx",
   "ui/icons/index.ts",
-  "ui/index.ts",
   "ui/list.tsx",
   "ui/pill.tsx",
   "ui/popover.tsx",

@@ -605,6 +605,10 @@ whether tenant project code may run on the host. A new guard, a removed guard,
 or a new literal grant fails the test until this section and the inventory are
 updated.
 
+`tests/integration/security/code-loading-inventory.test.ts` lists every source file that loads
+code chosen at run time, such as `import(url)` or `new Worker(url)`, and what it
+loads. A new or removed call fails the test until the list is updated.
+
 ### Host execution gates
 
 | Gate                                                   | Consumer                                             | Contract                                                                                                                               |
@@ -651,7 +655,7 @@ already admitted.
 | `src/workflow/worker/dynamic-run-entrypoint.ts`        | Workflow run process for one tenant                                     | Single-project process              | 1      |
 | `cli/commands/chat/command.ts`                         | `veryfront chat` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/eval/command.ts`                         | `veryfront eval` on a local project                                     | Trusted local execution             | 1      |
-| `cli/commands/schedule/handler.ts`                     | `veryfront schedule` on a local project                                 | Trusted local execution             | 2      |
+| `cli/commands/schedule/handler.ts`                     | `veryfront schedule` on a local project                                 | Trusted local execution             | 1      |
 | `cli/commands/schedules/handler.ts`                    | `veryfront schedules` on a local project                                | Trusted local execution             | 1      |
 | `cli/commands/task/command.ts`                         | `veryfront task` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/webhook/handler.ts`                      | `veryfront webhook` on a local project                                  | Trusted local execution             | 2      |

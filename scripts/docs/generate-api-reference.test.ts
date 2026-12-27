@@ -304,6 +304,11 @@ describe("generate-api-reference", () => {
       const extensionsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/extensions.md`,
       );
+      assertMatch(
+        extensionsReference,
+        /import \{[^}]*default as defaultExport[^}]*\} from "veryfront\/extensions\/ext-eval-report-mlflow";/,
+        "default exports in deep imports need a local binding",
+      );
       assertEquals(
         rootReference.includes(
           "\nConfiguration, server bootstrap, routing, data fetching, and input validation.\n\n## Import",

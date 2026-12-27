@@ -48,11 +48,6 @@ const GUIDANCE_DIRS = [
   "docs/guides/integrations",
 ];
 const IMPORT_DIRS = ["docs/getting-started", "docs/concepts", "docs/guides"];
-/** Known wrong imports with an open issue. Remove the entry with the fix. */
-const KNOWN_WRONG_IMPORTS = new Set([
-  // veryfront-issue-inbox#6539
-  "veryfront/extensions/ext-eval-report-mlflow",
-]);
 const GRAPHQL_SCHEMA = "scripts/docs/fixtures/integrations-graphql-schema.json";
 
 const issues: string[] = [];
@@ -221,7 +216,6 @@ try {
     for (const guide of await listMarkdown(dir)) {
       const text = await Deno.readTextFile(new URL(guide, ROOT));
       for (const { line, specifier, names } of findPublicImports(text)) {
-        if (KNOWN_WRONG_IMPORTS.has(specifier)) continue;
         importCount++;
         const target = exportsMap[`.${specifier.slice("veryfront".length)}`];
         if (!target) {

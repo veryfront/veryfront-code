@@ -27,7 +27,7 @@ import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
 import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
-import { CONFIG_INVALID, INPUT_VALIDATION_FAILED } from "#veryfront/errors";
+import { CONFIG_INVALID, INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
 import type {
   RagDocumentMeta,
@@ -1243,8 +1243,9 @@ function scoreEntry(
 async function getProjectKnowledgeManifest(
   config: ProjectKnowledgeConfig,
   hosted: HostedKnowledgeContext | null,
+  signal?: AbortSignal,
 ): Promise<ProjectKnowledgeManifestEntry[]> {
-  if (hosted) return getHostedProjectKnowledgeManifest(config, hosted);
+  if (hosted) return getHostedProjectKnowledgeManifest(config, hosted, signal);
 
   const configured = config.contentDir ?? DEFAULT_CONTENT_DIR;
   const contentDir = resolveProjectPath(config.projectDir, configured);
@@ -1362,6 +1363,7 @@ function createHostedKnowledgeClient(hostedContext: HostedKnowledgeContext): Ver
 async function getHostedProjectKnowledgeManifest(
   config: ProjectKnowledgeConfig,
   hostedContext: HostedKnowledgeContext,
+  signal?: AbortSignal,
 ): Promise<ProjectKnowledgeManifestEntry[]> {
   const contentDir = config.contentDir ?? DEFAULT_CONTENT_DIR;
   const client = createHostedKnowledgeClient(hostedContext);
@@ -1370,6 +1372,7 @@ async function getHostedProjectKnowledgeManifest(
     path: contentPath,
     sortBy: "path",
     sortOrder: "asc",
+    ...(signal ? { signal } : {}),
   });
 
   return buildHostedKnowledgeManifest(contentDir, files);
@@ -1573,6 +1576,31 @@ export function searchProjectKnowledge(
   return searchScopedProjectKnowledge(input, config, context, undefined);
 }
 
+/** @internal Search a run's project through the API, never this process's own files. */
+export function searchRunProjectKnowledge(
+  { input, config }: HostKnowledgeSearch,
+  context: ToolExecutionContext | undefined,
+  signal: AbortSignal,
+): Promise<ProjectKnowledgeLookupOutput> {
+  const { contentDir, scope } = config;
+  return searchScopedProjectKnowledge(input, { contentDir, scope }, context, undefined, { signal });
+}
+
+/** What a project worker sends to have its server search the run's knowledge. */
+export interface HostKnowledgeSearch {
+  input: ProjectKnowledgeLookupInput;
+  config: Pick<ProjectKnowledgeConfig, "contentDir" | "scope">;
+}
+
+let searchHostKnowledge:
+  | ((search: HostKnowledgeSearch) => Promise<ProjectKnowledgeLookupOutput>)
+  | undefined;
+
+/** @internal Search knowledge through this process's server. A project worker calls this once. */
+export function enableHostKnowledgeSearch(search: typeof searchHostKnowledge): void {
+  searchHostKnowledge = search;
+}
+
 /**
  * The agent that authored the scope, when the framework owns the lookup.
  *
@@ -1586,13 +1614,20 @@ async function searchScopedProjectKnowledge(
   config: ProjectKnowledgeConfig,
   context: ToolExecutionContext | undefined,
   owner: KnowledgeScopeOwner | undefined,
+  remoteOnly?: { signal: AbortSignal },
 ): Promise<ProjectKnowledgeLookupOutput> {
   const { projectDir, contentDir = DEFAULT_CONTENT_DIR, branch, scope: selector } = config;
+  if (searchHostKnowledge && !projectDir) {
+    return await searchHostKnowledge({ input, config: { contentDir, scope: selector } });
+  }
   const scope = selector === undefined
     ? undefined
     : normalizeProjectKnowledgeScopeSelector(selector);
   if (scope && !normalizedProjectKnowledgeScopeGrantsAnyPath(scope)) return deniedLookup(input);
   const hosted = projectDir ? null : getHostedKnowledgeContext(context, owner !== undefined);
+  if (remoteOnly && !hosted) {
+    throw PERMISSION_DENIED.create({ detail: "This tool call has no project to search" });
+  }
   const target = hosted
     ? [
       "hosted",
@@ -1606,7 +1641,11 @@ async function searchScopedProjectKnowledge(
     ]
     : ["local", resolveRuntimePath(projectDir ?? "."), branch];
   const binding = await lookupBinding(input, context, [target, contentDir, scope]);
-  const manifest = await getProjectKnowledgeManifest({ projectDir, contentDir }, hosted);
+  const manifest = await getProjectKnowledgeManifest(
+    { projectDir, contentDir },
+    hosted,
+    remoteOnly?.signal,
+  );
   if (owner) {
     assertAgentKnowledgeScopeMatchesFiles(selector, collectManifestPaths(manifest), owner.agentId);
   }

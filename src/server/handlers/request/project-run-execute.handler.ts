@@ -1,9 +1,11 @@
-import { cancelPrivateStream, getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
-import { createPrivateTextDecoder } from "#veryfront/security/private-text.ts";
-import type {
-  RunEgressReply,
-  RunEventAppend,
-  RunStopTransport,
+import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
+import { assertProjectModulesRunHere } from "#veryfront/discovery/host-evaluation.ts";
+import {
+  readRunReply,
+  type RunEgressReply,
+  type RunEventAppend,
+  type RunHostWrite,
+  type RunStopTransport,
 } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { readEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
@@ -1794,6 +1796,7 @@ async function executeDiscoveredTaskRun(options: {
     captureSchemas,
     lifecycle,
   } = options;
+  if (request.kind !== "tool") assertProjectModulesRunHere("Tasks");
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const resolved = request.kind === "tool"
     ? resolveToolRun(request, discovery, signal)
@@ -2721,6 +2724,7 @@ async function executeWorkflowRun(
   try {
     const startedAt = deps.now();
     const workflowId = stripTargetPrefix(request.target, "workflow:");
+    assertProjectModulesRunHere("Workflows");
     await deps.ensureProjectDiscovery(ctx);
     const workflow = await deps.findWorkflowById(workflowId, {
       projectDir: ctx.projectDir,
@@ -4335,25 +4339,6 @@ async function withProjectRunRuntimeObservations<T>(
 /** Release acknowledgement bodies through operations captured before project code runs. */
 async function cancelAcknowledgementBody({ body }: RunEgressReply): Promise<void> {
   if (body) await cancelPrivateStream(body);
-}
-
-async function readRunReply({ body }: RunEgressReply): Promise<unknown> {
-  if (!body) return undefined;
-  const reader = getPrivateStreamReader(body);
-  try {
-    const decoder = createPrivateTextDecoder("utf-8", { fatal: true });
-    let text = "";
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return privateJsonParse(text + decoder.decode());
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-  } catch (error) {
-    await reader.cancel();
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 const RunStopObserverNow = Date.now;
@@ -6293,6 +6278,7 @@ async function executeEvalRun(
   const progressLogger = options.summaryOnly
     ? createKnowledgeEventLogger(progressLogs, "Eval progress logs were truncated")
     : undefined;
+  assertProjectModulesRunHere("Evals");
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const evalLookup = {
     projectDir: ctx.projectDir,
@@ -7172,7 +7158,7 @@ async function executeProjectRun(
   captureSchemas?: HostSchemaCapture,
   ownerStopSignal?: AbortSignal,
   retainCancellationClient = false,
-  hostAppend?: RunEventAppend,
+  hostAppend?: RunHostWrite,
 ): Promise<ProjectRunExecuteResponse> {
   if (captureSchemas && !requiresProjectRunSchemaCapture(request.kind, request.target)) {
     throw new Error("Schema snapshot protocol is unavailable for this internal task");
@@ -7331,7 +7317,7 @@ export class ProjectRunExecuteHandler extends BaseHandler {
     private readonly stopRegistry: RunStopRegistry = agentRunSessionManager.stopRegistry,
     installedRun?: ExecutorProjectRunInstall,
     private readonly installedRunStop?: RunStopTransport,
-    private readonly installedRunAppend?: RunEventAppend,
+    private readonly installedRunAppend?: RunHostWrite,
   ) {
     super();
     this.installedRun = installedRun === undefined

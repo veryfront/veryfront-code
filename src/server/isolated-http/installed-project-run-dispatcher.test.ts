@@ -15,6 +15,7 @@ describe("installed project-run dispatcher", () => {
     assertEquals(Object.hasOwn(context.credentials, "stopToken"), false);
     assertEquals(Object.hasOwn(context, "hostStopExpiresAt"), false);
     assertEquals(context.installation.hostStopExpiresAt, null);
+    assertEquals(context.installation.hostTaskAdmission, true);
     assertEquals(f.outbound.slice(1).map((r) => r.headers.get("authorization")), [
       "Bearer private-stop",
       "Bearer private-stop",

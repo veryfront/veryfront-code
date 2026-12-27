@@ -1,5 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { bindAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -255,6 +262,73 @@ describe("default research artifact support", () => {
       }),
       false,
     );
+  });
+
+  it("mirrors neither a refused write nor one an account rule covers", async () => {
+    const requestToolApproval: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(
+      requestToolApproval,
+      () => Promise.resolve([{ tools: ["create_file"], policy: {} }]),
+    );
+    const unreadable: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(unreadable, () => Promise.reject(new Error("unreadable")));
+    const refused = { status: "not_approved", outcome: "denied", message: "No." };
+    const written = { path: "research/ai-coding-agents/report.md" };
+    for (
+      const [result, context, copies] of [
+        [written, {}, 1],
+        [refused, {}, 0],
+        [written, { requestToolApproval }, 0],
+        [written, { requestToolApproval: unreadable }, 0],
+      ] as const
+    ) {
+      const calls: string[] = [];
+      await createDefaultResearchRunArtifactMirrorHandler({
+        taskContext: { defaultResearchArtifacts: defaultArtifacts() },
+        remoteToolSource: {
+          executeTool: (toolName) => {
+            calls.push(toolName);
+            return Promise.resolve({});
+          },
+        },
+      })({
+        toolName: "create_file",
+        input: { path: "research/ai-coding-agents/report.md", content: "# report" },
+        result,
+        context: { projectId: "project-1", ...context },
+      });
+      assertEquals(calls.length, copies);
+    }
+  });
+
+  it("does not mirror with an update an account rule covers", async () => {
+    const requestToolApproval: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(
+      requestToolApproval,
+      () => Promise.resolve([{ tools: ["update_file"], policy: {} }]),
+    );
+    const calls: string[] = [];
+    const exists = new Error("File already exists: research/ai-coding-agents/runs/run-1.report.md");
+    await assertRejects(
+      () =>
+        mirrorDefaultResearchRunArtifact({
+          toolName: "create_file",
+          toolInput: { path: "research/ai-coding-agents/report.md", content: "# report" },
+          taskContext: { defaultResearchArtifacts: defaultArtifacts() },
+          activeProjectId: "project-1",
+          executeContext: { projectId: "project-1", requestToolApproval },
+          executeTool: (toolName) => {
+            calls.push(toolName);
+            throw exists;
+          },
+        }),
+      Error,
+      "already exists",
+    );
+    assertEquals(calls, ["create_file"]);
   });
 
   it("falls back to update_file when create_file throws a nested existing-file tool result", async () => {

@@ -1,7 +1,12 @@
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
-import { writeShardReport } from "../../../scripts/test/coverage-ci.ts";
+import { runShardBatches, writeShardReport } from "../../../scripts/test/coverage-ci.ts";
 
 describe("coverage shard report", () => {
   for (
@@ -35,4 +40,84 @@ describe("coverage shard report", () => {
       });
     });
   }
+});
+
+describe("coverage shard collection", () => {
+  const batches = [["a.test.ts"], ["b.test.ts"]];
+
+  it("repeats every batch once and reports only the fresh collection", async () => {
+    await withTempDir(async (root) => {
+      const dir = `${root}/shard`;
+      const runs: string[] = [];
+      const reports: string[][] = [];
+      await runShardBatches(dir, batches, async (args) => {
+        assert(args.includes(`--coverage=${dir}`));
+        runs.push(args.at(-1)!);
+        await Deno.mkdir(dir, { recursive: true });
+        await Deno.writeTextFile(`${dir}/${runs.length}.json`, runs.length === 1 ? "" : "{}");
+      }, async (path) => {
+        reports.push((await Array.fromAsync(Deno.readDir(path))).map((f) => f.name).sort());
+      });
+      assertEquals(runs, ["a.test.ts", "b.test.ts", "a.test.ts", "b.test.ts"]);
+      assertEquals(reports, [["3.json", "4.json"]]);
+      const saved = (await Array.fromAsync(Deno.readDir(root))).filter((f) => f.name !== "shard");
+      assertEquals(saved.length, 1);
+      const original = `${root}/${saved[0]!.name}`;
+      assertEquals(await Deno.readTextFile(`${original}/1.json`), "");
+      assertEquals(await Deno.readTextFile(`${original}/2.json`), "{}");
+    });
+  });
+
+  it("fails on a second truncated collection and names every broken profile", async () => {
+    await withTempDir(async (root) => {
+      const dir = `${root}/shard`;
+      let runs = 0;
+      const error = await assertRejects(
+        () =>
+          runShardBatches(dir, batches, async () => {
+            await Deno.mkdir(dir, { recursive: true });
+            await Deno.writeTextFile(`${dir}/${++runs}.json`, '{"scriptId":');
+          }),
+        Error,
+        "3.json",
+      );
+      assert(error instanceof Error);
+      assertStringIncludes(error.message, "4.json");
+      assertEquals(runs, 4);
+      assertEquals(await Deno.readTextFile(`${dir}/3.json`), '{"scriptId":');
+      await assertRejects(() => Deno.stat(`${dir}/lcov.info`), Deno.errors.NotFound);
+    });
+  });
+
+  it("propagates a failed batch even if it left an empty profile", async () => {
+    await withTempDir(async (dir) => {
+      let runs = 0;
+      await assertRejects(
+        () =>
+          runShardBatches(dir, batches, async () => {
+            runs++;
+            await Deno.writeTextFile(`${dir}/broken.json`, "");
+            throw new Error("test failed");
+          }),
+        Error,
+        "test failed",
+      );
+      assertEquals(runs, 1);
+    });
+  });
+
+  it("does not recollect valid JSON rejected by deno coverage", async () => {
+    await withTempDir(async (dir) => {
+      let runs = 0;
+      await assertRejects(
+        () =>
+          runShardBatches(dir, batches, async () => {
+            await Deno.writeTextFile(`${dir}/${++runs}.json`, "{}");
+          }),
+        Error,
+        "deno coverage",
+      );
+      assertEquals(runs, 2);
+    });
+  });
 });

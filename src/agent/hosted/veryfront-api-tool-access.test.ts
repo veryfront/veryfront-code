@@ -360,6 +360,18 @@ describe("createCachedVeryfrontApiToolVisibility", () => {
     assertEquals(fetches(), 2);
   });
 
+  it("refreshes a cached profile that expires during catalog validation", async () => {
+    const { source, fetches } = profileSource();
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    const input = { source, projectId: "project-1", context: {}, nowMs: Date.now() };
+    await visibility(input);
+    const visible = await visibility(input, () => {
+      input.nowMs += 120_000;
+    });
+    assertEquals(fetches(), 2);
+    assertEquals(visible("create_server"), false);
+  });
+
   it("fails closed on a failed fetch and fetches again next time", async () => {
     let failing = true;
     const { source, fetches } = profileSource({ fail: () => failing });
