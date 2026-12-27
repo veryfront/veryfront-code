@@ -193,6 +193,9 @@ export interface RunnableTask {
  * Options for running a task
  */
 export interface RunTaskOptions {
+  /** @internal Identifies the project target in diagnostics when a tool uses the task runner. */
+  targetKind?: "task" | "tool";
+
   /** Trusted platform capability; local Task contexts omit it. */
   runChild?: TaskContext["runChild"];
 
@@ -303,13 +306,17 @@ type TaskInputResolution =
  * Resolve the value passed to `run()` as `ctx.input`. Submitted input that
  * violates the declared inputSchema is rejected; config-only runs fall back to
  * `config` unchanged and return the failed check so it can be recorded.
+ *
+ * `nullIsInput` is set for a tool run: a tool is called with arguments, so an
+ * explicit null is one the caller supplied and never stands for their absence.
  */
 async function resolveTaskInput(
   inputSchema: unknown,
   input: unknown,
   config: unknown,
+  nullIsInput: boolean,
 ): Promise<TaskInputResolution> {
-  const hasInput = input !== undefined && input !== null;
+  const hasInput = input !== undefined && (nullIsInput || input !== null);
   const value = hasInput ? input : config;
   if (inputSchema === undefined) return { kind: "resolved", value, check: null };
   const check = await checkDeclaredSchema(inputSchema, value);
@@ -334,6 +341,7 @@ export async function runTask(
 ): Promise<TaskRunResult> {
   const {
     task,
+    targetKind = "task",
     runChild,
     config = {},
     input,
@@ -346,6 +354,7 @@ export async function runTask(
     envAllowlist,
     debug = false,
   } = options;
+  const label = targetKind === "tool" ? "Tool" : "Task";
   const start = performance.now();
   let schemaViolation: SchemaViolation | null = null;
   let inputSchemaSha256: string | null = null;
@@ -356,9 +365,9 @@ export async function runTask(
     // One record per run: the first mismatch detected wins.
     if (schemaViolation) return;
     schemaViolation = violation;
-    logger.warn("Task schema violation recorded", {
+    logger.warn(`${label} schema violation recorded`, {
       runId: runId ?? null,
-      target: `task:${task.id}`,
+      target: `${targetKind}:${task.id}`,
       phase: violation.phase,
       reason: violation.reason,
     });
@@ -370,7 +379,7 @@ export async function runTask(
     signal?.throwIfAborted();
 
     if (debug) {
-      logger.info(`Running task "${task.id}" (${task.name})`);
+      logger.info(`Running ${targetKind} "${task.id}" (${task.name})`);
     }
 
     inputSchemaSha256 = preparedSchemas
@@ -381,15 +390,15 @@ export async function runTask(
       : await schemaIdentitySha256(outputSchema);
     const identities = { inputSchemaSha256, outputSchemaSha256 };
 
-    const inputCheck = await resolveTaskInput(inputSchema, input, config);
+    const inputCheck = await resolveTaskInput(inputSchema, input, config, targetKind === "tool");
     if (inputCheck.kind === "rejected") {
-      logger.warn(`Task "${task.id}" input failed its inputSchema`, {
-        taskId: task.id,
+      logger.warn(`${label} "${task.id}" input failed its inputSchema`, {
+        ...(targetKind === "tool" ? { toolId: task.id } : { taskId: task.id }),
         errorCount: inputCheck.errors.length,
       });
       return {
         success: false,
-        error: `Task "${task.id}" input failed inputSchema validation: ${
+        error: `${label} "${task.id}" input failed inputSchema validation: ${
           formatSchemaValidationErrors(inputCheck.errors)
         }`,
         errorCode: INPUT_VALIDATION_FAILED_CODE,
@@ -445,7 +454,7 @@ export async function runTask(
     const durationMs = elapsedMilliseconds(start);
 
     if (debug) {
-      logger.info(`Task "${task.id}" completed in ${durationMs}ms`);
+      logger.info(`${label} "${task.id}" completed in ${durationMs}ms`);
     }
 
     return { success: true, result, durationMs, ...identities, schemaViolation };
@@ -455,7 +464,7 @@ export async function runTask(
     const failure = describeTaskFailure(error, dataDir);
     const errorMsg = readOnly ? `${failure}. ${READ_ONLY_FS_HINT}` : failure;
 
-    logger.error(`Task "${task.id}" failed: ${errorMsg}`);
+    logger.error(`${label} "${task.id}" failed: ${errorMsg}`);
 
     return {
       success: false,
@@ -474,8 +483,8 @@ export async function runTask(
       try {
         await scratchFs.remove(dataDir, { recursive: true });
       } catch (error) {
-        logger.warn("Task data directory cleanup failed", {
-          target: `task:${task.id}`,
+        logger.warn(`${label} data directory cleanup failed`, {
+          target: `${targetKind}:${task.id}`,
           error: describeTaskFailure(error, dataDir),
         });
       }

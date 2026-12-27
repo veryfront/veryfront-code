@@ -51,6 +51,7 @@ import {
 } from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { DurableRunEventPersistenceError } from "../conversation/private-run-event.ts";
+import { aliasRunIdentity } from "#veryfront/runtime/run-identity.ts";
 import {
   bindManagedToolResultFence,
   createManagedToolResultFence,
@@ -379,6 +380,7 @@ export function createManagedBrokerPersistenceFromCapability(input: {
     });
   const modelRunEventSink: AgentRunEventSink = (event) =>
     queue(async () => await durableSink(event));
+  aliasRunIdentity(durableSink, modelRunEventSink);
   if (resultFence) bindManagedToolResultFence(modelRunEventSink, resultFence);
   if (runtimeObservationScope) {
     bindRuntimeObservationWriterCapability(

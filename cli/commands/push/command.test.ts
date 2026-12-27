@@ -17,7 +17,11 @@ import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import {
   buildPushUrls,
   capturePushSourceSnapshot,
@@ -33,7 +37,12 @@ import {
   type UploadOp,
 } from "./command.ts";
 import { planPushChanges } from "./plan.ts";
-import { type ApiClient, type ApiReadOptions, resolveConfig } from "#cli/shared/config";
+import {
+  type ApiClient,
+  type ApiReadOptions,
+  createApiClient,
+  resolveConfig,
+} from "#cli/shared/config";
 import {
   createDefaultIgnoreChecker,
   createIgnoreChecker,
@@ -50,6 +59,7 @@ import { readProjectLink, writeProjectLink } from "../../shared/project-link.ts"
 import type { InferredProjectChoice } from "../../shared/project-resolution.ts";
 import { stripAnsi } from "../../ui/ansi.ts";
 import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
+import { DEPENDENCY_LOCKFILE_PATH } from "../../shared/deployment/server-owned-source.ts";
 
 type MockClientOverrides = Partial<{
   get: (path: string, params?: Record<string, string>) => Promise<unknown>;
@@ -291,6 +301,24 @@ describe("buildPushUrls", () => {
     );
   });
 
+  it("uses the resolved project and branch IDs only for overflowing labels", () => {
+    const ids = {
+      projectId: "10000000-1000-4000-8000-100000000001",
+      branchId: "10000000-1000-4000-8000-100000000002",
+    };
+    const slug = "p".repeat(51);
+    assertEquals(
+      buildPushUrls(slug, "b".repeat(10), undefined, ids).preview,
+      `https://${slug}--${"b".repeat(10)}.preview.veryfront.com`,
+    );
+    for (const length of [11, 46]) {
+      assertEquals(
+        buildPushUrls(slug, "b".repeat(length), undefined, ids).preview,
+        "https://vfp---0y3mdbdz8bvsyssyv792px9mp-0y3mdbdz8bvsyssyv792px9mq.preview.veryfront.com",
+      );
+    }
+  });
+
   it("rejects combined project and branch labels over the DNS limit", () => {
     assertThrows(
       () => buildPushUrls("p".repeat(40), "b".repeat(22)),
@@ -385,6 +413,56 @@ describe("push JSON output", () => {
       _resetEnvironmentConfig();
     }
   });
+
+  for (
+    const [file, content] of [
+      [
+        "payments.ts",
+        `import { agent } from "veryfront/agent";
+        export default agent({ id: "payments", toolApproval: [{ tools: ["transfer"] }] });`,
+      ],
+      [
+        "payments.md",
+        "---\nname: Payments\ndescription: d\ntool-approval:\n  - tools: [transfer]\n---\nPay things.",
+      ],
+    ] as const
+  ) {
+    it(`rejects missing approvers in ${file} before uploading files`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      const projectDir = await makeTempDir();
+      const writes: string[] = [];
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "payments");
+        _resetEnvironmentConfig();
+        await Deno.mkdir(`${projectDir}/agents`);
+        await Deno.writeTextFile(`${projectDir}/agents/${file}`, content);
+        await withMockFetch((input, init) => {
+          const request = new Request(input, init);
+          if (request.method !== "GET") writes.push(request.method);
+          return Promise.resolve(Response.json(
+            new URL(request.url).pathname.endsWith("/files")
+              ? { data: [], page_info: {} }
+              : { id: "proj_payments", slug: "payments" },
+          ));
+        }, async () => {
+          await assertRejects(
+            () => pushCommand({ projectDir, quiet: true }),
+            VeryfrontError,
+            'Agent "payments" toolApproval[0] names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]',
+          );
+        });
+        assertEquals(writes, []);
+        assertEquals(await readPushReceipt(projectDir), null);
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+  }
 
   it("keeps an up-to-date dry run on the dry-run schema", async () => {
     const originalFetch = globalThis.fetch;
@@ -2298,7 +2376,191 @@ describe("push dry-run project bootstrap", () => {
   });
 });
 
+describe("push permission errors", () => {
+  it("propagates upload permission classification and source to the command caller", async () => {
+    const envKeys = [
+      "VERYFRONT_API_TOKEN",
+      "VERYFRONT_API_URL",
+      "VERYFRONT_API_BASE_URL",
+      "VERYFRONT_PROJECT_SLUG",
+      "TENANT_PROJECT_SLUG",
+      "VERYFRONT_PROJECT_ID",
+      "TENANT_PROJECT_ID",
+    ];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+    try {
+      for (const key of envKeys) Deno.env.delete(key);
+      Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+      Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+      Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+      _resetEnvironmentConfig();
+      await withGitProject(async ({ projectDir }) => {
+        const transport = ((input: string | URL | Request, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const path = new URL(request.url).pathname;
+          if (request.method === "GET" && path === "/projects/test-project/files") {
+            return Promise.resolve(Response.json({ data: [], page_info: {} }));
+          }
+          if (request.method === "GET" && path === "/projects/test-project") {
+            return Promise.resolve(Response.json({ id: "project-id", slug: "test-project" }));
+          }
+          if (request.method === "PUT" && path.includes("/files/")) {
+            return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+          }
+          throw new Error(`Unexpected request: ${request.method} ${path}`);
+        }) as typeof fetch;
+        const error = await assertRejects(
+          () => pushCommand({ projectDir, quiet: true, transport }),
+          VeryfrontError,
+          "Permission denied",
+        );
+        assertInstanceOf(error, VeryfrontError);
+        assertEquals(error.slug, "permission-denied");
+        assertStringIncludes(error.message, "shell environment");
+        assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  });
+});
+
+describe("forced push permission context", () => {
+  for (const prune of [false, true]) {
+    it(`preserves token source after protected deletion during forced repair (prune=${prune})`, async () => {
+      const keys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+      const saved = keys.map((key) => Deno.env.get(key));
+      try {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "test-project");
+        _resetEnvironmentConfig();
+        await withGitProject(async ({ projectDir }) => {
+          const files = new Map([
+            ["app.ts", "remote"],
+            [".env.production", "SECRET=<REDACTED>"],
+          ]);
+          let lists = 0;
+          let uploads = 0;
+          const transport = (async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init);
+            const path = new URL(request.url).pathname;
+            if (request.method === "GET" && path.endsWith("/files")) {
+              if (++lists === 2) files.set("app.ts", "changed after upload");
+              return Response.json({
+                data: [...files].map(([path, content]) => ({ path, content })),
+                page_info: {},
+              });
+            }
+            if (request.method === "GET") {
+              return Response.json({ id: "project-id", slug: "test-project" });
+            }
+            const file = decodeURIComponent(path.split("/files/")[1]!);
+            if (request.method === "DELETE") {
+              files.delete(file);
+              return Response.json({});
+            }
+            if (request.method === "PUT") {
+              if (++uploads > 1) {
+                return Response.json({ message: "SERVER REASON" }, { status: 403 });
+              }
+              files.set(file, (await request.json()).content);
+              return Response.json({});
+            }
+            throw new Error(`Unexpected request: ${request.method} ${path}`);
+          }) as typeof fetch;
+          const error = await assertRejects(
+            () => pushCommand({ projectDir, force: true, prune, quiet: true, transport }),
+            VeryfrontError,
+            "Permission denied",
+          );
+          assertInstanceOf(error, VeryfrontError);
+          assertEquals((error.context as Record<string, unknown> | undefined)?.tokenSource, "env");
+          if (prune) {
+            assertEquals((error.context as Record<string, unknown> | undefined)?.protectedDeleted, [
+              ".env.production",
+            ]);
+          }
+          assertEquals(uploads, 2);
+        });
+      } finally {
+        keys.forEach((key, index) => restoreEnv(key, saved[index]));
+        _resetEnvironmentConfig();
+      }
+    });
+  }
+});
+
 describe("uploadFiles", () => {
+  for (
+    const [source, label] of [
+      ["env", "shell environment"],
+      ["env-file", "project .env file"],
+      ["config-file", "config file"],
+      ["token-store", "veryfront login"],
+    ] as const
+  ) {
+    it(`reports upload permission denied with ${source} token source`, async () => {
+      let requests = 0;
+      const client = createApiClient(
+        {
+          apiUrl: "https://api.example.test",
+          apiToken: "read-only-test-token",
+          apiTokenSource: source,
+          projectSlug: "test-project",
+        },
+        (() => {
+          requests++;
+          return Promise.resolve(Response.json({ message: "Forbidden" }, { status: 403 }));
+        }) as typeof fetch,
+      );
+      const result = await uploadFiles(client, "test-project", null, [
+        { path: "app.ts", content: "first" },
+        { path: "other.ts", content: "second" },
+      ], false);
+      const error = result.permissionError;
+      assertInstanceOf(error, VeryfrontError);
+      assertStringIncludes(error.message, "Permission denied");
+      assertEquals(error.slug, "permission-denied");
+      assertStringIncludes(error.message, label);
+      assertStringIncludes(error.message, "Forbidden");
+      if (source === "env-file") assertStringIncludes(error.message, "remove or rename");
+      assertEquals(error.message.includes("read-only-test-token"), false);
+      assertEquals(requests, 1);
+    });
+  }
+
+  it("preserves successful uploads before permission denial", async () => {
+    let requests = 0;
+    const client = createApiClient(
+      {
+        apiUrl: "https://api.example.test",
+        apiToken: "read-only-test-token",
+        apiTokenSource: "env",
+        projectSlug: "test-project",
+      },
+      (() => {
+        requests++;
+        return Promise.resolve(
+          requests === 1
+            ? Response.json({ ok: true })
+            : Response.json({ message: "Forbidden" }, { status: 403 }),
+        );
+      }) as typeof fetch,
+    );
+    const result = await uploadFiles(client, "test-project", null, [
+      { path: "first.ts", content: "first" },
+      { path: "denied.ts", content: "second" },
+      { path: "unattempted.ts", content: "third" },
+    ], false);
+    assertInstanceOf(result.permissionError, VeryfrontError);
+    assertEquals(result.applied, ["first.ts"]);
+    assertEquals(result.uploaded, 1);
+    assertEquals(result.failed, 1);
+    assertEquals(requests, 2);
+  });
+
   it("keeps an annotated forced create conditional and preserves a concurrent file", async () => {
     const path = "knowledge/acme/doc.md";
     const metadata = { _veryfront: { okf: { bundle_root_path: "knowledge/acme" } } };
@@ -6480,7 +6742,6 @@ describe("push deletion ownership", () => {
   });
 
   it("does not delete remote files protected by .vfignore", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6497,7 +6758,7 @@ describe("push deletion ownership", () => {
         const deleted: string[] = [];
         let uploadedApp = false;
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6531,6 +6792,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -6547,7 +6809,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -6701,7 +6963,6 @@ describe("push deletion ownership", () => {
   });
 
   it("preserves unsupported remote files during prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6715,7 +6976,7 @@ describe("push deletion ownership", () => {
         const deleted: string[] = [];
         let uploadedApp = false;
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6748,6 +7009,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -6764,7 +7026,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -6890,7 +7152,6 @@ describe("push deletion ownership", () => {
   });
 
   it("uses refreshed preserved remote bytes in normal push receipts", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6912,7 +7173,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         let uploadedApp = false;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6942,6 +7203,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", quiet: true });
 
@@ -6957,14 +7219,91 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
+  /**
+   * Push against a branch that lists `branchFiles`, and hand the resulting
+   * receipt to `assert`.
+   */
+  async function withPushedBranchListing(
+    branchFiles: readonly { path: string; content: string }[],
+    assert: (
+      receipt: NonNullable<Awaited<ReturnType<typeof readPushReceipt>>>,
+    ) => void | Promise<void>,
+  ): Promise<void> {
+    const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
+    const savedEnv = envKeys.map((key) => Deno.env.get(key));
+
+    try {
+      await withGitProject(async ({ projectDir }) => {
+        Deno.env.set("VERYFRONT_API_TOKEN", "<TOKEN>");
+        Deno.env.set("VERYFRONT_API_URL", "https://control.example.test");
+        Deno.env.set("VERYFRONT_PROJECT_SLUG", "my-project");
+        _resetEnvironmentConfig();
+
+        await withMockFetch(async (input: string | URL | Request, init?: RequestInit) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          const url = new URL(request.url);
+          if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
+            return Response.json({ data: branchFiles, page_info: {} });
+          }
+          if (request.method === "GET" && url.pathname === "/projects/my-project") {
+            return Response.json({ id: "project-123", slug: "my-project" });
+          }
+          if (request.method === "PUT") return Response.json({});
+          throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
+        }, async () => {
+          await pushCommand({ projectDir, branch: "main", quiet: true });
+
+          const receipt = await readPushReceipt(projectDir);
+          assertExists(receipt);
+          await assert(receipt);
+        });
+      });
+    } finally {
+      envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
+      _resetEnvironmentConfig();
+    }
+  }
+
+  it("records the server-owned omission beside a preserved dependency lockfile", async () => {
+    const lockfile = JSON.stringify({ version: 1, pins: {} }, null, 2) + "\n";
+    const source = { path: "app.ts", content: "export const value = 1;\n" };
+
+    await withPushedBranchListing(
+      [source, { path: DEPENDENCY_LOCKFILE_PATH, content: lockfile }],
+      async (receipt) => {
+        // The receipt still names the tree as it stands, lockfile included.
+        assertEquals(
+          receipt.sourceDigest,
+          await computeSourceDigest([
+            source,
+            { path: DEPENDENCY_LOCKFILE_PATH, content: lockfile },
+          ]),
+        );
+        // The omission is what a later `up` compares when the API rewrites it.
+        assertEquals(
+          receipt.serverOwnedOmittedSourceDigest,
+          await computeSourceDigest([source]),
+        );
+      },
+    );
+  });
+
+  it("leaves the server-owned omission out of a receipt for a branch without one", async () => {
+    await withPushedBranchListing(
+      [{ path: "app.ts", content: "export const value = 1;\n" }],
+      // Nothing to set aside, so the branch's own omission is what the
+      // existing comparison already accepts against `sourceDigest`.
+      (receipt) => assertEquals(receipt.serverOwnedOmittedSourceDigest, undefined),
+    );
+  });
+
   it("includes late unsupported files in no-op forced prune receipts", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -6978,7 +7317,7 @@ describe("push deletion ownership", () => {
         _resetEnvironmentConfig();
 
         let fileListCalls = 0;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -6994,6 +7333,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7020,14 +7360,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("reconciles remote-only files created after initial listing during forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7041,30 +7380,36 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const deleted: string[] = [];
         let uploadedApp = false;
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        // The listing is its own function so neither it nor the handler carries
+        // the other's branches: four conditional entries nested inside the
+        // handler's method dispatch puts the pair over the cognitive-complexity
+        // limit, and the listing is the half that reads as data.
+        const listRemoteFiles = () =>
+          Response.json({
+            data: [
+              {
+                path: "app.ts",
+                content: uploadedApp ? "export const value = 1;\n" : "stale app",
+              },
+              ...(deleted.filter((path) => path === "stale.ts").length >= 2
+                ? []
+                : [{ path: "stale.ts", content: "stale source" }]),
+              ...(fileListCalls > 1 && !deleted.includes("late-remote.ts")
+                ? [{ path: "late-remote.ts", content: "late remote source" }]
+                : []),
+              ...(fileListCalls > 1 && !deleted.includes(".env.production")
+                ? [{ path: ".env.production", content: "SECRET=<REDACTED>\n" }]
+                : []),
+            ],
+            page_info: {},
+          });
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
             fileListCalls++;
-            return Response.json({
-              data: [
-                {
-                  path: "app.ts",
-                  content: uploadedApp ? "export const value = 1;\n" : "stale app",
-                },
-                ...(deleted.filter((path) => path === "stale.ts").length >= 2
-                  ? []
-                  : [{ path: "stale.ts", content: "stale source" }]),
-                ...(fileListCalls > 1 && !deleted.includes("late-remote.ts")
-                  ? [{ path: "late-remote.ts", content: "late remote source" }]
-                  : []),
-                ...(fileListCalls > 1 && !deleted.includes(".env.production")
-                  ? [{ path: ".env.production", content: "SECRET=<REDACTED>\n" }]
-                  : []),
-              ],
-              page_info: {},
-            });
+            return listRemoteFiles();
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project") {
             return Response.json({ id: "project-123", slug: "my-project" });
@@ -7079,6 +7424,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7107,14 +7453,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("restores a planned file overwritten during forced prune reconciliation", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7128,7 +7473,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7162,6 +7507,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7190,14 +7536,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("restores a planned file deleted during forced prune reconciliation", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7211,7 +7556,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7242,6 +7587,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7270,14 +7616,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("rejects a planned file changed again after forced prune repair", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7291,7 +7636,7 @@ describe("push deletion ownership", () => {
         let fileListCalls = 0;
         const putBodies: unknown[] = [];
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7325,6 +7670,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         const error = await assertRejects(
           () => pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true }),
@@ -7360,14 +7706,13 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 
   it("reconciles late remote-only files during no-op forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7382,7 +7727,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7409,6 +7754,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         await pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true });
 
@@ -7432,7 +7778,7 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
@@ -7501,7 +7847,6 @@ describe("push deletion ownership", () => {
   });
 
   it("rejects a remote-only file recreated during no-op forced prune", async () => {
-    const originalFetch = globalThis.fetch;
     const envKeys = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_URL", "VERYFRONT_PROJECT_SLUG"];
     const savedEnv = envKeys.map((key) => Deno.env.get(key));
 
@@ -7516,7 +7861,7 @@ describe("push deletion ownership", () => {
 
         let fileListCalls = 0;
         const deleted: string[] = [];
-        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const fetchHandler = (async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
 
@@ -7540,6 +7885,7 @@ describe("push deletion ownership", () => {
           }
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         }) as typeof fetch;
+        installMockFetch(fetchHandler);
 
         const error = await assertRejects(
           () => pushCommand({ projectDir, branch: "main", prune: true, force: true, quiet: true }),
@@ -7569,19 +7915,20 @@ describe("push deletion ownership", () => {
         );
       });
     } finally {
-      globalThis.fetch = originalFetch;
+      restoreMockFetch();
       envKeys.forEach((key, index) => restoreEnv(key, savedEnv[index]));
       _resetEnvironmentConfig();
     }
   });
 });
 
-describe("push dependency pin reconciliation", () => {
-  // The platform's typed history reader binds the response to the project id
-  // the push resolved, and only accepts a UUID there, so the fixtures use the
-  // shape the API actually returns.
+describe("push and a server-rewritten package.json", () => {
+  // `veryfront.dependencies.lock` now carries the versions the API resolves, so
+  // the server never rewrites the project's manifest and the CLI has no pin
+  // write left to classify. Remote drift on `package.json` is the conflict the
+  // planner raises for any other file, and the preimage history the retired
+  // adoption path read is not requested at all.
   const PIN_PROJECT_ID = "00000000-0000-4000-8000-000000000123";
-  const OTHER_PROJECT_ID = "00000000-0000-4000-8000-000000000999";
   const BASELINE_PACKAGE_JSON = `${
     JSON.stringify({ name: "demo", dependencies: { react: "^19.2.4" } }, null, 2)
   }\n`;
@@ -7589,36 +7936,11 @@ describe("push dependency pin reconciliation", () => {
     JSON.stringify({ name: "demo", dependencies: { react: "19.3.0" } }, null, 2)
   }\n`;
 
-  interface PinScenario {
-    history: unknown;
-    packageJsonRemote?: string;
-    localPackageJson?: string;
-    push?: Partial<Parameters<typeof pushCommand>[0]>;
-    /** The bytes the sync baseline records, which default to the local ones. */
-    baselinePackageJson?: string;
-    /** Return a changed remote manifest after the initial remote listing. */
-    remotePackageJsonAfterInitialList?: string;
-    /** Return two remote entries for package.json to exercise duplicate rejection. */
-    duplicatePackageJsonRemote?: boolean;
-    /**
-     * Runs while the push is reading the preimage history: after it captured
-     * its source snapshot, before the adoption writes the manifest.
-     */
-    onHistoryRequest?: (project: { projectDir: string; runGit: GitProject["runGit"] }) => Promise<
-      void
-    >;
-    /** Pin the push to the commit HEAD is on when it starts. */
-    pinExpectedCommitSha?: boolean;
-    /** Run the push in JSON mode, as an agent or CI consumer would. */
-    jsonMode?: boolean;
-  }
-
-  async function runPinPush(
-    scenario: PinScenario,
+  async function runManifestDriftPush(
+    scenario: { localPackageJson?: string },
     assertOutcome: (result: {
       projectDir: string;
       error: unknown;
-      output: string[];
       puts: string[];
       historyCalls: number;
     }) => Promise<void>,
@@ -7635,8 +7957,7 @@ describe("push dependency pin reconciliation", () => {
         Deno.env.set("VERYFRONT_PROJECT_SLUG", "my-project");
         _resetEnvironmentConfig();
 
-        const baselinePackageJson = scenario.baselinePackageJson ?? BASELINE_PACKAGE_JSON;
-        const localPackageJson = scenario.localPackageJson ?? baselinePackageJson;
+        const localPackageJson = scenario.localPackageJson ?? BASELINE_PACKAGE_JSON;
         await Deno.writeTextFile(`${projectDir}/package.json`, localPackageJson);
         await runGit("add", ".");
         await runGit("commit", "--quiet", "-m", "add manifest");
@@ -7652,7 +7973,7 @@ describe("push dependency pin reconciliation", () => {
               versionId: "00000000-0000-4000-8000-000000000010",
             },
             "package.json": {
-              digest: await computeContentDigest(baselinePackageJson),
+              digest: await computeContentDigest(BASELINE_PACKAGE_JSON),
               versionId: "00000000-0000-4000-8000-000000000011",
             },
           },
@@ -7660,7 +7981,6 @@ describe("push dependency pin reconciliation", () => {
 
         const puts: string[] = [];
         let historyCalls = 0;
-        let remoteFileListCalls = 0;
         const fetchHandler = async (input: string | URL | Request, init?: RequestInit) => {
           const request = input instanceof Request ? input : new Request(input, init);
           const url = new URL(request.url);
@@ -7672,27 +7992,9 @@ describe("push dependency pin reconciliation", () => {
             url.pathname === "/projects/my-project/dependencies/history"
           ) {
             historyCalls++;
-            await scenario.onHistoryRequest?.({ projectDir, runGit });
-            // Existing fixtures use `1` as an unexpired sentinel. Keep that
-            // shorthand live while allowing expiry-specific cases to use a
-            // real timestamp.
-            const history = scenario.history as {
-              entries?: readonly Record<string, unknown>[];
-              [key: string]: unknown;
-            };
-            return Response.json({
-              ...history,
-              entries: history.entries?.map((entry) =>
-                entry.expires_at === 1 ? { ...entry, expires_at: Date.now() + 60_000 } : entry
-              ),
-            });
+            return Response.json({ version: 1, entries: [] });
           }
           if (request.method === "GET" && url.pathname === "/projects/my-project/files") {
-            remoteFileListCalls++;
-            const packageJson = remoteFileListCalls > 1 &&
-                scenario.remotePackageJsonAfterInitialList !== undefined
-              ? scenario.remotePackageJsonAfterInitialList
-              : scenario.packageJsonRemote ?? PINNED_PACKAGE_JSON;
             return Response.json({
               data: [
                 {
@@ -7702,16 +8004,9 @@ describe("push dependency pin reconciliation", () => {
                 },
                 {
                   path: "package.json",
-                  content: packageJson,
+                  content: PINNED_PACKAGE_JSON,
                   version_id: "00000000-0000-4000-8000-000000000012",
                 },
-                ...(scenario.duplicatePackageJsonRemote
-                  ? [{
-                    path: "package.json",
-                    content: packageJson,
-                    version_id: "00000000-0000-4000-8000-000000000013",
-                  }]
-                  : []),
               ],
               page_info: {},
             });
@@ -7723,30 +8018,11 @@ describe("push dependency pin reconciliation", () => {
           throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
         };
 
-        const output: string[] = [];
         let error: unknown;
-        // The adoption notice is a warning: it reports a change to a tracked
-        // file the user did not make, and it must survive `quiet`.
-        console.log = captureConsoleLog(output);
-        console.warn = captureConsoleLog(output);
+        console.log = captureConsoleLog([]);
+        console.warn = captureConsoleLog([]);
         try {
-          const expectedCommitSha = scenario.pinExpectedCommitSha
-            ? await runGit("rev-parse", "HEAD")
-            : undefined;
-          if (scenario.jsonMode) setJsonMode(true);
-          try {
-            await withMockFetch(
-              fetchHandler,
-              () =>
-                pushCommand({
-                  projectDir,
-                  ...scenario.push,
-                  ...(expectedCommitSha ? { expectedCommitSha } : {}),
-                }),
-            );
-          } finally {
-            if (scenario.jsonMode) setJsonMode(false);
-          }
+          await withMockFetch(fetchHandler, () => pushCommand({ projectDir }));
         } catch (thrown) {
           error = thrown;
         } finally {
@@ -7754,7 +8030,7 @@ describe("push dependency pin reconciliation", () => {
           console.warn = originalWarn;
         }
 
-        await assertOutcome({ projectDir, error, output, puts, historyCalls });
+        await assertOutcome({ projectDir, error, puts, historyCalls });
       });
     } finally {
       console.log = originalLog;
@@ -7764,686 +8040,27 @@ describe("push dependency pin reconciliation", () => {
     }
   }
 
-  it("adopts server-resolved pins instead of failing the next push", async () => {
-    await runPinPush(
-      {
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts, historyCalls }) => {
-        assertEquals(error, undefined);
-        assertEquals(historyCalls, 1);
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), PINNED_PACKAGE_JSON);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Adopted 1 server-resolved dependency pin into package.json (react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("reports the adopted pins even when the caller asked for a quiet push", async () => {
-    // `veryfront up` and `veryfront deploy` refresh through `pushCommand({
-    // quiet: true })`, which is the flow this reconciliation exists for. A
-    // rewrite of a tracked file is not progress output and must survive it.
-    await runPinPush(
-      {
-        push: { quiet: true },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        assertEquals(error, undefined);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), PINNED_PACKAGE_JSON);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Adopted 1 server-resolved dependency pin into package.json (react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("checks the remote manifest again before replacing the local copy", async () => {
-    const changedRemote = `${
-      JSON.stringify({ name: "demo", private: true, dependencies: { react: "19.3.0" } }, null, 2)
-    }\n`;
-    await runPinPush(
-      {
-        packageJsonRemote: PINNED_PACKAGE_JSON,
-        remotePackageJsonAfterInitialList: changedRemote,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
-  });
-
-  it("leaves the manifest alone and keeps the conflict under --no-adopt-pins", async () => {
-    await runPinPush(
-      {
-        push: { noAdoptPins: true },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, historyCalls }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(historyCalls, 0);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
-  });
-
-  it("reaches the same verdict in a dry run without touching the manifest", async () => {
-    // A dry run that reports a hard conflict for a state the real push sails
-    // through is worse than no dry run at all.
-    await runPinPush(
-      {
-        push: { dryRun: true },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts }) => {
-        assertEquals(error, undefined);
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Would adopt 1 server-resolved dependency pin into package.json (react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("previews a newly added dependency without prompting in a dry run", async () => {
-    const withAddition = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        push: { dryRun: true },
-        packageJsonRemote: withAddition,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { clsx: "2.1.1", react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts }) => {
-        assertEquals(error, undefined);
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Would adopt 2 server-resolved dependency pins into package.json " +
-            "(clsx 2.1.1 (added), react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("does not write a dependency the resolver added without explicit consent", async () => {
-    // The preimage proof shows the API's writer produced the bytes, not that
-    // the user wanted them: anyone with project.files.write can set the remote
-    // manifest and trigger a resolve to seed both halves. A tightening stays
-    // inside a range the user declared; a brand-new package does not.
-    const withAddition = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        packageJsonRemote: withAddition,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { clsx: "2.1.1", react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-        assertStringIncludes(output.map(stripAnsi).join("\n"), "--adopt-new-deps");
-      },
-    );
-  });
-
-  it("names a recovery the operator can actually run when it cannot ask", async () => {
-    // The issue's headline command is `veryfront up`, which reaches this push
-    // with `quiet: true` and therefore cannot prompt. `--adopt-new-deps` is
-    // registered on `push` only, so a refusal that says "re-run with
-    // --adopt-new-deps" sends the operator to a flag the command they ran
-    // rejects.
-    const withAddition = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        push: { quiet: true },
-        packageJsonRemote: withAddition,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { clsx: "2.1.1", react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-        const text = output.map(stripAnsi).join("\n");
-        assertStringIncludes(text, "veryfront push --adopt-new-deps");
-        assertEquals(
-          /re-run with/i.test(text),
-          false,
-          "the refusal must not tell the operator to re-run the command they ran with a flag " +
-            "that only veryfront push accepts",
-        );
-      },
-    );
-  });
-
-  it("refuses a history answered for a different project", async () => {
-    // These bytes decide whether a remote package.json is written over the
-    // user's own file, so the preimage proof has to be bound to the project
-    // this push resolved. An unbound read would accept another project's
-    // declaration maps as proof.
-    await runPinPush(
-      {
-        history: {
-          version: 1,
-          project_id: OTHER_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
-  });
-
-  it("writes a dependency the resolver added once --adopt-new-deps is passed", async () => {
-    const withAddition = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { clsx: "2.1.1", react: "19.3.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        push: { adoptNewDeps: true },
-        packageJsonRemote: withAddition,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { clsx: "2.1.1", react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        assertEquals(error, undefined);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), withAddition);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Adopted 2 server-resolved dependency pins into package.json " +
-            "(clsx 2.1.1 (added), react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("does not promote a devDependency into dependencies without explicit consent", async () => {
-    // `applyResolvedPins` writes `nextDeps[name]` and deletes `nextDevDeps[name]`
-    // for every non-exact declaration it resolves, so a ranged devDependency the
-    // render resolved comes back as a production dependency. The merged preimage
-    // map cannot show that, and the version alone looks like an ordinary
-    // tightening, so nothing but the sections stands between the user and an
-    // unrequested change to what `npm install --production` installs.
-    const baseline = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "19.3.0" }, devDependencies: { zod: "^3.25.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    const promoted = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "19.3.0", zod: "3.25.7" }, devDependencies: {} },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        baselinePackageJson: baseline,
-        packageJsonRemote: promoted,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "19.3.0", zod: "^3.25.0" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0", zod: "3.25.7" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), baseline);
-        const text = output.map(stripAnsi).join("\n");
-        assertStringIncludes(text, "zod 3.25.7 (moved from devDependencies to dependencies)");
-        assertStringIncludes(text, "veryfront push --adopt-new-deps");
-      },
-    );
-  });
-
-  it("names the section move in the notice once --adopt-new-deps is passed", async () => {
-    const baseline = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "19.3.0" }, devDependencies: { zod: "^3.25.0" } },
-        null,
-        2,
-      )
-    }\n`;
-    const promoted = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "19.3.0", zod: "3.25.7" }, devDependencies: {} },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        push: { adoptNewDeps: true },
-        baselinePackageJson: baseline,
-        packageJsonRemote: promoted,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "19.3.0", zod: "^3.25.0" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0", zod: "3.25.7" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        assertEquals(error, undefined);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), promoted);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Adopted 1 server-resolved dependency pin into package.json " +
-            "(zod 3.25.7 (moved from devDependencies to dependencies))",
-        );
-      },
-    );
-  });
-
-  it("reports the adopted pins even when the push fails after the write", async () => {
-    // The manifest is replaced before the push re-captures its source snapshot,
-    // and that recapture throws when HEAD moved underneath it. A notice printed
-    // after the recapture would never run: the tracked file would be sitting
-    // there rewritten with nothing said, and the next push cannot re-enter this
-    // path because the local digest no longer matches the baseline.
-    await runPinPush(
-      {
-        pinExpectedCommitSha: true,
-        onHistoryRequest: async ({ runGit }) => {
-          await runGit("commit", "--quiet", "--allow-empty", "-m", "concurrent commit");
-        },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertStringIncludes(error.message, "Local source changed during push");
-        assertEquals(puts, []);
-        // The write already landed, so the report is the only thing telling the
-        // user their checkout now differs from what they committed.
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), PINNED_PACKAGE_JSON);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Adopted 1 server-resolved dependency pin into package.json (react 19.3.0)",
-        );
-      },
-    );
-  });
-
-  it("says so when the manifest changed on disk after the push read it", async () => {
-    // `writeAdoptedManifest` re-reads the file and declines when its digest no
-    // longer matches the baseline, which is correct - that edit is a local
-    // change this push never saw. The user still has to be told why the push
-    // failed with an untouched file, or the CLI looks like it did nothing.
-    const localEdit = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "^19.2.4" }, private: true },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        onHistoryRequest: async ({ projectDir }) => {
-          await Deno.writeTextFile(`${projectDir}/package.json`, localEdit);
-        },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(puts, []);
-        // The local edit is still there: the adoption wrote nothing.
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), localEdit);
-        const text = output.map(stripAnsi).join("\n");
-        assertStringIncludes(
-          text,
-          "your local copy changed after this push read it, so nothing was written",
-        );
-        assertEquals(
-          text.includes("Adopted 1 server-resolved dependency pin"),
-          false,
-          "a declined adoption must not report itself as adopted",
-        );
-      },
-    );
-  });
-
-  it("streams the adoption as an NDJSON line in JSON mode", async () => {
-    // An agent or CI consumer never sees the warning, so the machine-readable
-    // stream has to carry the same facts: what was pinned, and whether the
-    // write moved or added a declaration rather than tightening one.
-    await runPinPush(
-      {
-        jsonMode: true,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        assertEquals(error, undefined);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), PINNED_PACKAGE_JSON);
-        const events = output.map(stripAnsi).flatMap((line) => {
-          try {
-            return [JSON.parse(line) as Record<string, unknown>];
-          } catch {
-            return [];
-          }
-        });
-        const adopted = events.find((event) => event.type === "dependency-pins-adopted");
-        assertEquals(adopted?.data, {
-          path: "package.json",
-          dryRun: false,
-          pins: [{
-            name: "react",
-            version: "19.3.0",
-            added: false,
-            movedFrom: null,
-            movedTo: null,
-          }],
-        });
-      },
-    );
-  });
-
-  it("streams a declined adoption as an NDJSON line in JSON mode", async () => {
-    const localEdit = `${
-      JSON.stringify(
-        { name: "demo", dependencies: { react: "^19.2.4" }, private: true },
-        null,
-        2,
-      )
-    }\n`;
-    await runPinPush(
-      {
-        jsonMode: true,
-        onHistoryRequest: async ({ projectDir }) => {
-          await Deno.writeTextFile(`${projectDir}/package.json`, localEdit);
-        },
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, output }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), localEdit);
-        const events = output.map(stripAnsi).flatMap((line) => {
-          try {
-            return [JSON.parse(line) as Record<string, unknown>];
-          } catch {
-            return [];
-          }
-        });
-        const declined = events.find((event) => event.type === "dependency-pins-declined");
-        assertEquals(declined?.data, {
-          path: "package.json",
-          reason: "local-manifest-changed",
-        });
-      },
-    );
-  });
-
-  it("still reports a conflict when no preimage proves the API wrote the pins", async () => {
-    await runPinPush(
-      {
-        history: { version: 1, project_id: PIN_PROJECT_ID, branch: null, entries: [] },
-      },
-      async ({ projectDir, error, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertStringIncludes(error.message, '"package.json"');
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
-  });
-
-  it("warns without --verbose when the dependency history cannot be read", async () => {
-    await runPinPush(
-      {
-        history: { version: 1, project_id: OTHER_PROJECT_ID, branch: null, entries: [] },
-      },
-      async ({ error, output, historyCalls }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(historyCalls, 1);
-        assertStringIncludes(
-          output.map(stripAnsi).join("\n"),
-          "Dependency pin history unavailable",
-        );
-      },
-    );
-  });
-
-  it("does not adopt a duplicated remote package manifest", async () => {
-    await runPinPush(
-      {
-        duplicatePackageJsonRemote: true,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error, puts, historyCalls }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals(historyCalls, 0);
-        assertEquals(puts, []);
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
-  });
-
-  it("does not adopt an expired dependency-history preimage", async () => {
-    await runPinPush(
-      {
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: Date.now() - 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: Date.now() - 1 },
-          ],
-        },
-      },
-      async ({ error, puts }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertStringIncludes(error.message, "remote files changed");
-        assertEquals(puts, []);
-      },
-    );
-  });
-
-  it("still reports a conflict when the remote rewrite is not a pin tightening", async () => {
-    const edited = `${
-      JSON.stringify({ name: "renamed", dependencies: { react: "19.3.0" } }, null, 2)
-    }\n`;
-    await runPinPush(
-      {
-        packageJsonRemote: edited,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
-      async ({ projectDir, error }) => {
-        if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
-        assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
-        assertEquals(await Deno.readTextFile(`${projectDir}/package.json`), BASELINE_PACKAGE_JSON);
-      },
-    );
+  it("reports a remote manifest rewrite as a conflict and never reads pin history", async () => {
+    await runManifestDriftPush({}, async ({ projectDir, error, puts, historyCalls }) => {
+      if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
+      assertEquals((error as Error & { slug?: string }).slug, "push-conflict");
+      assertStringIncludes(error.message, '"package.json"');
+      assertEquals(puts, [], "a conflicted push uploads nothing");
+      assertEquals(
+        await Deno.readTextFile(`${projectDir}/package.json`),
+        BASELINE_PACKAGE_JSON,
+        "the local manifest is never replaced with the platform's copy",
+      );
+      assertEquals(historyCalls, 0, "the retired adoption path read this endpoint");
+    });
   });
 
   it("keeps a local edit of the same manifest as a conflict", async () => {
     const localEdit = `${
-      JSON.stringify({ name: "demo", dependencies: { react: "^19.2.4", zod: "^3.25.0" } }, null, 2)
+      JSON.stringify({ name: "demo", dependencies: { react: "^19.3.0" } }, null, 2)
     }\n`;
-    await runPinPush(
-      {
-        localPackageJson: localEdit,
-        history: {
-          version: 1,
-          project_id: PIN_PROJECT_ID,
-          branch: null,
-          entries: [
-            { dependencies: { react: "^19.2.4" }, expires_at: 1 },
-            { dependencies: { react: "19.3.0" }, expires_at: 1 },
-          ],
-        },
-      },
+    await runManifestDriftPush(
+      { localPackageJson: localEdit },
       async ({ projectDir, error, puts }) => {
         if (!(error instanceof Error)) throw new Error("Expected push to reject with an Error");
         assertEquals((error as Error & { slug?: string }).slug, "push-conflict");

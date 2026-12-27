@@ -32,6 +32,8 @@ import {
 import { ErrorPages } from "../../../utils/error-html.ts";
 import { isSSRBuildFailure } from "#veryfront/rendering/ssr-outcome.ts";
 import { buildSSRResponse } from "./ssr-response-builder.ts";
+import { readServedSourceSnapshot, recordServedPreviewSnapshot } from "./served-source-snapshot.ts";
+import { SOURCE_SNAPSHOT_HEADER } from "#veryfront/platform/adapters/fs/veryfront/source-snapshot-header.ts";
 import {
   type DependencyPinningSnapshot,
   type DependencyPinningSource,
@@ -85,9 +87,11 @@ const MAX_DOCUMENT_OWNERSHIP_RECLASSIFICATIONS = 3;
  */
 
 /**
- * A page refused by the shared worker pool's per-project limits is a 503 the
- * client may retry. The pool creates the error on the host, so its retry delay
- * is trusted, and the refusal must not be cached.
+ * A page refused by the shared worker pool's per-project limits, or stopped
+ * because its project's worker was replaced, is a 503 the client may retry.
+ * The pool creates the error on the host, so its retry delay is trusted. A
+ * page stopped for its own wall-time overrun is a 504 with no retry delay.
+ * None of these answers may be cached.
  */
 function withWorkerPoolRetryHint(
   result: HandlerResult,
@@ -98,7 +102,9 @@ function withWorkerPoolRetryHint(
     return result;
   }
   if (!result.response) return result;
-  result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  if (failure.error.retryAfterSeconds !== undefined) {
+    result.response.headers.set("retry-after", String(failure.error.retryAfterSeconds));
+  }
   result.response.headers.set("cache-control", "no-store");
   return result;
 }
@@ -136,8 +142,8 @@ export class SSRHandler extends BaseHandler {
     }
 
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
-    // (see rendering/orchestrator/isolated-page-render.ts); only host-realm
-    // fallbacks are refused, below.
+    // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
+    // not-found and error pages.
     if (requiresIsolatedProjectRuntime(ctx)) {
       return Promise.resolve(this.projectExecutionUnavailable(
         req,
@@ -410,6 +416,12 @@ export class SSRHandler extends BaseHandler {
           rendered,
         );
 
+        // Read while the render's generation marker is still held: the check
+        // below then proves the snapshot this names is the one the page used.
+        const servedSourceSnapshot = failureResponse
+          ? undefined
+          : await readServedSourceSnapshot(ctx);
+
         // Custom not-found and error fallbacks read and render project files
         // too, so keep the pre-render generation marker until that work has
         // finished. Releasing it before fallback handling could combine a
@@ -423,7 +435,8 @@ export class SSRHandler extends BaseHandler {
         endRequest(requestId);
 
         return withWorkerPoolRetryHint(
-          failureResponse ?? await this.buildResponse(req, ctx, rendered, nonce),
+          failureResponse ??
+            await this.buildResponse(req, ctx, rendered, nonce, servedSourceSnapshot),
           rendered,
         );
       },
@@ -597,6 +610,8 @@ export class SSRHandler extends BaseHandler {
         // and only a runtime failure raises one.
         const overlayWins = failure.kind === "runtime" && isSSRBuildFailure(failure.error);
         if (overlayWins) return;
+        // The error page would wait for the same worker pool that is out of room.
+        if (failure.kind === "overloaded" && isHostPageRenderingRefused()) return;
         return (await this.tryCustomErrorFallback(
           applicationRequest,
           ctx,
@@ -645,29 +660,25 @@ export class SSRHandler extends BaseHandler {
       dependencySnapshot.cacheKey,
     );
 
-    // Custom 404 and error pages render project code on the host; under
-    // isolated rendering the framework's own 404 is served instead.
-    if (!isHostPageRenderingRefused()) {
-      const notFoundResponse = await tryNotFoundFallback(
-        req,
-        slug,
-        ctx,
-        builder,
-        dependencySnapshot,
-      );
-      if (notFoundResponse) {
-        appendDataResponseMetadata(notFoundResponse.headers, result);
-        return this.respond(notFoundResponse);
-      }
+    const notFoundResponse = await tryNotFoundFallback(
+      req,
+      slug,
+      ctx,
+      builder,
+      dependencySnapshot,
+    );
+    if (notFoundResponse) {
+      appendDataResponseMetadata(notFoundResponse.headers, result);
+      return this.respond(notFoundResponse);
+    }
 
-      const customResponse = await tryErrorPageFallback(req, ctx, builder, {
-        statusCode: 404,
-        pathname: slug || "/",
-      }, dependencySnapshot);
-      if (customResponse) {
-        appendDataResponseMetadata(customResponse.headers, result);
-        return this.respond(customResponse);
-      }
+    const customResponse = await tryErrorPageFallback(req, ctx, builder, {
+      statusCode: 404,
+      pathname: slug || "/",
+    }, dependencySnapshot);
+    if (customResponse) {
+      appendDataResponseMetadata(customResponse.headers, result);
+      return this.respond(customResponse);
     }
 
     const fallbackResult: SSRRenderResult = {
@@ -695,8 +706,6 @@ export class SSRHandler extends BaseHandler {
     nonce: string,
     dependencySnapshot: DependencyPinningSnapshot,
   ): Promise<HandlerResult | null> {
-    // The project's error page would render on the host.
-    if (isHostPageRenderingRefused()) return null;
     const builder = this.createSnapshotResponseBuilder(
       ctx,
       nonce,
@@ -737,6 +746,7 @@ export class SSRHandler extends BaseHandler {
     ctx: HandlerContext,
     result: SSRRenderResult,
     nonce: string,
+    servedSourceSnapshot?: string,
   ): Promise<HandlerResult> {
     const builder = this.createSnapshotResponseBuilder(
       ctx,
@@ -744,6 +754,8 @@ export class SSRHandler extends BaseHandler {
       result.dependencyPinningCacheKey,
     );
     const response = await buildSSRResponse(req, ctx, result, builder);
+    if (servedSourceSnapshot) response.headers.set(SOURCE_SNAPSHOT_HEADER, servedSourceSnapshot);
+    recordServedPreviewSnapshot(ctx, servedSourceSnapshot);
     return this.respond(response);
   }
 

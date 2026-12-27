@@ -10,6 +10,7 @@ import {
   observeFetchRequestInit,
   restoreMockFetch,
   withMockFetch,
+  withMockHostTransport,
 } from "./mock-fetch.ts";
 
 /**
@@ -46,6 +47,18 @@ describe("observeFetchRequestInit", () => {
 });
 
 describe("mock fetch host resolution", () => {
+  it("stubs host requests without replacing ambient fetch", async () => {
+    const ambient = globalThis.fetch;
+    const response = await withMockHostTransport(
+      () => Promise.resolve(Response.json({ stubbed: true })),
+      () => {
+        assertStrictEquals(globalThis.fetch, ambient);
+        return guardedOutboundFetch(`https://${UNRESOLVABLE_HOST}/v1/models`);
+      },
+    );
+    assertEquals(await response.json(), { stubbed: true });
+  });
+
   it("routes a guarded request without resolving the destination host", async () => {
     let seen: string | undefined;
     let ambientDuringCall: unknown;

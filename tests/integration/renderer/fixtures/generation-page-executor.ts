@@ -72,7 +72,7 @@ const server = await adapter.serve((request) =>
       adapter,
       config,
       securityConfig: null,
-      projectId: "generation-test",
+      projectId: expected.binding.projectId,
       projectSlug: "generation-test",
       releaseId: "release-test",
       resolvedEnvironment: "production",

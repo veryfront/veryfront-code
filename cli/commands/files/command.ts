@@ -4,9 +4,9 @@ type SafeParseResult<T> = { success: true; data: T } | {
   success: false;
   error: Error & { issues: unknown[] };
 };
-import { createFileSystem } from "veryfront/platform";
-import { dirname, normalize } from "veryfront/platform/path";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { createFileSystem } from "veryfront/internal/platform";
+import { dirname, normalize } from "veryfront/internal/platform/path";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { INVALID_ARGUMENT } from "veryfront/errors";
 import { cliLogger } from "#cli/utils";
 import { parseArgsOrThrow } from "#cli/shared/args";
@@ -256,16 +256,18 @@ export async function putRemoteFileFromLocal(
   const content = await fs.readTextFile(localPath);
   signal?.throwIfAborted();
   // A retried guarded write would see its own committed version and report a conflict.
-  const result = await client.put<PublishedFileReceipt>(destinationUrl, {
+  // The API answers the file ID as `id`; older versions only sent `file_id`.
+  const result = await client.put<PublishedFileReceipt & { id?: string }>(destinationUrl, {
     content,
     ...(metadata ? { metadata } : {}),
     ...(expected && "absent" in expected ? { expected_absent: true } : {}),
     ...(expected && "versionId" in expected ? { required_version_id: expected.versionId } : {}),
   }, signal || expected ? { ...(signal ? { signal } : {}), retryPolicy: "none" } : undefined);
   signal?.throwIfAborted();
+  const fileId = result.id ?? result.file_id;
   return {
     path: result.path ?? normalizeProjectFilePath(remotePath),
-    ...(result.file_id ? { file_id: result.file_id } : {}),
+    ...(fileId ? { file_id: fileId } : {}),
     ...(result.version_id ? { version_id: result.version_id } : {}),
     ...(result.checksum ? { checksum: result.checksum } : {}),
   };
@@ -275,8 +277,20 @@ export async function deleteRemoteFile(
   client: ApiClient,
   projectSlug: string,
   remotePath: string,
+  destination?: RemoteFileWriteDestination,
+  expected?: { versionId: string },
 ): Promise<void> {
-  await client.delete(buildRemoteFileUrl(projectSlug, remotePath));
+  const url = buildRemoteFileUrl(projectSlug, remotePath, destination);
+  if (!expected) {
+    await client.delete(url);
+    return;
+  }
+  // The content API guards a delete with expected_version_id and answers 409
+  // when the file has moved on, so a caller that read the file first never
+  // deletes a write that landed after its read.
+  const separator = url.includes("?") ? "&" : "?";
+  const guard = new URLSearchParams({ expected_version_id: expected.versionId });
+  await client.delete(`${url}${separator}${guard}`);
 }
 
 export async function filesCommand(args: ParsedArgs): Promise<void> {

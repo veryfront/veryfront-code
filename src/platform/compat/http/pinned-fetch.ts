@@ -25,6 +25,7 @@ import {
   copyNativeHeaders,
   createNativeRequestInit,
   descriptorField,
+  readNativeRequestHeaders,
   readOwnInitField,
   readSeparateSetCookies,
   toNativeHeaderRecord,
@@ -39,8 +40,8 @@ const NativeRequest = Request;
 const NativeResponse = Response;
 const HeadersHas = Headers.prototype.has;
 const HeadersSet = Headers.prototype.set;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!
-  .get!;
+// A property read, not an own descriptor: a `Request` subclass installed as
+// the global owns no prototype members of its own, and inherits this one.
 const RequestArrayBuffer = NativeRequest.prototype.arrayBuffer;
 const ReflectGetPrototypeOf = Reflect.getPrototypeOf;
 const ReflectOwnKeys = Reflect.ownKeys;
@@ -853,9 +854,7 @@ async function normalizeRequestBody(
       href,
       createNativeRequestInit(undefined, { method, headers, body }),
     );
-    const normalizedHeaders = toNativeHeaderRecord(
-      IntrinsicReflectApply(RequestHeadersGetter, normalized, []) as Headers,
-    );
+    const normalizedHeaders = toNativeHeaderRecord(readNativeRequestHeaders(normalized));
     // The multipart encoder adds only the content type, with its boundary.
     const contentType = normalizedHeaders["content-type"];
     if (contentType !== undefined) setHeader(headers, "content-type", contentType);
@@ -1132,6 +1131,8 @@ export async function fetchWithPinnedAddresses(
   init: RequestInit,
   tls: PinnedFetchTlsOptions = {},
   onRequestDispatched?: () => void,
+  assertBeforeSend?: () => void,
+  onUploadFinished?: () => void,
 ): Promise<Response> {
   if (addresses.length === 0) {
     throw new Error(`No validated addresses are available for ${url.host}`);
@@ -1279,6 +1280,8 @@ export async function fetchWithPinnedAddresses(
         // returning false. Honor that rejection before creating the native request.
         if (rejectedBeforeRequest) return;
         try {
+          // Body preparation and fallback address attempts can outlive an admission.
+          assertBeforeSend?.();
           // Same turn as the call and every request operation below: node:http
           // processes the headers synchronously, and nothing between here and
           // the body write runs project code. If a check refuses, reject through
@@ -1375,6 +1378,9 @@ export async function fetchWithPinnedAddresses(
         // error still rejects through `rejectBeforeResponse`.
         request.on("error", () => {});
         pendingRequest = request;
+        // end() can queue the payload before Node connects. Only finish means
+        // the complete request has been handed to the operating system.
+        if (onUploadFinished) request.once("finish", () => onUploadFinished());
         // Observe commitment to a guarded native send, not eventual delivery.
         // Pre-send refusals remain unused; later aborts must not undo usage.
         void writeRequestPayload(intrinsics, request, payload, observeRequestDispatch).catch(

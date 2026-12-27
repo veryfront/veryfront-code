@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatMessagePart } from "./protocol.ts";
 import { filterPrivateArray } from "#veryfront/security/private-array.ts";
-import { defineSchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatUiMessage, ChatUiMessagePart, ProviderModelMessage } from "./types.ts";
 import { getOptionalStringField, isRecord, toRecord } from "./part-field-access.ts";
@@ -114,13 +114,6 @@ export const getMessagePartSchema = defineSchema((v) =>
 /** Public API contract for message part. */
 export type MessagePart = InferSchema<ReturnType<typeof getMessagePartSchema>>;
 
-/** Zod schema for get conversation type. */
-export const getConversationTypeSchema = defineSchema((v) =>
-  v.enum(["chat", "agent_task", "support", "channel", "project_agent"])
-);
-/** Public API contract for conversation type. */
-export type ConversationType = InferSchema<ReturnType<typeof getConversationTypeSchema>>;
-
 /** Zod schema for get message status. */
 export const getMessageStatusSchema = defineSchema((v) =>
   v.enum(["pending", "streaming", "completed", "error", "failed", "cancelled", "stopped"])
@@ -133,7 +126,6 @@ export const getApiConversationSchema = defineSchema((v) =>
   v.object({
     id: v.string(),
     projectId: v.string().nullable().optional(),
-    type: v.string().optional(),
     title: v.string().nullable().optional(),
     status: v.enum(["active", "archived", "deleted"]),
     summary: v.string().nullable().optional(),

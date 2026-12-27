@@ -1,6 +1,6 @@
 import { SSR_MAX_BUFFERED_BYTES, SSR_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
-import { createAbortError } from "#veryfront/utils/abort.ts";
+import { createAbortError, throwIfAborted } from "#veryfront/utils/abort.ts";
 
 const STREAM_YIELD_INTERVAL_BYTES = 256 * 1024;
 
@@ -67,6 +67,23 @@ export async function withTimeout<T>(
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
   }
+}
+
+/** Stop waiting and notify the operation when its caller or its own deadline cancels it. */
+export async function withDeadlineSignal<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  throwIfAborted(signal);
+  const controller = new AbortController();
+  const abort = (reason: unknown) => controller.abort(reason);
+  return await withTimeoutThrow(operation(controller.signal), timeoutMs, label, {
+    signal,
+    onAbort: abort,
+    onTimeout: abort,
+  });
 }
 
 export async function withTimeoutThrow<T>(

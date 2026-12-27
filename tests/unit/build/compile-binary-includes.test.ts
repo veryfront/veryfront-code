@@ -274,6 +274,10 @@ describe("compile-binary includes", () => {
     );
     assertEquals(extensionIncludes.includes("extensions/ext-content-mdx/src/index.ts"), true);
     assertEquals(
+      extensionIncludes.includes("extensions/ext-content-mdx/src/markdown-links.ts"),
+      true,
+    );
+    assertEquals(
       extensionIncludes.includes(
         "extensions/ext-document-kreuzberg/src/upload-extraction-worker.ts",
       ),

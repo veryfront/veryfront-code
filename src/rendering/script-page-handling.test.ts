@@ -12,6 +12,60 @@ import { handleScriptPage } from "./script-page-handling.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import type { RuntimeModuleReference } from "#veryfront/platform/adapters/base.ts";
 
+import { SSR_RENDER_TIMEOUT_MS } from "./orchestrator/module-collection.ts";
+import { TimeoutError } from "./utils/stream-utils.ts";
+
+for (const cause of ["abort", "deadline"]) {
+  it(`stops script rendering before metadata on ${cause}`, async () => {
+    using time = new FakeTime();
+    const owner = new AbortController();
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    let metadata = false;
+    const pending = Promise.withResolvers<string>();
+    const adapter = createMissingFileAdapter();
+    Object.defineProperty(adapter, "moduleLoader", {
+      value: {
+        importModule: async () => ({
+          render: ({ signal }: { signal?: AbortSignal }) => {
+            started.resolve(signal);
+            return pending.promise;
+          },
+          generateMetadata: () => {
+            metadata = true;
+            return {};
+          },
+        }),
+      },
+    });
+    const renderer = new PageRenderer({
+      projectDir: "/project",
+      mode: "production",
+      environment: "production",
+      config: {},
+      adapter,
+      componentRegistry: {} as never,
+      compileMDX: () => Promise.reject(new Error("unexpected MDX")),
+    });
+    const rendering = renderer.preparePageBundles(
+      { entity: { path: "/project/page.ts", frontmatter: {} } } as never,
+      "page",
+      undefined,
+      { abortSignal: owner.signal },
+    );
+    const rejected = assertRejects(() => rendering);
+    const signal = await started.promise;
+    if (cause === "abort") owner.abort(new Error("disconnected"));
+    else await time.tickAsync(SSR_RENDER_TIMEOUT_MS);
+    assertEquals(signal?.aborted, true);
+    const error = await rejected;
+    assertEquals(error === signal?.reason, true);
+    assertEquals(error instanceof TimeoutError, cause === "deadline");
+    pending.resolve("<p>late</p>");
+    await time.tickAsync(0);
+    assertEquals(metadata, false);
+  });
+}
+
 describe("prepared script pages", () => {
   it("renders and collects metadata from the prepared module without reading executable source", async () => {
     const adapter = createMissingFileAdapter();

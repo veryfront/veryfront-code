@@ -4,11 +4,17 @@ import type { RemoteMCPToolSourceConfig } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   createTerminalRunControl,
+  inheritTerminalRunControl,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { INGRESS_RUN_TERMINAL_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createRunPlatformToolSource } from "./run-terminal-tool-source.ts";
+
+/** A host-made copy of a context, which keeps its terminal associations. */
+function copyContext(context: object, fields: Record<string, unknown>) {
+  return inheritTerminalRunControl(context, { ...context, ...fields });
+}
 
 function recorder() {
   const calls: Array<{ headers: Headers; name: string }> = [];
@@ -27,6 +33,46 @@ function recorder() {
 }
 
 describe("control-plane run platform tool source", () => {
+  it("keeps the input envelope but hides host-bound fields only for a terminal run", async () => {
+    const input = {
+      type: "object" as const,
+      properties: { status: { type: "string" as const } },
+      required: ["status"],
+    };
+    const parameters = {
+      type: "object" as const,
+      properties: {
+        run_id: { type: "string" as const },
+        idempotency_key: { type: "string" as const },
+        input,
+      },
+      required: ["run_id", "input", "idempotency_key"],
+    };
+    const catalog = ["finalize_run", "get_run"].map((name) => ({
+      name,
+      description: name,
+      parameters,
+    }));
+    const config = { endpoint: "https://api.example/mcp", headers: {} };
+    const { create } = recorder();
+    const source = (options: RemoteMCPToolSourceConfig) => ({
+      ...create(options),
+      listTools: async () => catalog,
+    });
+    const bound = createRunPlatformToolSource(config, { token: "test", runId: "run-1" }, source);
+    const [finalize, ordinary] = await bound.listTools();
+    assertEquals(finalize!.parameters, {
+      type: "object",
+      properties: { input },
+      required: ["input"],
+      additionalProperties: false,
+    });
+    assertStrictEquals(ordinary, catalog[1]);
+    const unbound = createRunPlatformToolSource(config, null, source);
+    assertStrictEquals((await unbound.listTools())[0], catalog[0]);
+    assertEquals(parameters.required, ["run_id", "input", "idempotency_key"]);
+  });
+
   it("disposes every constituent source and shares discovery state between them", async () => {
     const configs: RemoteMCPToolSourceConfig[] = [];
     const disposed: Array<string | undefined> = [];
@@ -70,10 +116,11 @@ describe("control-plane run platform tool source", () => {
       { token: "test-authority", runId: "run-1" },
       create,
     );
-    await source.executeTool("veryfront__finalize", {}, {
-      ...createTerminalRunControl({ runId: "run-1" }).context,
-      toolCallId: "call_fin",
-    });
+    await source.executeTool(
+      "veryfront__finalize",
+      {},
+      createTerminalRunControl({ runId: "run-1", toolCallId: "call_fin" }).context,
+    );
     const finalize = calls.at(-1)!;
     assertEquals(finalize.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), "test-authority");
     assertEquals(finalize.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), "call_fin");
@@ -81,15 +128,17 @@ describe("control-plane run platform tool source", () => {
     const key = finalize.headers.get("Idempotency-Key");
     assertEquals(typeof key, "string");
     assertEquals(key!.length, 64);
-    await source.executeTool("veryfront__finalize", {}, {
-      ...createTerminalRunControl({ runId: "run-1" }).context,
-      toolCallId: "call_fin",
-    });
+    await source.executeTool(
+      "veryfront__finalize",
+      {},
+      createTerminalRunControl({ runId: "run-1", toolCallId: "call_fin" }).context,
+    );
     assertEquals(calls.at(-1)!.headers.get("Idempotency-Key"), key);
-    await source.executeTool("veryfront__finalize", {}, {
-      ...createTerminalRunControl({ runId: "run-1" }).context,
-      toolCallId: "call_other",
-    });
+    await source.executeTool(
+      "veryfront__finalize",
+      {},
+      createTerminalRunControl({ runId: "run-1", toolCallId: "call_other" }).context,
+    );
     assertEquals(calls.at(-1)!.headers.get("Idempotency-Key") === key, false);
 
     for (
@@ -103,10 +152,10 @@ describe("control-plane run platform tool source", () => {
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
     }
     for (
-      const context of [createTerminalRunControl({ runId: "run-1" }).context, {
-        ...createTerminalRunControl({ runId: "run-1" }).context,
-        toolCallId: "call\nfin",
-      }]
+      const context of [
+        createTerminalRunControl({ runId: "run-1" }).context,
+        createTerminalRunControl({ runId: "run-1", toolCallId: "call\nfin" }).context,
+      ]
     ) {
       await source.executeTool("finalize", {}, context);
       assertEquals(calls.at(-1)!.headers.get(INGRESS_RUN_TERMINAL_TOKEN_HEADER), "test-authority");
@@ -161,10 +210,8 @@ describe("canonical file mutation authority", () => {
 
   describe("current-run project calls", () => {
     const EVENT_TOKEN = "X-Veryfront-Run-Event-Token";
-    const rootContext = () => ({
-      ...createTerminalRunControl({ runId: "run-1" }).context,
-      projectId: "project-1",
-    });
+    const rootContext =
+      () => (createTerminalRunControl({ runId: "run-1", projectId: "project-1" }).context);
     function writerSource(
       writer: { runId?: string; projectId?: string } = {
         runId: "run-1",
@@ -205,9 +252,9 @@ describe("canonical file mutation authority", () => {
           undefined,
           {},
           { runId: "run-1", projectId: "project-1" },
-          { ...rootContext(), projectId: "project-2" },
-          { ...rootContext(), projectId: undefined },
-          { ...createTerminalRunControl({ runId: "run-2" }).context, projectId: "project-1" },
+          copyContext(rootContext(), { projectId: "project-2" }),
+          copyContext(rootContext(), { projectId: undefined }),
+          createTerminalRunControl({ runId: "run-2", projectId: "project-1" }).context,
         ]
       ) {
         await source.executeTool("create_agent", {}, context);
@@ -220,7 +267,9 @@ describe("canonical file mutation authority", () => {
         }]
       ) {
         const unbound = writerSource(writer);
-        for (const context of [rootContext(), { ...rootContext(), runId: "", projectId: "" }]) {
+        for (
+          const context of [rootContext(), copyContext(rootContext(), { runId: "", projectId: "" })]
+        ) {
           await unbound.source.executeTool("create_agent", {}, context);
           assertEquals(unbound.calls.at(-1)!.headers.get(EVENT_TOKEN), null);
         }
@@ -230,10 +279,8 @@ describe("canonical file mutation authority", () => {
     it("never forwards run authority to a child or delegated run", async () => {
       const { calls, source } = writerSource();
       const root = rootContext();
-      const child = {
-        ...createTerminalRunControl({ runId: "run-child" }).context,
-        projectId: "project-1",
-      };
+      const child =
+        createTerminalRunControl({ runId: "run-child", projectId: "project-1" }).context;
       const inherited = bindRuntimeRemoteToolSourcesToCredentialOwner([source], root)![0]!;
       const unowned = bindRuntimeRemoteToolSourcesToCredentialOwner([source], {
         runId: "run-1",

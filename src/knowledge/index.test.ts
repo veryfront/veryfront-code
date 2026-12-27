@@ -20,6 +20,7 @@ import { clearEmbeddingProviders, registerEmbeddingProvider } from "#veryfront/e
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import {
   createSearchKnowledgeTool,
+  findUnmatchedProjectKnowledgeScopeIncludes,
   formatKnowledgeContext,
   normalizeProjectKnowledgeScopeSelector,
   projectKnowledge,
@@ -194,7 +195,7 @@ describe("projectKnowledge", () => {
     });
   });
 
-  it("overscans scoped RAG search before filtering to the requested topK", async () => {
+  it("returns the requested topK after filtering scoped RAG documents", async () => {
     registerTestEmbeddingProvider();
 
     await withTempDir(async (projectDir) => {
@@ -892,6 +893,30 @@ describe("projectKnowledge", () => {
     });
   });
 
+  it("keeps a project-authored knowledge scope that matches no file", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      await writeTextFile(
+        join(projectDir, "knowledge", "public.md"),
+        ["---", "type: runbook", "title: Public", "---", "", "Public content."].join("\n"),
+      );
+
+      const scopedSearch = await searchProjectKnowledge(
+        { query: "zxqv yjkp", limit: 10 },
+        { projectDir, scope: ["knowledge/absent.md"] },
+      );
+      const scopedTool = await createSearchKnowledgeTool({
+        projectDir,
+        scope: ["knowledge/absent.md"],
+      }).execute({ query: "zxqv yjkp", limit: 10 });
+
+      assertEquals(scopedSearch.total_matches, 0);
+      assertEquals(scopedSearch.shard.total_items, 0);
+      assertEquals(scopedTool.total_matches, 0);
+      assertEquals(scopedTool.shard.total_items, 0);
+    });
+  });
+
   it("does not read hosted knowledge files when scope cannot grant access", async () => {
     const requestedUrls: string[] = [];
 
@@ -1013,6 +1038,120 @@ describe("projectKnowledge", () => {
       Error,
       "Invalid knowledge scope selector",
     );
+  });
+
+  it("keeps local continuations within their project, selectors and run", async () => {
+    await withTempDir(async (projectDir) => {
+      await mkdir(join(projectDir, "knowledge"), { recursive: true });
+      for (const name of ["a", "b", "c"]) {
+        await writeTextFile(join(projectDir, "knowledge", name + ".md"), "billing");
+      }
+      const config = { projectDir, scope: { "knowledge/**": true, "knowledge/c.md": false } };
+      const context = { runId: "parent", agentId: "reader" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, config, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      const next = await searchProjectKnowledge({ cursor }, config, context);
+      assertEquals(next.data.map((item) => item.path), ["knowledge/b.md"]);
+      for (
+        const scope of [true, false, "knowledge/b.md", {
+          "knowledge/**": true,
+          "knowledge/a.md": false,
+        }]
+      ) {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { projectDir, scope }, context)
+        );
+      }
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, config, { ...context, runId: "child" })
+      );
+      await withTempDir(async (other) => {
+        await assertRejects(() =>
+          searchProjectKnowledge({ cursor }, { ...config, projectDir: other }, context)
+        );
+      });
+    });
+  });
+
+  it("refuses a cursor for a different hosted branch before listing files", async () => {
+    let calls = 0;
+    await withMockFetch(() => {
+      calls++;
+      return Promise.resolve(Response.json({
+        data: ["a", "b"].map((id) => ({
+          id,
+          version_id: id,
+          path: `knowledge/${id}.md`,
+          content: "billing",
+          type: "file",
+          size: 7,
+          updated_at: "2026-06-26T00:00:00.000Z",
+        })),
+        page_info: { self: null, first: null, next: null, prev: null },
+      }));
+    }, async () => {
+      const context = { projectSlug: "acme", authToken: "fixture", branch: "one" };
+      const first = await searchProjectKnowledge({ query: "billing", limit: 1 }, {}, context);
+      const cursor = first.page_info.next!;
+      assertEquals(typeof cursor, "string");
+      await assertRejects(() =>
+        searchProjectKnowledge({ cursor }, {}, { ...context, branch: "two" })
+      );
+      assertEquals(calls, 1);
+    });
+  });
+
+  it("reports the knowledge scope entries that match no knowledge file", () => {
+    const paths = ["knowledge/bosch-steam-oven.md", "knowledge/support/login.md"];
+
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["Some sentence that is not a path."], paths),
+      ["Some sentence that is not a path."],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/manuals/**", paths),
+      ["knowledge/manuals/**"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        ["knowledge/bosch-steam-oven.md", "knowledge/absent.md"],
+        paths,
+      ),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/support/**"], paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes("knowledge/support/login.md", paths),
+      [],
+    );
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(undefined, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(true, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes(false, paths), []);
+    assertEquals(findUnmatchedProjectKnowledgeScopeIncludes([], paths), []);
+    // Exclusions and excluded matches resolve to files, so neither is unmatched.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes({ "knowledge/absent.md": false }, paths),
+      [],
+    );
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(
+        { "knowledge/support/**": true, "knowledge/support/login.md": false },
+        paths,
+      ),
+      [],
+    );
+    // A manifest path the scope matcher rejects grants no entry either.
+    assertEquals(
+      findUnmatchedProjectKnowledgeScopeIncludes(["knowledge/absent.md"], [
+        "../knowledge/absent.md",
+      ]),
+      ["knowledge/absent.md"],
+    );
+    assertEquals(Object.isFrozen(findUnmatchedProjectKnowledgeScopeIncludes([], paths)), true);
   });
 
   it("falls back to browse order and paginates local knowledge lookups", async () => {
@@ -1209,11 +1348,45 @@ describe("projectKnowledge", () => {
       });
 
       assertEquals(searchKnowledge.id, "search_knowledge");
+      assertEquals(searchKnowledge.display, undefined);
       assertEquals(searchKnowledge.inputSchemaJson?.properties?.query?.type, "string");
       assertEquals(firstPage.data.map((item) => item.path), ["knowledge/billing.md"]);
       assertEquals(result.page_info.self, firstPage.page_info.next);
       assertEquals(result.data.map((item) => item.path), ["knowledge/login.md"]);
     });
+  });
+
+  it("describes every search_knowledge input field, including the lookup_target path", () => {
+    const schema = createSearchKnowledgeTool({ projectDir: "." }).inputSchemaJson;
+    const undescribed: string[] = [];
+    const visit = (node: unknown, path: string): void => {
+      if (!node || typeof node !== "object") return;
+      const properties = (node as { properties?: Record<string, unknown> }).properties ?? {};
+      for (const [key, child] of Object.entries(properties)) {
+        const fieldPath = path ? `${path}.${key}` : key;
+        const description = (child as { description?: unknown }).description;
+        if (typeof description !== "string" || description.trim().length < 20) {
+          undescribed.push(fieldPath);
+        }
+        visit(child, fieldPath);
+      }
+    };
+    visit(schema, "");
+
+    assertEquals(undescribed, []);
+    assertEquals(
+      Object.keys(schema?.properties ?? {}).sort(),
+      [
+        "cursor",
+        "limit",
+        "lookup_target",
+        "project_reference",
+        "query",
+        "shard_count",
+        "shard_index",
+      ],
+    );
+    assertEquals(schema?.properties?.lookup_target?.properties?.path?.type, "string");
   });
 
   it("looks up hosted OKF knowledge from the request-scoped project context", async () => {

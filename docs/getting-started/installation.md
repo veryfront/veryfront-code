@@ -7,8 +7,9 @@ order: 3
 ## Requirements
 
 - macOS 12 or later, Linux x86_64 or arm64 (glibc), or Windows 10 or later.
-- For package-manager installations, Node.js 22.3 or later, Deno 2.2 or later,
-  or Bun 1.1 or later. The standalone binary includes its runtime.
+- For package-manager installations, Node.js 22.3 or later, Deno 2.3.1 or later,
+  or Bun 1.3.3 or later. The standalone binary includes its runtime.
+- React and React DOM `^19.2.4`. Install the same version of both packages.
 - 2 GB of RAM for local development.
 - Disk space for the selected CLI installation and project dependencies. See
   [Install the CLI](#install-the-cli) for current artifact sizes.
@@ -42,11 +43,10 @@ deno add npm:veryfront npm:react@19.2.4 npm:react-dom@19.2.4
 </CodeGroup>
 
 `veryfront` provides the framework and CLI. React and React DOM are required
-peer dependencies; the commands above install a matching supported pair
-explicitly. Node.js and Bun SSR use this installed pair. Keep both packages at
-the same version when upgrading; the supported peer range starts at 19.2.4
-within React 19. Package managers such as Yarn may require you to install peers
-yourself. Install the official registry packages as `react` and `react-dom`.
+peer dependencies. The commands above install a matching pair explicitly.
+Node.js and Bun SSR use this installed pair. Package managers such as Yarn
+may require you to install peers yourself. Install the official registry
+packages as `react` and `react-dom`.
 Registry versions, ranges and tags are supported. Package aliases, workspace
 or file/link sources, git references and tarball URLs are unsupported for this
 runtime pair because server and browser rendering must use the same package.

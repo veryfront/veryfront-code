@@ -18,9 +18,12 @@ import {
 } from "#veryfront/observability/tracing/api-shim.ts";
 import { createMockResult, createSSECollector } from "./chat-stream-handler.test-helpers.ts";
 import {
+  createToolDisplayResolver,
   resolveRelayableExecutionFailure,
   resolveRuntimeExecutionErrorEvent,
+  withToolDisplay,
 } from "./chat-stream-handler.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   createRuntimeProviderStreamFailure,
   readRuntimeProviderStreamFailureCause,
@@ -79,6 +82,110 @@ afterEach(() => {
   _resetShimForTests();
 });
 
+describe("platform tool name resolution", () => {
+  it("preserves exact names, unavailable tools, integration namespaces and provider execution", async () => {
+    const parts = [
+      { type: "data-custom", toolName: "web_search", data: {} },
+      { type: "tool-call", toolCallId: "exact", toolName: "list_files", input: {} },
+      { type: "tool-call", toolCallId: "missing", toolName: "delete_file", input: {} },
+      { type: "tool-call", toolCallId: "integration", toolName: "other__list_files", input: {} },
+      {
+        type: "tool-call",
+        toolCallId: "provider",
+        toolName: "web_search",
+        input: {},
+        providerExecuted: true,
+      },
+    ];
+    const source = createRuntimeStreamSource(() => createMockResult(parts), [
+      "list_files",
+      "veryfront__list_files",
+      "veryfront__web_search",
+    ]);
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, parts);
+  });
+
+  it("preserves a bare name owned by an authorized deferred tool", async () => {
+    const parts = [
+      { type: "tool-call", toolCallId: "collision", toolName: "list_files", input: {} },
+    ];
+    const source = createRuntimeStreamSource(
+      () => createMockResult(parts),
+      ["veryfront__list_files"],
+      ["list_files", "veryfront__list_files"],
+    );
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, parts);
+  });
+
+  it("canonicalizes call and result names while preserving provider metadata and reasoning", async () => {
+    const parts = [
+      { type: "reasoning-end", id: "reason", signature: "fixture-signature" },
+      {
+        type: "tool-call",
+        toolCallId: "alias",
+        toolName: "tool_search",
+        input: { query: "files" },
+        providerMetadata: { google: { thoughtSignature: "fixture-signature" } },
+      },
+      { type: "tool-result", toolCallId: "alias", toolName: "tool_search", output: { tools: [] } },
+    ];
+    const source = createRuntimeStreamSource(() => createMockResult(parts), [
+      "veryfront__tool_search",
+    ]);
+    const observed = [];
+    for await (const part of source.open(new AbortController().signal).fullStream) {
+      observed.push(part);
+    }
+    assertEquals(observed, [parts[0], { ...parts[1], toolName: "veryfront__tool_search" }, {
+      ...parts[2],
+      toolName: "veryfront__tool_search",
+    }]);
+  });
+
+  for (const mode of ["legacy", "shadow", "active"] as const) {
+    it(`executes an exposed platform tool emitted with a bare name in ${mode} mode`, async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-alias", toolName: "list_files" },
+        { type: "tool-input-delta", id: "tc-alias", delta: "{}" },
+        {
+          type: "tool-call",
+          toolCallId: "tc-alias",
+          toolName: "list_files",
+          input: {},
+        },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+      await processStream(
+        createRuntimeStreamSource(() => result, ["veryfront__list_files"]),
+        state,
+        controller,
+        encoder,
+        "t",
+        {
+          availableToolNames: ["veryfront__list_files"],
+          streamLifecycleMode: mode,
+        },
+      );
+      assertEquals(state.suppressedToolCalls, []);
+      assertEquals(state.toolCalls.get("tc-alias")?.name, "veryfront__list_files");
+      assert(events.some((event) =>
+        event.type === "tool-input-available" &&
+        event.toolName === "veryfront__list_files"
+      ));
+    });
+  }
+});
+
 function emptyAsyncIterable() {
   return {
     [Symbol.asyncIterator]() {
@@ -125,6 +232,63 @@ describe("chat-stream-handler", () => {
     ]);
     assertEquals(reads, 0);
   });
+  describe("tool display propagation", () => {
+    it("prefers the step's own labels over a registry entry sharing the name", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { search: { done: "Searched the replacement" } },
+      });
+
+      assertEquals(resolve("search"), { done: "Searched the replacement" });
+      // Not in the step's index and not registered: no labels, not a crash.
+      assertEquals(resolve("unknown_tool"), undefined);
+      // Inherited keys must not be mistaken for a declaration.
+      assertEquals(resolve("toString"), undefined);
+    });
+
+    it("stamps declared labels on a start event from any lifecycle path", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { jira: { running: "Searching Jira" } },
+      });
+
+      // The active lifecycle adapter emits this shape; legacy emitters the same.
+      const started: {
+        type: string;
+        toolCallId: string;
+        toolName: string;
+        display?: Readonly<ToolDisplay>;
+      } = { type: "tool-input-start", toolCallId: "c1", toolName: "jira" };
+
+      assertEquals(withToolDisplay(started, resolve), {
+        type: "tool-input-start",
+        toolCallId: "c1",
+        toolName: "jira",
+        display: { running: "Searching Jira" },
+      });
+    });
+
+    it("leaves other events and already-stamped events untouched", () => {
+      const resolve = createToolDisplayResolver({
+        toolDisplays: { jira: { running: "Searching Jira" } },
+      });
+
+      assertEquals(
+        withToolDisplay({ type: "tool-input-delta", toolName: "jira" }, resolve),
+        { type: "tool-input-delta", toolName: "jira" },
+      );
+      assertEquals(
+        withToolDisplay(
+          { type: "tool-input-start", toolName: "jira", display: { running: "Already set" } },
+          resolve,
+        ),
+        { type: "tool-input-start", toolName: "jira", display: { running: "Already set" } },
+      );
+      assertEquals(
+        withToolDisplay({ type: "tool-input-start", toolCallId: "c2" }, resolve),
+        { type: "tool-input-start", toolCallId: "c2" },
+      );
+    });
+  });
+
   describe("summarizeProviderToolDebugValue", () => {
     it("redacts sensitive provider tool debug fields", () => {
       assertEquals(
@@ -309,10 +473,14 @@ describe("chat-stream-handler", () => {
       assertEquals(events[3], { type: "text-end", id: "text-1" });
     });
 
-    it("passes through data-tool-call-status events", async () => {
+    it("drops a data-tool-call-status event for a call the stream never introduced", async () => {
       const { events, controller, encoder } = createSSECollector();
       const state = createStreamState();
 
+      // A status with no tool call behind it describes nothing the client or
+      // the durable history can place. Passing it through is what recorded a
+      // lone TOOL_CALL_STATUS_CHANGED on staging run
+      // d211c26d-7948-481a-9741-c01d3736450b (veryfront-issue-inbox#5954).
       const result = createMockResult([
         {
           type: "data-tool-call-status",
@@ -323,9 +491,23 @@ describe("chat-stream-handler", () => {
 
       await processStream(result, state, controller, encoder, "text-1", undefined);
 
+      assertEquals(events, []);
+    });
+
+    it("passes through data events other than a tool call status", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      const result = createMockResult([
+        { type: "data-veryfront.manual_pause", data: { reason: "waiting" } },
+        { type: "finish", finishReason: "stop", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "text-1");
+
       assertEquals(events[0], {
-        type: "data-tool-call-status",
-        data: { toolCallId: "tool-1", status: "pending_input" },
+        type: "data-veryfront.manual_pause",
+        data: { reason: "waiting" },
       });
     });
 
@@ -1994,6 +2176,153 @@ describe("chat-stream-handler", () => {
       ]);
     });
 
+    it("replays a held tool call status after the buffered start is announced", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      // `withToolInputStatusTransitions` injects the status part between the
+      // start and the first delta, while the start is still buffered.
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-status", toolName: "search" },
+        {
+          type: "data-tool-call-status",
+          data: { toolCallId: "tc-status", toolCallName: "search", status: "streaming_input" },
+        },
+        { type: "tool-input-delta", id: "tc-status", delta: '{"query":"test"}' },
+        { type: "tool-input-end", id: "tc-status" },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t");
+
+      assertEquals(state.toolCalls.get("tc-status")?.pendingInputStatus, undefined);
+      assertEquals(events, [
+        { type: "tool-input-start", toolCallId: "tc-status", toolName: "search" },
+        { type: "tool-input-delta", toolCallId: "tc-status", inputTextDelta: '{"query":"test"}' },
+        {
+          type: "data-tool-call-status",
+          data: { toolCallId: "tc-status", toolCallName: "search", status: "streaming_input" },
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "tc-status",
+          toolName: "search",
+          input: { query: "test" },
+        },
+      ]);
+    });
+
+    for (const commitType of ["tool-call", "tool-input-available"] as const) {
+      it(`preserves held status and final name on ${commitType}`, async () => {
+        await runWithToolCallOccurrences(async () => {
+          const { events, controller, encoder } = createSSECollector();
+          const state = createStreamState();
+          const result = createMockResult([
+            { type: "tool-input-start", id: "tc-status", toolName: "provisional" },
+            {
+              type: "data-tool-call-status",
+              data: {
+                toolCallId: "tc-status",
+                toolCallName: "provisional",
+                status: "streaming_input",
+              },
+            },
+            { type: "tool-input-delta", id: "tc-status", delta: '{"query":"test"}' },
+            {
+              type: commitType,
+              toolCallId: "tc-status",
+              toolName: "search",
+              input: { query: "test" },
+            },
+            { type: "finish", finishReason: "tool-calls", totalUsage: null },
+          ]);
+
+          await processStream(result, state, controller, encoder, "t");
+
+          assertEquals(events.map((event) => event.type), [
+            "tool-input-start",
+            "tool-input-delta",
+            "data-tool-call-status",
+            "tool-input-available",
+          ]);
+          assertEquals(events[0]!.toolName, "search");
+          assertEquals(events[2]!.data, {
+            toolCallId: "tc-status",
+            toolCallName: "search",
+            status: "streaming_input",
+          });
+          assertEquals(state.toolCalls.get("tc-status")?.pendingInputStatus, undefined);
+        });
+      });
+    }
+
+    it("reports no tool call status for a call abandoned before any commit event", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      // Staging run d211c26d-7948-481a-9741-c01d3736450b (Gemini 2.5 Pro,
+      // veryfront-issue-inbox#5954): reasoning, then a tool call whose input
+      // streamed and never committed. The status part was forwarded while the
+      // start stayed buffered, so the durable history recorded
+      // TOOL_CALL_STATUS_CHANGED as the only trace of the call -- no
+      // TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END or TOOL_CALL_RESULT.
+      const result = createMockResult([
+        { type: "reasoning-start", id: "thinking-0" },
+        { type: "reasoning-delta", id: "thinking-0", delta: "Pick the tool." },
+        { type: "reasoning-end", id: "thinking-0" },
+        { type: "tool-input-start", id: "tool-abandoned-2", toolName: "veryfront__tool_search" },
+        {
+          type: "data-tool-call-status",
+          data: {
+            toolCallId: "tool-abandoned-2",
+            toolCallName: "veryfront__tool_search",
+            status: "streaming_input",
+          },
+        },
+        { type: "tool-input-delta", id: "tool-abandoned-2", delta: '{"query":"list_fil' },
+        { type: "finish", finishReason: "stop", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t");
+
+      // The call stays unannounced and incomplete, which is what the runtime's
+      // own terminal path reads; nothing about it reaches the wire here.
+      assertEquals(state.toolCalls.get("tool-abandoned-2")?.inputAnnounced, false);
+      assertEquals(state.toolCalls.get("tool-abandoned-2")?.inputAvailable, false);
+      assertEquals(events, [
+        { type: "reasoning-start", id: "thinking-0" },
+        { type: "reasoning-delta", id: "thinking-0", delta: "Pick the tool." },
+        { type: "reasoning-end", id: "thinking-0" },
+      ]);
+    });
+
+    it("reports no tool call status for a call suppressed as unavailable", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const state = createStreamState();
+
+      const result = createMockResult([
+        { type: "tool-input-start", id: "tc-stale-status", toolName: "load_skill" },
+        {
+          type: "data-tool-call-status",
+          data: {
+            toolCallId: "tc-stale-status",
+            toolCallName: "load_skill",
+            status: "streaming_input",
+          },
+        },
+        { type: "tool-input-delta", id: "tc-stale-status", delta: '{"id":"create-agent"}' },
+        { type: "tool-input-end", id: "tc-stale-status" },
+        { type: "finish", finishReason: "tool-calls", totalUsage: null },
+      ]);
+
+      await processStream(result, state, controller, encoder, "t", {
+        availableToolNames: ["create_agent"],
+      });
+
+      assertEquals(state.suppressedToolCalls, [{ id: "tc-stale-status", name: "load_skill" }]);
+      assertEquals(events, []);
+    });
+
     it("replaces a transient empty-object placeholder when real streamed tool JSON begins", async () => {
       const { events, controller, encoder } = createSSECollector();
       const state = createStreamState();
@@ -2710,6 +3039,35 @@ describe("chat-stream-handler", () => {
       assertEquals(JSON.stringify(events).includes("provider-private-diagnostic"), false);
     });
 
+    it("sends the provider spend kind alongside the curated spend-limit SSE error", async () => {
+      const { events, controller, encoder } = createSSECollector();
+      const error = await buildProviderError(
+        "openai",
+        new Response(
+          JSON.stringify({
+            slug: "insufficient-credits",
+            error: "AI provider spend limit exceeded for the monthly window.",
+            limit: { kind: "provider_spend" },
+          }),
+          { status: 402, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const result = createMockResult([
+        { type: "error", error },
+        { type: "finish", finishReason: "error", totalUsage: null },
+      ]);
+
+      await processStream(result, createStreamState(), controller, encoder, "t");
+
+      assertEquals(events, [{
+        type: "error",
+        code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
+        error:
+          "The AI provider spend limit has been reached. Try again later or ask an administrator to raise the AI provider spend limit.",
+        limit: { kind: "provider_spend" },
+      }]);
+    });
+
     it("preserves provider account and spend-limit classifications at the runtime boundary", () => {
       const cases = [
         {
@@ -2959,6 +3317,78 @@ describe("chat-stream-handler", () => {
         );
         assertEquals(event, { type: "error", error: publicMessage, code });
       }
+    });
+
+    it("sends the gateway credit limit kind with the curated credit error", async () => {
+      for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+        const providerError = await buildProviderError(
+          "openai",
+          new Response(JSON.stringify({ slug: "insufficient-credits", limit: { kind } }), {
+            status: 402,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+        const expected = {
+          type: "error",
+          error: "Insufficient AI credits",
+          code: "INSUFFICIENT_CREDITS",
+          limit: { kind },
+        } as const;
+
+        assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+        assertEquals(
+          resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+          expected,
+        );
+        assertEquals(
+          resolveRuntimeStreamErrorEvent(
+            new StreamLifecycleFailure({
+              code: "PROVIDER_TERMINAL_ERROR",
+              providerCode: "INSUFFICIENT_CREDITS",
+              providerLimit: { kind },
+              phase: "streaming",
+              source: "provider",
+              retryable: false,
+              publicMessage: "Insufficient AI credits",
+            }),
+          ),
+          expected,
+        );
+      }
+    });
+
+    it("sends no limit field when the credit error names no limit", async () => {
+      const providerError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const expected = {
+        type: "error",
+        error: "Insufficient AI credits",
+        code: "INSUFFICIENT_CREDITS",
+      } as const;
+
+      assertEquals(resolveRuntimeStreamErrorEvent(providerError), expected);
+      assertEquals(
+        resolveRuntimeExecutionErrorEvent(createRuntimeProviderStreamFailure(providerError)),
+        expected,
+      );
+      assertEquals(
+        resolveRuntimeStreamErrorEvent(
+          new StreamLifecycleFailure({
+            code: "PROVIDER_TERMINAL_ERROR",
+            providerCode: "INSUFFICIENT_CREDITS",
+            phase: "streaming",
+            source: "provider",
+            retryable: false,
+            publicMessage: "Insufficient AI credits",
+          }),
+        ),
+        expected,
+      );
     });
 
     it("keeps the unknown active lifecycle fallback code-free", () => {
@@ -5108,6 +5538,77 @@ describe("resolveRelayableExecutionFailure", () => {
       "the run error relays the classified cause",
     );
   });
+
+  it("relays the gateway credit limit kind on both provider paths", async () => {
+    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+      const providerError = await buildProviderError(
+        "openai",
+        new Response(
+          JSON.stringify({
+            slug: "insufficient-credits",
+            // Only the kind may cross: the rest of a gateway `limit` body is private.
+            limit: { kind, remaining: 0, accountId: "acct_private" },
+          }),
+          { status: 402, headers: { "content-type": "application/json" } },
+        ),
+      );
+      const expected = {
+        message: "Insufficient AI credits",
+        code: "INSUFFICIENT_CREDITS",
+        limit: { kind },
+      } as const;
+
+      assertEquals(
+        resolveRelayableExecutionFailure(createRuntimeProviderStreamFailure(providerError)),
+        expected,
+        "a wrapped provider stream failure relays the kind",
+      );
+      assertEquals(
+        resolveRelayableExecutionFailure(
+          new StreamLifecycleFailure({
+            code: "PROVIDER_TERMINAL_ERROR",
+            providerCode: "INSUFFICIENT_CREDITS",
+            providerLimit: { kind },
+            phase: "streaming",
+            source: "provider",
+            retryable: false,
+            publicMessage: "Insufficient AI credits",
+          }),
+        ),
+        expected,
+        "a lifecycle failure relays the kind",
+      );
+    }
+  });
+
+  it("relays no limit key when the credit error names no limit", async () => {
+    const providerError = await buildProviderError(
+      "openai",
+      new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const expected = { message: "Insufficient AI credits", code: "INSUFFICIENT_CREDITS" } as const;
+
+    assertEquals(
+      resolveRelayableExecutionFailure(createRuntimeProviderStreamFailure(providerError)),
+      expected,
+    );
+    assertEquals(
+      resolveRelayableExecutionFailure(
+        new StreamLifecycleFailure({
+          code: "PROVIDER_TERMINAL_ERROR",
+          providerCode: "INSUFFICIENT_CREDITS",
+          phase: "streaming",
+          source: "provider",
+          retryable: false,
+          publicMessage: "Insufficient AI credits",
+        }),
+      ),
+      expected,
+    );
+  });
 });
 
 describe("native provider authentication failures", () => {
@@ -5132,5 +5633,237 @@ describe("native provider authentication failures", () => {
       assertEquals(Object.keys(error).includes("cause"), false);
       assertEquals(cause.retryable, false);
     }
+  });
+});
+
+describe("stream first-token timing", () => {
+  function createRecordingSpan(): { span: Span; attributes: Record<string, unknown> } {
+    const attributes: Record<string, unknown> = {};
+    const span: Span = {
+      setAttribute(key, value) {
+        attributes[key] = value;
+        return span;
+      },
+      setAttributes(values) {
+        Object.assign(attributes, values);
+        return span;
+      },
+      setStatus() {
+        return span;
+      },
+      recordException() {},
+      addEvent() {
+        return span;
+      },
+      end() {},
+      spanContext(): SpanContext {
+        return {
+          traceId: "00000000000000000000000000000003",
+          spanId: "0000000000000003",
+          traceFlags: 1,
+        };
+      },
+      updateName() {},
+    };
+    setGlobalTracerProvider({
+      getTracer() {
+        return {
+          startSpan() {
+            return span;
+          },
+          startActiveSpan<T>(
+            _name: string,
+            optionsOrFn:
+              | { kind?: number; attributes?: Record<string, AttributeValue> }
+              | ((span: Span) => T),
+            contextOrFn?: unknown,
+            fn?: (span: Span) => T,
+          ): T {
+            if (typeof optionsOrFn === "function") return optionsOrFn(span);
+            if (typeof contextOrFn === "function") return (contextOrFn as (span: Span) => T)(span);
+            return fn!(span);
+          },
+        };
+      },
+    });
+    return { span, attributes };
+  }
+
+  function assertFirstTokenTiming(attributes: Record<string, unknown>, mode: string): void {
+    const timeToFirstToken = attributes["gen_ai.server.time_to_first_token"];
+    assertEquals(
+      typeof timeToFirstToken,
+      "number",
+      `${mode} mode records the seconds to the first generated token`,
+    );
+    assert(
+      (timeToFirstToken as number) >= 0,
+      `${mode} mode records a non-negative time to first token`,
+    );
+    const timeToFirstChunk = attributes["stream.time_to_first_chunk_ms"];
+    assertEquals(
+      typeof timeToFirstChunk,
+      "number",
+      `${mode} mode records the milliseconds to the first stream chunk`,
+    );
+    assert(
+      (timeToFirstChunk as number) >= 0,
+      `${mode} mode records a non-negative time to first chunk`,
+    );
+  }
+
+  it("records the time to the first token on the legacy model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy");
+  });
+
+  it("records the time to the first token on the active model span", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "hello" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "active");
+  });
+
+  it("records a reasoning delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "reasoning-start", id: "r1" },
+          { type: "reasoning-delta", id: "r1", delta: "thinking" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertFirstTokenTiming(attributes, "legacy reasoning");
+  });
+
+  it("records the first chunk but no first token when the model emits none", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("records the first chunk of an active stream that yields no frame", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    // A provider error settles the outcome without yielding a lifecycle frame,
+    // so the measurement has to come from the raw provider part.
+    await assertRejects(() =>
+      processStream(
+        createRuntimeStreamSource(() =>
+          createMockResult([
+            { type: "error", error: new Error("provider refused the stream") },
+          ])
+        ),
+        createStreamState(),
+        controller,
+        encoder,
+        "text-1",
+        { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+      )
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty active-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { streamLifecycleMode: "active", traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
+  });
+
+  it("does not count an empty legacy-mode delta as the first token", async () => {
+    const { attributes } = createRecordingSpan();
+    const { controller, encoder } = createSSECollector();
+
+    await processStream(
+      createRuntimeStreamSource(() =>
+        createMockResult([
+          { type: "text-delta", text: "" },
+          { type: "reasoning-delta", id: "r1", delta: "" },
+          { type: "finish", finishReason: "stop", totalUsage: null },
+        ])
+      ),
+      createStreamState(),
+      controller,
+      encoder,
+      "text-1",
+      { traceSpanName: "chat openai/gpt-5.4" },
+    );
+
+    assertEquals(typeof attributes["stream.time_to_first_chunk_ms"], "number");
+    assertEquals(attributes["gen_ai.server.time_to_first_token"], undefined);
   });
 });

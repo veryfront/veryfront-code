@@ -20,6 +20,15 @@ For turning PDFs, Office documents, and uploads into Markdown first, see
 
 Select knowledge in the TypeScript agent definition. The framework supplies
 `veryfront__search_knowledge`; no separate `tools` binding is required.
+Use `knowledge`, not `tools: { "veryfront__search_knowledge": true }`: a
+`veryfront__` tool name loads only where a Veryfront platform tool source
+exists (Veryfront Studio, or a server-side Veryfront API token). A deployed or
+local app without one fails the run with an error that names each tool it
+cannot load.
+
+In the default chat view, the built-in search shows “Searching documents”
+while it runs and “Searched documents” when it finishes. The labels omit
+the query, matching passages, and file paths.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -39,6 +48,23 @@ and subtracts exclusions. Omission, `false`, empty selections, and exclusion-onl
 maps disable the framework capability. A selection limits browsing, search,
 counts, and exact document reads; guessing an excluded path does not grant access.
 Broad filesystem tools remain separate capabilities.
+
+Every path or glob the selection names must match a knowledge file. Where the
+framework reads the knowledge manifest itself, an entry that matches none fails
+the agent's knowledge search with an error naming the agent and the entry,
+rather than searching an empty scope. That covers a local `projectDir`, the
+request-scoped hosted project content described below, and a shared agent's
+pinned source release. This catches a selector that holds document text instead
+of a path, and a path left behind by a renamed or deleted knowledge file.
+Exclusions that match nothing stay allowed, so a map can subtract a path that
+does not exist yet.
+
+The error reaches the model and the persisted conversation, so it quotes an
+unmatched entry only when the entry is built from path and glob characters. An
+entry holding prose is named by its position and length instead, because that
+text can carry customer data or a private prompt.
+
+Hosted search validates selectors when the agent searches. A successful local selector check does not establish access to hosted documents.
 With deferred tool loading, `veryfront__search_knowledge` is visible from the
 first step, so the agent can search knowledge without a tool search first.
 
@@ -59,12 +85,7 @@ default limit of 8 and a maximum of 12. It does not expose a model-controlled
 project or exact-document target. Use the public lookup helper below for exact document
 reads.
 
-Ordinary native hosted agent streams use a scoped search request bound to the
-verified run and its persisted knowledge scope. Each decoded response is limited
-to 256 KiB; authentication, schema, size, and cancellation errors fail the lookup
-without downloading a manifest. Custom selectors, shared-source agents, and
-other hosted ingress paths retain their existing manifest lookup behavior. Those
-paths do not yet have the same bounded hosted transfer.
+Hosted search applies the knowledge selection of the running agent. Missing or inaccessible source documents fail the lookup.
 
 The initial prompt does not include document bodies or the full file catalog.
 Search returns compact pages that match paths, frontmatter, and document text;
@@ -76,8 +97,15 @@ scope before pagination. Hosted semantic retrieval sends the configured document
 scope to Veryfront Cloud, which filters candidates before ranking. The SDK rejects
 scoped responses without the server's scope acknowledgement. The API enforces
 persisted runtime authorization; the SDK selector only narrows the request.
-Custom vector stores still use bounded overscan and post-filtering unless they
-support filtering before ranking.
+For scoped semantic searches, the SDK requests up to `topK` matches from
+Veryfront Cloud, capped at 100. The local store filters documents before
+ranking their chunks.
+
+Scoped local searches exclude links to files outside the selection before
+ranking documents or quoting passages. Direct reads of selected files preserve
+the original Markdown. For npm installations, use the matching version of
+`@veryfront/ext-content-mdx` to search scoped Markdown with link syntax.
+The standalone CLI includes the parser.
 
 ## Add knowledge files
 
@@ -213,6 +241,11 @@ the query, offset, page size, and shard selection. An invalid cursor, or a
 cursor combined with a different query, fails with a validation error instead
 of returning unrelated results.
 
+For local lookups, start a new search when you change the project, folder,
+branch, or knowledge selection. A child run starts its own search. A shared
+agent must also restart pagination when its source release or signed selection
+changes. After upgrading, restart searches that used an older cursor format.
+
 The `search_knowledge` tool leaves `page_info.next` out when there are no more
 results, so a model has no cursor to copy or imitate. A cursor it writes itself
 fails with an error that says there are no further pages.
@@ -252,6 +285,27 @@ export default createSearchKnowledgeTool({
 The tool validates its input, accepts the same query, cursor, limit, and shard
 options as `lookup()`, and returns the same compact response shape as
 Veryfront Cloud's hosted `veryfront__search_knowledge` tool.
+
+The tool's input schema has these fields. Each one carries a description the
+model reads:
+
+| Field               | Type    | Meaning                                                                                                                  |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `query`             | string  | Words to find in paths, frontmatter, and document text. Required unless `cursor` or `lookup_target` is set.              |
+| `cursor`            | string  | `page_info.next` from the previous response, copied exactly.                                                             |
+| `lookup_target`     | object  | `{ path }` naming one knowledge file. Returns that file with its full `content` instead of searching.                    |
+| `limit`             | integer | Entries per page, from 1 to 12. Defaults to 8.                                                                           |
+| `shard_count`       | integer | Splits the knowledge base into this many shards. Search every `shard_index` from 0 to `shard_count - 1` when you set it. |
+| `shard_index`       | integer | Zero-based shard to search. Use only with `shard_count`.                                                                 |
+| `project_reference` | string  | Accepted so calls written for the hosted tool also work. The local tool ignores it.                                      |
+
+The local `lookup_target` differs from the hosted tool's. Veryfront Cloud's
+`lookup_target` selects a source to search: a preview branch, an environment,
+or a release. The local tool reads the project on disk, so its
+`lookup_target` names a file by `path`, project-relative, such as
+`knowledge/support/sso.md`. A path that matches no file returns an empty
+`data` array, and `lookup_target` is ignored when `cursor` is set. The tool
+keeps the `search_knowledge` id.
 
 ## Use hosted project content
 

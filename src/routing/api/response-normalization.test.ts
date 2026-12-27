@@ -6,11 +6,85 @@ import {
   MAX_WORKER_RESPONSE_BODY_BYTES,
   MAX_WORKER_RESPONSE_HEADERS,
   normalizeRouteHeadResponse,
+  prepareRouteResponseTransfer,
   serializeRouteResponse,
 } from "./response-normalization.ts";
 import { HTTP_OK } from "#veryfront/utils";
 
 describe("routing/api/response-normalization", () => {
+  it("prepares a body that ends without waiting as a whole response", async () => {
+    for (const response of [Response.json({ ok: true }), new Response('{"ok":true}')]) {
+      const transfer = await prepareRouteResponseTransfer(response, "GET");
+      assertEquals(transfer.streamed, undefined);
+      assertEquals(new TextDecoder().decode(transfer.buffered?.body ?? undefined), '{"ok":true}');
+    }
+    const empty = await prepareRouteResponseTransfer(new Response(null, { status: 204 }), "GET");
+    assertEquals(empty.buffered?.body, null);
+  });
+
+  it("prepares a body that waits as a stream, keeping what it already read", async () => {
+    const more = Promise.withResolvers<void>();
+    let pulls = 0;
+    const live = new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (pulls++ > 0) await more.promise;
+          controller.enqueue(new Uint8Array([pulls]));
+          if (pulls === 3) controller.close();
+        },
+      }),
+      { status: 202, headers: { "x-test": "yes" } },
+    );
+
+    const { buffered, streamed } = await prepareRouteResponseTransfer(live, "GET");
+    assertEquals(buffered, undefined);
+    assertEquals(streamed?.head, { status: 202, statusText: "", headers: [["x-test", "yes"]] });
+    const bytes = streamed!.chunks.flatMap((chunk) => [...chunk]);
+    more.resolve();
+    let next = await (streamed!.pendingRead ?? streamed!.reader.read());
+    while (!next.done) {
+      bytes.push(...next.value);
+      next = await streamed!.reader.read();
+    }
+    assertEquals(bytes, [1, 2, 3], "no byte is lost or repeated");
+  });
+
+  it("prepares a body with a declared length whole, however slowly it arrives", async () => {
+    const slow = new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          controller.enqueue(new Uint8Array([7, 7]));
+          controller.close();
+        },
+      }),
+      { headers: { "content-length": "2" } },
+    );
+
+    const transfer = await prepareRouteResponseTransfer(slow, "GET");
+    assertEquals(transfer.streamed, undefined);
+    assertEquals([...transfer.buffered!.body!], [7, 7]);
+  });
+
+  it("prepares a body larger than the whole-response limit as a stream", async () => {
+    const half = new Uint8Array(MAX_WORKER_RESPONSE_BODY_BYTES / 2 + 1);
+    const large = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(half);
+          controller.enqueue(half);
+          controller.close();
+        },
+      }),
+    );
+
+    const { buffered, streamed } = await prepareRouteResponseTransfer(large, "GET");
+    assertEquals(buffered, undefined);
+    assertEquals(streamed?.chunks.length, 2);
+    assertEquals(streamed?.pendingRead, null);
+    assertEquals((await streamed!.reader.read()).done, true);
+  });
+
   it("serializes a bounded response and omits the body for HEAD", async () => {
     const serialized = await serializeRouteResponse(
       new Response("hello", {

@@ -24,7 +24,7 @@ import type {
   SpanData,
   TracingExporter,
 } from "veryfront/extensions/observability";
-import { VERSION } from "veryfront/utils";
+import { VERSION } from "veryfront/internal/utils";
 
 // Captured when the extension loads, before application execution.
 const ProviderSet = Set;
@@ -1111,6 +1111,12 @@ class OtlpTracingExporter implements TracingExporter {
 
 class OpenTelemetryNodeTelemetryProvider implements NodeTelemetryProvider {
   private sdk: { shutdown(): Promise<void> } | null = null;
+
+  /** Use the same API as NodeSDK without importing the SDK in core. */
+  async loadTracingAPI() {
+    const { trace, context } = await import("@opentelemetry/api");
+    return { trace, context };
+  }
 
   async initialize(options: NodeTelemetryInitializeOptions): Promise<boolean> {
     const tracesEnabled = options.tracesEnabled ?? true;

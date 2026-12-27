@@ -10,9 +10,12 @@ import {
   type AgUiEncoderStateOptions,
   createAgUiEncoderState,
   finalizeAgUiEvents,
+  isAgUiTerminalEventName,
   mapRuntimeStreamEventToAgUiEvents,
 } from "#veryfront/agent/ag-ui/encoder.ts";
 import { resolveSchemaValidator } from "#veryfront/schemas/define.ts";
+import { CREDIT_LIMIT_KINDS } from "#veryfront/chat/credit-limit.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 
 const encoder = new TextEncoder();
@@ -47,11 +50,20 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       elapsedMs: v.number().optional(),
       emittedAt: v.number().optional(),
     });
+  // A terminal frame carries AG-UI's own `timestamp` as well, which is how a
+  // reader learns when the run finished rather than when the frame was read.
+  // It is declared only here because only these two frames are stamped with it.
+  const withTerminalTiming = (
+    shape: Record<string, Schema<unknown>>,
+  ): Schema<Record<string, unknown>> => withTiming({ ...shape, timestamp: v.number().optional() });
   const schemas: Record<string, Schema<Record<string, unknown>>> = {
     RunStarted: withTiming({
       runId: v.string().min(1),
       threadId: v.string().min(1),
       agentId: v.string().min(1),
+      // The agent's identity, as the chat wire contract reads it.
+      agentName: v.string().optional(),
+      agent_avatar_url: v.string().url().optional(),
     }),
     StateSnapshot: withTiming({ snapshot: v.record(v.string(), v.unknown()) }),
     MessagesSnapshot: withTiming({
@@ -97,6 +109,14 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       toolCallId: v.string().min(1),
       toolCallName: v.string().min(1),
       parentMessageId: v.string().min(1).optional(),
+      // The tool's declared state labels. They are resolved server-side and a
+      // browser has no second place to look, so a call whose labels are
+      // dropped here shows the inferred verb table instead of what the tool
+      // says it is doing. Declared loosely and normalized at the gate below:
+      // this allow-list is the last stop before the wire and some callers do
+      // not catch its throw, so a malformed label must be left out rather than
+      // abort the run stream.
+      display: v.unknown().optional(),
     }),
     ToolCallArgs: withTiming({ toolCallId: v.string().min(1), delta: v.string() }),
     ToolCallEnd: withTiming({ toolCallId: v.string().min(1) }),
@@ -107,8 +127,14 @@ function buildAgUiEventPayloadSchemas(): Record<string, Schema<Record<string, un
       isError: v.boolean().optional(),
     }),
     Custom: withTiming({ name: v.string().min(1), value: v.unknown() }),
-    RunError: withTiming({ code: v.string().min(1).optional(), message: v.string().min(1) }),
-    RunFinished: withTiming({
+    RunError: withTerminalTiming({
+      code: v.string().min(1).optional(),
+      message: v.string().min(1),
+      // `formatAgUiEvent` emits the validated payload. Declare the credit limit
+      // kind here so only registered kinds reach the wire.
+      limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
+    }),
+    RunFinished: withTerminalTiming({
       metadata: v.object({
         provider: v.string().optional(),
         model: v.string().optional(),
@@ -251,14 +277,38 @@ export function formatAgUiEvent(event: string, payload: Record<string, unknown>)
   const schemas = resolveAgUiEventPayloadSchemas();
   const schema = schemas[event as AgUiEventName];
   const { elapsedMs, emittedAt, ...rest } = payload;
+  const resolvedEmittedAt =
+    typeof emittedAt === "number" && Number.isInteger(emittedAt) && emittedAt >= 0
+      ? emittedAt
+      : Date.now();
+  // A terminal frame must reach the wire with AG-UI's `timestamp`: the platform
+  // reads it as the time the runtime finished the run, and falls back to its own
+  // receive time when it is missing, which charges stream backlog to the
+  // runtime. The encoder stamps it at emit time; this is the last gate, for the
+  // terminal frames composed without an encoder (a handler's catch path). Only
+  // these two names are normalized here, so a `timestamp` on any other frame is
+  // left exactly where it was.
+  const suppliedTimestamp = rest.timestamp;
+  // Bound the declared labels here, where every producer converges: the
+  // encoder normalizes its own, but a handler's catch path and the child-run
+  // relay compose this payload by hand from an upstream frame. Anything that
+  // is not plain bounded text is left out, never thrown on.
+  const display = "display" in rest ? normalizeToolDisplay(rest.display) : undefined;
   const timedPayload = {
     ...rest,
+    ...("display" in rest ? { display } : {}),
     ...(typeof elapsedMs === "number" && Number.isFinite(elapsedMs) && elapsedMs >= 0
       ? { elapsedMs }
       : {}),
-    emittedAt: typeof emittedAt === "number" && Number.isInteger(emittedAt) && emittedAt >= 0
-      ? emittedAt
-      : Date.now(),
+    emittedAt: resolvedEmittedAt,
+    ...(isAgUiTerminalEventName(event)
+      ? {
+        timestamp: typeof suppliedTimestamp === "number" &&
+            Number.isInteger(suppliedTimestamp) && suppliedTimestamp >= 0
+          ? suppliedTimestamp
+          : resolvedEmittedAt,
+      }
+      : {}),
   };
   const validatedPayload = schema ? schema.parse(timedPayload) : timedPayload;
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(validatedPayload)}\n\n`);

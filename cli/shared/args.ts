@@ -338,6 +338,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "connection",
     "expected-generation",
     "args",
+    "args-file",
     "search",
     "tool",
     "redirect-uri",
@@ -469,7 +470,6 @@ function getDocumentedFlagKind(
  */
 export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "accept-dispatch",
-  "adopt-new-deps",
   "all",
   "auto",
   "binary",
@@ -477,6 +477,7 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "cache",
   "check",
   "clear",
+  "cloud",
   "color",
   "compress",
   "debug",
@@ -494,10 +495,10 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "list",
   "microsoft",
   "ndjson",
-  "no-adopt-pins",
   "no-animation",
   "no-browser",
   "no-color",
+  "no-cloud",
   "no-compress",
   "no-gpg-sign",
   "no-hmr",
@@ -506,6 +507,7 @@ export const BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "no-ssg",
   "no-sync",
   "no-tui",
+  "no-upload-original",
   "okf-bundle",
   "open",
   "overwrite-local",
@@ -628,6 +630,7 @@ function shouldConsumeLongOptionValue(
   positionalArgs: string[],
   followingCommand: string | undefined,
 ): boolean {
+  if (key === "args-file" && next === "-") return true;
   if (isBooleanFlag(key, positionalArgs) || !isValue(next)) return false;
 
   // Before the command word is known, an unknown option has unknown arity. Do

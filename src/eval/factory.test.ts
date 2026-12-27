@@ -11,6 +11,7 @@ import {
 } from "veryfront/eval";
 import type { EvalMockToolsResolver } from "veryfront/eval";
 import type { ToolSet } from "veryfront/tool";
+import { tool } from "veryfront/tool";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 
 describe("eval/factory", () => {
@@ -141,7 +142,19 @@ describe("eval/factory", () => {
   });
 
   it("preserves static and resolver mock tools on agent eval definitions", () => {
-    const staticTools = { search_docs: {} } as unknown as ToolSet;
+    const searchDocs = tool({
+      id: "tool:search_docs",
+      description: "Search documents",
+      inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
+      execute: ({ query }) => [{ title: query }],
+    });
+    const lookupCase = tool({
+      id: "tool:lookup_case",
+      description: "Look up a case",
+      inputSchema: defineSchema((v) => v.object({ caseId: v.number() }))(),
+      execute: ({ caseId }) => ({ id: caseId }),
+    });
+    const staticTools = { search_docs: searchDocs, lookup_case: lookupCase } satisfies ToolSet;
     const resolver: EvalMockToolsResolver = () => staticTools;
 
     const staticDefinition = evalAgent({
@@ -161,6 +174,25 @@ describe("eval/factory", () => {
     assertEquals(resolverDefinition.mockTools, resolver);
     assertEquals(isEvalDefinition(staticDefinition), true);
     assertEquals(isEvalDefinition(resolverDefinition), true);
+  });
+
+  it("retains concrete tool input and output types in a tool map", async () => {
+    const tools = {
+      search_docs: tool({
+        id: "tool:search_docs",
+        description: "Search documents",
+        inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
+        execute: ({ query }) => [{ title: query }],
+      }),
+    } satisfies ToolSet;
+
+    const results: { title: string }[] = await tools.search_docs.execute({ query: "billing" });
+    assertEquals(results, [{ title: "billing" }]);
+    const checkInvalidInput = () => {
+      // @ts-expect-error Concrete tool inputs must remain checked.
+      tools.search_docs.execute({ query: 123 });
+    };
+    assertEquals(typeof checkInvalidInput, "function");
   });
 
   it("keeps the environment context of an agent eval and of each example", async () => {

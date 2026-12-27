@@ -43,6 +43,10 @@ import {
   readSchemaValidationErrors,
 } from "#veryfront/schemas/validation-errors.ts";
 import type { WorkflowExecutionError } from "../executor/output-validation.ts";
+import { PendingProjectCall } from "../executor/project-callback.ts";
+
+/** The run error code of a workflow whose step calls an agent the project does not define. */
+export const AGENT_NOT_FOUND_CODE = "AGENT_NOT_FOUND";
 
 const logger = baseLogger.component("workflow-run-control");
 
@@ -103,11 +107,14 @@ export interface WorkflowRunControlExecuteInput {
   /**
    * The final output for a completed context. A throw fails the run, with the
    * completed context, instead of completing it. Defaults to the context minus
-   * `input`.
+   * `input`. A returned `PendingProjectCall` is awaited; any other value is used as it is.
    */
-  selectOutput?(context: WorkflowContext): unknown;
-  /** Parse and validate the selected or default final output before persistence. */
-  parseOutput?(output: unknown): unknown;
+  selectOutput?(context: WorkflowContext, signal?: AbortSignal): unknown;
+  /**
+   * Parse and validate the selected or default final output before persistence. A returned
+   * `PendingProjectCall` is awaited; any other value is used as it is.
+   */
+  parseOutput?(output: unknown, signal?: AbortSignal): unknown;
   onError?(
     run: WorkflowRun,
     error: Error,
@@ -999,8 +1006,9 @@ export async function executeWorkflowRunControl(
     if (result.completed) {
       let output: unknown;
       try {
-        output = selectFinalOutput(input, result.context);
+        output = await selectFinalOutput(input, result.context, executionController.signal);
       } catch (selectionError) {
+        executionController.signal.throwIfAborted();
         // Fail with the completed context the selector saw, not the last
         // checkpoint, so the failed run keeps its final step outputs.
         const error = ensureError(selectionError);
@@ -1370,18 +1378,7 @@ async function failRun(
   if (!input.isCurrentExecution(run.id, executionController)) return false;
 
   const publicContext = toPersistedWorkflowContext(result.context);
-  const validationErrors =
-    error instanceof VeryfrontError && error.slug === "input-validation-failed"
-      ? readSchemaValidationErrors((error.context as { errors?: unknown } | undefined)?.errors)
-      : undefined;
-  const structuredError = error instanceof OutputSchemaValidationError
-    ? { code: error.code, detail: error.detail }
-    : validationErrors
-    ? {
-      code: INPUT_VALIDATION_FAILED_CODE,
-      detail: { errors: validationErrors },
-    }
-    : {};
+  const structuredError = structuredRunError(error);
   return await updateRunIfStatus(
     backend,
     run.id,
@@ -1501,21 +1498,44 @@ export function toPersistedWorkflowContext(context: WorkflowContext): WorkflowCo
   return publicContext;
 }
 
-function selectFinalOutput(
+async function selectFinalOutput(
   input: WorkflowRunControlExecuteInput,
   context: WorkflowContext,
-): unknown {
+  signal: AbortSignal,
+): Promise<unknown> {
   const publicContext = toPersistedWorkflowContext(context);
   if (!input.selectOutput) {
     const output = determineOutput(publicContext);
-    input.parseOutput?.(output);
+    const checked = input.parseOutput?.(output, signal);
+    if (checked instanceof PendingProjectCall) await checked.answer;
     return output;
   }
-  const selected = input.selectOutput(publicContext);
-  return toJsonOutput(input.parseOutput ? input.parseOutput(selected) : selected);
+  const selection = input.selectOutput(publicContext, signal);
+  const selected = selection instanceof PendingProjectCall ? await selection.answer : selection;
+  if (!input.parseOutput) return toJsonOutput(selected);
+  const parsed = input.parseOutput(selected, signal);
+  return toJsonOutput(parsed instanceof PendingProjectCall ? await parsed.answer : parsed);
 }
 
 function determineOutput(context: WorkflowContext): unknown {
   const { input: _input, _tenant: _tenant, ...rest } = context;
   return rest;
+}
+
+/** The code (and detail) a failed run records for a failure the control plane classifies. */
+function structuredRunError(error: Error): { code?: string; detail?: unknown } {
+  if (error instanceof OutputSchemaValidationError) {
+    return { code: error.code, detail: error.detail };
+  }
+  if (!(error instanceof VeryfrontError)) return {};
+  if (error.slug === "input-validation-failed") {
+    const errors = readSchemaValidationErrors(
+      (error.context as { errors?: unknown } | undefined)?.errors,
+    );
+    return errors ? { code: INPUT_VALIDATION_FAILED_CODE, detail: { errors } } : {};
+  }
+  // A step called an agent the project does not define: a person must fix the
+  // workflow, so the control plane records the code it holds a schedule on.
+  if (error.slug === "agent-not-found") return { code: AGENT_NOT_FOUND_CODE };
+  return {};
 }

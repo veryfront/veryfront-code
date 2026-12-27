@@ -1,7 +1,8 @@
 ---
 title: "veryfront/llm"
 description: "One-shot model calls."
-order: 18
+order: 19
+status: stable
 ---
 
 ## Import

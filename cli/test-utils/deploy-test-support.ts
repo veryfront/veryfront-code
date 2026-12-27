@@ -7,6 +7,7 @@
  * @module cli/test-utils/deploy-test-support
  */
 
+import { serverOwnedOmittedSourceDigest } from "../shared/deployment/server-owned-source.ts";
 import { assertEquals } from "veryfront/testing/assert";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
@@ -14,9 +15,10 @@ import {
   RELEASE_ASSET_CONTENT_TYPES,
   RELEASE_ASSET_MANIFEST_SCHEMA_VERSION,
   type ReleaseAssetManifestResponse,
-} from "veryfront/release-assets";
+} from "veryfront/internal/release-assets";
 import { computeSourceDigest, writePushReceipt } from "../shared/deployment-provenance.ts";
 import type {
+  BranchSourceSnapshot,
   DeployControlPlane,
   DeployDeployment,
   DeployEnvironment,
@@ -75,6 +77,10 @@ export function projectConfigText(): string {
  * receipt digest, so a suite that needs a file beyond the default two still
  * starts from a clean checkout: writing that file after the receipt would leave
  * uncommitted changes, which deploy now refuses as source the push never saw.
+ *
+ * The receipt records the server-owned omission the same way `veryfront push`
+ * does, so a suite that starts from a branch already carrying the dependency
+ * lockfile gets the receipt a real push would have left.
  */
 export async function createPushedProject(
   extraFiles: readonly DeployReleaseFile[] = [],
@@ -93,6 +99,7 @@ export async function createPushedProject(
     ...extraFiles,
   ];
   const sourceDigest = await computeSourceDigest(files);
+  const omitted = await serverOwnedOmittedSourceDigest(files, computeSourceDigest);
   await writePushReceipt(projectDir, {
     controlPlane: CONTROL_PLANE,
     projectId: PROJECT_ID,
@@ -100,6 +107,7 @@ export async function createPushedProject(
     branch: "main",
     commitSha,
     sourceDigest,
+    ...(omitted === undefined ? {} : { serverOwnedOmittedSourceDigest: omitted }),
     clean: true,
   });
   return { projectDir, commitSha, files };
@@ -267,6 +275,11 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     | DeployDeployment["routingConvergence"]
     | undefined = { status: "converged", acknowledged: 1, recipients: 1 };
   deploymentReadCount = 0;
+  /** The branch fingerprint `getBranchSourceSnapshot` answers; `undefined` means none. */
+  branchSourceSnapshot: string | undefined;
+  readonly branchSourceSnapshotRequests: Array<{ projectId: string; branch: string }> = [];
+  /** Never answer `getBranchSourceSnapshot` until its signal aborts. */
+  branchSourceSnapshotHangs = false;
 
   private release: DeployRelease | null = null;
   private deployment: DeployDeployment | null = null;
@@ -275,6 +288,32 @@ export class InMemoryDeployControlPlane implements DeployControlPlane {
     this.projectLookups.push(reference);
     if (this.getProjectError) throw this.getProjectError;
     return { id: PROJECT_ID, slug: PROJECT_SLUG };
+  }
+
+  async getBranchSourceSnapshot(
+    project: DeployProjectRecord,
+    branch: string,
+    signal?: AbortSignal,
+  ): Promise<BranchSourceSnapshot> {
+    this.branchSourceSnapshotRequests.push({ projectId: project.id, branch });
+    if (this.branchSourceSnapshotHangs) {
+      // A control plane that never answers: only the caller's signal ends the read.
+      await new Promise((_, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => reject(new Error("Branch source read aborted", { cause: signal.reason })),
+          { once: true },
+        );
+      });
+    }
+    return {
+      snapshot: this.branchSourceSnapshot,
+      sourceDigest: await computeSourceDigest(this.releaseFiles),
+      serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
+        this.releaseFiles,
+        computeSourceDigest,
+      ),
+    };
   }
 
   async getEnvironment(_reference: string, name: string): Promise<DeployEnvironment | null> {

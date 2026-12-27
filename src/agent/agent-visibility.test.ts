@@ -31,6 +31,16 @@ describe("agent visibility and listed", () => {
     assertEquals(resolveAgentListed(definition), false);
   });
 
+  it("uses listed alone to decide whether a legacy agent appears in the picker", () => {
+    for (const visibility of ["account", "project"]) {
+      assertEquals(resolveAgentListed(parseMarkdown(`visibility: ${visibility}\n`)), true);
+      assertEquals(
+        resolveAgentListed(parseMarkdown(`visibility: ${visibility}\nlisted: false\n`)),
+        false,
+      );
+    }
+  });
+
   it("rejects any other Markdown visibility or listed value", () => {
     assertThrows(
       () => parseMarkdown("visibility: hidden\n"),
@@ -94,5 +104,64 @@ describe("agent visibility and listed", () => {
       Error,
       'Agent "vis-bad-listed-agent" "listed" must be true or false.',
     );
+  });
+
+  it("ignores an inherited visibility or listed and freezes the own values", () => {
+    const inherited = Object.create({ visibility: "project", listed: false });
+    Object.assign(inherited, { id: "vis-inherited-agent", system: "Help." });
+    const inheritedAgent = agent(inherited);
+    assertEquals(inheritedAgent.config.visibility, undefined);
+    assertEquals(inheritedAgent.config.listed, undefined);
+    assertEquals(resolveAgentVisibility(inheritedAgent.config), "account");
+
+    const ownAgent = agent({
+      id: "vis-frozen-agent",
+      system: "Help.",
+      visibility: "project",
+      listed: false,
+    });
+    const config = ownAgent.config as { visibility?: string; listed?: boolean };
+    assertThrows(() => {
+      config.visibility = "account";
+    }, TypeError);
+    assertThrows(() => {
+      config.listed = true;
+    }, TypeError);
+    assertEquals(ownAgent.config.visibility, "project");
+  });
+
+  it("pins omitted fields and ignores non-enumerable ones", () => {
+    const hidden = { id: "vis-hidden-agent", system: "Help." };
+    Object.defineProperty(hidden, "listed", { value: false });
+    const hiddenAgent = agent(hidden);
+    assertEquals(hiddenAgent.config.listed, undefined);
+    const config = hiddenAgent.config as { visibility?: string };
+    assertThrows(() => {
+      config.visibility = "project";
+    }, TypeError);
+    assertEquals(Object.keys(hiddenAgent.config).includes("listed"), false);
+  });
+
+  for (const options of [{}, { eagerTools: [] }]) {
+    const eager = "eagerTools" in options;
+    it(`rejects a visibility getter without reading it (eager loading: ${eager})`, () => {
+      let reads = 0;
+      const config = { id: `vis-getter-agent-${eager}`, system: "Help.", ...options };
+      Object.defineProperty(config, "visibility", {
+        enumerable: true,
+        get() {
+          reads++;
+          return "account";
+        },
+      });
+      assertThrows(() => agent(config), Error, '"visibility" must be a plain value.');
+      assertEquals(reads, 0);
+    });
+  }
+
+  it("rejects a listed accessor without an agent ID", () => {
+    const config = { system: "Help." };
+    Object.defineProperty(config, "listed", { enumerable: true, get: () => false });
+    assertThrows(() => agent(config), Error, 'Agent "listed" must be a plain value.');
   });
 });

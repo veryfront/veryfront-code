@@ -890,6 +890,55 @@ jobs:
                 : "An automated review request for this head commit already exists.",
             );
 
+  # Two different PRs can finish simultaneously and both find the same
+  # refusal. Serialize discovery through the final comment across the repo.
+  quota_recovery:
+    name: request reviews after Codex quota recovery
+    needs: review
+    if: >-
+      !cancelled() && needs.review.result == 'success' &&
+      (github.event_name == 'workflow_run' ||
+       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+        startsWith(github.event.comment.body, '<!-- codex-review-receipt:v1 -->')))
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    concurrency:
+      group: automated-review-quota-recovery
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Recover quota-refused reviews
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PULL_NUMBER: ${{ needs.review.outputs.pull_number }}
+        with:
+          script: |
+            const { data: file } = await github.rest.repos.getContent({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path: "scripts/ci/automated-review-gate.mjs",
+              ref: context.payload.repository.default_branch,
+            });
+            if (
+              file?.type !== "file" || file.encoding !== "base64" ||
+              typeof file.content !== "string"
+            ) throw new Error("Trusted review gate content is malformed");
+            const gateUrl = `data:text/javascript;base64,${
+              Buffer.from(file.content, "base64").toString("base64")
+            }`;
+            const { retryQuotaRefusedReviews } = await import(gateUrl);
+            const requested = await retryQuotaRefusedReviews({
+              github,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pullNumber: Number(process.env.PULL_NUMBER),
+              receipt: context.eventName === "issue_comment" ? context.payload.comment : undefined,
+            });
+            core.notice(`Recovered ${requested.length} quota-refused review(s): ${requested.join(", ")}`);
+
   invalidate:
     name: invalidate unverified review proof
     # A reconciliation event is consumed by the run that observes it. If the

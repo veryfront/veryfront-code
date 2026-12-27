@@ -9,7 +9,7 @@ import { REQUEST_TIMEOUT_MS } from "#cli/shared/constants";
 import {
   DASHBOARD_CSRF_HEADER_NAME,
   DASHBOARD_SESSION_PATH,
-} from "veryfront/extensions/dev-ui/protocol";
+} from "veryfront/internal/extensions/dev-ui/protocol";
 
 const MAX_RETRIES = 2;
 const RETRY_DELAYS_MS = [200, 500];

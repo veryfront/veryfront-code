@@ -159,6 +159,25 @@
           }
         }
       }
+    },
+    {
+      "id": "cohere__get_embed_job",
+      "name": "Get Embed Job",
+      "description": "Get embed job status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.cohere.com/v1/embed-jobs/{id}",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "path",
+            "description": "Embed job ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

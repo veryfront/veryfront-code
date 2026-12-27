@@ -197,7 +197,6 @@ describe("schedule command", () => {
         `${projectDir}/veryfront.json`,
         JSON.stringify({
           apiUrl: TEST_PUBLIC_API_ORIGIN,
-          apiToken: "config-token",
           projectSlug: "json-only-project",
         }) + "\n",
       );
@@ -206,8 +205,8 @@ describe("schedule command", () => {
         "export default nope(",
       );
 
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
       Deno.env.delete("VERYFRONT_PROJECT_SLUG");
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
@@ -262,10 +261,10 @@ describe("schedule command", () => {
       assertEquals(
         requests.map((request) => new Headers(request.init?.headers).get("Authorization")),
         [
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
-          "Bearer config-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
+          "Bearer shell-token",
         ],
       );
       const createRunBody = JSON.parse(String(requests[2]?.init?.body));
@@ -302,7 +301,10 @@ describe("schedule command", () => {
     }
   });
 
-  it("activates a pushed schedule without importing local runtime source", async () => {
+  async function assertActivationJson(
+    materializedId: string | null | undefined,
+    expected: { created?: boolean },
+  ) {
     const projectDir = await makeTempDirWithOptions({ prefix: "vf-schedule-activate-" });
     const configHome = await makeTempDirWithOptions({
       prefix: "vf-schedule-activate-config-home-",
@@ -329,6 +331,7 @@ describe("schedule command", () => {
           source_trigger_id: "weekday-digest",
           source_path: "schedules/weekday-digest.ts",
           source_hash: "source-hash",
+          materialized_schedule_id: materializedId,
         }],
         diagnostics: [],
       }),
@@ -342,7 +345,7 @@ describe("schedule command", () => {
           source_trigger_id: "weekday-digest",
           timeout_seconds: 300,
         },
-      }, 201),
+      }, materializedId === scheduleId ? 200 : 201),
     ];
     const output: string[] = [];
     const sentinelKey = `__vfScheduleConfigExecuted_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -357,12 +360,11 @@ describe("schedule command", () => {
         `${projectDir}/veryfront.json`,
         JSON.stringify({
           apiUrl: TEST_PUBLIC_API_ORIGIN,
-          apiToken: "config-token",
           projectSlug: "json-only-project",
         }) + "\n",
       );
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_API_TOKEN");
+      Deno.env.set("VERYFRONT_API_URL", TEST_PUBLIC_API_ORIGIN);
+      Deno.env.set("VERYFRONT_API_TOKEN", "shell-token");
       Deno.env.delete("VERYFRONT_PROJECT_SLUG");
       Deno.env.set("XDG_CONFIG_HOME", configHome);
       _resetEnvironmentConfig();
@@ -407,6 +409,7 @@ describe("schedule command", () => {
             sourceTriggerId: "weekday-digest",
             name: "Weekday digest",
             status: "active",
+            ...expected,
           }],
         },
       });
@@ -415,20 +418,40 @@ describe("schedule command", () => {
       await Deno.remove(projectDir, { recursive: true });
       await Deno.remove(configHome, { recursive: true });
     }
+  }
+
+  it("activates a pushed schedule without importing local runtime source", async () => {
+    await assertActivationJson(undefined, {});
+  });
+
+  it("reports a new schedule in activation JSON", async () => {
+    await assertActivationJson(null, { created: true });
+  });
+
+  it("reports a reused schedule in activation JSON", async () => {
+    await assertActivationJson(scheduleId, { created: false });
   });
 
   it("tells the user what each activation status means", () => {
     const schedule = { scheduleId, sourceTriggerId: "weekday-digest", name: "Weekday digest" };
     assertEquals(
+      describeActivatedSchedule({ ...schedule, status: "active", created: true }),
+      'Schedule "weekday-digest" is now active.',
+    );
+    assertEquals(
+      describeActivatedSchedule({ ...schedule, status: "active", created: false }),
+      'Schedule "weekday-digest" was already active.',
+    );
+    assertEquals(
       describeActivatedSchedule({ ...schedule, status: "active" }),
       'Schedule "weekday-digest" is active.',
     );
     assertEquals(
-      describeActivatedSchedule({ ...schedule, status: "paused" }),
+      describeActivatedSchedule({ ...schedule, status: "paused", created: false }),
       'Schedule "weekday-digest" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.',
     );
     assertEquals(
-      describeActivatedSchedule({ ...schedule, status: "deleting" }),
+      describeActivatedSchedule({ ...schedule, status: "deleting", created: false }),
       'Schedule "weekday-digest" is being deleted. Run `veryfront schedule activate weekday-digest` after the deletion finishes.',
     );
   });

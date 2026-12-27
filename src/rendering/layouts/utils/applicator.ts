@@ -1,3 +1,4 @@
+import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { rendererLogger } from "#veryfront/utils";
@@ -133,7 +134,7 @@ export function applyLayoutsESM(
             spanAttrs,
           );
         } catch (e) {
-          logger.error("Failed to apply nested layout:", e);
+          logger.error("Failed to apply nested layout:", contentSourceDiagnostic(e) ?? e);
           throw e;
         }
       }

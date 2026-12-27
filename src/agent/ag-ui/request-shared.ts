@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { INVALID_ARGUMENT, VeryfrontError } from "#veryfront/errors";
 import {
   isRequestBodyTooLargeError,
@@ -6,12 +7,20 @@ import {
 } from "#veryfront/security/input-validation/limits.ts";
 import { assertNativeRequestDefaults } from "#veryfront/security/http/native-request-processing.ts";
 import { inheritIngressCredentials } from "#veryfront/security/http/ingress-credentials.ts";
+import { inheritLocalAdmission } from "#veryfront/security/http/application-request.ts";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
 const JsonParse = JSON.parse;
 const NativeRequest = Request;
-const RequestBodyGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "body")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestBody = captureInheritedGetter<ReadableStream | null>(
+  NativeRequest.prototype,
+  "body",
+  "Request",
+);
 const fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true });
 const FatalUtf8Decode = (bytes: Uint8Array): string => fatalUtf8Decoder.decode(bytes);
 
@@ -34,7 +43,7 @@ export async function boundAgUiRequestBody(
   requireUtf8Body = false,
 ): Promise<Request | Response> {
   return await parseAgUiJsonRequestOrError(async () => {
-    if (allowEmptyBody && IntrinsicReflectApply(RequestBodyGet, request, []) === null) {
+    if (allowEmptyBody && readRequestBody(request) === null) {
       return request;
     }
     const body = await readBodyBytesWithLimit(request, AG_UI_MAX_REQUEST_BODY_BYTES);
@@ -45,10 +54,17 @@ export async function boundAgUiRequestBody(
     // The bytes are a BufferSource; the cast only narrows the buffer-backing
     // type parameter that `BodyInit` spells more strictly than the reader does.
     // The copy reads the same ingress credentials as the request it replaces.
-    return inheritIngressCredentials(
+    const bounded = inheritIngressCredentials(
       request,
       new NativeRequest(request, { body: body as BodyInit }),
     );
+    // Transport provenance is keyed by request identity, so the replacement no
+    // longer answers for the peer the host admitted. The host built it from the
+    // request it replaces, so it carries the same local-control verdict: without
+    // this, bounding a `veryfront dev` chat request strands its approval channel
+    // and every gated tool call fails closed instead of asking the developer.
+    inheritLocalAdmission(request, bounded);
+    return bounded;
   }, errorLabel);
 }
 

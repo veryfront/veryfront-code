@@ -29,6 +29,10 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import {
+  type AdmitExecutorToolCall,
+  bindToolCallAdmissionOwner,
+} from "#veryfront/runtime/tool-call-admission-dispatch.ts";
 import { createExecutorChannel, type ExecutorOperation } from "../executor/channel.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
@@ -52,6 +56,7 @@ import { createExecutorDiscovery } from "#veryfront/agent/hosted/executor-discov
 import { createExecutorRuntimePreparation } from "#veryfront/agent/hosted/executor-runtime-prepare.ts";
 import { createExecutorProjectToolRuntime } from "#veryfront/agent/hosted/executor-project-runtime.ts";
 import { tool } from "#veryfront/tool/factory.ts";
+import { role } from "#veryfront/tool/approval.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { createTrustedManagedRuntime } from "#veryfront/agent/hosted/trusted-managed-runtime.ts";
@@ -609,7 +614,7 @@ function readReferenceResult(value: unknown): { error?: string; content?: string
   return { ...(error ? { error } : {}), ...(content ? { content } : {}) };
 }
 
-function observationPersistence(projectId = owner.projectId) {
+function observationPersistence(projectId = owner.projectId, observe = true) {
   const bodies: Record<string, unknown>[] = [];
   let cursor = 0;
   const persistence = createManagedBrokerPersistence({
@@ -630,7 +635,7 @@ function observationPersistence(projectId = owner.projectId) {
     },
     modelId,
     resolveProvider: () => "provider",
-    runtimeObservations: { projectId: projectId },
+    ...(observe ? { runtimeObservations: { projectId: projectId } } : {}),
     fetch: async (_input, init) => {
       const body = await new Request(_input, init).json();
       bodies.push(body);
@@ -802,6 +807,47 @@ describe("managed executor broker", () => {
       await persistence.cleanup();
     }
   });
+
+  for (const observe of [true, false]) {
+    it(`sends the persisted run's canonical id to the executor (runtime observations: ${observe})`, async () => {
+      // Without exact capture no model call is persisted; only the stream request matters.
+      const f = fixture({ completeStream: true, skipModelRequest: !observe });
+      const { persistence } = observationPersistence(owner.projectId, observe);
+      configureCanonical(f.input, persistence.modelRunEventSink, persistence.bindSessionOwnedWork);
+      f.input.installation.grant.execution = {
+        kind: "canonical",
+        projectId: owner.projectId,
+        conversationId: "00000000-0000-4000-8000-000000000001",
+        runId: "run-1",
+        messageId: "00000000-0000-4000-8000-000000000002",
+        providerReplay: "disabled",
+      };
+      if (observe) f.input.model.modelCallCaptureReceipts = true;
+      f.input.installation.capabilities.projectSteering = "steering";
+      f.input.state.prepareProjectSteering = ({ definition }) =>
+        Promise.resolve({ agent: definition });
+      f.input.state.refreshProjectSteering = () => "Work";
+      const broker = createManagedExecutorBroker({ maxActive: 1 });
+      let runtime: Awaited<ReturnType<typeof broker.start>> | undefined;
+      try {
+        runtime = await broker.start(f.input);
+        runtime.accept({ kind: "execution" });
+        const stream = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        await Array.fromAsync(stream.toUIMessageStream());
+        const request = f.streamInputs.at(-1);
+        assert(request && typeof request === "object" && !Array.isArray(request));
+        assertEquals(request.canonicalRunId, canonicalTestRunId);
+      } finally {
+        await runtime?.close("completed");
+        await broker.shutdown();
+        await broker.settled;
+        await persistence.cleanup();
+      }
+    });
+  }
 
   it("enables the producer from an exact runtime-observation persistence sink", async () => {
     const stepId = "22222222-2222-4222-8222-222222222222";
@@ -1763,17 +1809,21 @@ function trustedFixture(
   agentOptions: {
     knowledge?: true;
     approval?: true;
+    /** The agent asks approval for the project tool by its own `toolApproval` rule instead. */
+    agentApproval?: true;
     executionProfile?: "project-tools";
     sourceIntegrationPolicy?:
       import("#veryfront/integrations/source-policy.ts").SourceIntegrationPolicyManifest;
     withoutSourcePolicy?: boolean;
+    /** The allocation's lifetime and hard deadline; two minutes by default. */
+    hardDeadlineMs?: number;
   } = {},
 ) {
   const f = fixture({
     owner: scope.owner,
     executionProfile: agentOptions.executionProfile,
-    allocationLifetimeMs: 120_000,
-    hardDeadlineMs: 120_000,
+    allocationLifetimeMs: agentOptions.hardDeadlineMs ?? 120_000,
+    hardDeadlineMs: agentOptions.hardDeadlineMs ?? 120_000,
   });
   const privateMarker = "synthetic-private-broker-runtime";
   const steeringEntered = Promise.withResolvers<void>();
@@ -1867,7 +1917,7 @@ function trustedFixture(
         installedAgentEntrypoint = input.agentEntrypoint;
         const registered = tool({
           id: "inspect",
-          ...(agentOptions.approval ? { approval: {} } : {}),
+          ...(agentOptions.approval ? { approval: { approvers: [role("admin")] } } : {}),
           description: "Inspect an approved argument",
           inputSchema: defineSchema((v) => v.object({ query: v.string() }))(),
           execute: (args, call) => {
@@ -1896,6 +1946,9 @@ function trustedFixture(
                     system: "Use the project tool",
                     tools: includeHost ? { inspect: true, "host-private": true } : true,
                     skills: false,
+                    ...(agentOptions.agentApproval
+                      ? { toolApproval: [{ tools: ["inspect"], approvers: [role("admin")] }] }
+                      : {}),
                     ...(agentOptions.knowledge === undefined
                       ? {}
                       : { knowledge: agentOptions.knowledge }),
@@ -2173,7 +2226,10 @@ describe("broker-local trusted runtime", () => {
         runId: "run-1",
         apiUrl: "https://approval.example.test",
         authToken: "synthetic-private-approval-token",
-        fetch: ((_url, init) => {
+        fetch: ((url, init) => {
+          if (String(url).endsWith("/approval-requirements")) {
+            return Promise.resolve(Response.json({ data: [] }));
+          }
           assertEquals(f.executions, 0, "Approval request must precede authored Tool execution");
           requests++;
           assertEquals(
@@ -2202,6 +2258,34 @@ describe("broker-local trusted runtime", () => {
       assertEquals(f.executions, approved ? 1 : 0);
       assertEquals(f.projectWire.includes("synthetic-private-approval-token"), false);
       assertEquals(f.projectWire.includes("requestToolApproval"), false);
+    });
+  }
+
+  for (const route of ["tool", "agent"] as const) {
+    it(`asks no checker when the session stops too soon to wait for one, and says nobody approved in time (${route} approval)`, async () => {
+      // A minute less a second of session left: less than the minute a wait leaves for the report.
+      const f = trustedFixture(undefined, false, undefined, undefined, undefined, {
+        ...(route === "tool" ? { approval: true as const } : { agentApproval: true as const }),
+        hardDeadlineMs: 59_000,
+      });
+      let requests = 0;
+      registerHostedToolApprovalCapability(f.input, {
+        runId: "run-1",
+        apiUrl: "https://approval.example.test",
+        authToken: "synthetic-private-approval-token",
+        fetch: ((url) => {
+          // The account's rules are read before the call; that asks nobody.
+          if (String(url).endsWith("/approval-requirements")) {
+            return Promise.resolve(Response.json({ data: [] }));
+          }
+          requests++;
+          return Promise.reject(new Error("no checker is asked"));
+        }) as typeof fetch,
+      });
+      const chunks = await drainTrustedFixture(f);
+      assertEquals(requests, 0);
+      assertEquals(f.executions, 0);
+      assertStringIncludes(JSON.stringify(chunks), "Nobody approved the inspect call in time.");
     });
   }
 
@@ -2462,7 +2546,7 @@ describe("broker-local trusted runtime", () => {
 
   it("shares one call allowance across host and project tools", async () => {
     const f = trustedFixture(undefined, true);
-    f.input.tools.maxCalls = 6;
+    f.input.tools.maxCalls = 5;
     await drainTrustedFixture(f);
     assertEquals(f.hostCalls, 1);
     assertEquals(f.executions, 0);
@@ -2578,6 +2662,31 @@ describe("broker-local trusted runtime", () => {
       }
     });
   }
+  it("checks a trusted runtime's tool-call admission writer against its grant before allocation", async () => {
+    const unbound: AdmitExecutorToolCall = () => Promise.reject(new Error("not admitted"));
+    const otherRun: AdmitExecutorToolCall = () => Promise.reject(new Error("not admitted"));
+    bindToolCallAdmissionOwner(otherRun, {
+      runId: "another-run",
+      canonicalRunId: canonicalTestRunId,
+      projectId: owner.projectId,
+    });
+    for (const admitToolCall of [unbound, otherRun]) {
+      const f = trustedFixture();
+      f.input.tools.admitToolCall = admitToolCall;
+      const broker = createTrustedManagedExecutorBroker({ maxActive: 1 });
+      try {
+        await assertRejects(
+          () => broker.start(f.input),
+          TypeError,
+          "Tool-call admission writer does not match its execution grant",
+        );
+        assertEquals(f.calls, []);
+      } finally {
+        await broker.shutdown();
+        await broker.settled;
+      }
+    }
+  });
   it("rejects project tool authority outside the normalized grant before allocation", async () => {
     const f = trustedFixture();
     Object.assign(f.input, {
@@ -2932,4 +3041,106 @@ Deno.test("prepared source refuses an older executor without source-policy suppo
     await broker.settled;
     await f.peerCleanup;
   }
+});
+
+// Last in this file: once a run confirmed starts, the process refuses approved calls that cannot.
+describe("confirmed starts of approved calls in broker runs", () => {
+  /** Runs the agent, which calls one project tool, and returns what the platform and the tool saw. */
+  async function run(
+    asks: { approval?: true; agentApproval?: true },
+    answerStart?: (body: { attempt_id: string }) => Response,
+  ): Promise<string[]> {
+    const events: string[] = [];
+    const f = trustedFixture(
+      undefined,
+      false,
+      () => {
+        events.push("ran");
+        return Promise.resolve({ ok: true });
+      },
+      undefined,
+      undefined,
+      asks,
+    );
+    const ids: string[] = [];
+    registerHostedToolApprovalCapability(f.input, {
+      runId: "run-1",
+      approvalRunId: canonicalTestRunId,
+      apiUrl: "https://approval.example.test",
+      authToken: "synthetic-private-approval-token",
+      confirmStarts: answerStart !== undefined,
+      fetch: ((url, init) => {
+        if (String(url).endsWith("/approval-requirements")) {
+          return Promise.resolve(Response.json({ data: [] }));
+        }
+        const body = JSON.parse(String(init?.body));
+        if (String(url).endsWith("/approved-calls/start")) {
+          assertEquals(
+            new URL(String(url)).pathname,
+            `/runs/${canonicalTestRunId}/approved-calls/start`,
+          );
+          assertEquals(
+            new Headers(init?.headers).get("authorization"),
+            "Bearer synthetic-private-approval-token",
+          );
+          const named = body.input_request_ids.map((id: string) => ids.indexOf(id) + 1);
+          events.push(`start of ${named.join(" and ")}`);
+          return Promise.resolve(answerStart!(body));
+        }
+        ids.push(crypto.randomUUID());
+        events.push(`approval ${ids.length}`);
+        return Promise.resolve(Response.json({
+          ...body,
+          input_request_id: ids[ids.length - 1],
+          status: "submitted",
+          response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
+        }, { status: 201 }));
+      }) as typeof fetch,
+    });
+    await drainTrustedFixture(f);
+    return events;
+  }
+  const confirmed = ({ attempt_id }: { attempt_id: string }) => Response.json({ attempt_id });
+  const alreadyStarted = () => Response.json({ code: "approval_already_started" }, { status: 409 });
+  const routes = [
+    ["the tool's own approval", { approval: true }],
+    ["an agent rule", { agentApproval: true }],
+  ] as const;
+
+  for (const [name, asks] of routes) {
+    it(`asks for no confirmation while the setting is off (${name})`, async () => {
+      assertEquals(await run(asks), ["approval 1", "ran"]);
+    });
+  }
+
+  describe("with the setting on", () => {
+    for (const [name, asks] of routes) {
+      it(`runs a project tool only once its start is confirmed (${name})`, async () => {
+        assertEquals(await run(asks, confirmed), ["approval 1", "start of 1", "ran"]);
+      });
+      it(`does not run a project tool that another attempt started (${name})`, async () => {
+        assertEquals(await run(asks, alreadyStarted), ["approval 1", "start of 1"]);
+      });
+    }
+    // The tool asks once the call reached its executor, and may decide per call not to ask at all.
+    it("confirms the approval of an agent rule before the tool asks for its own", async () => {
+      const both = { approval: true, agentApproval: true } as const;
+      assertEquals(await run(both, confirmed), [
+        "approval 1",
+        "start of 1",
+        "approval 2",
+        "start of 2",
+        "ran",
+      ]);
+      assertEquals(await run(both, alreadyStarted), ["approval 1", "start of 1"]);
+    });
+    it("does not run a project tool on a platform that cannot confirm starts", async () => {
+      const unsupported = () =>
+        Response.json({ detail: "Route not found: POST /start" }, { status: 404 });
+      assertEquals(await run({ approval: true }, unsupported), ["approval 1", "start of 1"]);
+    });
+    it("asks for no confirmation of a call without an approval", async () => {
+      assertEquals(await run({}, confirmed), ["ran"]);
+    });
+  });
 });

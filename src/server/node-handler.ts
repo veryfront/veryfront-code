@@ -1,4 +1,5 @@
 import { serverLogger } from "#veryfront/utils";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { recordNodeIncomingRequestPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 
 type NodeRequest = import("node:http").IncomingMessage;
@@ -113,7 +114,7 @@ async function handleNodeRequest(
 
     const response = await handler(request);
     if (req.aborted || res.destroyed) {
-      await response.body?.cancel(new DOMException("HTTP client disconnected", "AbortError"));
+      await response.body?.cancel(createClientDisconnectedError());
       return;
     }
     if (response.status === 101) return;

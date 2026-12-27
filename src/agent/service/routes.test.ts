@@ -1966,3 +1966,40 @@ it("bounds an opaque cancellation body without decoding it", async () => {
     tracker.reset();
   }
 });
+
+it("keeps registered MCP server tools in a verified grant (#4640)", async () => {
+  const { routeSet, preparedRequests } = createRouteSet({
+    verifyRunEventAppendToken: () =>
+      Promise.resolve({
+        verified: true,
+        integrationTools: ["outlook__list_emails", "acme-crm__searchContacts", "Acme__search"],
+      }),
+  });
+
+  const response = await routeSet.handleDurableChatRunExecuteRequest({
+    request: createAuthenticatedRequest(
+      "/api/runs",
+      {
+        messages: [],
+        context: {
+          conversationId: "00000000-0000-4000-8000-000000000001",
+          projectId: "00000000-0000-4000-8000-000000000005",
+          branchId: null,
+        },
+        durableRootRun: {
+          runId: "run-1",
+          messageId: "00000000-0000-4000-8000-000000000002",
+        },
+      },
+      "POST",
+      { "X-Veryfront-Run-Event-Token": "verified-event-token" },
+    ),
+  });
+
+  assertEquals(response.status, 202);
+  // A server's tool keeps its own spelling; an uppercase slug is never a registered server.
+  assertEquals(preparedRequests[0]?.serverResolvedIntegrationToolNames, [
+    "outlook__list_emails",
+    "acme-crm__searchContacts",
+  ]);
+});

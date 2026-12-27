@@ -564,6 +564,81 @@ describe("internal-agents/ag-ui-sse", () => {
     );
   });
 
+  it("carries a declared tool display label through the payload allow-list to the wire", () => {
+    // The encoder resolves a tool's declared labels server-side and stamps them
+    // on ToolCallStart; the browser has no second source for them. The
+    // allow-list returns only declared keys, so an undeclared `display` is
+    // dropped here and every call falls back to the inferred verb table.
+    const payload = new TextDecoder().decode(
+      formatAgUiEvent("ToolCallStart", {
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolCallName: CANONICAL_TOOL_NAME,
+        display: { running: "Searching the book", done: "Searched the book" },
+        emittedAt: 8,
+      }),
+    );
+
+    assertEquals(
+      payload,
+      `event: ToolCallStart\ndata: {"toolCallId":"${CANONICAL_TOOL_CALL_ID}",` +
+        `"toolCallName":"${CANONICAL_TOOL_NAME}","display":{"running":"Searching the book",` +
+        '"done":"Searched the book"},"emittedAt":8}\n\n',
+    );
+  });
+
+  it("drops a malformed display label instead of aborting the run stream", () => {
+    // This gate is the last one before the wire and some callers do not catch
+    // it, so a label that is not plain bounded text is left out rather than
+    // thrown on -- the same trade this file makes for a missing toolCallName.
+    const payload = new TextDecoder().decode(
+      formatAgUiEvent("ToolCallStart", {
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolCallName: CANONICAL_TOOL_NAME,
+        display: { running: 42, done: "x".repeat(513), failed: "   " },
+        emittedAt: 8,
+      }),
+    );
+
+    assertEquals(
+      payload,
+      `event: ToolCallStart\ndata: {"toolCallId":"${CANONICAL_TOOL_CALL_ID}",` +
+        `"toolCallName":"${CANONICAL_TOOL_NAME}","emittedAt":8}\n\n`,
+    );
+  });
+
+  it("keeps a declared tool display label from the encoder to the public decoder", () => {
+    // The whole deployed path in one assertion: the runtime resolves the
+    // labels, the encoder stamps them, this allow-list lets them onto the SSE,
+    // and the browser's decoder hands them to the chat UI as a tool part.
+    const state = createStreamTransformState({ nowMs: null, epochMs: null });
+    const decoderState = createAgUiChatEventDecoderState();
+
+    mapRuntimeEventToAgUi(state, { type: "message-start", messageId: "assistant-runtime" });
+    const sse = mapRuntimeEventToAgUi(state, {
+      type: "tool-input-start",
+      toolCallId: CANONICAL_TOOL_CALL_ID,
+      toolName: CANONICAL_TOOL_NAME,
+      display: { running: "Searching the book", done: "Searched the book" },
+    })
+      .map((entry) => new TextDecoder().decode(formatAgUiEvent(entry.event, entry.payload)))
+      .join("");
+
+    const decoded = decodeAgUiSseChunk(decoderState, sse).events.flatMap((entry) =>
+      entry.chatEvents
+    );
+
+    assertEquals(
+      decoded.filter((event) => event.type === "tool-input-start"),
+      [{
+        type: "tool-input-start",
+        toolCallId: CANONICAL_TOOL_CALL_ID,
+        toolName: CANONICAL_TOOL_NAME,
+        display: { running: "Searching the book", done: "Searched the book" },
+        providerExecuted: true,
+      }],
+    );
+  });
+
   it("carries elapsedMs through to the wire without widening the allow-list", () => {
     // These payload schemas are an allow-list and `parse` returns only what
     // they declare, so a stamped field missing from a schema is dropped
@@ -640,6 +715,45 @@ describe("internal-agents/ag-ui-sse", () => {
     );
   });
 
+  it("sends AG-UI's timestamp on the frames that end a run", () => {
+    // veryfront-issue-inbox#5773. The payload allow-list returns only what it
+    // declares, so a stamp the encoder writes is dropped here unless the schema
+    // names it -- which is how elapsedMs went missing through two releases.
+    // Both halves are pinned: the encoder's stamp survives, and a terminal
+    // frame composed without an encoder (a handler's catch path) still gets one.
+    const supplied = new TextDecoder().decode(
+      formatAgUiEvent("RunFinished", { metadata: {}, timestamp: 1_786_000_000_123 }),
+    );
+    assertEquals(
+      supplied.includes('"timestamp":1786000000123'),
+      true,
+      `the encoder's emit time must reach the wire, got ${JSON.stringify(supplied)}`,
+    );
+
+    const before = Date.now();
+    const unstamped = new TextDecoder().decode(
+      formatAgUiEvent("RunError", { code: "STREAM_ERROR", message: "Stream failed" }),
+    );
+    const after = Date.now();
+    const timestamp = Number(/"timestamp":(\d+)/.exec(unstamped)?.[1]);
+    assertEquals(
+      Number.isInteger(timestamp) && timestamp >= before && timestamp <= after,
+      true,
+      `an unstamped terminal frame must be stamped at send time, got ${
+        JSON.stringify(unstamped)
+      } outside [${before}, ${after}]`,
+    );
+
+    const nonTerminal = new TextDecoder().decode(
+      formatAgUiEvent("StepStarted", { stepName: "step-1", timestamp: 1_786_000_000_123 }),
+    );
+    assertEquals(
+      nonTerminal.includes("timestamp"),
+      false,
+      `only terminal frames carry timestamp, got ${JSON.stringify(nonTerminal)}`,
+    );
+  });
+
   it("accepts extension event tokens without weakening SSE framing", () => {
     const payload = formatAgUiEvent("Done.custom-v1", { ok: true, emittedAt: 8 });
 
@@ -703,7 +817,7 @@ describe("internal-agents/ag-ui-sse", () => {
 
     assertEquals(
       new TextDecoder().decode(payload),
-      'event: RunFinished\ndata: {"metadata":{"provider":"veryfront-cloud","model":"anthropic/claude-sonnet-4-6","inputTokens":12,"outputTokens":8,"totalTokens":20,"cachedInputTokens":4,"cacheCreationInputTokens":6,"cacheReadInputTokens":4,"reasoningTokens":2,"billableInputTokens":10,"billableOutputTokens":7,"costUsd":0.002,"providerInputCostUsd":0.001,"providerOutputCostUsd":0.0005,"providerCostUsd":0.0015,"veryfrontInputChargeUsd":0.0012,"veryfrontOutputChargeUsd":0.0007,"veryfrontChargeUsd":0.0019,"veryfrontBilledUsd":0.002,"costCredits":2,"costSource":"gateway","billingMode":"deferred","usageCaptureStatus":"complete","finishReason":"stop"},"emittedAt":8}\n\n',
+      'event: RunFinished\ndata: {"metadata":{"provider":"veryfront-cloud","model":"anthropic/claude-sonnet-4-6","inputTokens":12,"outputTokens":8,"totalTokens":20,"cachedInputTokens":4,"cacheCreationInputTokens":6,"cacheReadInputTokens":4,"reasoningTokens":2,"billableInputTokens":10,"billableOutputTokens":7,"costUsd":0.002,"providerInputCostUsd":0.001,"providerOutputCostUsd":0.0005,"providerCostUsd":0.0015,"veryfrontInputChargeUsd":0.0012,"veryfrontOutputChargeUsd":0.0007,"veryfrontChargeUsd":0.0019,"veryfrontBilledUsd":0.002,"costCredits":2,"costSource":"gateway","billingMode":"deferred","usageCaptureStatus":"complete","finishReason":"stop"},"timestamp":8,"emittedAt":8}\n\n',
     );
   });
 
@@ -719,7 +833,8 @@ describe("internal-agents/ag-ui-sse", () => {
 
     assertEquals(
       new TextDecoder().decode(payload),
-      'event: RunFinished\ndata: {"metadata":{"inputTokens":12,"cacheCreationInputTokens":1000,"cacheCreation1hInputTokens":600},"emittedAt":8}\n\n',
+      'event: RunFinished\ndata: {"metadata":{"inputTokens":12,"cacheCreationInputTokens":1000,' +
+        '"cacheCreation1hInputTokens":600},"timestamp":8,"emittedAt":8}\n\n',
     );
   });
 

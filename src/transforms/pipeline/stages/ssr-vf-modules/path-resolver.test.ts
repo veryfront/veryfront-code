@@ -263,6 +263,51 @@ describe("resolveFrameworkFile", () => {
 });
 
 describe("resolveRelativeFrameworkImport", () => {
+  it("resolves published runtime helpers from the bundled MLflow npm entry", async () => {
+    const sourcePath = join(FRAMEWORK_ROOT, "extensions/ext-eval-report-mlflow/src/index.js");
+    const fs = createMockFs({});
+    for (const helper of ["_dnt.polyfills.js", "_dnt.shims.js", "deno.js"]) {
+      const helperPath = join(FRAMEWORK_ROOT, helper);
+      assertEquals(
+        await resolveRelativeFrameworkImport(
+          `../../../${helper}`,
+          sourcePath,
+          fs,
+          (path) => Promise.resolve(path === helperPath),
+        ),
+        helperPath,
+      );
+    }
+  });
+
+  it("does not probe arbitrary root files from the bundled npm entry or other entries", async () => {
+    const fs = createMockFs({});
+    const probes: string[] = [];
+    const exists = (path: string) => {
+      probes.push(path);
+      return Promise.resolve(true);
+    };
+    assertEquals(
+      await resolveRelativeFrameworkImport(
+        "../../../package.json",
+        join(FRAMEWORK_ROOT, "extensions/ext-eval-report-mlflow/src/index.js"),
+        fs,
+        exists,
+      ),
+      null,
+    );
+    assertEquals(
+      await resolveRelativeFrameworkImport(
+        "../../../_dnt.polyfills.js",
+        join(FRAMEWORK_ROOT, "extensions/ext-other/src/index.js"),
+        fs,
+        exists,
+      ),
+      null,
+    );
+    assertEquals(probes, []);
+  });
+
   it("resolves relative import with explicit extension", async () => {
     const indexPath = join(FRAMEWORK_ROOT, "src", "foo", "bar", "index.ts");
     const headPath = join(FRAMEWORK_ROOT, "src", "foo", "bar", "Head.tsx");

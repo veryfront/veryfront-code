@@ -1,3 +1,4 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { assertNativeHeaderProcessing } from "./native-header-processing.ts";
 import { assertNativeRequestDefaults } from "./native-request-processing.ts";
 
@@ -15,6 +16,9 @@ const NativeNumber = Number;
 const NativeSet = Set;
 const NativeHeaders = Headers;
 const NativeRequest = Request;
+const NativeWeakSet = WeakSet;
+const weakSetAdd = NativeWeakSet.prototype.add;
+const weakSetHas = NativeWeakSet.prototype.has;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const getOwnPropertyDescriptors = Object.getOwnPropertyDescriptors;
 const getOwnPropertySymbols = Object.getOwnPropertySymbols;
@@ -27,15 +31,23 @@ const numberIsSafeInteger = NativeNumber.isSafeInteger;
 const objectKeys = Object.keys;
 const regexpTest = RegExp.prototype.test;
 const requestClone = NativeRequest.prototype.clone;
-const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")!.get!;
+// Resolved along the prototype chain, not read as an own property: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestBody = captureInheritedGetter<ReadableStream | null>(
+  NativeRequest.prototype,
+  "body",
+  "Request",
+);
 const streamLockedGetter = getOwnPropertyDescriptor(ReadableStream.prototype, "locked")!.get!;
 const streamCancel = ReadableStream.prototype.cancel;
 const setAdd = NativeSet.prototype.add;
 const setHas = NativeSet.prototype.has;
-const requestHeadersGetter = getOwnPropertyDescriptor(
+const readRequestHeaders = captureInheritedGetter<Headers>(
   NativeRequest.prototype,
   "headers",
-)?.get;
+  "Request",
+);
 const stringToLowerCase = String.prototype.toLowerCase;
 const stringStartsWith = String.prototype.startsWith;
 const stringSplit = String.prototype.split;
@@ -45,10 +57,6 @@ const HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const MAX_DYNAMIC_DENY_HEADERS = 32;
 const MAX_DYNAMIC_DENY_HEADER_NAME_LENGTH = 128;
 const DEFAULT_APPLICATION_PREFLIGHT_HEADER_NAMES = ["Content-Type", "Authorization"] as const;
-
-if (typeof requestHeadersGetter !== "function") {
-  throw new TypeError("Request.prototype.headers getter is unavailable");
-}
 
 function setContains<T>(set: ReadonlySet<T>, value: T): boolean {
   return apply(setHas, set, [value]) as boolean;
@@ -100,7 +108,7 @@ export function getApplicationPreflightHeaders(
   if (dynamicDenyHeaders === null) return "";
 
   try {
-    const headers = apply(requestHeadersGetter!, request, []) as Headers;
+    const headers = readRequestHeaders(request);
     const requested = apply(headersGet, headers, ["access-control-request-headers"]);
     if (typeof requested !== "string" || requested.length === 0) {
       return defaultApplicationPreflightHeaders(dynamicDenyHeaders);
@@ -233,10 +241,49 @@ export function createApplicationRequestHeaders(
 
 /** Release an unread request branch without waiting for the paired body reader. */
 export function cancelUnusedRequestBody(request: Request): void {
-  const body = apply(requestBodyGetter, request, []) as ReadableStream | null;
+  const body = readRequestBody(request);
   if (body && !apply(streamLockedGetter, body, [])) {
     void apply(streamCancel, body, []).catch(() => {});
   }
+}
+
+/**
+ * Application requests derived from a request the host admitted as local control.
+ *
+ * Detaching drops transport provenance, so a project route can no longer show that
+ * its request came straight from the developer's machine. While a local-only host
+ * surface needs that answer (the `veryfront dev` approval channel), the verdict on
+ * the transport request is taken here, at the detach boundary, and carried to every
+ * request derived from it. Project code cannot add to this set.
+ */
+const locallyAdmittedRequests = new NativeWeakSet<Request>();
+let localAdmission: ((request: Request) => boolean) | undefined;
+
+/**
+ * @internal Carry the local-control verdict across {@link createApplicationRequest}
+ * until the returned function is called.
+ */
+export function carryLocalAdmission(isAdmitted: (request: Request) => boolean): () => void {
+  localAdmission = isAdmitted;
+  return () => {
+    if (localAdmission === isAdmitted) localAdmission = undefined;
+  };
+}
+
+/**
+ * @internal Record that `derived` was built by the host from `source`, so it inherits the
+ * local-control verdict on `source`. For a request the host rebuilds itself, such as an agent
+ * handoff from the isolated route worker.
+ */
+export function inheritLocalAdmission(source: Request, derived: Request): void {
+  if (localAdmission && (wasAdmittedLocally(source) || localAdmission(source))) {
+    apply(weakSetAdd, locallyAdmittedRequests, [derived]);
+  }
+}
+
+/** @internal Whether `request` was derived from a request admitted as local control. */
+export function wasAdmittedLocally(request: Request): boolean {
+  return apply(weakSetHas, locallyAdmittedRequests, [request]) as boolean;
 }
 
 /**
@@ -252,7 +299,7 @@ export function createApplicationRequest(
   assertNativeHeaderProcessing();
   assertNativeRequestDefaults();
   const cloned = apply(requestClone, request, []) as Request;
-  const headers = apply(requestHeadersGetter!, cloned, []) as Headers;
+  const headers = readRequestHeaders(cloned);
   const applicationHeaders = createApplicationRequestHeaders(headers, options);
   assertNativeHeaderProcessing();
   assertNativeRequestDefaults();
@@ -262,5 +309,6 @@ export function createApplicationRequest(
   // Bun clones this intermediate body, whereas other runtimes transfer it.
   // Release the remaining unlocked branch so cancellation reaches the source.
   cancelUnusedRequestBody(cloned);
+  inheritLocalAdmission(request, applicationRequest);
   return applicationRequest;
 }

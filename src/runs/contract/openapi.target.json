@@ -4124,7 +4124,7 @@
           }
         },
         "summary": "Create run",
-        "description": "Creates a run of type agent, workflow or task.",
+        "description": "Creates a run of type agent, workflow, task or tool.",
         "x-contract-status": "proposed",
         "x-source-operation": "POST /runs",
         "x-current-description": "Creates a run for the specified owner and returns the accepted run details.",
@@ -14589,7 +14589,8 @@
             "enum": [
               "agent",
               "task",
-              "workflow"
+              "workflow",
+              "tool"
             ],
             "description": "Kind of execution definition."
           },
@@ -17028,7 +17029,8 @@
               "agent",
               "task",
               "workflow",
-              "eval"
+              "eval",
+              "tool"
             ],
             "description": "Execution definition type."
           },
@@ -32493,24 +32495,34 @@
                     "type": "boolean"
                   },
                   "toolChoice": {
-                    "type": "object",
-                    "properties": {
-                      "type": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "enum": [
-                          "tool"
+                          "none"
                         ]
                       },
-                      "toolName": {
-                        "type": "string",
-                        "minLength": 1
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "tool"
+                            ]
+                          },
+                          "toolName": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "toolName"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "type",
-                      "toolName"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   "reasoning": {
                     "type": "object",
@@ -32950,24 +32962,34 @@
                     "type": "boolean"
                   },
                   "toolChoice": {
-                    "type": "object",
-                    "properties": {
-                      "type": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "enum": [
-                          "tool"
+                          "none"
                         ]
                       },
-                      "toolName": {
-                        "type": "string",
-                        "minLength": 1
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "tool"
+                            ]
+                          },
+                          "toolName": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "toolName"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "type",
-                      "toolName"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   "reasoning": {
                     "type": "object",
@@ -35320,24 +35342,34 @@
                     "type": "boolean"
                   },
                   "toolChoice": {
-                    "type": "object",
-                    "properties": {
-                      "type": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "enum": [
-                          "tool"
+                          "none"
                         ]
                       },
-                      "toolName": {
-                        "type": "string",
-                        "minLength": 1
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "tool"
+                            ]
+                          },
+                          "toolName": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "toolName"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "type",
-                      "toolName"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   "reasoning": {
                     "type": "object",
@@ -37062,24 +37094,34 @@
                     "type": "boolean"
                   },
                   "toolChoice": {
-                    "type": "object",
-                    "properties": {
-                      "type": {
+                    "anyOf": [
+                      {
                         "type": "string",
                         "enum": [
-                          "tool"
+                          "none"
                         ]
                       },
-                      "toolName": {
-                        "type": "string",
-                        "minLength": 1
+                      {
+                        "type": "object",
+                        "properties": {
+                          "type": {
+                            "type": "string",
+                            "enum": [
+                              "tool"
+                            ]
+                          },
+                          "toolName": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "toolName"
+                        ],
+                        "additionalProperties": false
                       }
-                    },
-                    "required": [
-                      "type",
-                      "toolName"
-                    ],
-                    "additionalProperties": false
+                    ]
                   },
                   "reasoning": {
                     "type": "object",

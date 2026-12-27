@@ -1,8 +1,8 @@
 import type { ListItem, ListSelectState } from "./components/list-select.ts";
 import { createListState } from "./components/list-select.ts";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
-import { cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import type { InitTemplate } from "../commands/init/types.ts";
 
 export type AppView =

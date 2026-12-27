@@ -170,6 +170,41 @@ it("createAgentServiceRemoteMcpConfig gates Studio MCP by client profile", async
   });
 });
 
+it("createAgentServiceRemoteMcpConfig forwards the request's workspace tabs to Studio MCP", async () => {
+  const studioHeaders = async (studioTabs?: { href: string; active: boolean }[]) => {
+    const config = createAgentServiceRemoteMcpConfig({
+      server: { kind: "veryfront-studio" },
+      authToken: "token-1",
+      apiMcpUrl: "https://api.example/mcp",
+      studioMcpUrl: "https://studio.example/mcp",
+      clientProfile: {
+        id: "veryfront-studio",
+        type: "web",
+        trusted: true,
+        capabilities: ["ui_panels"],
+      },
+      getProjectId: () => "project-1",
+      ...(studioTabs === undefined ? {} : { studioTabs }),
+    });
+    return typeof config?.headers === "function" ? await config.headers() : config?.headers;
+  };
+
+  const tabs = [{ href: "/projects/acme/schedules", active: true }];
+  assertEquals(await studioHeaders(tabs), {
+    Authorization: "Bearer token-1",
+    "x-project-id": "project-1",
+    "x-studio-context": JSON.stringify({ layout: { tabs } }),
+  });
+  // A run that carried no tab strip must not send the header at all: Studio reads its absence
+  // as "no page on screen", which is what studio_current_location should then report.
+  for (const absent of [undefined, []]) {
+    assertEquals(await studioHeaders(absent), {
+      Authorization: "Bearer token-1",
+      "x-project-id": "project-1",
+    });
+  }
+});
+
 it("createAgentServiceRemoteMcpConfig marks Studio project references resolved only when asked", async () => {
   const studioHeaders = async (studioProjectReferencesResolved?: boolean) => {
     const config = createAgentServiceRemoteMcpConfig({

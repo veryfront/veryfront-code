@@ -57,6 +57,11 @@ return an explicit tool error before creating an input request. Standalone polli
 helpers also reject secret forms before creation; use an API-dispatched hosted run
 for password input. These limits do not change public secret redaction.
 
+An agent served from your own app through `createAgUiHandler()` is not given
+`veryfront__form_input` by the framework. A server with a durable run can
+explicitly enable visitor answers for a project tool. See
+[Forms in hosted chat and public apps](../guides/tools.md#forms-in-hosted-chat-and-public-apps).
+
 ## Explicit agent outcomes
 
 A hosted agent can call `veryfront__succeed_run` with final JSON `output`, or `veryfront__fail_run` with

@@ -386,6 +386,36 @@
           }
         }
       }
+    },
+    {
+      "id": "hetzner__list_volumes",
+      "name": "List Volumes",
+      "description": "List block storage volumes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.hetzner.cloud/v1/volumes",
+        "params": {
+          "label_selector": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by label selector, e.g. env=prod"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Items per page (max 50)",
+            "default": 25
+          }
+        }
+      }
     }
   ],
   "prompts": [

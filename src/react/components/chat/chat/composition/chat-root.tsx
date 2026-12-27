@@ -25,7 +25,7 @@ import type { FeedbackValue } from "../components/message-feedback.tsx";
 import type { Source } from "../components/sources.tsx";
 import type { BranchInfo } from "#veryfront/agent/react";
 import {
-  ChatContextProvider,
+  ChatRootContextProvider,
   ChatRowContextProvider,
   type ChatRowContextValue,
 } from "../contexts/chat-context.tsx";
@@ -282,6 +282,7 @@ export function ChatRoot(
   );
   const rowContextValue = React.useMemo<ChatRowContextValue>(
     () => ({
+      isLoading,
       status,
       streamingMessageId,
       latestMessageId,
@@ -295,6 +296,7 @@ export function ChatRoot(
       theme,
     }),
     [
+      isLoading,
       status,
       streamingMessageId,
       latestMessageId,
@@ -310,7 +312,7 @@ export function ChatRoot(
   );
 
   return (
-    <ChatContextProvider value={contextValue}>
+    <ChatRootContextProvider value={contextValue}>
       <ChatRowContextProvider value={rowContextValue}>
         <style nonce={nonce} dangerouslySetInnerHTML={{ __html: tokenCSS }} />
         <ChatContainer
@@ -323,7 +325,7 @@ export function ChatRoot(
           {children}
         </ChatContainer>
       </ChatRowContextProvider>
-    </ChatContextProvider>
+    </ChatRootContextProvider>
   );
 }
 ChatRoot.displayName = "ChatRoot";

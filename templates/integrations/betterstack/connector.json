@@ -2,7 +2,7 @@
   "name": "betterstack",
   "displayName": "Better Stack",
   "icon": "betterstack.svg",
-  "description": "Read Better Stack Uptime monitors, incidents, and heartbeats",
+  "description": "Read Better Stack Uptime monitors, incidents, and heartbeats, and acknowledge or resolve incidents",
   "auth": {
     "type": "api-key",
     "keyName": "BETTERSTACK_API_TOKEN",
@@ -157,6 +157,54 @@
             "in": "query",
             "description": "Incidents per page (max 250)",
             "default": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "betterstack__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/acknowledge",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true
+          }
+        },
+        "body": {
+          "acknowledged_by": {
+            "type": "string",
+            "description": "Email address or name of the person or system acknowledging the incident"
+          }
+        }
+      }
+    },
+    {
+      "id": "betterstack__resolve_incident",
+      "name": "Resolve Incident",
+      "description": "Resolve incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://uptime.betterstack.com/api/v8/incidents/{incidentId}/resolve",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (from List Incidents)",
+            "required": true
+          }
+        },
+        "body": {
+          "resolved_by": {
+            "type": "string",
+            "description": "Email address or name of the person or system resolving the incident"
           }
         }
       }

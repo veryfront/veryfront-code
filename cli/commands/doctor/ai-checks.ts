@@ -1,9 +1,9 @@
 import type { DiagnosticResult } from "./types.ts";
 import { exists } from "#std/fs.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import type { VeryfrontConfig } from "veryfront/config";
 import { createProjectDiscoveryConfig } from "veryfront/discovery";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import { loadConfigOrNull } from "./project-config.ts";
 
 /** Discovery buckets that make a project's AI surface visible to the runtime. */

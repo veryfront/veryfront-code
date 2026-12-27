@@ -1,9 +1,11 @@
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
+import finalizeConditions from "./fixtures/finalize-conditions.json" with { type: "json" };
 import {
   getHostedToolApprovalRunId,
   hasHostedToolRunAuthorization,
 } from "./tool-run-authorization.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { prepareRemoteToolCall } from "#veryfront/tool/prepared-remote-call.ts";
 import {
   createHostedConversationRunChunkMirrorFromCapability,
   createHostedRunEventWriterCapability,
@@ -43,7 +45,8 @@ import {
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { encodeHostedTaskInput, type HostedTaskInput } from "./task-input.ts";
 
-const rootContext = () => createTerminalRunControl({ runId: "run-1" }).context;
+const rootContext = (fields: Record<string, unknown> = {}) =>
+  createTerminalRunControl({ runId: "run-1", ...fields }).context;
 
 const request = () =>
   ({
@@ -100,6 +103,85 @@ describe("private terminal credential routing", () => {
         fallback,
       );
     }
+  });
+
+  it("advertises only current-run arguments on hosted terminal tools", async () => {
+    const value = request();
+    registerHostedTerminalCredential(value, "test-authority");
+    const names = [
+      "finalize_run",
+      "veryfront__finalize_run",
+      "finalize",
+      "veryfront__finalize",
+      "succeed_run",
+      "veryfront__succeed_run",
+      "fail_run",
+      "veryfront__fail_run",
+    ];
+    const parameters = {
+      type: "object" as const,
+      properties: {
+        run_id: { type: "string" as const },
+        idempotency_key: { type: "string" as const },
+        status: { type: "string" as const },
+        output: { type: "object" as const, properties: { run_id: { type: "string" as const } } },
+        error: { type: "object" as const },
+      },
+      required: ["run_id", "status"],
+    };
+    const catalog = [...names, "get_run"].map((name) => ({ name, description: name, parameters }));
+    const { fallback } = recorder();
+    const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
+      ...fallback(config),
+      listTools: async () => catalog,
+    }));
+    const config = { endpoint: "https://api.example/mcp" };
+    const hosted = await factory(config, { kind: "veryfront-api" }).listTools();
+    for (const tool of hosted.slice(0, names.length)) {
+      assertEquals(Object.keys(tool.parameters.properties!), ["status", "output", "error"]);
+      assertEquals(tool.parameters.required, ["status"]);
+      assertEquals(tool.parameters.additionalProperties, false);
+      assertEquals(tool.parameters.properties!.output, parameters.properties.output);
+    }
+    assertStrictEquals(hosted.at(-1), catalog.at(-1));
+    assertEquals(await factory(config).listTools(), catalog);
+    assertEquals(parameters.required, ["run_id", "status"]);
+    assertEquals(parameters.properties.run_id.type, "string");
+  });
+
+  it("removes host fields from both branches of the platform finalize schema", async () => {
+    const value = request();
+    registerHostedTerminalCredential(value, "test-authority");
+    const hostFields = { run_id: {}, idempotency_key: {} };
+    const input = { anyOf: [{ properties: { output: { properties: hostFields } } }] };
+    const parameters = {
+      type: "object" as const,
+      properties: { ...hostFields, input, status: {}, output: {} },
+      ...finalizeConditions,
+    };
+    const { fallback } = recorder();
+    const factory = hostedTerminalToolSourceFactory(value, "https://api.example/mcp", (config) => ({
+      ...fallback(config),
+      listTools: async () => [{ name: "veryfront__finalize_run", description: "", parameters }],
+    }));
+    const [tool] = await factory({ endpoint: "https://api.example/mcp" }, {
+      kind: "veryfront-api",
+    }).listTools();
+    assertEquals(tool!.parameters.properties, { input, status: {}, output: {} });
+    assertEquals(tool!.parameters.if, { required: ["input"] });
+    assertEquals(tool!.parameters.then, {
+      properties: { input: {} },
+      required: ["input"],
+      additionalProperties: false,
+    });
+    assertEquals(tool!.parameters.else, {
+      oneOf: [{
+        properties: { status: { enum: ["completed"] }, output: {} },
+        required: ["status"],
+        additionalProperties: false,
+      }],
+    });
+    assertEquals(parameters.then.properties, { ...hostFields, input: {} });
   });
 
   for (const asyncHeaders of [false, true]) {
@@ -186,23 +268,17 @@ describe("private terminal credential routing", () => {
       { id: "platform", endpoint: "https://active.example/mcp" },
       { kind: "veryfront-api" },
     );
-    await source.executeTool("veryfront__finalize", {}, {
-      ...rootContext(),
-      toolCallId: "call_fin",
-    });
+    await source.executeTool("veryfront__finalize", {}, rootContext({ toolCallId: "call_fin" }));
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), "call_fin");
     const key = calls.at(-1)!.headers.get("Idempotency-Key");
     assertEquals(key!.length, 64);
-    await source.executeTool("veryfront__finalize", {}, {
-      ...rootContext(),
-      toolCallId: "call_fin",
-    });
+    await source.executeTool("veryfront__finalize", {}, rootContext({ toolCallId: "call_fin" }));
     assertEquals(calls.at(-1)!.headers.get("Idempotency-Key"), key);
     await source.executeTool("finalize", {}, { runId: "run-other", toolCallId: "call_fin" });
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
     await source.executeTool("ordinary", {}, { runId: "run-1", toolCallId: "call_other" });
     assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
-    for (const context of [rootContext(), { ...rootContext(), toolCallId: "call\nfin" }]) {
+    for (const context of [rootContext(), rootContext({ toolCallId: "call\nfin" })]) {
       await source.executeTool("finalize", {}, context);
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), "test-authority");
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOOL_CALL_ID_HEADER), null);
@@ -308,12 +384,22 @@ describe("private terminal credential routing", () => {
       idempotency_key: "task-once",
     };
     for (const name of ["create_run", "veryfront__create_run"]) {
-      await source.executeTool(name, args, { ...rootContext(), toolCallId: "call-task" });
+      await source.executeTool(name, args, rootContext({ toolCallId: "call-task" }));
       assertEquals(calls.at(-1)!.args, {
         ...args,
         input: { ...args.input, parent_run_id: canonicalRunId, tool_call_id: "call-task" },
       });
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), null);
+
+      // The prepared call names the same input before anything is sent, and sends it.
+      const sent = calls.at(-1)!.args;
+      const before = calls.length;
+      const context = rootContext({ toolCallId: "call-task" });
+      const prepared = await prepareRemoteToolCall(source, name, args, context);
+      assertEquals(prepared?.input, sent);
+      assertEquals(calls.length, before);
+      await prepared!.execute(context);
+      assertEquals(calls.at(-1)!.args, sent);
     }
     assertEquals(args.input, {
       project_id: "project-1",
@@ -321,11 +407,10 @@ describe("private terminal credential routing", () => {
       input: { marker: "ok" },
     });
     for (
-      const context of [{ runId: "run-1", toolCallId: "unowned" }, {
-        ...rootContext(),
-        runId: "run-other",
-        toolCallId: "other",
-      }]
+      const context of [
+        { runId: "run-1", toolCallId: "unowned" },
+        rootContext({ runId: "run-other", toolCallId: "other" }),
+      ]
     ) {
       await source.executeTool("create_run", args, context);
       assertEquals(calls.at(-1)!.args, args);
@@ -388,7 +473,7 @@ describe("private terminal credential routing", () => {
       const source = factory({ endpoint: "https://active.example/mcp" }, { kind: "veryfront-api" });
       const admission = source.executeTool(name, {
         input: { target: { type: "task", id: "echo" } },
-      }, { ...rootContext(), toolCallId: "call-task" });
+      }, rootContext({ toolCallId: "call-task" }));
       let persistence: Promise<void> | undefined;
       try {
         await Promise.resolve();
@@ -449,10 +534,11 @@ describe("private terminal credential routing", () => {
       );
       await assertRejects(
         () =>
-          source.executeTool("create_run", { input: { target: { type: "task", id: "echo" } } }, {
-            ...rootContext(),
-            toolCallId: "call-task",
-          }),
+          source.executeTool(
+            "create_run",
+            { input: { target: { type: "task", id: "echo" } } },
+            rootContext({ toolCallId: "call-task" }),
+          ),
         Error,
         "Parent tool start persistence authority is required",
       );
@@ -603,6 +689,44 @@ describe("inherited execution input and receipt authority", () => {
         inheritedExecutionResponse({ taskInput: { ...taskInput, projectId: "foreign" } }),
         binding,
       )
+    );
+  });
+
+  it("names the agent and the API's cause when child admission is refused (#5672)", async () => {
+    const detail =
+      "Canonical platform selector veryfront__ingest_knowledge has no registered platform identity. Remove it from the agent's tools.";
+    const refused = () =>
+      new Response(
+        JSON.stringify({ type: "about:blank", status: 400, code: "RUN_INVALID_INPUT", detail }),
+        { status: 400, headers: { "Content-Type": "application/problem+json" } },
+      );
+    await assertRejects(
+      () => acceptInheritedRunAdmission(refused(), inheritedBinding()),
+      Error,
+      `Inherited child admission for agent "child" failed (400 RUN_INVALID_INPUT): ${detail}`,
+    );
+    await assertRejects(
+      () =>
+        acceptInheritedRunAdmission(
+          new Response("upstream unavailable", { status: 502 }),
+          inheritedBinding(),
+        ),
+      Error,
+      'Inherited child admission for agent "child" failed (502)',
+    );
+    await assertRejects(
+      () =>
+        acceptWorkflowInheritedRunAdmission(
+          new Response("upstream unavailable", { status: 502 }),
+          inheritedBinding(),
+        ),
+      Error,
+      'Inherited child admission for agent "child" failed (502)',
+    );
+    await assertRejects(
+      () => acceptWorkflowInheritedRunAdmission(refused(), inheritedBinding()),
+      Error,
+      `failed (400 RUN_INVALID_INPUT): ${detail}`,
     );
   });
 
@@ -1128,6 +1252,46 @@ it("tool authorization rejects public identifiers, invalid terminal authority, a
     assertEquals(hasHostedToolRunAuthorization(target, target), variant === "canonical");
     const spoofed = { ...target, runIdBindsToolAuthorization: true };
     assertEquals(hasHostedToolRunAuthorization(spoofed, target), false);
+  }
+});
+
+it("binds an account chat run's tools with no project only after its run project verified", () => {
+  const runId = "11111111-1111-4111-8111-111111111111";
+  const homeProject = "22222222-2222-4222-8222-222222222222";
+  const terminalToken = `header.${
+    btoa(JSON.stringify({
+      runId,
+      canonicalRunId: runId,
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+      dispatchNonce: "fixture-generation",
+    }))
+  }.signature`;
+  for (
+    const variant of [
+      "account-chat",
+      "unverified-run-project",
+      "target-names-a-project",
+    ] as const
+  ) {
+    const value = {
+      projectId: null,
+      durableRootRun: { runId, messageId: "message-1" },
+      ...(variant === "unverified-run-project" ? {} : { serverResolvedRunProjectId: homeProject }),
+    } as unknown as ParsedHostedChatRequest;
+    registerHostedTerminalCredential(value, terminalToken);
+    const target = {
+      projectId: variant === "target-names-a-project" ? homeProject : null,
+      runId,
+    };
+    bindHostedToolRunAuthorization(target, value);
+    const bound = variant === "account-chat";
+    // The tool context of an account chat names no project, as null or absent.
+    assertEquals(hasHostedToolRunAuthorization(target, { projectId: null, runId }), bound);
+    assertEquals(hasHostedToolRunAuthorization(target, { runId }), bound);
+    assertEquals(getHostedToolApprovalRunId(target, { runId }), bound ? runId : undefined);
+    // The run's own project is never a tool context's project.
+    assertEquals(hasHostedToolRunAuthorization(target, { projectId: homeProject, runId }), false);
   }
 });
 

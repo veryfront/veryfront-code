@@ -246,3 +246,23 @@ describe("commands/dev/inference-status", () => {
     });
   });
 });
+
+it("gives both commands when a headless starter has no usable model", () => {
+  const hint = devInferenceHintLines(listInferenceOptions({ apiToken: "<TOKEN>" }), true).join(
+    "\n",
+  );
+  for (
+    const command of [
+      "veryfront login --no-browser",
+      "veryfront dev --cloud",
+      'export OPENAI_API_KEY="<API_KEY>"',
+      "veryfront dev --no-cloud",
+    ]
+  ) {
+    assertEquals(hint.includes(command), true);
+  }
+  assertEquals(
+    devInferenceHintLines(listInferenceOptions({ openaiApiKey: "<API_KEY>" }), true),
+    [],
+  );
+});

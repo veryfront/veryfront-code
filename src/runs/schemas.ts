@@ -3,7 +3,7 @@ import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { agentConversationDiagnostic } from "#veryfront/trigger/target.ts";
 
 export const getRunKindSchema = defineSchema((v) =>
-  v.enum(["agent", "workflow", "task", "eval"] as const)
+  v.enum(["agent", "workflow", "task", "eval", "tool"] as const)
 );
 
 export const getRunStatusSchema = defineSchema((v) =>
@@ -54,6 +54,7 @@ const getRunWaitingDependencySchema = defineSchema((v) =>
 export const getRunSchema = defineSchema((v) =>
   v.object({
     run_id: v.string(),
+    title: v.string().nullable().optional(),
     kind: getRunKindSchema(),
     status: getRunStatusSchema(),
     owner: getRunOwnerSchema(),
@@ -196,6 +197,7 @@ const getSourceScheduleSchema = defineSchema((v) =>
     concurrency_policy: v.string(),
     max_runs: v.number().int().positive().nullable().optional(),
     source_trigger_id: v.string().min(1),
+    materialized_schedule_id: v.string().nullable().optional(),
     source_path: v.string().min(1),
     source_hash: v.string().min(1),
   })

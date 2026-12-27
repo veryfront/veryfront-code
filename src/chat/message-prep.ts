@@ -889,6 +889,7 @@ export function prepareProviderModelMessagesFromUiMessages(
   const strippedSupersededToolMessages = stripSupersededToolErrorParts(strippedPendingToolMessages);
   const rewrittenMessages = rewriteUnsupportedFilePartsAsAnnotations(
     strippedSupersededToolMessages,
+    options.fileInputProvider,
   );
   const providerModelMessages = preserveEmptyAssistantAnchors(
     convertUiMessagesToProviderModelMessages(
@@ -941,7 +942,7 @@ function buildToolCallMap(messages: ProviderModelMessage[]): Map<string, ToolCal
 }
 
 function maskReadFile(input: unknown, charCount: number): string {
-  const path = getStringField(input, "path", "unknown");
+  const path = getStringField(input, "file_path", getStringField(input, "path", "unknown"));
   return `[File read: ${path} — content omitted (${charCount} chars)]`;
 }
 

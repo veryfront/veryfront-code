@@ -51,6 +51,7 @@ let fetchCalls: FetchCall[] = [];
 let fetchResponses: MockResponseEntry[] = [];
 
 function clearSandboxEnvironment(): void {
+  deleteEnv("VERYFRONT_API_BASE_URL");
   for (const key of SANDBOX_ENV_KEYS) deleteEnv(key);
 }
 
@@ -1417,6 +1418,112 @@ describe("Sandbox", () => {
       setEnv("VERYFRONT_API_URL", "https://project-api.example");
       markEnvFileValue("VERYFRONT_API_TOKEN");
       markEnvFileValue("VERYFRONT_API_URL");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox auth must be provided explicitly for a custom API URL",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("rejects an exported token paired with an env-file API base URL", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox API URL and auth token must come from matching environment sources",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("keeps an explicit environment API URL ahead of the API base URL", async () => {
+      setEnv("VERYFRONT_API_URL", "https://api.test.com");
+      setEnv("VERYFRONT_API_BASE_URL", "https://other-api.example");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+      mockFetch([jsonResponse({
+        id: "session-url-precedence",
+        endpoint: "https://sandbox.example.com",
+        status: "running",
+      })]);
+
+      await Sandbox.create();
+
+      assertEquals(fetchCalls[0]?.url, "https://api.test.com/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer exported-token");
+    });
+
+    it("requires an API URL when neither environment URL is configured", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      deleteEnv("VERYFRONT_API_BASE_URL");
+      setEnv("VERYFRONT_API_TOKEN", "exported-token");
+
+      await assertRejects(() => Sandbox.create(), VeryfrontError, "Sandbox API URL not configured");
+      assertEquals(fetchCalls, []);
+    });
+
+    it("uses the runtime API base URL with a stored login credential", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://api.test.com");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+      mockFetch([jsonResponse({
+        id: "session-runtime-base",
+        endpoint: "https://sandbox.example.com",
+        status: "running",
+      })]);
+
+      await Sandbox.create();
+
+      assertEquals(fetchCalls[0]?.url, "https://api.test.com/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer stored-login-token");
+    });
+
+    it("pairs project env-file sandbox credentials with their API base URL", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "vf_project_token");
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_TOKEN");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      mockFetch([
+        jsonResponse({
+          id: "session-project-env",
+          endpoint: "https://sandbox.example.com",
+          status: "running",
+        }),
+      ]);
+
+      const sandbox = await Sandbox.create();
+
+      assertEquals(sandbox.id, "session-project-env");
+      assertEquals(fetchCalls[0]?.url, "https://project-api.example/sandboxes");
+      assertEquals(headerValue(fetchCalls, 0, "Authorization"), "Bearer vf_project_token");
+    });
+
+    it("rejects a stored login token paired with a project env-file sandbox base URL", async () => {
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
+      setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
+
+      await assertRejects(
+        () => Sandbox.create(),
+        VeryfrontError,
+        "Sandbox auth must be provided explicitly for a custom API URL",
+      );
+      assertEquals(fetchCalls, []);
+    });
+
+    it("rejects a stored login token when a blank env-file token marks the project base URL", async () => {
+      setEnv("VERYFRONT_API_TOKEN", "   ");
+      deleteEnv("VERYFRONT_API_URL");
+      setEnv("VERYFRONT_API_BASE_URL", "https://project-api.example");
+      markEnvFileValue("VERYFRONT_API_TOKEN");
+      markEnvFileValue("VERYFRONT_API_BASE_URL");
       setHostSecret("VERYFRONT_API_TOKEN", "stored-login-token");
 
       await assertRejects(
@@ -5899,6 +6006,58 @@ describe("Sandbox", () => {
     });
   }
 
+  it("preserves true and false foreground truncation flags on eager and lazy proxies", async () => {
+    const receipt = {
+      stdout: "partial",
+      stderr: "",
+      exit_code: 0,
+      stdout_truncated: true,
+      stderr_truncated: false,
+    };
+    mockFetch([jsonResponse(receipt), jsonResponse({ ok: true }), jsonResponse(receipt)]);
+    const options = { authToken: "token", apiUrl: "https://api.test.com" };
+    const eager = Sandbox.attach({ ...options, id: "existing", endpoint: "https://sb.test" });
+    const lazy = Sandbox.createLazy({
+      ...options,
+      sandboxId: "existing",
+      sandboxEndpoint: "https://sb.test",
+    });
+    const expected = {
+      stdout: "partial",
+      stderr: "",
+      exitCode: 0,
+      stdoutTruncated: true,
+      stderrTruncated: false,
+    };
+    try {
+      assertEquals(await eager.runCommand("echo test"), expected);
+      assertEquals(await lazy.runCommand("echo test"), expected);
+    } finally {
+      await lazy.close();
+    }
+  });
+
+  it("rejects malformed foreground flags and leaves unreported truncation unknown", async () => {
+    const output = { stdout: "", stderr: "partial", exit_code: 1 };
+    mockFetch([
+      jsonResponse({ ...output, stderr_truncated: "false" }),
+      jsonResponse({ ...output, stderr_truncated: true }),
+    ]);
+    const sandbox = Sandbox.attach({
+      id: "existing",
+      endpoint: "https://sb.test",
+      authToken: "token",
+      apiUrl: "https://api.test.com",
+    });
+    await assertRejects(() => sandbox.runCommand("echo test"), Error, "truncation flag");
+    assertEquals(await sandbox.runCommand("echo test"), {
+      stdout: "",
+      stderr: "partial",
+      exitCode: 1,
+      stderrTruncated: true,
+    });
+  });
+
   it("preserves reported truncation in canonical eager and lazy output", async () => {
     const receipt = {
       command_id: "command-1",
@@ -6173,6 +6332,71 @@ describe("Sandbox", () => {
         apiUrl: "https://api.test.com",
       });
       await assertRejects(() => sandbox.checkReadiness(), Error, "Invalid sandbox runtime check");
+    });
+    it("reads a not-ready probe answered with 503 as a result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "provisioning", reason: "Starting runtime" }, 503),
+        jsonResponse({ ok: false, status: "running", reason: "Runtime restarting" }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      assertEquals(await sandbox.checkReadiness(), {
+        ok: false,
+        status: "provisioning",
+        reason: "Starting runtime",
+      });
+      assertEquals(await sandbox.checkHealth(), {
+        ok: false,
+        status: "running",
+        reason: "Runtime restarting",
+      });
+      assertEquals(fetchCalls.map((call) => new URL(call.url).pathname), [
+        "/sandboxes/existing/readyz",
+        "/sandboxes/existing/healthz",
+      ]);
+    });
+    it("rejects a 503 that carries a transport problem instead of a probe body", async () => {
+      mockFetch([
+        jsonResponse({
+          type: "https://api.veryfront.com/errors/service-unavailable",
+          title: "Service Unavailable",
+          status: 503,
+          slug: "service-unavailable",
+        }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "Sandbox request failed: 503");
+    });
+    it("rejects an oversized 503 body rather than buffering it as a probe result", async () => {
+      mockFetch([
+        jsonResponse({ ok: false, status: "running", reason: "x".repeat(9 * 1024) }, 503),
+      ]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkReadiness(), Error, "[truncated]");
+    });
+    it("rejects a probe answered with another error status", async () => {
+      mockFetch([jsonResponse({ ok: false, status: "running", reason: "Gateway" }, 502)]);
+      const sandbox = Sandbox.attach({
+        id: "existing",
+        endpoint: "https://sb.test",
+        authToken: "token",
+        apiUrl: "https://api.test.com",
+      });
+      await assertRejects(() => sandbox.checkHealth(), Error, "Sandbox request failed: 502");
     });
   });
 

@@ -19,7 +19,7 @@ push service with a public endpoint and an immutable deployment source, use
 
 - A Veryfront project with `veryfront` installed.
 - A token with project editor access (to create the conversation and root run)
-  and `project.runtime.manage` permission (to register and manage the worker).
+  and `project.runtime.manage` permission (to create and delete the worker).
 - An inference provider configured for the local runtime. See
   [Providers](./providers.md).
 - The project UUID. Keep the API token on the server.
@@ -43,13 +43,13 @@ these credentials in browser code, event payloads, or source control.
 Create `app/api/runtime/route.ts`:
 
 ```ts
+import { agent } from "veryfront/agent";
 import {
-  agent,
   ConversationRunEventEncoder,
   createExternalAgentWorkerClient,
-} from "veryfront/agent";
+} from "veryfront/agent/service";
 import { Conversation, createConversationsApiTransport } from "veryfront/conversations";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/platform/env";
 
 const assistant = agent({
   id: "runtime-assistant",
@@ -91,14 +91,14 @@ export async function POST(request: Request): Promise<Response> {
   const client = createExternalAgentWorkerClient({ apiUrl, authToken: token });
   // Each demonstration gets its own worker so another process cannot claim it.
   const workerKey = `runtime-demo:${crypto.randomUUID()}`;
-  const worker = await client.registerWorker({
+  const worker = await client.createWorker({
     projectReference: projectId,
     implementationKind: "veryfront-local",
     implementationDisplayName: "Veryfront local runtime",
     workerKey,
     displayName: "Runtime connection demo",
   });
-  await client.heartbeatWorker(worker.id);
+  await client.heartbeat(worker.id);
 
   const conversation = await Conversation.create(
     { projectReference: projectId, title: "Runtime connection demo" },
@@ -269,13 +269,38 @@ See [Runs](./runs.md) for additional read and inspection operations.
 ## Operate a long-running worker
 
 The demonstration claims and executes one short run per request. A persistent
-worker must heartbeat its registration, claim only its implementation and
-worker key, and call `renewLease` before the active lease expires. The client
+worker must call `heartbeat` for its worker, claim only its implementation and
+worker key, and call `renewRunLease` before the active lease expires. The client
 replaces its private run credentials when renewal returns fresh authority.
-Stop execution when renewal returns `null`, cancellation is reported, or
-ownership cannot be confirmed. Pass an abort signal to your agent.
+When the API reports `lease_lost` or `run_terminal`, renewal clears the stored
+claim and returns `null`, even if the response contains a run. A claim reporting
+`idle` returns `null`. Responses without `outcome` keep the existing run-or-null
+behavior for older API builds.
+
+To find out why renewal stopped, call `renewRunLeaseWithOutcome` in place of
+`renewRunLease`. It returns `{ outcome, run }`.
+
+- `renewed` gives you the updated run.
+- `lease_lost` clears the claim and sets `run` to `null`.
+- `run_terminal` clears the claim and keeps the returned run so you can check
+  `run?.status` for `cancelled`. Stop even when the response includes a run.
+- If the API omits `outcome`, its value is `undefined`. Use the same run or
+  `null` result as `renewRunLease`.
+
+Stop execution when the run is `null`, the run ends, or you cannot confirm
+ownership. Pass an abort signal to your agent.
+
+For event IDs past `Number.MAX_SAFE_INTEGER`, use `claimExactRun` and
+`renewExactRunLease`. Both return a run with `latest_event_id` as decimal
+text or `null`. They do not return an outcome.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an
-ambiguous terminal response without an idempotency strategy. Retire demo
-workers through `DELETE /agent-workers/workers/<WORKER_ID>` when finished.
+ambiguous terminal response without an idempotency strategy. Delete demo
+workers with `client.deleteWorker(worker.id)` when finished. The client sends
+the delete with its project token, which needs the `project.runtime.manage`
+permission, and the worker stops claiming runs.
+
+Each worker is one of the project's agent runtimes. Studio lists them on the
+project's Runtimes tab, and the `list_agent_runtimes` MCP tool lists them one
+page at a time.

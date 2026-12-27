@@ -1,0 +1,290 @@
+/**
+ * Agent handler of a project worker: describes the agents and tools a project
+ * module exports, and runs their code when the server's agent loop asks.
+ *
+ * @module agent/hosted/worker-agent-work
+ */
+
+import { INVALID_ARGUMENT, NOT_SUPPORTED } from "#veryfront/errors";
+import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-schema-validator.ts";
+import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
+import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
+import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
+import type { Agent } from "#veryfront/agent/types.ts";
+import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
+import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
+import { leaveSkillSelectorsUnresolved } from "#veryfront/skill/registry.ts";
+import { isPerCallToolApprovalPolicy } from "#veryfront/tool/approval.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
+import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
+import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
+import {
+  AGENT_TOOL_DATA_EVENT_SERVICE,
+  AGENT_TOOL_PLATFORM_CALL_SERVICE,
+  getWorkerAgentWorkInputSchema,
+  type WorkerAgentModuleDescription,
+  type WorkerAgentToolDescription,
+  type WorkerAgentWorkInput,
+} from "./worker-agent-work-protocol.ts";
+import { enableWorkerProjectApis } from "./worker-project-apis.ts";
+
+type ToolCall = Extract<WorkerAgentWorkInput, { op: "call-tool" }>;
+type ModuleItem = WorkerAgentModuleDescription["items"][number];
+
+// Project modules define schemas while they are evaluated. The worker loads this
+// handler first, so the validator is there for them.
+ensureBuiltinSchemaValidator();
+leaveSkillSelectorsUnresolved();
+enableWorkerProjectApis();
+
+// Captured before project code runs, which shares these globals.
+const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;
+const { isArray } = Array;
+const { stringify } = JSON;
+const { isFinite: isFiniteNumber } = Number;
+const NativePromise = Promise;
+
+const MAX_JSON_DEPTH = 64;
+/** Described on their own, so they never count as settings that cannot leave the process. */
+const SEPARATE_AGENT_SETTINGS: ReadonlySet<string> = new Set(["system", "tools"]);
+
+/** Tools the framework builds into an agent, by the name it gives them. */
+const SKILL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "veryfront__load_skill",
+  "veryfront__load_skill_reference",
+  "veryfront__execute_skill_script",
+]);
+const SERVER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...SKILL_TOOL_NAMES,
+  "veryfront__search_knowledge",
+  CANONICAL_INVOKE_AGENT_TOOL_ID,
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object";
+}
+
+function isTool(value: unknown): value is Tool {
+  return isRecord(value) && typeof value.execute === "function";
+}
+
+function isAgent(value: unknown): value is Agent {
+  return isRecord(value) && typeof value.generate === "function" && isRecord(value.config);
+}
+
+/** Thrown for a value that has no JSON form, such as a function or a class instance. */
+class NotJsonError extends Error {}
+
+/** A JSON copy of a setting. Undefined fields are left out, as in `JSON.stringify`. */
+function toJson(value: unknown, depth = 0): JsonValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && isFiniteNumber(value)) return value;
+  if (!isRecord(value) || depth > MAX_JSON_DEPTH) throw new NotJsonError();
+  if (isArray(value)) return value.map((entry) => toJson(entry, depth + 1));
+  const prototype = getPrototypeOf(value);
+  if (prototype !== null && getPrototypeOf(prototype) !== null) throw new NotJsonError();
+  const copy: Record<string, JsonValue> = {};
+  for (const [key, entry] of objectEntries(value)) {
+    if (entry !== undefined) copy[key] = toJson(entry, depth + 1);
+  }
+  return copy;
+}
+
+/** The JSON form of `value`, or undefined with its `name` added to `unsupported`. */
+function describeValue(
+  name: string,
+  value: unknown,
+  unsupported: string[],
+): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return toJson(value);
+  } catch (error) {
+    if (!(error instanceof NotJsonError)) throw error;
+    unsupported.push(name);
+    return undefined;
+  }
+}
+
+function describeTool(tool: Tool): WorkerAgentToolDescription {
+  const definition = toolToProviderDefinition(tool);
+  const generatedId = tool.__veryfrontGeneratedId;
+  const hasOwnId = typeof tool.id === "string" && tool.id !== "" && tool.id !== generatedId;
+  const unsupported: string[] = [];
+  const describeRecord = (name: string, value: unknown) =>
+    describeValue(name, value, unsupported) as Record<string, JsonValue> | undefined;
+  let approval: Record<string, JsonValue> | undefined;
+  if (tool.approval) {
+    if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
+    else approval = describeRecord("approval", tool.approval);
+  }
+  if (tool.delegatedIntegrationTools && tool.delegatedIntegrationTools.length > 0) {
+    unsupported.push("delegatedIntegrationTools");
+  }
+  if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
+  // The answer travels as JSON, which leaves out what is undefined.
+  return {
+    id: hasOwnId ? tool.id : undefined,
+    description: tool.description ?? "",
+    parameters: describeRecord("parameters", definition.parameters) ?? {},
+    outputSchema: describeRecord("outputSchema", definition.outputSchema),
+    discovery: describeRecord("discovery", definition.discovery),
+    display: describeRecord("display", definition.display),
+    mcp: describeRecord("mcp", tool.mcp),
+    sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
+    env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
+    delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    approval,
+    unsupported,
+  };
+}
+
+/** Whether the framework added this tool to an agent. The server adds its own. */
+function isFrameworkTool(name: string, value: unknown, delegates: string[] = []): boolean {
+  if (typeof value !== "object") return false;
+  return SERVER_TOOL_NAMES.has(name) && hasTrustedHostToolProvenance(value) ||
+    delegates.some((id) => name === `${AGENT_DELEGATE_TOOL_PREFIX}${id}`);
+}
+
+/** The agent's settings that have a JSON form, and the names of those that have none. */
+function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) {
+  const config: Record<string, JsonValue> = {};
+  const unsupported: string[] = [];
+  for (const [key, value] of objectEntries(settings)) {
+    if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
+    const described = describeValue(key, value, unsupported);
+    if (described !== undefined) config[key] = described;
+  }
+  return { config, unsupported };
+}
+
+function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
+  const settings = getAgentExecutionConfig(agent.config);
+  const { config, unsupported } = describeSettings(settings);
+  const inlineTools: Record<string, WorkerAgentToolDescription> = {};
+
+  const systemFunction = typeof settings.system === "function";
+  const system = systemFunction ? undefined : describeValue("system", settings.system, unsupported);
+  if (system !== undefined) config.system = system;
+
+  if (typeof settings.tools === "boolean") {
+    config.tools = settings.tools;
+  } else if (settings.tools) {
+    const selected: Record<string, JsonValue> = {};
+    for (const [name, value] of objectEntries(settings.tools)) {
+      if (isFrameworkTool(name, value, settings.delegates)) {
+        // Kept as a selection where the agent asked for the tool itself.
+        if (
+          name === CANONICAL_INVOKE_AGENT_TOOL_ID ||
+          SKILL_TOOL_NAMES.has(name) && settings.skills === undefined
+        ) selected[name] = true;
+      } else if (isTool(value)) inlineTools[name] = describeTool(value);
+      else if (typeof value === "boolean") selected[name] = value;
+      else unsupported.push(`tools.${name}`);
+    }
+    config.tools = selected;
+  }
+  return { kind: "agent", exportNames, config, systemFunction, inlineTools, unsupported };
+}
+
+/** Describe what a module exports, once per object however many names it has. */
+function describeModule(exports: ModuleExports): WorkerAgentModuleDescription {
+  const items: ModuleItem[] = [];
+  const values: unknown[] = [];
+  for (const [name, value] of objectEntries(exports)) {
+    if (!isTool(value) && !isAgent(value)) continue;
+    const known = values.indexOf(value);
+    if (known !== -1) {
+      items[known]!.exportNames.push(name);
+      continue;
+    }
+    values.push(value);
+    items.push(
+      isAgent(value)
+        ? describeAgent(value, [name])
+        : { kind: "tool", exportNames: [name], tool: describeTool(value) },
+    );
+  }
+  return { items };
+}
+
+type ModuleExports = Readonly<Record<string, unknown>>;
+
+function readExport(module: ModuleExports, name: string): unknown {
+  return hasOwn(module, name) ? module[name] : undefined;
+}
+
+function findTool(module: ModuleExports, call: ToolCall): Tool {
+  let value = readExport(module, call.exportName);
+  if (call.inlineName !== undefined) {
+    const tools = isAgent(value) ? value.config.tools : undefined;
+    value = isRecord(tools) ? readExport(tools, call.inlineName) : undefined;
+  }
+  if (!isTool(value)) {
+    throw INVALID_ARGUMENT.create({
+      detail: `The module has no tool "${call.inlineName ?? call.exportName}"`,
+    });
+  }
+  return value;
+}
+
+function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionContext {
+  const { skill, ...context } = call.context;
+  let approved = call.approved;
+  return {
+    ...context,
+    ...skill,
+    abortSignal: signal,
+    // The server asked before it sent the call. The answer holds for this call once.
+    requestToolApproval: () => {
+      if (!approved) {
+        return NativePromise.reject(
+          NOT_SUPPORTED.create({
+            detail: "A tool in a project worker cannot ask for an approval it did not declare",
+          }),
+        );
+      }
+      approved = false;
+      return NativePromise.resolve({ approved: true, outcome: "approved" });
+    },
+    // A tool may leave an operation or an event unawaited. The call stays open until each settles.
+    executePlatformTool: (name, input) => {
+      const operation = callAgentHostService(AGENT_TOOL_PLATFORM_CALL_SERVICE, { name, input });
+      holdWorkerRequest(operation);
+      return operation;
+    },
+    publishDataEvent: (event) => {
+      const published = callWorkerHost(
+        AGENT_TOOL_DATA_EVENT_SERVICE,
+        stringify(event),
+        MAX_ORDINARY_HOST_CALLS,
+      );
+      holdWorkerRequest(published);
+      return published.then(() => {});
+    },
+  };
+}
+
+/** Handle one agent work request inside the project worker. */
+export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, signal }) => {
+  const parsed = getWorkerAgentWorkInputSchema().safeParse(input);
+  if (!parsed.success) throw INVALID_ARGUMENT.create({ detail: "Invalid agent work request" });
+  const work = parsed.data;
+  switch (work.op) {
+    case "describe-module":
+      return describeModule(module);
+    case "resolve-system": {
+      const agent = readExport(module, work.exportName);
+      if (!isAgent(agent) || typeof agent.config.system !== "function") {
+        throw INVALID_ARGUMENT.create({ detail: "The agent has no system prompt function" });
+      }
+      return { system: await agent.config.system() };
+    }
+    case "call-tool": {
+      const tool = findTool(module, work);
+      return { result: await tool.execute(work.input, createToolContext(work, signal)) };
+    }
+  }
+};

@@ -8,7 +8,7 @@ import {
 } from "#veryfront/testing/assert";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "./factory.ts";
-import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
+import { list, type ToolApprovalDecision, type ToolApprovalRequest } from "./approval.ts";
 import type { ToolConfig, ToolExecutionDataEvent } from "./types.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 import { createToolsFromHostDefinitions, type HostToolSet } from "./host-tools.ts";
@@ -63,7 +63,7 @@ function transferTool(executed: unknown[]) {
   return tool({
     id: "transfer",
     description: "Move money",
-    approval: { stepUpSeconds: 300 },
+    approval: { approvers: [list("finance")], stepUpSeconds: 300 },
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: (input) => {
       executed.push(input);
@@ -99,7 +99,7 @@ describe("tool approval", () => {
       toolName: "transfer",
       toolCallId: "call-1",
       input: { amount: 25000 },
-      policy: { stepUpSeconds: 300 },
+      policy: { approvers: [list("finance")], stepUpSeconds: 300 },
     }]);
   });
 
@@ -147,7 +147,7 @@ describe("tool approval", () => {
     const rawSchemaTool = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: {
         type: "object",
         properties: { amount: { type: "number" } },
@@ -172,7 +172,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -190,7 +190,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -208,12 +208,12 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
     const { inner } = createToolsFromHostDefinitions({ inner: inferred });
-    assertEquals(inner!.approval, {});
+    assertEquals(inner!.approval, { approvers: [list("finance")] });
     const { outer } = createToolsFromHostDefinitions({ outer: inner! });
     await outer!.execute({ amount: 1 }, {
       requestToolApproval: (request) => {
@@ -228,7 +228,7 @@ describe("tool approval", () => {
     const asked: string[] = [];
     const inferred = tool({
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     });
@@ -248,7 +248,7 @@ describe("tool approval", () => {
     const inferred = () =>
       tool({
         description: "Move money",
-        approval: {},
+        approval: { approvers: [list("finance")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         execute: () => ({ ok: true }),
       });
@@ -278,7 +278,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "schedule",
       description: "Schedule a transfer",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) =>
         v.object({ when: v.string().transform((at) => new Date(at)) })
       )(),
@@ -304,7 +304,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) =>
         v.object({ amount: v.number().transform((amount) => amount + parses++) })
       )(),
@@ -325,7 +325,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: (input) => {
         executed.push(input.amount);
@@ -362,7 +362,7 @@ describe("tool approval", () => {
     const config: ToolConfig<{ amount: number }, { ok: boolean }> = {
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       execute: () => ({ ok: true }),
     };
@@ -377,7 +377,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
       execute: () => ({ ok: true }),
@@ -399,7 +399,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: contract as never,
       execute: () => ({ ok: true }),
@@ -421,7 +421,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: contract as never,
       execute: () => ({ ok: true }),
@@ -439,7 +439,7 @@ describe("tool approval", () => {
     const regated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: gated.outputSchemaJson as never,
       execute: () => ({ ok: true }),
@@ -451,7 +451,7 @@ describe("tool approval", () => {
     const gated = () =>
       tool({
         description: "Move money",
-        approval: {},
+        approval: { approvers: [list("finance")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
         execute: () => ({ ok: true }),
@@ -467,7 +467,7 @@ describe("tool approval", () => {
     const gated = tool({
       id: "transfer",
       description: "Move money",
-      approval: {},
+      approval: { approvers: [list("finance")] },
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
       outputSchema: defineSchema((v) => v.object({ ok: v.boolean() }))(),
       execute: () => ({ ok: true }),
@@ -597,6 +597,237 @@ describe("createInputRequestApprovalGate", () => {
       "http://api.test/input-requests/ir-1",
       "http://api.test/input-requests/ir-1",
     ]);
+  });
+
+  it("names the MCP server in the default title of a call to an agent's MCP server", async () => {
+    const titles: string[] = [];
+    const gate = createInputRequestApprovalGate({
+      apiUrl: "http://api.test/",
+      authToken: "maker-token",
+      runId: "run-1",
+      pollIntervalMs: 1,
+      fetch: (_input, init) => {
+        const body = (init as SentInit)?.body;
+        if (body) titles.push(String((JSON.parse(String(body)) as { title?: string }).title));
+        return Promise.resolve(
+          new Response(JSON.stringify({
+            input_request_id: "ir-1",
+            status: "submitted",
+            response: { values: { decision: "approve" }, actor: { type: "user", id: "carol" } },
+          })),
+        );
+      },
+    });
+    for (const mcpServerId of ["crm", "x".repeat(65)]) {
+      await gate({ toolName: "delete_contact", input: {}, policy: {}, mcpServerId });
+    }
+    assertEquals(titles, ["Approve delete_contact on crm", "Approve delete_contact"]);
+  });
+
+  describe("binds an approval to the MCP server the call goes to", () => {
+    /** A gate whose creation always conflicts, so every call recovers from the run's requests. */
+    function recoveringGate(rows: unknown[], posted: SentInit[]) {
+      return createInputRequestApprovalGate({
+        apiUrl: "http://api.test",
+        authToken: "maker-token",
+        runId: "run-1",
+        pollIntervalMs: 1,
+        fetch: (_input, init) => {
+          const sent = init as SentInit;
+          if (sent.method === "POST") {
+            posted.push(sent);
+            return Promise.resolve(
+              new Response(JSON.stringify({ detail: "conflict" }), { status: 409 }),
+            );
+          }
+          return Promise.resolve(new Response(JSON.stringify({ data: rows })));
+        },
+      });
+    }
+    const approvedOnCrm = {
+      input_request_id: "ir-crm",
+      tool_call_id: "call-1",
+      tool_call: { name: "delete_contact", arguments: { id: "c-1" } },
+      responder_rules: ASKED_RULES,
+      ...ASKED_WINDOW,
+      metadata: { mcp_server_id: "crm" },
+      status: "submitted",
+      response: { values: { decision: "approve" }, actor: { type: "user", id: "carol" } },
+    };
+    const call = (mcpServerId?: string): ToolApprovalRequest => ({
+      toolName: "delete_contact",
+      toolCallId: "call-1",
+      input: { id: "c-1" },
+      policy: {},
+      ...(mcpServerId === undefined ? {} : { mcpServerId }),
+    });
+
+    it("asks anew for the same call on another server", async () => {
+      const posted: SentInit[] = [];
+      const gate = recoveringGate([approvedOnCrm], posted);
+      const onCrm = await gate(call("crm"));
+      assertEquals([onCrm.approved, onCrm.approvalId], [true, "ir-crm"]);
+      const onBilling = await gate(call("billing")).catch((error: unknown) => error);
+      assertEquals((onBilling as { approved?: boolean }).approved === true, false);
+      const sent = posted.map((init) => JSON.parse(init.body!) as { metadata?: unknown });
+      assertEquals(sent.map((body) => body.metadata), [
+        { mcp_server_id: "crm" },
+        { mcp_server_id: "billing" },
+      ]);
+      assertNotEquals(
+        posted[0]!.headers!["Idempotency-Key"],
+        posted[1]!.headers!["Idempotency-Key"],
+      );
+    });
+
+    it("never lets a call without a server recover a server's approval", async () => {
+      const posted: SentInit[] = [];
+      const local = await recoveringGate([approvedOnCrm], posted)(call())
+        .catch((error: unknown) => error);
+      assertEquals((local as { approved?: boolean }).approved === true, false);
+      assertEquals((JSON.parse(posted[0]!.body!) as { metadata?: unknown }).metadata, undefined);
+    });
+
+    it("recovers a call's approval on the same server", async () => {
+      const posted: SentInit[] = [];
+      const gate = recoveringGate([approvedOnCrm], posted);
+      const first = await gate(call("crm"));
+      const again = await gate(call("crm"));
+      assertEquals([first.approvalId, again.approvalId], ["ir-crm", "ir-crm"]);
+      assertEquals(again.approved, true);
+      assertEquals(posted[0]!.headers!["Idempotency-Key"], posted[1]!.headers!["Idempotency-Key"]);
+    });
+
+    it("keeps the key and recovery of a call without a server unchanged", async () => {
+      const posted: SentInit[] = [];
+      const { metadata: _server, ...approvedLocally } = approvedOnCrm;
+      const local = await recoveringGate([approvedLocally], posted)(call());
+      assertEquals([local.approved, local.approvalId], [true, "ir-crm"]);
+      // Pinned: the key a call without a server had before servers were part of it, so a
+      // retry of a request opened by an earlier release still replays.
+      const keys: string[] = [];
+      await createInputRequestApprovalGate({
+        apiUrl: "http://api.test",
+        authToken: "maker-token",
+        runId: "run-1",
+        pollIntervalMs: 1,
+        fetch: (_input, init) => {
+          keys.push((init as SentInit).headers!["Idempotency-Key"]!);
+          return Promise.resolve(
+            new Response(JSON.stringify({ input_request_id: "ir-1", status: "expired" })),
+          );
+        },
+      })({ toolName: "transfer", toolCallId: "call-1", input: { amount: 10 }, policy: {} });
+      assertEquals(keys, [
+        "tool-approval:c0275da9cc347a9098484cfaee836a3308ac851011d743d0b58a204e5904ae64",
+      ]);
+    });
+  });
+
+  describe("a held status check (Prefer: wait)", () => {
+    const settled = {
+      input_request_id: "ir-1",
+      status: "submitted",
+      response: { values: { decision: "approve" }, actor: { type: "user", id: "carol" } },
+    };
+    const gateWith = (
+      answers: Array<{ body: unknown; applied?: string }>,
+      seen: Array<{ url: string; prefer: string | null }>,
+      options: { pollIntervalMs?: number; requestTimeoutMs?: number } = {},
+    ) =>
+      createInputRequestApprovalGate({
+        apiUrl: "http://api.test",
+        authToken: "maker-token",
+        runId: "run-1",
+        ...options,
+        fetch: (input, init) => {
+          seen.push({ url: String(input), prefer: new Headers(init?.headers).get("Prefer") });
+          const answer = answers.shift()!;
+          return Promise.resolve(
+            new Response(JSON.stringify(answer.body), {
+              headers: answer.applied ? { "Preference-Applied": answer.applied } : {},
+            }),
+          );
+        },
+      });
+
+    it("asks the API to hold each check and does not sleep between checks it held", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" }, applied: "wait=20" },
+          { body: settled, applied: "wait=20" },
+        ],
+        seen,
+        // A sleep between checks would outlast the test.
+        { pollIntervalMs: 600_000 },
+      );
+      const decision = await gate({
+        toolName: "transfer",
+        toolCallId: "call-1",
+        input: {},
+        policy: {},
+      });
+      assertEquals(decision.approved, true);
+      assertEquals(seen.slice(1), [
+        { url: "http://api.test/input-requests/ir-1", prefer: "wait=20" },
+        { url: "http://api.test/input-requests/ir-1", prefer: "wait=20" },
+      ]);
+    });
+
+    it("keeps its polling interval against an API that does not hold the check", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled },
+        ],
+        seen,
+        { pollIntervalMs: 40 },
+      );
+      const started = Date.now();
+      const decision = await gate({
+        toolName: "transfer",
+        toolCallId: "call-1",
+        input: {},
+        policy: {},
+      });
+      assertEquals(decision.approved, true);
+      assertEquals(seen.length, 4);
+      // The first check goes at once; the two after an unheld check each wait the interval.
+      assertEquals(Date.now() - started >= 80, true);
+    });
+
+    it("asks for no hold its request timeout could cut off", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled },
+        ],
+        seen,
+        { pollIntervalMs: 1, requestTimeoutMs: 5_500 },
+      );
+      await gate({ toolName: "transfer", toolCallId: "call-1", input: {}, policy: {} });
+      assertEquals(seen[1]!.prefer, null);
+    });
+
+    it("asks for a shorter hold when the request timeout leaves less room", async () => {
+      const seen: Array<{ url: string; prefer: string | null }> = [];
+      const gate = gateWith(
+        [
+          { body: { input_request_id: "ir-1", status: "open" } },
+          { body: settled, applied: "wait=7" },
+        ],
+        seen,
+        { pollIntervalMs: 1, requestTimeoutMs: 12_000 },
+      );
+      await gate({ toolName: "transfer", toolCallId: "call-1", input: {}, policy: {} });
+      assertEquals(seen[1]!.prefer, "wait=7");
+    });
   });
 
   it("withdraws the pending approval with an idempotency key when the run is cancelled", async () => {

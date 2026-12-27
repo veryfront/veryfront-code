@@ -9,12 +9,12 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { dirname, isAbsolute, join, relative, resolve } from "veryfront/platform/path";
+import { dirname, isAbsolute, join, relative, resolve } from "veryfront/internal/platform/path";
 import { isNotFoundError, lstat } from "veryfront/fs";
 import { cliLogger } from "#cli/utils";
 import { env } from "#cli/process-env";
 import { runCommand } from "#cli/process-command";
-import { createFileSystem, cwd } from "veryfront/platform";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import {
   createApiClient,
   isUntrustedApiUrlCredentialError,
@@ -37,7 +37,7 @@ import {
   sanitizeTerminalDiagnosticText,
   VeryfrontError,
 } from "veryfront/errors";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { collectReferencedOkfCompanions } from "../../sync/okf-companions.ts";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import { type IgnoreChecker, loadIgnoreChecker } from "../../sync/ignore.ts";
@@ -144,9 +144,16 @@ export interface PullOptions {
  * Resolve pull source from options
  * Priority: env > release > branch > main
  */
+/** Releases are stored by bare version (0.0.1); accept the common "v0.0.1" form too. */
+function normalizeReleaseVersion(version: string): string {
+  return version.trim().replace(/^[vV](?=\d)/, "");
+}
+
 export function resolvePullSource(options: PullOptions): PullSource {
   if (options.env) return { type: "environment", name: options.env };
-  if (options.release) return { type: "release", version: options.release };
+  if (options.release) {
+    return { type: "release", version: normalizeReleaseVersion(options.release) };
+  }
   if (options.branch && options.branch !== "main") return { type: "branch", name: options.branch };
   return { type: "main" };
 }
@@ -1198,7 +1205,7 @@ export function pullCommand(options: PullOptions = {}): Promise<void> {
               throw error;
             }
             throw new Error(
-              "VERYFRONT_API_KEY or apiToken in veryfront.json is required when using --projects",
+              "VERYFRONT_API_KEY or `veryfront login` is required when using --projects",
             );
           }
 

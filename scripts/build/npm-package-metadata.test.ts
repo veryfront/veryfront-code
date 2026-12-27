@@ -1,11 +1,19 @@
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
+import { compactNpmIndentation } from "./npm-indentation.ts";
+import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeBrowserModule } from "./browser-package.ts";
-import { assertThrows } from "#std/assert";
+import { assertRejects, assertThrows } from "#std/assert";
 import { STANDARD_ROOT_NPM_EXTENSION_DIRECTORIES } from "#veryfront/extensions/first-party-defaults.ts";
 import {
   assertEquals,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
+import {
+  findDntDenoShimUses,
+  NPM_REAL_DENO_PATH_MODULES,
+} from "./npm-real-deno-paths.ts";
 import {
   BROWSER_SAFE_CLIENT_MODULES,
   BROWSER_SAFE_EXPORTS,
@@ -24,6 +32,100 @@ import {
 } from "./npm-extension-package-metadata.ts";
 
 const repoRoot = new URL("../../", import.meta.url);
+
+it("root npm output drops indentation only between tokens", async () => {
+  await withTempDir(async (root) => {
+    const dir = `${root}/esm/src`;
+    await Deno.mkdir(dir, { recursive: true });
+    const runtime = [
+      '"use client";',
+      "export function render(name) {",
+      "    /* Note:",
+      "       preserve this layout. */",
+      "    const text = `first",
+      "    second ${name}",
+      "    third`;",
+      '    return text + "line\\',
+      '    continuation";',
+      "}",
+    ];
+    const types = [
+      '/// <reference path="./ambient.d.ts" />',
+      "export interface Options {",
+      "    /** Render mode */",
+      "    mode: `first",
+      "    second`;",
+      "}",
+    ];
+    const js = `${dir}/index.js`;
+    const dts = `${dir}/index.d.ts`;
+    const copied = `${dir}/client.ts`;
+    await Deno.writeTextFile(js, runtime.join("\n"));
+    await Deno.writeTextFile(dts, types.join("\r\n"));
+    await Deno.writeTextFile(copied, "    export {};");
+    compactNpmIndentation(`${root}/esm`);
+    for (const index of [2, 4, 7]) runtime[index] = runtime[index].trimStart();
+    for (const index of [2, 3]) types[index] = types[index].trimStart();
+    assertEquals(await Deno.readTextFile(js), runtime.join("\n"));
+    assertEquals(await Deno.readTextFile(dts), types.join("\r\n"));
+    assertEquals(await Deno.readTextFile(copied), "    export {};");
+  });
+});
+
+describe("root npm declarations", () => {
+  it("fails before pruning when a public declaration is missing", async () => {
+    await withTempDir(async (root) => {
+      await Deno.mkdir(`${root}/esm`);
+      await Deno.writeTextFile(`${root}/esm/index.d.ts`, "export {};");
+      const file = `${root}/esm/worker.d.ts`;
+      await Deno.writeTextFile(file, "export {};");
+      assertThrows(
+        () =>
+          prunePrivateDeclarations(root, {
+            types: "./esm/index.d.ts",
+            exports: { "./client": { import: "./esm/client.js" } },
+          }),
+        Error,
+        "Missing npm declaration for ./esm/client.js",
+      );
+      assertEquals(await Deno.readTextFile(file), "export {};");
+    });
+  });
+
+  it("keeps the public type graph and runtime files, omitting private declarations", async () => {
+    await withTempDir(async (root) => {
+      await Deno.mkdir(`${root}/esm`);
+      const files = {
+        "index.d.ts": 'export * from "./public.js";',
+        "public.d.ts": 'export type T = import("./shared.js").T;',
+        "shared.d.ts": 'export * from "./index.js"; export type T = string;',
+        "subpath.d.ts": '/// <reference path="./ambient.d.ts" />\nexport {};',
+        "ambient.d.ts": "declare const version: string;",
+        "worker.d.ts": "export {};",
+        "worker.js": "export {};",
+      };
+      for (const [file, text] of Object.entries(files)) {
+        await Deno.writeTextFile(`${root}/esm/${file}`, text);
+      }
+      prunePrivateDeclarations(root, {
+        types: "./esm/index.d.ts",
+        exports: {
+          "./subpath": {
+            types: "./esm/subpath.d.ts",
+            import: "./esm/subpath.js",
+          },
+          "./docs/*": "./docs/*",
+        },
+      });
+      for (const [file, text] of Object.entries(files)) {
+        const read = () => Deno.readTextFile(`${root}/esm/${file}`);
+        if (file === "worker.d.ts") {
+          await assertRejects(read, Deno.errors.NotFound);
+        } else assertEquals(await read(), text);
+      }
+    });
+  });
+});
 
 it("exports agent skill helpers as a public package subpath", async () => {
   const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
@@ -44,7 +146,7 @@ it("exports the UI adapter contract as a public package subpath", async () => {
   assertEquals(imports["veryfront/ui/adapter"], contract);
 });
 
-it("exports CLI framework dependencies as public package subpaths", async () => {
+it("exports CLI framework dependencies as internal package subpaths", async () => {
   const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
   const exports = denoConfig.exports as Record<string, string>;
   const imports = denoConfig.imports as Record<string, string>;
@@ -55,12 +157,12 @@ it("exports CLI framework dependencies as public package subpaths", async () => 
       ["release-assets", "./src/release-assets/index.ts"],
     ] as const
   ) {
-    assertEquals(exports[`./${subpath}`], source);
+    assertEquals(exports[`./internal/${subpath}`], source);
     assertEquals(imports[`veryfront/${subpath}`], source);
   }
 });
 
-it("exports cross-runtime platform tooling as public package subpaths", async () => {
+it("exports cross-runtime platform tooling as internal package subpaths", async () => {
   const denoConfig = JSON.parse(
     await Deno.readTextFile(new URL("deno.json", repoRoot)),
   );
@@ -73,7 +175,7 @@ it("exports cross-runtime platform tooling as public package subpaths", async ()
       ["platform/path", "./src/platform/compat/path/index.ts"],
     ] as const
   ) {
-    assertEquals(exports[`./${subpath}`], source);
+    assertEquals(exports[`./internal/${subpath}`], source);
     assertEquals(imports[`veryfront/${subpath}`], source);
   }
 });
@@ -217,7 +319,7 @@ it("npm lifecycle probe installs auto-loaded extensions in a real consumer layou
     false,
     "lifecycle consumers install required React peers through normal npm resolution",
   );
-  assertStringIncludes(source, 'const agent = await import("veryfront/agent")');
+  assertStringIncludes(source, 'const agent = await import("veryfront/internal/agent")');
   assertStringIncludes(source, "agent.parseRuntimeSkillMetadata(");
   assertStringIncludes(
     source,
@@ -227,6 +329,83 @@ it("npm lifecycle probe installs auto-loaded extensions in a real consumer layou
     source,
     "Deno.realPath(`./npm/extensions/${extensionDirectory}`)",
   );
+});
+
+it("keeps the starter patch floor and isolates release candidates", () => {
+  assertEquals(firstPartyVersions("1.2.4"), {
+    peer: "~1.2.0",
+    starter: "~1.2.4",
+  });
+  assertEquals(firstPartyVersions("0.1.1295"), {
+    peer: "0.1.1295",
+    starter: "0.1.1295",
+  });
+  const rc = "1.2.4-rc.7";
+  assertEquals(firstPartyVersions(rc), { peer: rc, starter: rc });
+  const core = normalizeNpmPackageMetadata({
+    version: rc,
+    dependencies: { "@veryfront/ext-content-mdx": "1.2.4" },
+  });
+  assertEquals(core.peerDependencies?.["@veryfront/ext-content-mdx"], rc);
+  assertEquals(
+    core.peerDependencies?.["@veryfront/ext-document-kreuzberg"],
+    rc,
+  );
+});
+
+it("installs veryfront one patch ahead of an optional extension without peer warnings", async () => {
+  await withTempDir(async (root) => {
+    const name = "@veryfront/ext-content-mdx";
+    const core = normalizeNpmPackageMetadata({
+      name: "veryfront",
+      version: "1.2.4",
+      dependencies: { [name]: "1.2.4" },
+    });
+    const extension = createExtensionPackageSpec({
+      manifestPath: "extensions/ext-content-mdx/deno.json",
+      manifest: {
+        name,
+        exports: "./src/index.ts",
+        veryfront: { extension: true },
+      },
+      rootConfig: {},
+      rootDir: root,
+      version: "1.2.3",
+      license: "MIT",
+    }).packageJson;
+    for (const [dir, pkg] of Object.entries({ core, extension })) {
+      await Deno.mkdir(`${root}/${dir}`);
+      await Deno.writeTextFile(
+        `${root}/${dir}/package.json`,
+        JSON.stringify(pkg),
+      );
+    }
+    await Deno.writeTextFile(`${root}/package.json`, '{"private":true}');
+    const result = await new Deno.Command("npm", {
+      cwd: root,
+      args: [
+        "install",
+        "--offline",
+        "--strict-peer-deps",
+        "--install-links",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "./core",
+        "./extension",
+      ],
+    }).output();
+    const diagnostics = new TextDecoder().decode(result.stderr);
+    assertEquals(result.code, 0, diagnostics);
+    assertEquals(/ERESOLVE|peer dep/i.test(diagnostics), false, diagnostics);
+    for (const pkg of [core, extension]) {
+      const file = `${root}/node_modules/${pkg.name}/package.json`;
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(file)).version,
+        pkg.version,
+      );
+    }
+  });
 });
 
 it("npm publish version bump pins first-party extension dependencies to the publish version", async () => {
@@ -284,7 +463,7 @@ it("npm publish version bump pins first-party extension dependencies to the publ
     const pkg = JSON.parse(await Deno.readTextFile(packagePath));
     assertEquals(pkg.version, publishVersion);
     assertEquals(pkg.dependencies, {
-      veryfront: `^${publishVersion}`,
+      veryfront: publishVersion,
       "@veryfront/ext-bundler-esbuild": publishVersion,
       "@veryfront/ext-content-mdx": publishVersion,
       "@veryfront/ext-css-tailwind": publishVersion,
@@ -295,7 +474,7 @@ it("npm publish version bump pins first-party extension dependencies to the publ
       zod: "4.3.6",
     });
     assertEquals(pkg.peerDependencies, {
-      veryfront: `^${publishVersion}`,
+      veryfront: publishVersion,
     });
   } finally {
     await Deno.remove(packageDir, { recursive: true });
@@ -580,7 +759,7 @@ describe("normalizeNpmPackageMetadata", () => {
       acorn: "8.17.0",
       "acorn-jsx": "5.3.2",
       micromark: "4.0.2",
-      parse5: "7.3.0",
+      parse5: "8.1.1",
       "mdast-util-mdx": "3.0.0",
       "micromark-extension-mdx-expression": "3.0.1",
       "micromark-extension-mdx-jsx": "3.0.2",
@@ -662,10 +841,10 @@ describe("normalizeNpmPackageMetadata", () => {
 
   // `veryfront knowledge ingest` loads @veryfront/ext-document-kreuzberg at
   // runtime, so dnt never sees it. The npm package must still declare it as an
-  // optional peer at the root version: the parser stays out of the default
-  // install (supply-chain boundary), but npm users get a declared, pinned
+  // optional peer at the framework version: the parser stays out of the default
+  // install (supply-chain boundary), but npm users get a declared, compatible
   // remedy instead of an undeclared runtime lookup.
-  it("declares the Kreuzberg document extension as an optional peer at the root version", () => {
+  it("declares the Kreuzberg document extension as an optional peer at the framework version", () => {
     const pkg = normalizeNpmPackageMetadata({
       name: "veryfront",
       version: "0.1.1300",
@@ -682,8 +861,7 @@ describe("normalizeNpmPackageMetadata", () => {
       pkg.peerDependenciesMeta?.["@veryfront/ext-document-kreuzberg"],
       { optional: true },
     );
-    // The same lockstep fallback applies to every first-party extension peer,
-    // so an untraced MDX extension is also pinned to the root version.
+    // An untraced MDX extension follows the same policy.
     assertEquals(
       pkg.peerDependencies?.["@veryfront/ext-content-mdx"],
       "0.1.1300",
@@ -844,9 +1022,7 @@ describe("normalizeNpmPackageMetadata", () => {
       "@huggingface/transformers": "^4.3.0",
       react: "^19.0.0",
     });
-    assertEquals(pkg.overrides, {
-      protobufjs: "8.6.5",
-    });
+    assertEquals(pkg.overrides, undefined);
   });
 });
 
@@ -884,6 +1060,18 @@ describe("npm supply-chain policy", () => {
     );
     assertEquals(exports["./agent/testing"], undefined);
     assertEquals(imports["veryfront/agent/testing"], undefined);
+  });
+
+  it("exports the bundled MLflow configuration factory from the root package", async () => {
+    const denoConfig = JSON.parse(await Deno.readTextFile(new URL("deno.json", repoRoot)));
+    assertEquals(
+      denoConfig.exports["./extensions/ext-eval-report-mlflow"],
+      "./extensions/ext-eval-report-mlflow/src/index.ts",
+    );
+    assertEquals(
+      denoConfig.imports["veryfront/extensions/ext-eval-report-mlflow"],
+      "./extensions/ext-eval-report-mlflow/src/index.ts",
+    );
   });
 
   it("keeps the browser async-context replacement scoped to browser resolution", () => {
@@ -948,7 +1136,16 @@ describe("npm supply-chain policy", () => {
     assertStringIncludes(source, "CodeParser was not registered");
     assertStringIncludes(source, "getDeferredExtensionState(resolved)");
     assertStringIncludes(source, "await deferred.load(logger)");
-    assertStringIncludes(source, '"--node-modules-dir=auto"');
+    // Deno checks default to --node-modules-dir=auto; the suspended-core
+    // layout switches to manual so Deno does not re-resolve package.json.
+    assertStringIncludes(
+      source,
+      'let denoNodeModulesDir: "auto" | "manual" = "auto";',
+    );
+    assertStringIncludes(
+      source,
+      "`--node-modules-dir=${denoNodeModulesDir}`",
+    );
     assertStringIncludes(
       source,
       "Deno could not load the packed bundler extension",
@@ -979,7 +1176,9 @@ describe("npm supply-chain policy", () => {
     assertStringIncludes(source, "template: 'ai-agent'");
     assertStringIncludes(source, "published ai-agent starter");
     assertStringIncludes(source, '"--no-hmr"');
-    assertStringIncludes(source, ">Assistant<");
+    // The starter resolves its agent at runtime, so the smoke checks the
+    // managed fallback title rather than a fixed agent name.
+    assertStringIncludes(source, 'data-vf-head="true"[^>]*>Chat<');
   });
 
   it("loads CLI command handlers after global routing decisions", async () => {
@@ -1141,50 +1340,45 @@ describe("npm supply-chain policy", () => {
   });
 
   it("keeps npm CLI agent workflow paths off the DNT Deno shim in real Deno", async () => {
-    const generatedFiles = [
-      "npm/esm/cli/commands/mcp/handler.js",
-      "npm/esm/cli/commands/lint/handler.js",
-      "npm/esm/cli/commands/test/handler.js",
-      "npm/esm/cli/commands/serve/split-mode.js",
-      "npm/esm/cli/shared/animation.js",
-      "npm/esm/cli/utils/write-run-result.js",
-      "npm/esm/src/platform/compat/stdin.js",
-      "npm/esm/src/platform/compat/process/lifecycle.js",
-    ];
+    // The generated npm/esm output only exists after `deno task build:npm`,
+    // so the build verifies it; this test pins that guard and its inputs.
+    const buildSource = await Deno.readTextFile(
+      new URL("build-npm-dnt.ts", import.meta.url),
+    );
+    assertStringIncludes(
+      buildSource,
+      'await verifyNpmRealDenoPaths("./npm/esm");',
+    );
 
-    for (const path of generatedFiles) {
-      const source = await Deno.readTextFile(path);
+    const directDenoApi =
+      /(^|[^.\w$])Deno\.(addSignalListener|stdin|stdout|Command|env|connect)\b/m;
+    for (const modulePath of NPM_REAL_DENO_PATH_MODULES) {
+      const sourcePath = modulePath.replace(/\.js$/, ".ts");
+      const source = await Deno.readTextFile(new URL(sourcePath, repoRoot));
       assertEquals(
-        source.includes("dntShim.Deno.addSignalListener"),
+        directDenoApi.test(source),
         false,
-        `${path} must use real globalThis.Deno for signal handlers`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.stdin"),
-        false,
-        `${path} must use real globalThis.Deno for stdin`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.stdout"),
-        false,
-        `${path} must use real globalThis.Deno for stdout`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.Command"),
-        false,
-        `${path} must use real globalThis.Deno or platform runCommand for subprocesses`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.env"),
-        false,
-        `${path} must use platform env helpers`,
-      );
-      assertEquals(
-        source.includes("dntShim.Deno.connect"),
-        false,
-        `${path} must use real globalThis.Deno for TCP readiness checks`,
+        `${sourcePath} must not call Deno APIs that DNT rewrites to dntShim.Deno`,
       );
     }
+
+    assertEquals(
+      findDntDenoShimUses(
+        "handler.js",
+        "globalThis.Deno.addSignalListener('SIGINT', stop);",
+      ),
+      [],
+    );
+    assertEquals(
+      findDntDenoShimUses(
+        "handler.js",
+        "dntShim.Deno.addSignalListener('SIGINT', stop); dntShim.Deno.env.get('X');",
+      ),
+      [
+        "handler.js uses dntShim.Deno.addSignalListener; it must use real globalThis.Deno for signal handlers",
+        "handler.js uses dntShim.Deno.env; it must use platform env helpers",
+      ],
+    );
   });
 });
 

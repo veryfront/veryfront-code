@@ -4,7 +4,55 @@
  * Utilities for finding TypeScript files in directories.
  */
 
-import type { FileDiscoveryContext } from "./types.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
+import { DiscoveryUnavailableError, type FileDiscoveryContext } from "./types.ts";
+
+function sourceUnavailable(error: unknown): DiscoveryUnavailableError {
+  return new DiscoveryUnavailableError("Project source could not be read", { cause: error });
+}
+
+/** Handles a failed scan: ends the discovery where the context asks for that, else reports it. */
+function handleReadError(context: FileDiscoveryContext, file: string, error: unknown): void {
+  if (error instanceof DiscoveryUnavailableError) throw error;
+  if (context.abortOnReadError) throw sourceUnavailable(error);
+  context.onReadError?.(file, error);
+}
+
+/** Runs one read; its failure ends the discovery where the context asks for that. */
+export async function readProjectSource<T>(
+  context: FileDiscoveryContext,
+  read: () => T | Promise<T>,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    throw context.abortOnReadError ? sourceUnavailable(error) : error;
+  }
+}
+
+/**
+ * Whether a source path exists. `exists()` may answer `false` for a path it
+ * could not look up, so a context that must not lose files reads the path's
+ * metadata and takes only a not-found answer as absent.
+ */
+export async function projectPathExists(
+  path: string,
+  context: FileDiscoveryContext,
+): Promise<boolean> {
+  const { fsAdapter } = context;
+  if (!context.abortOnReadError) {
+    if (fsAdapter) return await fsAdapter.exists(path);
+    return (await getNodeDeps(context)).fs.existsSync(path);
+  }
+  try {
+    if (fsAdapter) await fsAdapter.stat(path);
+    else (await getNodeDeps(context)).fs.statSync(path);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    throw sourceUnavailable(error);
+  }
+}
 
 /**
  * Find all TypeScript files in a directory recursively
@@ -18,7 +66,7 @@ async function findFilesByExtension(
 
   try {
     if (context.fsAdapter) {
-      if (!(await context.fsAdapter.exists(dir))) return files;
+      if (!(await projectPathExists(dir, context))) return files;
 
       for await (const entry of context.fsAdapter.readDir(dir)) {
         const filePath = `${dir}/${entry.name}`;
@@ -37,7 +85,7 @@ async function findFilesByExtension(
     }
 
     const { fs, path } = await getNodeDeps(context);
-    if (!fs.existsSync(dir)) return files;
+    if (!(await projectPathExists(dir, context))) return files;
 
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const filePath = path.join(dir, entry.name);
@@ -51,8 +99,8 @@ async function findFilesByExtension(
         files.push(...(await findFilesByExtension(filePath, context, extensions)));
       }
     }
-  } catch (_) {
-    /* expected: directory may not exist or be unreadable */
+  } catch (error) {
+    handleReadError(context, dir, error);
     return files;
   }
 
@@ -100,12 +148,11 @@ export async function readDiscoveryTextFile(
 ): Promise<string> {
   const path = fileUrl.replace(/^file:\/\//, "");
 
-  if (context.fsAdapter) {
-    return await context.fsAdapter.readFile(path);
-  }
-
-  const { fs } = await getNodeDeps(context);
-  return fs.readFileSync(path, "utf-8");
+  return await readProjectSource(context, async () => {
+    if (context.fsAdapter) return await context.fsAdapter.readFile(path);
+    const { fs } = await getNodeDeps(context);
+    return fs.readFileSync(path, "utf-8");
+  });
 }
 
 /** A single top-level entry inside a discovery directory. */
@@ -124,7 +171,7 @@ export async function listDiscoveryDirectoryEntries(
 
   try {
     if (context.fsAdapter) {
-      if (!(await context.fsAdapter.exists(dir))) return entries;
+      if (!(await projectPathExists(dir, context))) return entries;
 
       for await (const entry of context.fsAdapter.readDir(dir)) {
         entries.push({
@@ -138,7 +185,7 @@ export async function listDiscoveryDirectoryEntries(
     }
 
     const { fs } = await getNodeDeps(context);
-    if (!fs.existsSync(dir)) return entries;
+    if (!(await projectPathExists(dir, context))) return entries;
 
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       entries.push({
@@ -147,8 +194,8 @@ export async function listDiscoveryDirectoryEntries(
         isDirectory: entry.isDirectory(),
       });
     }
-  } catch (_) {
-    /* expected: directory may not exist or be unreadable */
+  } catch (error) {
+    handleReadError(context, dir, error);
     return entries;
   }
 
@@ -161,12 +208,9 @@ export async function discoveryFileExists(
   context: FileDiscoveryContext,
 ): Promise<boolean> {
   try {
-    if (context.fsAdapter) {
-      return await context.fsAdapter.exists(path);
-    }
-    const { fs } = await getNodeDeps(context);
-    return fs.existsSync(path);
-  } catch (_) {
+    return await projectPathExists(path, context);
+  } catch (error) {
+    handleReadError(context, path, error);
     return false;
   }
 }

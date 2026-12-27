@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatMessagePart, ChatToolState, OnToolCallArg } from "../types.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 
 export interface StreamingCallbacks {
   onMessage: (message: ChatMessage) => void;
@@ -23,6 +24,8 @@ export interface StreamingToolCall {
   dynamic?: boolean;
   /** Whether the provider executed this tool instead of the client/runtime. */
   providerExecuted?: boolean;
+  /** Public state labels the runtime streamed with the call. */
+  display?: Readonly<ToolDisplay>;
 }
 
 export interface StreamingReasoning {

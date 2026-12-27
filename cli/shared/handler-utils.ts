@@ -1,4 +1,4 @@
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { parseArgsOrThrow, type SafeParseResult } from "./args.ts";
 import type { ParsedArgs } from "./types.ts";
 import { showHeader } from "#cli/utils";

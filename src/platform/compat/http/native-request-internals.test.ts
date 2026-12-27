@@ -1,7 +1,11 @@
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
-import { lockNativeRequestInternals, lockSymbolMembers } from "./native-request-internals.ts";
+import {
+  lockChainSymbolMembers,
+  lockNativeRequestInternals,
+  lockSymbolMembers,
+} from "./native-request-internals.ts";
 
 function symbolMember(target: object, description: string): PropertyDescriptor | undefined {
   const key = Object.getOwnPropertySymbols(target).find((symbol) =>
@@ -46,6 +50,22 @@ describe("platform/compat/http/native-request-internals", () => {
     assertEquals(Object.getOwnPropertyDescriptor(target, accessor)!.configurable, false);
     assertEquals(Reflect.set(target, internal, "replaced"), false);
     assertEquals((target as Record<symbol, unknown>)[internal], "original");
+  });
+
+  it("locks the internals a subclass inherits, not only the ones it owns", () => {
+    // What a host that installs `class extends Request {}` as the global
+    // leaves behind: the named prototype owns no internals, so locking only it
+    // would leave the native members it delegates to replaceable, and Deno
+    // reaches those through the live prototype on every read.
+    const internal = Symbol("internal");
+    const base = {};
+    Object.defineProperty(base, internal, { get: () => "native", configurable: true });
+    const subclassLike = Object.create(base);
+
+    lockChainSymbolMembers(subclassLike);
+
+    assertEquals(Object.getOwnPropertySymbols(subclassLike).length, 0);
+    assertEquals(Object.getOwnPropertyDescriptor(base, internal)!.configurable, false);
   });
 
   it("leaves well-known symbol members alone", () => {

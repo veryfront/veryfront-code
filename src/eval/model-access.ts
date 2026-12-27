@@ -361,18 +361,25 @@ export function classifyAgentServiceModelAccessDenial(input: {
   return undefined;
 }
 
-/** Build the fail-fast error for an eval whose model requests are refused. */
+/**
+ * Build the fail-fast error for an eval whose model requests are refused. `refusedCall` names the call that was
+ * refused when it was not the eval's target, such as `metric "Answer Correctness"` for a judge, so the run's error
+ * says which call to fix.
+ */
 export function createEvalModelAccessDeniedError(
   evalId: string,
   denial: EvalModelAccessDenial,
   cause: unknown,
+  refusedCall?: string,
 ): VeryfrontError {
   const definition = denial.kind === "inference-policy" && denial.code === "INFERENCE_POLICY_DENIED"
     ? EVAL_INFERENCE_POLICY_DENIED
     : DENIAL_ERRORS[denial.kind];
   return definition.create({
-    detail: `Eval "${evalId}" stopped at its first refused model request: ${denial.message}`,
-    context: { evalId, denialCode: denial.code },
+    detail: `Eval "${evalId}" stopped at its first refused model request${
+      refusedCall ? ` (${refusedCall})` : ""
+    }: ${denial.message}`,
+    context: { evalId, denialCode: denial.code, refusedCall: refusedCall ?? "target" },
     cause,
   });
 }
@@ -414,15 +421,23 @@ export function explainConfiguredProjectDenial(
   if (!projectSlug?.trim() || getEvalModelAccessDenialKind(error) !== "project-required") {
     return error;
   }
-  const evalId = readProperty(readProperty(error, "context"), "evalId");
+  const context = readProperty(error, "context");
+  const evalId = readProperty(context, "evalId");
   if (typeof evalId !== "string") return error;
-  return createEvalModelAccessDeniedError(evalId, {
-    kind: "project-required",
-    code: GATEWAY_PROJECT_REQUIRED_CODE,
-    message:
-      "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
-      "credential has no access to it",
-  }, error);
+  // Keep the refused call the original error named (a metric's judge, the check).
+  const refusedCall = readProperty(context, "refusedCall");
+  return createEvalModelAccessDeniedError(
+    evalId,
+    {
+      kind: "project-required",
+      code: GATEWAY_PROJECT_REQUIRED_CODE,
+      message:
+        "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
+        "credential has no access to it",
+    },
+    error,
+    typeof refusedCall === "string" && refusedCall !== "target" ? refusedCall : undefined,
+  );
 }
 
 export function isEvalModelAccessDeniedError(error: unknown): error is VeryfrontError {

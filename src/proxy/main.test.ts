@@ -295,6 +295,20 @@ describe("proxy client abort propagation", () => {
     );
     assertStringIncludes(forward, "signal: req.signal,");
   });
+
+  it("answers an unavailable proxy service token with 503 before the missing-token 401", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const forward = source.slice(
+      source.indexOf("async function handleApiProxy"),
+      source.indexOf("// Create server"),
+    );
+    const unavailable = forward.indexOf("if (serviceTokenUnavailable)");
+    assertEquals(unavailable > 0, true);
+    assertStringIncludes(
+      forward.slice(unavailable, forward.indexOf("if (!token)")),
+      "jsonErrorResponse(503,",
+    );
+  });
 });
 
 describe("proxy cancellation responses", () => {
@@ -331,15 +345,15 @@ describe("proxy cancellation responses", () => {
 });
 
 describe("proxy main refused run dispatch", () => {
-  it("answers a refused run execute dispatch as not started before the generic 502", async () => {
+  it("answers a refused run dispatch as not started before the generic 502", async () => {
     const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
     const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
     const refused = source.indexOf(
-      "if (isRefusedRunExecuteDispatch(req, url.pathname, lastError))",
+      "if (isRefusedRunDispatch(req, url.pathname, attemptErrors))",
       exhausted,
     );
     const notStarted = source.indexOf(
-      "return withProxyTiming(createUpstreamNotStartedResponse());",
+      "return withProxyTiming(createUpstreamNotStartedResponse(dedicatedServerRefused));",
       refused,
     );
     const generic = source.indexOf(
@@ -357,5 +371,25 @@ describe("proxy main refused run dispatch", () => {
       true,
       "it must answer before the generic 502",
     );
+  });
+});
+
+describe("proxy main upstream failure logging", () => {
+  it("logs the cause of every upstream fetch failure it answers or retries", async () => {
+    const source = await Deno.readTextFile(new URL("./main.ts", import.meta.url));
+    const exhausted = source.indexOf("// All retries exhausted or non-retryable error");
+    const generic502 = source.indexOf(
+      "`${UPSTREAM_FAILURE_STATUS} ${req.method} ${url.pathname}`,",
+      exhausted,
+    );
+    assertEquals(exhausted > 0 && generic502 > exhausted, true);
+    assertEquals(
+      source.slice(generic502, generic502 + 200).includes(
+        "...describeUpstreamErrorCause(lastError)",
+      ),
+      true,
+    );
+    // The not-started 503 and both retry warnings carry the cause too.
+    assertEquals(source.split("...describeUpstreamErrorCause(").length - 1 >= 4, true);
   });
 });

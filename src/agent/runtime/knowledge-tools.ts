@@ -57,20 +57,32 @@ export function isKnowledgeEnabled(selector: AgentConfig["knowledge"]): boolean 
   );
 }
 
-/** Build a run-scoped capability without registering it in a shared catalog. */
-export function createAgentKnowledgeTool(config: AgentConfig) {
+/**
+ * Build a run-scoped capability without registering it in a shared catalog.
+ *
+ * `agentId` names the agent in a knowledge scope error; pass the resolved id
+ * when the caller generated one for a config that omits it.
+ */
+export function createAgentKnowledgeTool(config: AgentConfig, agentId = config.id) {
   if (!isKnowledgeEnabled(config.knowledge)) return undefined;
   return markAgentKnowledgeTool(
     createSearchKnowledgeTool(
-      markFrameworkKnowledgeOptions({ id: "veryfront__search_knowledge", scope: config.knowledge }),
+      markFrameworkKnowledgeOptions({
+        id: "veryfront__search_knowledge",
+        scope: config.knowledge,
+        agentId,
+      }),
     ),
   );
 }
 
 /** Preserve tools:true discovery while adding the agent's own knowledge capability. */
-export function createAgentKnowledgeSource(config: AgentConfig): RemoteToolSource | undefined {
+export function createAgentKnowledgeSource(
+  config: AgentConfig,
+  agentId = config.id,
+): RemoteToolSource | undefined {
   if (config.tools !== true) return undefined;
-  const knowledgeTool = createAgentKnowledgeTool(config);
+  const knowledgeTool = createAgentKnowledgeTool(config, agentId);
   if (!knowledgeTool) return undefined;
   return markAgentKnowledgeSource({
     id: "framework-knowledge",

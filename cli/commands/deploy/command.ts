@@ -9,7 +9,7 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { CommonArgs, createArgParser } from "#cli/shared/args";
 import {
   confirmPrompt,
@@ -131,7 +131,9 @@ function toDeployRequest(options: DeployOptions, inferredProject?: InferredProje
       // project's source, so it is still verified. Only a project named by
       // slug, whose source this directory is not, skips the verification too.
       ? { kind: "already-pushed" as const, verifyLocalSource: !promoteNamedProject }
-      : { kind: "ensure-pushed" as const },
+      : {
+        kind: "ensure-pushed" as const,
+      },
   };
 }
 

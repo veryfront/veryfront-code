@@ -9,7 +9,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
@@ -610,6 +610,28 @@ describe("createProject", () => {
         await remove(parentDir, { recursive: true }).catch(() => {});
       }
     }
+  });
+});
+
+describe("cli/project-creation React versions", () => {
+  it("ships ai-agent with an exact React pair before the first preview", async () => {
+    for (const template of ["ai-agent", "pages-router", "app-router"]) {
+      const { files } = await materializeScaffold({ template });
+      const manifest = files.find((file) => file.path === "package.json");
+      assert(manifest);
+      const { dependencies } = JSON.parse(manifest.content);
+      assertEquals(dependencies.react, "19.2.4", template);
+      assertEquals(dependencies["react-dom"], dependencies.react, template);
+    }
+  });
+
+  it("keeps the existing React ranges on minimal", async () => {
+    const { files } = await materializeScaffold({ template: "minimal" });
+    const manifest = files.find((file) => file.path === "package.json");
+    assert(manifest);
+    const { dependencies } = JSON.parse(manifest.content);
+    assertEquals(dependencies.react, "^19.2.4");
+    assertEquals(dependencies["react-dom"], "^19.2.4");
   });
 });
 

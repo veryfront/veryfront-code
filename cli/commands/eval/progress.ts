@@ -11,7 +11,7 @@
 
 import type { EvalProgressEvent } from "veryfront/eval";
 import type { ProviderRequestRetryEvent } from "../../../src/provider/runtime-loader/provider-request-observer.ts";
-import { writeStdout } from "veryfront/platform";
+import { writeStdout } from "veryfront/internal/platform";
 import { unrefTimer } from "../../../src/platform/compat/process/lifecycle.ts";
 import { brand, dim, error as errorColor, muted, warning } from "#cli/ui";
 import { formatDuration } from "../../ui/progress.ts";

@@ -1,6 +1,6 @@
 import { analyzeProjectChunks, generateChunkManifest } from "veryfront/rendering";
 import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 
 export interface AnalyzeChunksOptions {
   projectDir: string;

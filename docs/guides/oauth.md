@@ -95,7 +95,7 @@ for exact config names.
 For each OAuth provider, create an application and configure the callback URL:
 
 ```text
-https://<api-host>/api/oauth/callback/{integration-name}
+https://<api-host>/oauth/callback/{integration-name}
 ```
 
 Each provider needs two variables:

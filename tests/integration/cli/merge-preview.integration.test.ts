@@ -165,6 +165,25 @@ describe("merge push receipt", () => {
     assertEquals(after, { ...pushed, branch: "main" });
   });
 
+  const lockfile = { path: "veryfront.dependencies.lock", content: '{"version":1,"pins":{}}' };
+
+  it("moves the original receipt to main when only the dependency lockfile was added", async () => {
+    const { pushed, after } = await mergeFromPushedDirectory(() =>
+      Response.json({ data: [...PUSHED_FILES, lockfile], page_info: { next: null } })
+    );
+    assertEquals(after, { ...pushed, branch: "main" });
+  });
+
+  it("keeps the source receipt when main also has a foreign edit", async () => {
+    const { pushed, after } = await mergeFromPushedDirectory(() =>
+      Response.json({
+        data: [{ path: "app/page.tsx", content: "foreign" }, lockfile],
+        page_info: { next: null },
+      })
+    );
+    assertEquals(after, pushed);
+  });
+
   it("reports the merge and keeps the receipt when main's files cannot be read", async () => {
     const { pushed, after, requests, output } = await mergeFromPushedDirectory(() =>
       Response.json({ error: "unavailable" }, { status: 404 })

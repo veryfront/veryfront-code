@@ -374,6 +374,223 @@
           "transform": "value"
         }
       }
+    },
+    {
+      "id": "azure__get_resource_metrics",
+      "name": "Get Resource Metrics",
+      "description": "Get Resource Metrics",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://management.azure.com/subscriptions/{subscriptionId}/resourceGroups/{resourceGroupName}/providers/{resourceProvider}/{resourceType}/{resourceName}/providers/Microsoft.Insights/metrics",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "description": "Azure subscription ID",
+            "required": true,
+            "in": "path"
+          },
+          "resourceGroupName": {
+            "type": "string",
+            "description": "Resource group name",
+            "required": true,
+            "in": "path"
+          },
+          "resourceProvider": {
+            "type": "string",
+            "description": "Provider namespace, e.g. Microsoft.Compute",
+            "required": true,
+            "in": "path"
+          },
+          "resourceType": {
+            "type": "string",
+            "description": "Top-level resource type, e.g. virtualMachines",
+            "required": true,
+            "in": "path"
+          },
+          "resourceName": {
+            "type": "string",
+            "description": "Resource name",
+            "required": true,
+            "in": "path"
+          },
+          "api-version": {
+            "type": "string",
+            "description": "Monitor API version",
+            "in": "query",
+            "default": "2023-10-01"
+          },
+          "metricnames": {
+            "type": "string",
+            "description": "Comma-separated metric names, e.g. Percentage CPU",
+            "in": "query"
+          },
+          "timespan": {
+            "type": "string",
+            "description": "Start/end timestamps in ISO 8601",
+            "in": "query"
+          },
+          "interval": {
+            "type": "string",
+            "description": "ISO 8601 duration, e.g. PT1H",
+            "in": "query"
+          },
+          "aggregation": {
+            "type": "string",
+            "description": "Comma-separated aggregations, e.g. Average,Maximum",
+            "in": "query"
+          },
+          "metricnamespace": {
+            "type": "string",
+            "description": "Metric namespace",
+            "in": "query"
+          },
+          "$filter": {
+            "type": "string",
+            "description": "Metric dimension filter",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "azure__list_activity_logs",
+      "name": "List Activity Logs",
+      "description": "List Activity Logs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.Insights/eventtypes/management/values",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "description": "Azure subscription ID",
+            "required": true,
+            "in": "path"
+          },
+          "api-version": {
+            "type": "string",
+            "description": "Activity Log API version",
+            "in": "query",
+            "default": "2015-04-01"
+          },
+          "$filter": {
+            "type": "string",
+            "description": "Time range filter, e.g. eventTimestamp ge '2026-12-01T00:00:00Z' and eventTimestamp le '2026-12-02T00:00:00Z'",
+            "required": true,
+            "in": "query"
+          },
+          "$select": {
+            "type": "string",
+            "description": "Comma-separated event fields",
+            "in": "query"
+          },
+          "$skiptoken": {
+            "type": "string",
+            "description": "Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get(\"$skiptoken\"), not the encoded substring or the full URL.",
+            "in": "query"
+          }
+        }
+      }
+    },
+    {
+      "id": "azure__query_resources",
+      "name": "Query Resources",
+      "description": "Query Resources",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://management.azure.com/providers/Microsoft.ResourceGraph/resources",
+        "params": {
+          "api-version": {
+            "type": "string",
+            "description": "Resource Graph API version",
+            "in": "query",
+            "default": "2024-04-01"
+          }
+        },
+        "body": {
+          "query": {
+            "type": "string",
+            "description": "Resource Graph KQL query",
+            "required": true
+          },
+          "subscriptions": {
+            "type": "array",
+            "description": "Subscription IDs to query",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "managementGroups": {
+            "type": "array",
+            "description": "Management group IDs to query",
+            "inputSchema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "options": {
+            "type": "object",
+            "description": "Query options, including $top, $skipToken and resultFormat"
+          }
+        }
+      }
+    },
+    {
+      "id": "azure__query_cost",
+      "name": "Query Cost",
+      "description": "Query Cost",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.CostManagement/query",
+        "params": {
+          "subscriptionId": {
+            "type": "string",
+            "description": "Azure subscription ID",
+            "required": true,
+            "in": "path"
+          },
+          "api-version": {
+            "type": "string",
+            "description": "Cost Management API version",
+            "in": "query",
+            "default": "2025-03-01"
+          },
+          "$skiptoken": {
+            "type": "string",
+            "description": "Continuation token from nextLink (properties.nextLink for cost). Pass the decoded query value, for example new URL(nextLink).searchParams.get(\"$skiptoken\"), not the encoded substring or the full URL.",
+            "in": "query"
+          }
+        },
+        "body": {
+          "type": {
+            "type": "string",
+            "description": "Cost type, e.g. ActualCost or AmortizedCost",
+            "required": true
+          },
+          "timeframe": {
+            "type": "string",
+            "description": "Timeframe, e.g. MonthToDate or Custom",
+            "required": true
+          },
+          "timePeriod": {
+            "type": "object",
+            "description": "Required for Custom: from and to ISO timestamps"
+          },
+          "dataset": {
+            "type": "object",
+            "description": "Dataset with granularity, aggregation, grouping and optional filter",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [
@@ -437,7 +654,12 @@
       "Start and deallocate are asynchronous: a 202 Accepted response means the operation was queued, not that it has finished; re-run List Virtual Machines with statusOnly=true to check the power state.",
       "Deallocate (not just stop) releases the compute hardware so the VM stops incurring compute charges; disks continue to bill.",
       "Each Azure resource provider versions its API independently, which is why every tool carries its own api-version default.",
-      "List Function and Web Apps returns all Microsoft.Web/sites resources; filter client-side on the 'kind' field (e.g. 'functionapp') to isolate function apps."
+      "List Function and Web Apps returns all Microsoft.Web/sites resources; filter client-side on the 'kind' field (e.g. 'functionapp') to isolate function apps.",
+      "Monitor metrics and activity logs use GET. Resource Graph and cost queries use POST and are read tools. Cost queries require Cost Management Reader or equivalent billing access. Query responses retain continuation fields.",
+      "Read Azure Monitor metrics for a top-level resource in a resource group. Discover its provider, type and name with List Resources; nested child resources are not supported.",
+      "Read subscription activity events. Supply an eventTimestamp start and end filter; the response retains nextLink for pagination.",
+      "Read resource inventory with an Azure Resource Graph KQL query. Use options.$skipToken to continue a previous query; the response retains data and $skipToken.",
+      "Read subscription cost and usage data. Requires Cost Management Reader or equivalent billing access. Returns properties.columns, rows and nextLink; this query does not purchase resources."
     ],
     "documentation": "https://learn.microsoft.com/en-us/rest/api/azure/"
   }

@@ -1,6 +1,6 @@
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { MCPTool } from "veryfront/mcp";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import { createContext7ToolSource } from "veryfront/tool";
 
 let _source: ReturnType<typeof createContext7ToolSource> | undefined;

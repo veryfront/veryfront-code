@@ -40,7 +40,11 @@ export interface ProjectRunnerPermissions {
 }
 
 export interface ProjectRunnerProcessOptions {
-  permissions: Readonly<ProjectRunnerPermissions>;
+  /**
+   * Permissions of the worker inside the runner. A runner started ahead of
+   * time has none until {@link ProjectRunnerProcess.adopt} gives it some.
+   */
+  permissions?: Readonly<ProjectRunnerPermissions>;
   /** Override for tests: the command that starts a runner, without the socket path. */
   command?: readonly string[];
   startTimeoutMs?: number;
@@ -133,12 +137,22 @@ function compiledRunnerCommand(): string[] {
 }
 
 function defaultRunnerCommand(
-  permissions: Readonly<ProjectRunnerPermissions>,
+  permissions: Readonly<ProjectRunnerPermissions> | null,
   socketPath: string,
 ): string[] {
-  return isCompiledBinaryRuntime()
-    ? compiledRunnerCommand()
-    : sourceRunnerCommand(permissions, socketPath);
+  if (isCompiledBinaryRuntime()) return compiledRunnerCommand();
+  // Run from source, the permissions are part of the command.
+  if (permissions === null) throw new RunnerStartError("has no permissions to start with");
+  return sourceRunnerCommand(permissions, socketPath);
+}
+
+/**
+ * Whether a runner can be started before the project it will serve is known.
+ * A compiled runner's command is the same for every project; run from source
+ * it is not, so only a given command can be started ahead.
+ */
+export function canPrestartProjectRunner(command?: readonly string[]): boolean {
+  return isProjectRunnerProcessSupported() && (command !== undefined || isCompiledBinaryRuntime());
 }
 
 function runnerEnvironment(): Record<string, string> {
@@ -177,7 +191,9 @@ export class ProjectRunnerProcess {
     return this.failure;
   }
 
-  private readonly permissions: Readonly<ProjectRunnerPermissions>;
+  private permissions: Readonly<ProjectRunnerPermissions> | null;
+  /** The connected runner's messages, once it has been started. */
+  private launched: Promise<AsyncGenerator<unknown>> | null = null;
   private readonly command?: readonly string[];
   private readonly startTimeoutMs: number;
   private controlPort: MessagePort | null = null;
@@ -189,6 +205,8 @@ export class ProjectRunnerProcess {
   private started = false;
   private ended = false;
   private memoryBytes: number | undefined = undefined;
+  private baselineMemoryBytes: number | undefined = undefined;
+  private cpuMicros: number | undefined = undefined;
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
   private readonly exit = Promise.withResolvers<void>();
@@ -205,11 +223,24 @@ export class ProjectRunnerProcess {
   }
 
   constructor(options: ProjectRunnerProcessOptions) {
-    this.permissions = options.permissions;
+    this.permissions = options.permissions ?? null;
     this.command = options.command;
     this.startTimeoutMs = options.startTimeoutMs ?? PROJECT_RUNNER_START_TIMEOUT_MS;
     this.memoryReportTimeoutMs = options.memoryReportTimeoutMs ??
       PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS;
+  }
+
+  /**
+   * The private directory the runner's sockets live in, created on first use.
+   * Under a sandbox that restricts the runner's file view, this directory is
+   * the only place besides its allowed paths that the runner can reach, so
+   * anything the runner must connect to (the egress broker) is served here.
+   * It is removed with the runner.
+   */
+  reserveSocketDirectory(): string {
+    if (this.ended) throw new RunnerStartError("was stopped before its socket directory existed");
+    this.socketDirectory ??= Deno.makeTempDirSync({ prefix: "vf-runner-" });
+    return this.socketDirectory;
   }
 
   /**
@@ -221,19 +252,56 @@ export class ProjectRunnerProcess {
     if (this.started || this.ended) {
       throw INVALID_ARGUMENT.create({ detail: "A project runner accepts one bootstrap message" });
     }
+    if (this.permissions === null) {
+      throw INVALID_ARGUMENT.create({ detail: "A project runner needs permissions" });
+    }
     if (!isRecord(message) || !(message.controlPort instanceof MessagePort)) {
       throw INVALID_ARGUMENT.create({ detail: "A project runner needs a control port" });
     }
     const { controlPort, ...bootstrap } = message;
     this.started = true;
     this.controlPort = controlPort as MessagePort;
-    void this.run(bootstrap).catch((error) =>
-      this.fail(
-        `Project runner failed: ${
-          error instanceof RunnerStartError ? error.message : "start-up or protocol error"
-        }`,
-        error,
-      )
+    void this.run(bootstrap).catch((error) => this.failStart(error));
+  }
+
+  /**
+   * Start the runner process now, before the project it will serve is known.
+   * The runner connects, presents its token and then waits. It holds no
+   * project's code or data until {@link adopt} and the bootstrap message.
+   */
+  prestart(): void {
+    if (this.launched !== null || this.started || this.ended) {
+      throw INVALID_ARGUMENT.create({ detail: "A project runner starts once" });
+    }
+    this.launched = this.launch();
+    this.launched.catch((error) => this.failStart(error));
+  }
+
+  /**
+   * Settles once a runner started ahead of time is connected and waiting:
+   * true when it is, false when it failed or was stopped first.
+   */
+  get ready(): Promise<boolean> {
+    if (this.launched === null) return Promise.resolve(false);
+    return this.launched.then(() => !this.ended, () => false);
+  }
+
+  /** Give a runner started ahead of time the permissions of its project's worker. */
+  adopt(permissions: Readonly<ProjectRunnerPermissions>): void {
+    if (this.permissions !== null || this.started || this.ended) {
+      throw INVALID_ARGUMENT.create({
+        detail: "A project runner is adopted once, before it starts",
+      });
+    }
+    this.permissions = permissions;
+  }
+
+  private failStart(error: unknown): void {
+    this.fail(
+      `Project runner failed: ${
+        error instanceof RunnerStartError ? error.message : "start-up or protocol error"
+      }`,
+      error,
     );
   }
 
@@ -250,12 +318,65 @@ export class ProjectRunnerProcess {
     return this.memoryBytes;
   }
 
-  private recordMemoryReport(bytes: number): void {
-    if (!Number.isSafeInteger(bytes) || bytes < 0) {
-      this.fail("Project runner sent an invalid memory report");
+  /**
+   * Resident memory the runner process has taken on since it connected, in
+   * bytes: its last report minus the first one, which it sends before it
+   * creates the worker. Returns undefined while there is no connected runner,
+   * and throws when a connected runner has stopped reporting, as
+   * {@link readMemoryBytes} does.
+   *
+   * A sandboxed runtime can account a process's resident memory differently
+   * from the host kernel, and charge the runner for its own start-up cost:
+   * serving one trivial route, the same runner image reports 123 MiB under
+   * runc and 677 MiB under gVisor's runsc, and under runsc the first report
+   * alone was already past a 512 MiB budget. Only the growth over the figure
+   * the runner itself started from is comparable across runtimes, so that is
+   * what a per-runner memory budget is applied to.
+   *
+   * The runner sends that first report as soon as it is told to start, which
+   * is before the worker module is loaded, so loading the framework worker
+   * counts as growth: about 64 MiB of a budget under runc. The alternative is
+   * a baseline taken once the worker has loaded, which needs the worker to say
+   * so; it is not worth a message of its own while the budget is 512 MiB.
+   */
+  readMemoryGrowthBytes(): number | undefined {
+    const bytes = this.readMemoryBytes();
+    if (bytes === undefined) return undefined;
+    // A report that is smaller than the baseline is memory given back, not
+    // growth; the budget is about what a runner has taken on beyond its start.
+    return Math.max(0, bytes - (this.baselineMemoryBytes ?? bytes));
+  }
+
+  /**
+   * CPU time the runner process has used since it started, in milliseconds,
+   * as the runner last reported it. Returns undefined while there is no
+   * connected runner. Throws when a connected runner has stopped reporting.
+   */
+  readCpuMs(): number | undefined {
+    if (this.ended || this.memoryReportDueAt === null) return undefined;
+    if (Date.now() > this.memoryReportDueAt) {
+      throw new Error("Project runner stopped reporting its CPU time");
+    }
+    return this.cpuMicros === undefined ? undefined : this.cpuMicros / 1_000;
+  }
+
+  private recordUsageReport(report: unknown[]): void {
+    const [bytes, cpuMicros] = report;
+    if (
+      report.length !== 2 ||
+      typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0 ||
+      typeof cpuMicros !== "number" || !Number.isSafeInteger(cpuMicros) ||
+      // CPU time only grows; a smaller value would hide what was used.
+      cpuMicros < (this.cpuMicros ?? 0)
+    ) {
+      this.fail("Project runner sent an invalid usage report");
       return;
     }
     this.memoryBytes = bytes;
+    // The first report is the runner's own start-up cost, which the runtime
+    // decides; every later one is measured against it.
+    this.baselineMemoryBytes ??= bytes;
+    this.cpuMicros = cpuMicros;
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }
 
@@ -267,16 +388,35 @@ export class ProjectRunnerProcess {
   }
 
   private async run(bootstrap: Record<string, unknown>): Promise<void> {
+    this.launched ??= this.launch();
+    const frames = await this.launched;
+    if (this.ended) return;
+    if (this.permissions === null) throw new RunnerStartError("has no permissions to start with");
+
+    this.send({ type: "start", permissions: this.permissions, bootstrap });
+    const port = this.controlPort;
+    if (!port || this.ended) return;
+    port.onmessage = (event: MessageEvent) => this.send(event.data);
+
+    this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
+    for await (const message of frames) {
+      if (this.ended) return;
+      // An array is the runner's own usage report, never a worker message.
+      if (Array.isArray(message)) this.recordUsageReport(message);
+      else if (typeof message === "object" && message !== null) port.postMessage(message);
+      else this.fail("Project runner sent a message that is not a record");
+    }
+    if (!this.ended) this.fail("Project runner closed its connection");
+  }
+
+  /** Start the process and take its connection as far as the token. */
+  private async launch(): Promise<AsyncGenerator<unknown>> {
     if (!isProjectRunnerProcessSupported()) {
       throw new RunnerStartError("this runtime cannot start processes");
     }
     const launcher = configuredRunnerLauncher();
-    const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
-    if (this.ended) {
-      await Deno.remove(directory, { recursive: true });
-      return;
-    }
-    this.socketDirectory = directory;
+    if (this.ended) throw new RunnerStartError("was stopped while starting");
+    const directory = this.reserveSocketDirectory();
     const socketPath = `${directory}/control.sock`;
     const listener = Deno.listen({ transport: "unix", path: socketPath });
     this.listener = listener;
@@ -324,20 +464,7 @@ export class ProjectRunnerProcess {
     } finally {
       deadline.cancel();
     }
-
-    this.send({ type: "start", permissions: this.permissions, bootstrap });
-    const port = this.controlPort;
-    if (!port || this.ended) return;
-    port.onmessage = (event: MessageEvent) => this.send(event.data);
-
-    this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
-    for await (const message of frames) {
-      if (this.ended) return;
-      // A bare number is the runner's own memory report, never a worker message.
-      if (typeof message === "number") this.recordMemoryReport(message);
-      else port.postMessage(message);
-    }
-    if (!this.ended) this.fail("Project runner closed its connection");
+    return frames;
   }
 
   private startDeadline(): { expired: Promise<never>; cancel: () => void } {
@@ -385,6 +512,14 @@ export class ProjectRunnerProcess {
     } catch {
       // Already closed.
     }
+    // The control socket is only needed to accept the runner's connection.
+    // The directory itself stays until the runner is released.
+    if (this.socketDirectory && !this.ended) {
+      Deno.remove(`${this.socketDirectory}/control.sock`).catch(() => {});
+    }
+  }
+
+  private removeSocketDirectory(): void {
     const directory = this.socketDirectory;
     this.socketDirectory = null;
     if (directory) {
@@ -411,6 +546,7 @@ export class ProjectRunnerProcess {
     }
     this.connection = null;
     this.closeListener();
+    this.removeSocketDirectory();
     try {
       this.controlPort?.close();
     } catch {

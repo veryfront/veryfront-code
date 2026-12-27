@@ -6,6 +6,10 @@ import { CacheBackends, createDistributedCodeCacheAccessor } from "#veryfront/ca
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
 import { isDevelopment } from "#veryfront/platform/environment.ts";
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
+import { MAX_BATCH_SIZE } from "#veryfront/utils/constants/limits.ts";
 
 const logger = rendererLogger.component("ssr-module-loader");
 const SSR_MODULE_CACHE_PREFIX = "ssr-module";
@@ -88,6 +92,99 @@ async function getDistributedCacheKey(cacheKey: string): Promise<string> {
   return `${SHA256_KEY_PREFIX}${await computeHash(fullyPrefixedKey)}`;
 }
 
+type CodeCacheGateway = NonNullable<Awaited<ReturnType<typeof getDistributedCodeCache>>>;
+
+/**
+ * One request's reads under one cache authority and directory: found entries,
+ * and the queue.
+ *
+ * `getCachedWithBatching()` in `#veryfront/cache/request-cache-batcher.ts` does
+ * the same job for `CacheBackend` reads, and this path cannot call it, for
+ * three reasons:
+ *
+ * - It reads through a {@link CodeCacheGateway} (`getCode`/`getCodeBatch`),
+ *   which detokenizes `__VF_CACHE_DIR__`, not through `CacheBackend.get`.
+ * - Its queue is request-wide and bound to the single backend passed at flush
+ *   time, while a module's gateway differs per cache directory and per
+ *   credential, so one queue would flush keys of several authorities together.
+ * - It keeps a miss in `ctx.cache` for the rest of the request. A module cache
+ *   is written during the request it misses in, so a miss here must not be
+ *   kept.
+ *
+ * Only {@link getRequestCacheContext} is shared, as the request identity these
+ * reads hang off. If the gateway ever reads through a `CacheBackend` with an
+ * authority-scoped queue, the two should become one batcher.
+ */
+interface ScopedReads {
+  reads: Map<string, Promise<string | null>>;
+  queue: Array<{
+    key: string;
+    read: Promise<string | null>;
+    resolve: (code: string | null) => void;
+  }>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const BATCH_DELAY_MS = 1;
+const readsByRequest = new WeakMap<object, Map<string, ScopedReads>>();
+
+/**
+ * The reads of the current request under the authority the backend would use,
+ * in the current cache directory (each directory has its own gateway).
+ *
+ * A render reaches the same module through many import paths and many loads,
+ * and its siblings ask for their modules at about the same time. Sharing reads
+ * per request and authority turns that into one batched request per wave, and
+ * never serves one project's or credential's entry to another. Outside a
+ * request scope, or without a project, reads go one by one as before.
+ */
+function scopedReads(gateway: CodeCacheGateway): ScopedReads | null {
+  const request = getRequestCacheContext();
+  if (!request) return null;
+  const authority = resolveCacheRequestAuthority();
+  const scope = buildImmutableL1Scope(gateway.type, authority);
+  if (scope === null) return null;
+  const scopeKey = `${getCacheBaseDir()}\u0000${authority.tokenSource}\u0000${scope}`;
+
+  let byScope = readsByRequest.get(request);
+  if (!byScope) {
+    byScope = new Map();
+    readsByRequest.set(request, byScope);
+  }
+  let reads = byScope.get(scopeKey);
+  if (!reads) {
+    reads = { reads: new Map(), queue: [], timer: null };
+    byScope.set(scopeKey, reads);
+  }
+  return reads;
+}
+
+async function flushReads(gateway: CodeCacheGateway, reads: ScopedReads): Promise<void> {
+  if (reads.timer) clearTimeout(reads.timer);
+  reads.timer = null;
+  const queue = reads.queue;
+  reads.queue = [];
+  const keys = queue.map((read) => read.key);
+
+  let results: Map<string, string | null>;
+  try {
+    results = keys.length === 1
+      ? new Map([[keys[0]!, await gateway.getCode(keys[0]!)]])
+      : await gateway.getCodeBatch(keys);
+  } catch (error) {
+    // A failed read is a miss, so the module is rebuilt.
+    logger.debug("Distributed cache batch get failed", { keys: keys.length, error });
+    results = new Map();
+  }
+  for (const { key, read, resolve } of queue) {
+    const code = results.get(key) ?? null;
+    // Keep only hits. Backends report a failed read as a miss too, so a later
+    // read in this request must be free to try the cache again.
+    if (code === null && reads.reads.get(key) === read) reads.reads.delete(key);
+    resolve(code);
+  }
+}
+
 /**
  * Get code from distributed cache with automatic detokenization.
  * The TokenizingCacheGateway handles replacing __VF_CACHE_DIR__ tokens with local paths.
@@ -97,8 +194,23 @@ export async function getFromRedis(cacheKey: string): Promise<string | null> {
   if (!gateway) return null;
 
   try {
+    const key = await getDistributedCacheKey(cacheKey);
+    const reads = scopedReads(gateway);
     // Use getCode() for automatic detokenization
-    return await gateway.getCode(await getDistributedCacheKey(cacheKey));
+    if (!reads) return await gateway.getCode(key);
+
+    const existing = reads.reads.get(key);
+    if (existing) return await existing;
+    let resolve!: (code: string | null) => void;
+    const read = new Promise<string | null>((settle) => {
+      resolve = settle;
+    });
+    reads.reads.set(key, read);
+    reads.queue.push({ key, read, resolve });
+    // Backends accept at most MAX_BATCH_SIZE keys per batch.
+    if (reads.queue.length >= MAX_BATCH_SIZE) void flushReads(gateway, reads);
+    else reads.timer ??= setTimeout(() => void flushReads(gateway, reads), BATCH_DELAY_MS);
+    return await read;
   } catch (error) {
     logger.debug("Distributed cache get failed", { key: cacheKey, error });
     return null;
@@ -127,7 +239,14 @@ export async function setInRedis(
 
   try {
     // Use setCode() for automatic tokenization
-    await gateway.setCode(await getDistributedCacheKey(cacheKey), code, ttl);
+    const key = await getDistributedCacheKey(cacheKey);
+    await gateway.setCode(key, code, ttl);
+    // Later reads in this request ask the backend again, which applies the TTL.
+    // Credentials of one project share the stored entry, so evict it from all.
+    const request = getRequestCacheContext();
+    for (const reads of (request && readsByRequest.get(request)?.values()) ?? []) {
+      reads.reads.delete(key);
+    }
   } catch (error) {
     logger.debug("Distributed cache set failed", { key: cacheKey, error });
   }

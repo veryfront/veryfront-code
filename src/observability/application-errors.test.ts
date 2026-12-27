@@ -14,6 +14,10 @@ import {
 } from "./application-errors.ts";
 import type { ApplicationErrorContext as SharedApplicationErrorContext } from "./application-error-contract.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
+import {
+  markTransientProjectEnvFailure,
+  markTransientProjectEnvHttpFailure,
+} from "#veryfront/server/project-env/transient-failure.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import {
   ASSET_OPTIMIZATION_ERROR,
@@ -26,10 +30,12 @@ import {
   INITIALIZATION_ERROR,
   MARKDOWN_COMPILE_ERROR,
   MDX_COMPILE_ERROR,
+  NETWORK_ERROR,
   RENDER_ERROR,
   SOURCE_SNAPSHOT_FRESHNESS_UNAVAILABLE,
   SOURCEMAP_ERROR,
   SSG_GENERATION_ERROR,
+  TIMEOUT_ERROR,
   toError,
   TYPESCRIPT_ERROR,
 } from "#veryfront/errors";
@@ -245,6 +251,43 @@ it("application error reporter downgrades mid-request source snapshot changes to
   assertEquals(captures[2]?.context.level, undefined);
   // An explicit caller level still wins.
   assertEquals(captures[3]?.context.level, "error");
+});
+
+it("application error reporter downgrades transient project environment failures to tagged warnings", () => {
+  const captures: ApplicationErrorContext[] = [];
+  const context = { boundary: "renderer.request" };
+  const networkError = () =>
+    NETWORK_ERROR.create({ detail: "Project environment authorization request failed" });
+  const transient = markTransientProjectEnvHttpFailure(networkError(), 503);
+  const upstreamTimeout = markTransientProjectEnvHttpFailure(networkError(), 408);
+  const localTimeout = markTransientProjectEnvFailure(TIMEOUT_ERROR.create({
+    detail: "Project environment fetch timed out",
+  }));
+
+  setApplicationErrorReporter({
+    capture(_error, context) {
+      captures.push(context);
+      return "event-id";
+    },
+    flush: () => Promise.resolve(true),
+  });
+  try {
+    captureApplicationError(transient, context);
+    // The same slug and message without the HTTP mark retain error severity.
+    captureApplicationError(networkError(), context);
+    assertEquals(captureApplicationError(localTimeout, context), undefined);
+    captureApplicationError(upstreamTimeout, context);
+    captureApplicationError(transient, { ...context, errorClass: "caller-class", level: "error" });
+  } finally {
+    setApplicationErrorReporter(undefined);
+  }
+
+  assertEquals(captures.map(({ errorClass, level }) => [errorClass, level]), [
+    ["upstream-transient", "warning"],
+    [undefined, undefined],
+    ["upstream-transient", "warning"],
+    ["caller-class", "error"],
+  ]);
 });
 
 it("application error reporter downgrades tenant build errors to tagged warnings", () => {

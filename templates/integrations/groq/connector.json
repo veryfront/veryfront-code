@@ -106,6 +106,36 @@
         "method": "GET",
         "url": "https://api.groq.com/openai/v1/batches"
       }
+    },
+    {
+      "id": "groq__get_batch",
+      "name": "Get Batch",
+      "description": "Get batch status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.groq.com/openai/v1/batches/{batch_id}",
+        "params": {
+          "batch_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch ID from List Batches",
+            "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "groq__list_files",
+      "name": "List Files",
+      "description": "List batch files",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.groq.com/openai/v1/files"
+      }
     }
   ],
   "prompts": [

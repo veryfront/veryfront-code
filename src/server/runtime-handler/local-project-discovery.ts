@@ -10,6 +10,7 @@
 import { getBaseLogger } from "#veryfront/utils";
 import { cwd } from "#veryfront/platform/compat/process.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import type { VeryfrontConfig } from "#veryfront/config";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
 import { registerLRUCache } from "#veryfront/cache";
 import { VERYFRONT_CONFIG_FILES } from "#veryfront/config/config-files.ts";
@@ -19,10 +20,12 @@ const baseLogger = getBaseLogger("SERVER");
 const logger = baseLogger.component("runtime-handler");
 
 /**
- * Injectable cache container for project discovery state.
+ * Injectable cache container for the per-request resolution state that is
+ * stable for longer than one request.
  *
- * Wraps both the project-path cache (slug → absolute path) and the
- * adapter cache (project dir → RuntimeAdapter) so that callers — especially
+ * Wraps the project-path cache (slug → absolute path), the adapter cache
+ * (project dir → RuntimeAdapter) and the hosted release config cache
+ * (immutable release identity → evaluated config) so that callers — especially
  * tests — can supply an isolated instance instead of sharing global state.
  */
 export class ProjectDiscoveryCache {
@@ -30,20 +33,32 @@ export class ProjectDiscoveryCache {
   readonly projects: LRUCache<string, string>;
   /** Cache of local adapters by project directory */
   readonly adapters: LRUCache<string, RuntimeAdapter>;
+  /**
+   * Evaluated hosted config of an immutable release, keyed by its source and
+   * tenant-environment identity. Only releases are cached: a branch deploy
+   * republishes under the same identity, so its config must be re-read.
+   */
+  readonly releaseConfigs: LRUCache<string, VeryfrontConfig>;
 
-  constructor(opts?: { maxProjects?: number; maxAdapters?: number }) {
+  constructor(
+    opts?: { maxProjects?: number; maxAdapters?: number; maxReleaseConfigs?: number },
+  ) {
     this.projects = new LRUCache<string, string>({
       maxEntries: opts?.maxProjects ?? 100,
     });
     this.adapters = new LRUCache<string, RuntimeAdapter>({
       maxEntries: opts?.maxAdapters ?? 50,
     });
+    this.releaseConfigs = new LRUCache<string, VeryfrontConfig>({
+      maxEntries: opts?.maxReleaseConfigs ?? 200,
+    });
   }
 
-  /** Clear both caches */
+  /** Clear every cache */
   clear(): void {
     this.projects.clear();
     this.adapters.clear();
+    this.releaseConfigs.clear();
   }
 }
 
@@ -53,6 +68,7 @@ export const defaultDiscoveryCache = new ProjectDiscoveryCache();
 // Register the default caches for monitoring
 registerLRUCache("local-project-cache", defaultDiscoveryCache.projects);
 registerLRUCache("local-adapter-cache", defaultDiscoveryCache.adapters);
+registerLRUCache("hosted-release-config-cache", defaultDiscoveryCache.releaseConfigs);
 
 /** Standard directories to search for local projects */
 export const standardProjectDirs = ["data/projects", "projects"];

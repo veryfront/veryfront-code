@@ -17,6 +17,22 @@ export interface SerializedRouteResponse {
   readonly body: Uint8Array | null;
 }
 
+/** A route response whose body leaves the worker in frames instead of whole. */
+export interface StreamedRouteResponse {
+  readonly head: Omit<SerializedRouteResponse, "body">;
+  /** Reader holding the response body's lock. */
+  readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  /** Chunks already read from the body, to be sent before reading on. */
+  readonly chunks: readonly Uint8Array[];
+  /** A read already started on `reader` whose result is not yet used. */
+  readonly pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | null;
+}
+
+/** How a route response leaves an isolated worker. */
+export type RouteResponseTransfer =
+  | { readonly buffered: SerializedRouteResponse; readonly streamed?: never }
+  | { readonly streamed: StreamedRouteResponse; readonly buffered?: never };
+
 /** Maximum response body buffered for transfer out of an isolated route worker. */
 export const MAX_WORKER_RESPONSE_BODY_BYTES = 10 * 1024 * 1024;
 /** Maximum response headers transferred out of an isolated route worker. */
@@ -117,6 +133,9 @@ const TYPED_ARRAY_SET = getOwnPropertyDescriptor(
   "set",
 )?.value;
 const PROMISE_CATCH = NativePromise.prototype.catch;
+const PROMISE_THEN = NativePromise.prototype.then;
+const nativeSetTimeout = setTimeout;
+const nativeClearTimeout = clearTimeout;
 const ARRAY_PUSH = Array.prototype.push;
 const isNativeUint8Array = nodeUtilTypes.isUint8Array;
 
@@ -344,22 +363,77 @@ export async function serializeRouteResponse(
   value: unknown,
   requestMethod?: string,
 ): Promise<SerializedRouteResponse> {
+  const snapshot = snapshotRouteResponse(value, requestMethod);
+  let body: Uint8Array | null = null;
+  if (snapshot.body !== null) {
+    const declaredLength = readDeclaredResponseBodyLength(snapshot.headers);
+    if (declaredLength !== undefined && declaredLength > MAX_WORKER_RESPONSE_BODY_BYTES) {
+      throw responseBodyTooLargeError();
+    }
+    body = await readBoundedResponseBody(snapshot.body);
+  }
+  return serializedRouteResponse(snapshot, body);
+}
+
+/**
+ * Prepare a genuine route Response for transfer out of a worker.
+ *
+ * A response with no body to read (HEAD, a null body) or with a declared
+ * `Content-Length` within the buffered limit is read whole, exactly as
+ * {@link serializeRouteResponse} does. So is a body that ends without
+ * waiting for anything and fits the limit, which is what a body made from a
+ * string, bytes or JSON does. Any other body is returned locked to a reader,
+ * with what has been read of it so far, for the caller to send in frames.
+ */
+export async function prepareRouteResponseTransfer(
+  value: unknown,
+  requestMethod?: string,
+): Promise<RouteResponseTransfer> {
+  const snapshot = snapshotRouteResponse(value, requestMethod);
+  if (snapshot.body === null) {
+    return preventThenableAssimilation({ buffered: serializedRouteResponse(snapshot, null) });
+  }
+  const declaredLength = readDeclaredResponseBodyLength(snapshot.headers);
+  if (declaredLength !== undefined && declaredLength <= MAX_WORKER_RESPONSE_BODY_BYTES) {
+    const body = await readBoundedResponseBody(snapshot.body);
+    return preventThenableAssimilation({ buffered: serializedRouteResponse(snapshot, body) });
+  }
+  const reader = openResponseReader(snapshot.body);
+  const available = declaredLength === undefined
+    ? await readAvailableResponseBody(reader)
+    : { chunks: [], totalBytes: 0, ended: false, pendingRead: null };
+  if (available.ended) {
+    const body = concatResponseChunks(available.chunks, available.totalBytes);
+    return preventThenableAssimilation({ buffered: serializedRouteResponse(snapshot, body) });
+  }
+  const { status, statusText, headers } = serializedRouteResponse(snapshot, null);
+  return preventThenableAssimilation({
+    streamed: preventThenableAssimilation({
+      head: preventThenableAssimilation({ status, statusText, headers }),
+      reader,
+      chunks: available.chunks,
+      pendingRead: available.pendingRead,
+    }),
+  });
+}
+
+/** Validate a route's return value; the body is null when it must not be read. */
+function snapshotRouteResponse(value: unknown, requestMethod?: string): ResponseSlotSnapshot {
   const snapshot = snapshotResponseSlots(value);
   if (!snapshot) throw invalidResponseError();
   if (snapshot.status === 0) throw invalidResponseError();
-
-  let body: Uint8Array | null = null;
   if (requestMethod !== undefined && typeof requestMethod !== "string") {
     throw invalidResponseError();
   }
-  const normalizedMethod = requestMethod === undefined
-    ? undefined
-    : apply(stringToUpperCase, requestMethod, []);
-  if (normalizedMethod !== "HEAD" && snapshot.body !== null) {
-    assertDeclaredResponseBodySize(snapshot.headers);
-    body = await readBoundedResponseBody(snapshot.body);
-  }
+  const isHead = requestMethod !== undefined &&
+    apply(stringToUpperCase, requestMethod, []) === "HEAD";
+  return isHead ? { ...snapshot, body: null } : snapshot;
+}
 
+function serializedRouteResponse(
+  snapshot: ResponseSlotSnapshot,
+  body: Uint8Array | null,
+): SerializedRouteResponse {
   const headers: Array<[string, string]> = [];
   for (let index = 0; index < snapshot.headers.length; index += 1) {
     const header = snapshot.headers[index];
@@ -375,9 +449,13 @@ export async function serializeRouteResponse(
   });
 }
 
-function assertDeclaredResponseBodySize(
+/**
+ * The body length a response declares, or undefined when it declares none. A
+ * length too large to represent reads as infinite.
+ */
+function readDeclaredResponseBodyLength(
   headers: ReadonlyArray<readonly [string, string]>,
-): void {
+): number | undefined {
   for (let index = 0; index < headers.length; index++) {
     const header = headers[index];
     if (!header || header[0] !== "content-length") continue;
@@ -388,14 +466,9 @@ function assertDeclaredResponseBodySize(
     }
 
     const declaredLength = NativeNumber(header[1]);
-    if (
-      !isSafeInteger(declaredLength) ||
-      declaredLength > MAX_WORKER_RESPONSE_BODY_BYTES
-    ) {
-      throw responseBodyTooLargeError();
-    }
-    return;
+    return isSafeInteger(declaredLength) ? declaredLength : NativeNumber.POSITIVE_INFINITY;
   }
+  return undefined;
 }
 
 function cancelResponseReader(
@@ -412,9 +485,9 @@ function cancelResponseReader(
   }
 }
 
-async function readBoundedResponseBody(
+function openResponseReader(
   stream: ReadableStream<Uint8Array>,
-): Promise<Uint8Array> {
+): ReadableStreamDefaultReader<Uint8Array> {
   if (
     typeof STREAM_GET_READER !== "function" ||
     typeof READER_READ !== "function" ||
@@ -424,68 +497,153 @@ async function readBoundedResponseBody(
   ) {
     throw invalidResponseError();
   }
-
-  let reader: ReadableStreamDefaultReader<Uint8Array>;
   try {
-    reader = apply(STREAM_GET_READER, stream, []) as ReadableStreamDefaultReader<Uint8Array>;
+    return apply(STREAM_GET_READER, stream, []) as ReadableStreamDefaultReader<Uint8Array>;
   } catch {
     throw invalidResponseError();
   }
+}
 
+function releaseResponseReader(reader: ReadableStreamDefaultReader<Uint8Array>): void {
+  try {
+    apply(READER_RELEASE_LOCK!, reader, []);
+  } catch {
+    // The response outcome is already determined.
+  }
+}
+
+function startResponseRead(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return apply(READER_READ!, reader, []) as Promise<ReadableStreamReadResult<Uint8Array>>;
+}
+
+/** Validate one read result. Returns its chunk, or null at the end of the body. */
+function readResultChunk(result: unknown): Uint8Array | null {
+  if (result === null || typeof result !== "object" || isProxy(result)) {
+    throw invalidResponseError();
+  }
+  const done = getOwnPropertyDescriptor(result, "done");
+  const value = getOwnPropertyDescriptor(result, "value");
+  if (!done || !("value" in done) || typeof done.value !== "boolean") {
+    throw invalidResponseError();
+  }
+  if (done.value) return null;
+
+  const chunk = value && "value" in value ? value.value : undefined;
+  if (!isNativeUint8Array(chunk) || isProxy(chunk)) throw invalidResponseError();
+  return chunk;
+}
+
+function concatResponseChunks(chunks: readonly Uint8Array[], totalBytes: number): Uint8Array {
+  const body = new NativeUint8Array(totalBytes);
+  let offset = 0;
+  for (let index = 0; index < chunks.length; index++) {
+    const chunk = chunks[index]!;
+    apply(TYPED_ARRAY_SET!, body, [chunk, offset]);
+    offset += apply(TYPED_ARRAY_BYTE_LENGTH_GETTER!, chunk, []) as number;
+  }
+  return body;
+}
+
+async function readBoundedResponseBody(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
+  const reader = openResponseReader(stream);
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   try {
     while (true) {
-      let result: ReadableStreamReadResult<Uint8Array>;
+      let result: unknown;
       try {
-        result = await apply(READER_READ, reader, []) as ReadableStreamReadResult<Uint8Array>;
+        result = await startResponseRead(reader);
       } catch {
-        cancelResponseReader(reader);
         throw invalidResponseError();
       }
-      if (result === null || typeof result !== "object" || isProxy(result)) {
-        cancelResponseReader(reader);
-        throw invalidResponseError();
-      }
-
-      const done = getOwnPropertyDescriptor(result, "done");
-      const value = getOwnPropertyDescriptor(result, "value");
-      if (!done || !("value" in done) || typeof done.value !== "boolean") {
-        cancelResponseReader(reader);
-        throw invalidResponseError();
-      }
-      if (done.value) break;
-
-      const chunk = value && "value" in value ? value.value : undefined;
-      if (!isNativeUint8Array(chunk) || isProxy(chunk)) {
-        cancelResponseReader(reader);
-        throw invalidResponseError();
-      }
+      const chunk = readResultChunk(result);
+      if (chunk === null) break;
       const chunkByteLength = apply(TYPED_ARRAY_BYTE_LENGTH_GETTER!, chunk, []) as number;
       if (chunkByteLength > MAX_WORKER_RESPONSE_BODY_BYTES - totalBytes) {
-        cancelResponseReader(reader);
         throw responseBodyTooLargeError(totalBytes + chunkByteLength);
       }
 
       apply(ARRAY_PUSH, chunks, [chunk]);
       totalBytes += chunkByteLength;
     }
+  } catch (error) {
+    cancelResponseReader(reader);
+    throw error;
   } finally {
-    try {
-      apply(READER_RELEASE_LOCK, reader, []);
-    } catch {
-      // The response outcome is already determined.
-    }
+    releaseResponseReader(reader);
   }
+  return concatResponseChunks(chunks, totalBytes);
+}
 
-  const body = new NativeUint8Array(totalBytes);
-  let offset = 0;
-  for (let index = 0; index < chunks.length; index++) {
-    const chunk = chunks[index]!;
-    apply(TYPED_ARRAY_SET, body, [chunk, offset]);
-    offset += apply(TYPED_ARRAY_BYTE_LENGTH_GETTER!, chunk, []) as number;
+interface AvailableResponseBody {
+  chunks: Uint8Array[];
+  totalBytes: number;
+  /** The body ended within the buffered limit. */
+  ended: boolean;
+  pendingRead: Promise<ReadableStreamReadResult<Uint8Array>> | null;
+}
+
+const READ_SETTLED = 1;
+const TURN_ENDED = 2;
+
+/**
+ * Read what a body yields without waiting for anything. Reading stops when
+ * the body ends, when a read is still unanswered after the current turn of
+ * the event loop, or when more than the buffered limit has been read. A body
+ * that stops early is live or large, and its reader stays locked for the
+ * caller; a failed read cancels and releases it.
+ */
+async function readAvailableResponseBody(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<AvailableResponseBody> {
+  const body: AvailableResponseBody = {
+    chunks: [],
+    totalBytes: 0,
+    ended: false,
+    pendingRead: null,
+  };
+  let endTurn: (outcome: number) => void = () => {};
+  const turn = new NativePromise<number>((resolve) => {
+    endTurn = resolve;
+  });
+  const timer = nativeSetTimeout(() => endTurn(TURN_ENDED), 0);
+  try {
+    while (body.totalBytes <= MAX_WORKER_RESPONSE_BODY_BYTES) {
+      const read = startResponseRead(reader);
+      let result: unknown;
+      // The result is kept out of the promise so it is never treated as a thenable.
+      const outcome = await new NativePromise<number>((resolve, reject) => {
+        apply(PROMISE_THEN, read, [(settled: unknown) => {
+          result = settled;
+          resolve(READ_SETTLED);
+        }, reject]);
+        apply(PROMISE_THEN, turn, [resolve]);
+      });
+      if (outcome === TURN_ENDED) {
+        body.pendingRead = read;
+        return body;
+      }
+      const chunk = readResultChunk(result);
+      if (chunk === null) {
+        body.ended = true;
+        releaseResponseReader(reader);
+        return body;
+      }
+      apply(ARRAY_PUSH, body.chunks, [chunk]);
+      body.totalBytes += apply(TYPED_ARRAY_BYTE_LENGTH_GETTER!, chunk, []) as number;
+    }
+    return body;
+  } catch {
+    cancelResponseReader(reader);
+    releaseResponseReader(reader);
+    throw invalidResponseError();
+  } finally {
+    nativeClearTimeout(timer);
   }
-  return body;
 }
 
 const INVALID_SERIALIZED_FIELD = Symbol("invalid-serialized-field");
@@ -566,8 +724,13 @@ function snapshotSerializedBody(
 /**
  * Reconstruct a worker-transferred response after validating its data-only
  * shape. Status zero is rejected because it is not serializable over HTTP.
+ * `streamedBody` is the host-owned body of a streamed response, whose
+ * transferred head carries none.
  */
-export function deserializeRouteResponse(value: unknown): Response {
+export function deserializeRouteResponse(
+  value: unknown,
+  streamedBody?: ReadableStream<Uint8Array>,
+): Response {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -588,7 +751,7 @@ export function deserializeRouteResponse(value: unknown): Response {
   const status = readOwnDataField(value, "status");
   const statusText = readOwnDataField(value, "statusText");
   const headers = snapshotSerializedHeaders(readOwnDataField(value, "headers"));
-  const body = snapshotSerializedBody(readOwnDataField(value, "body"));
+  const body = streamedBody ?? snapshotSerializedBody(readOwnDataField(value, "body"));
   if (
     typeof status !== "number" ||
     !isInteger(status) ||

@@ -38,6 +38,7 @@ export const getDataContextSchema = defineSchema((v) =>
     params: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
     query: v.instanceof(URLSearchParams),
     request: v.instanceof(Request),
+    signal: v.instanceof(AbortSignal).optional(),
     url: v.instanceof(URL),
     identity: v.custom<ApplicationIdentity | null>(() => true).optional(),
     applicationIdentity: v.custom<ApplicationIdentity | null>(() => true).optional(),

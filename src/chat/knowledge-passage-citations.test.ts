@@ -267,6 +267,24 @@ describe("chat/knowledge-passage-citations", () => {
     }
   });
 
+  it("puts the marker after a page reference, not inside it", () => {
+    const text =
+      'The chaplain "was a sailor in his youth and knew the harpoon well" (p. 51). Next.';
+    for (const deltas of [[text], text.split("")]) {
+      const events = run([searchOutput(), ...answer(...deltas)]);
+      assertEquals(
+        textOf(events),
+        'The chaplain "was a sailor in his youth and knew the harpoon well" (p. 51).[1] Next.',
+      );
+    }
+    const pages =
+      'The chaplain "was a sailor in his youth and knew the harpoon well" (pp. 51–52). Next.';
+    assertEquals(
+      textOf(run([searchOutput(), ...answer(pages)])),
+      'The chaplain "was a sailor in his youth and knew the harpoon well" (pp. 51–52).[1] Next.',
+    );
+  });
+
   it("does not carry a cited sentence into the next one", () => {
     const events = run([
       searchOutput(),

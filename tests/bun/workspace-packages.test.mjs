@@ -169,7 +169,7 @@ test("prepareBunWorkspacePackages derives native packages from every workspace e
       join(prepared.nodeModulesPath, "veryfront/package.json"),
     );
     assert.equal(
-      rootPackage.exports["./platform/path"],
+      rootPackage.exports["./internal/platform/path"],
       "./source/src/platform/compat/path/index.ts",
     );
     assert.equal(

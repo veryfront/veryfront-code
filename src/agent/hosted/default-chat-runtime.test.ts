@@ -1,4 +1,11 @@
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+  getRuntimeObservationWriterBinding,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
+import { getHostedToolApprovalCapability } from "./tool-approval-capability.ts";
 import { getAvailableTools } from "#veryfront/agent/runtime/tool-helpers.ts";
 import {
   hasTrustedPlatformPolicyToolDefinition,
@@ -25,13 +32,16 @@ import { deleteEnv, getEnv, setEnv } from "#veryfront/compat/process.ts";
 import { refreshEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import { clearModelProviders, type ModelRuntime, registerModelProvider } from "#veryfront/provider";
 import { getCurrentVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
-import type {
-  RemoteMCPToolSourceConfig,
-  RemoteToolSource,
-  ToolDefinition,
-  ToolExecutionContext,
+import {
+  type RemoteMCPToolSourceConfig,
+  type RemoteToolSource,
+  role,
+  type Tool,
+  tool,
+  type ToolDefinition,
+  type ToolExecutionContext,
+  toolRegistry,
 } from "#veryfront/tool";
-import { type Tool, tool, toolRegistry } from "#veryfront/tool";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -254,17 +264,21 @@ for (const trusted of [false, true]) {
   });
 }
 
-it("default hosted runtime rejects a legacy loader alias after canonical-only stream exposure", async () => {
+it("default hosted runtime resolves a legacy loader alias after canonical-only stream exposure", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   let platformLoadSkillExecutions = 0;
   const toolNamesByCall: string[][] = [];
+  let replayPrompt: unknown;
   registerModelProvider("test", () => ({
     provider: "test",
     modelId: "test/default-loader-trusted-legacy-alias",
     doGenerate: () => Promise.reject(new Error("unused")),
     doStream(options: unknown) {
       modelCallCount += 1;
+      if (modelCallCount === 2) {
+        replayPrompt = (options as { prompt?: unknown }).prompt;
+      }
       const tools = typeof options === "object" && options !== null && "tools" in options
         ? options.tools
         : undefined;
@@ -355,7 +369,11 @@ it("default hosted runtime rejects a legacy loader alias after canonical-only st
     assertEquals(modelCallCount, 2);
     assertEquals(toolNamesByCall[0], ["veryfront__load_skill"]);
     assertEquals(toolNamesByCall[0]?.includes("load_skill"), false);
-    assertEquals(platformLoadSkillExecutions, 0);
+    assertEquals(platformLoadSkillExecutions, 1);
+    const serializedReplay = JSON.stringify(replayPrompt);
+    assertStringIncludes(serializedReplay, '"toolName":"veryfront__load_skill"');
+    assertStringIncludes(serializedReplay, '"skillId":"build"');
+    assertEquals(serializedReplay.includes('"toolName":"load_skill"'), false);
   } finally {
     clearModelProviders();
   }
@@ -1852,12 +1870,14 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       };
       expectedPresent: string[];
       expectedAbsent: string[];
+      expectedDeferred?: string[];
     }> = [
       {
         tools: true,
         allowedTools: ["bash"],
         expectedPresent: ["load_skill"],
         expectedAbsent: ["bash"],
+        expectedDeferred: ["bash"],
       },
       {
         tools: undefined,
@@ -2006,13 +2026,30 @@ Deno.test("hosted first provider call filters skill tools for every tool selecto
       );
 
       assertExists(capturedProviderBody);
+      const body = capturedProviderBody as {
+        tools?: Array<{ name?: string; function?: { name: string } }>;
+      };
+      const callableNames = (body.tools ?? []).map((tool) =>
+        (tool.name ?? tool.function?.name)?.replace(/^veryfront__/, "")
+      );
       const providerBody = JSON.stringify(capturedProviderBody);
-      assertEquals(providerBody.includes("Deploy the project"), true);
+      const skillCatalog = /<available_skills>[\s\S]*?<\/available_skills>/.exec(providerBody)
+        ?.[0];
+      assertExists(skillCatalog);
+      assertStringIncludes(skillCatalog, "Deploy the project");
       for (const toolName of testCase.expectedPresent) {
-        assertEquals(providerBody.includes(toolName), true);
+        assertEquals(callableNames.includes(toolName), true, toolName);
       }
       for (const toolName of testCase.expectedAbsent) {
-        assertEquals(providerBody.includes(toolName), false);
+        assertEquals(callableNames.includes(toolName), false, toolName);
+        assertEquals(skillCatalog.includes(toolName), false, toolName);
+        if (!testCase.expectedDeferred?.includes(toolName)) {
+          assertEquals(providerBody.includes(toolName), false, toolName);
+        }
+      }
+      for (const toolName of testCase.expectedDeferred ?? []) {
+        assertStringIncludes(providerBody, `- ${toolName}: Run shell commands`);
+        assertStringIncludes(providerBody, "Authorized but not loaded");
       }
       await runtime.cleanup();
     }
@@ -2545,7 +2582,7 @@ for (const denySkillLoader of [false, true]) {
   });
 }
 
-it("default hosted runtime rejects a hidden legacy loader alias", async () => {
+it("default hosted runtime resolves a hidden legacy loader alias to the exposed canonical loader", async () => {
   clearModelProviders();
   let modelCallCount = 0;
   const toolNamesByCall: string[][] = [];
@@ -2653,7 +2690,12 @@ it("default hosted runtime rejects a hidden legacy loader alias", async () => {
     assertEquals(modelCallCount, 2);
     assertEquals(toolNamesByCall[0], ["veryfront__load_skill", "veryfront__tool_search"]);
     assertEquals(toolNamesByCall[1], ["veryfront__load_skill", "veryfront__tool_search"]);
-    assertEquals(platformLoaderExecutions, 0);
+    assertEquals(platformLoaderExecutions, 1);
+    assertEquals(toolOutputs.length, 1);
+    const serializedToolOutputs = JSON.stringify(toolOutputs);
+    assertStringIncludes(serializedToolOutputs, '"toolName":"veryfront__load_skill"');
+    assertStringIncludes(serializedToolOutputs, '"loaded":true');
+    assertEquals(serializedToolOutputs.includes('"toolName":"load_skill"'), false);
     assertEquals(JSON.stringify(toolOutputs).includes('"skillId":"build"'), false);
   } finally {
     clearModelProviders();
@@ -2959,6 +3001,8 @@ for (
         sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
         options,
         config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+        // The account has no approval rules.
+        approvalFetch: () => Promise.resolve(Response.json({ data: [] })),
         buildLocalTools: () => ({
           inspect: {
             description: "Inspect authored tool context",
@@ -2996,11 +3040,82 @@ for (
   });
 }
 
+it("opens the approval channel for an account chat run with no current project", async () => {
+  for (const bound of [true, false]) {
+    // An account chat names no project; its run binds tools with none once its run project verified.
+    const options = {
+      projectId: null,
+      runId: "run-1",
+      agentId: "veryfront",
+      authToken: "fixture-token",
+      instructions: "Administer the account.",
+      model: "test/account-chat",
+    };
+    if (bound) {
+      registerHostedToolRunAuthorization(options, {
+        projectId: undefined,
+        runId: options.runId,
+        approvalRunId: "canonical-run-1",
+      });
+    }
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options,
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      assertEquals(getHostedToolApprovalCapability(options, options.runId) !== undefined, bound);
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
+it("keeps a runtime observation writer live for an account chat with no current project", async () => {
+  const runProjectId = "10000000-1000-4000-8000-100000000001";
+  // An account chat's options say null and its task context says "": both mean no project.
+  for (const projectId of [null, runProjectId]) {
+    const capability = createRuntimeObservationWriterCapability({
+      scope: {
+        runId: "run-1",
+        canonicalRunId: "20000000-2000-4000-8000-200000000001",
+        projectId: runProjectId,
+      },
+    });
+    const sink: AgentRunEventSink = () => {};
+    bindRuntimeObservationWriterCapability(sink, capability);
+    const runtime = await createDefaultHostedChatRuntime({
+      sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+      options: {
+        projectId,
+        runId: "run-1",
+        agentId: "veryfront",
+        authToken: "fixture-token",
+        instructions: "Administer the account.",
+        model: "test/account-chat",
+        runtimeObservationWriterCapability: capability,
+      },
+      config: { apiUrl: "https://api.example.com", apiMcpUrl: "https://api.example.com/mcp" },
+      buildLocalTools: () => ({}),
+      createRemoteToolSource: emptyRemoteSource,
+      preloadLatestConversationUserText: false,
+    });
+    try {
+      getRuntimeObservationWriterBinding(sink)!.assertActive();
+    } finally {
+      await runtime.cleanup();
+    }
+  }
+});
+
 it("forwards the caller's alias through hosted runtime scoping, so a gated tool asks under it", async () => {
   const gated = tool({
     id: "transfer",
     description: "Move money",
-    approval: {},
+    approval: { approvers: [role("admin")] },
     inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
     execute: () => ({ ok: true }),
   });
@@ -3171,3 +3286,76 @@ for (const traced of [false, true]) {
     assertEquals(bodyReads, 2);
   });
 }
+
+it("sends the scoped API or host tool on the first hosted model call", async () => {
+  const calls: string[][] = [];
+  clearModelProviders();
+  registerModelProvider("test", () => ({
+    ...createMockModel(),
+    provider: "test",
+    modelId: "test/chat-scope",
+    doStream(options: unknown) {
+      if (
+        typeof options === "object" && options && "tools" in options && Array.isArray(options.tools)
+      ) {
+        calls.push(options.tools.map((tool) => tool.name));
+      }
+      return Promise.resolve({ stream: createTextStream() });
+    },
+  }));
+  try {
+    for (const projectId of [null, "project-1"]) {
+      const runtime = await createDefaultHostedChatRuntime({
+        sourceIntegrationPolicy: unrestrictedSourceIntegrationPolicy,
+        hostToolPolicy: {
+          allow: ["veryfront__user_account_members_list"],
+          optionalEagerToolsByScope: {
+            account: ["veryfront__user_account_members_list"],
+            project: ["veryfront__get_project"],
+          },
+        },
+        options: {
+          projectId,
+          authToken: "token",
+          instructions: "Answer from the current chat.",
+          model: "test/chat-scope",
+        },
+        config: {
+          apiUrl: "https://api.example.com",
+          apiMcpUrl: "https://api.example.com/mcp",
+          mcpServers: [{ kind: "veryfront-api" }],
+        },
+        buildLocalTools: () =>
+          markTrustedHostToolSet({
+            veryfront__user_account_members_list: localTool("List members"),
+          }),
+        createRemoteToolSource: (config) => ({
+          ...emptyRemoteSource(config),
+          listTools: async () => [
+            {
+              name: "get_project",
+              description: "Get project",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+        }),
+        preloadLatestConversationUserText: false,
+      });
+      await withMockFetch(() => Promise.resolve(Response.json({ tools: [] })), async () => {
+        const result = await runtime.agent.stream({
+          messages: [],
+          abortSignal: new AbortController().signal,
+        });
+        for await (const _chunk of result.toUIMessageStream()) {
+          // Consume the first turn.
+        }
+      });
+    }
+    assertEquals(calls, [
+      ["veryfront__tool_search", "veryfront__user_account_members_list"],
+      ["veryfront__get_project", "veryfront__tool_search"],
+    ]);
+  } finally {
+    clearModelProviders();
+  }
+});

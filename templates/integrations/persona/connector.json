@@ -34,6 +34,14 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "page[limit]": {
             "type": "number",
             "in": "query",
@@ -44,6 +52,48 @@
             "type": "string",
             "in": "query",
             "description": "Optional inquiry status filter"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Pass nextCursor from the previous result to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[reference-id]",
+            "description": "Reference ID associated with the inquiry's account"
+          },
+          "accountId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[account-id]",
+            "description": "Persona account ID (act_...)"
+          },
+          "createdAtStart": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-start]",
+            "description": "Include inquiries created at or after this ISO 8601 timestamp"
+          },
+          "createdAtEnd": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[created-at-end]",
+            "description": "Include inquiries created at or before this ISO 8601 timestamp"
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "queryName": "fields[inquiry]",
+            "description": "Comma-separated inquiry attributes to return, such as status,created-at"
           }
         }
       }
@@ -57,11 +107,905 @@
         "method": "GET",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
             "description": "Persona inquiry ID",
             "required": true
+          },
+          "fields": {
+            "type": "string",
+            "in": "query",
+            "queryName": "fields[inquiry]",
+            "description": "Comma-separated inquiry attributes to return, such as status,created-at"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_user_audit_logs",
+      "name": "List User Audit Logs",
+      "description": "List user audit logs",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_user_audit_log",
+      "name": "Get User Audit Log",
+      "description": "Get a user audit log",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/user-audit-logs/{userAuditLogId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "userAuditLogId": {
+            "type": "string",
+            "in": "path",
+            "description": "User audit log ID from List User Audit Logs (ual_...)",
+            "required": true,
+            "pattern": "^ual_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__search_webhook_events",
+      "name": "Search Webhook Events",
+      "description": "Search webhook delivery events",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/webhook-events/search",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          }
+        },
+        "body": {
+          "query": {
+            "type": "object",
+            "description": "Persona search predicate or boolean query. For failed deliveries use {\"attribute\":\"status\",\"operator\":\"eq\",\"value\":\"failed\"}. Other attributes include webhook_id, event_id, event_name and updated_at. Only updated_at supports range operators."
+          },
+          "sort": {
+            "type": "object",
+            "description": "Sort order, for example {\"attribute\":\"updated_at\",\"direction\":\"desc\"}."
+          },
+          "page": {
+            "type": "object",
+            "description": "Page size and optional after or before cursor. Use the decoded page[after] value from links.next as after with the same query and sort."
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_inquiry_sessions",
+      "name": "List Inquiry Sessions",
+      "description": "List inquiry sessions",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[inquiry-id]",
+            "description": "Limit sessions to this inquiry (inq_...). Omit to list sessions across the account.",
+            "pattern": "^inq_[A-Za-z0-9_-]+$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_inquiry_session",
+      "name": "Get Inquiry Session",
+      "description": "Get inquiry session and device details",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-sessions/{inquirySessionId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquirySessionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry session ID from List Inquiry Sessions (iqse_...)",
+            "required": true,
+            "pattern": "^iqse_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_inquiry_templates",
+      "name": "List Inquiry Templates",
+      "description": "List inquiry templates",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_inquiry_template",
+      "name": "Get Inquiry Template",
+      "description": "Get an inquiry template by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-templates/{inquiryTemplateId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "path",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_inquiry_template_versions",
+      "name": "List Inquiry Template Versions",
+      "description": "List versions of an inquiry template",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/inquiry-template-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryTemplateId": {
+            "type": "string",
+            "in": "query",
+            "description": "Inquiry template ID from List Inquiry Templates (itmpl_...)",
+            "required": true,
+            "pattern": "^itmpl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[inquiry-template-id]"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_importers",
+      "name": "List Importers",
+      "description": "List importers with status and counts",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_importer",
+      "name": "Get Importer",
+      "description": "Get importer status and counts",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/importers/{importerId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "importerId": {
+            "type": "string",
+            "in": "path",
+            "description": "Importer ID from List Importers (mprt_...)",
+            "required": true,
+            "pattern": "^mprt_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_batch_job",
+      "name": "Get Batch Job",
+      "description": "Get batch job status and counts",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch job ID (mprtpr_...) from data.id in Persona's job creation response",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_batch_job_errors",
+      "name": "List Batch Job Errors",
+      "description": "List batch errors (possible personal data)",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/batch-jobs/{batchJobId}/errors",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "batchJobId": {
+            "type": "string",
+            "in": "path",
+            "description": "Batch job ID (mprtpr_...) from data.id in Persona's job creation response. Error rows may include personal data from the original submission.",
+            "required": true,
+            "pattern": "^mprtpr_[A-Za-z0-9_-]+$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of row errors per page (1 to 100, default 50)"
+          },
+          "pageAfter": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the last row-number for the next page. Omit pageBefore."
+          },
+          "pageBefore": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the first row-number for the previous page. Omit pageAfter."
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_lists",
+      "name": "List Lists",
+      "description": "List block and allow lists",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/lists",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[status]",
+            "description": "Filter lists by status (active or archived)",
+            "pattern": "^(active|archived)$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_list",
+      "name": "Get List",
+      "description": "Get list metadata by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/lists/{listId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "listId": {
+            "type": "string",
+            "in": "path",
+            "description": "List ID from List Lists (lst_...)",
+            "required": true,
+            "pattern": "^lst_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_workflow_runs",
+      "name": "List Workflow Runs",
+      "description": "List workflow runs, most recent first",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "status": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[status]",
+            "description": "Workflow run status to filter by, such as in_progress"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_workflow_run",
+      "name": "Get Workflow Run",
+      "description": "Get a workflow run by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-runs/{workflowRunId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "workflowRunId": {
+            "type": "string",
+            "in": "path",
+            "description": "Workflow run ID from List Workflow Runs (wfr_...)",
+            "required": true,
+            "pattern": "^wfr_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_workflow_versions",
+      "name": "List Workflow Versions",
+      "description": "List workflow versions",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/workflow-versions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "workflowId": {
+            "type": "string",
+            "in": "query",
+            "description": "Workflow ID from a run’s workflow relationship or the Persona dashboard (wfl_...)",
+            "required": true,
+            "pattern": "^wfl_[A-Za-z0-9_-]+$",
+            "queryName": "filter[workflow-id]"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__list_transactions",
+      "name": "List Transactions",
+      "description": "List transactions for risk review",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transactions",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "referenceId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[reference-id]",
+            "description": "Filter transactions by your reference ID"
+          },
+          "transactionTypeId": {
+            "type": "string",
+            "in": "query",
+            "queryName": "filter[transaction-type-id]",
+            "description": "Filter by Persona transaction type ID (txntp_...)",
+            "pattern": "^txntp_[A-Za-z0-9_-]+$"
+          },
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "queryName": "page[size]",
+            "description": "Number of results per page"
+          },
+          "pageAfter": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[after]",
+            "description": "Use the page[after] value from links.next to get the next page"
+          },
+          "pageBefore": {
+            "type": "string",
+            "in": "query",
+            "queryName": "page[before]",
+            "description": "Use the page[before] value from links.prev to get the previous page"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_transaction",
+      "name": "Get Transaction",
+      "description": "Get a transaction by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transactions/{transactionId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "transactionId": {
+            "type": "string",
+            "in": "path",
+            "description": "Transaction ID from List Transactions (txn_...)",
+            "required": true,
+            "pattern": "^txn_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_transaction_type",
+      "name": "Get Transaction Type",
+      "description": "Get a transaction type by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/transaction-types/{transactionTypeId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "transactionTypeId": {
+            "type": "string",
+            "in": "path",
+            "description": "Transaction type ID from the transaction-type relationship (txntp_...)",
+            "required": true,
+            "pattern": "^txntp_[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__add_inquiry_tag",
+      "name": "Add Inquiry Tag",
+      "description": "Add an inquiry tag",
+      "kind": "write",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/add-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$"
+          }
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to add",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "tag-name"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__remove_inquiry_tag",
+      "name": "Remove Inquiry Tag",
+      "description": "Remove an inquiry tag",
+      "kind": "write",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/remove-tag",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$"
+          }
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the tag to remove",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "tag-name"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__set_inquiry_tags",
+      "name": "Set Inquiry Tags",
+      "description": "Replace all inquiry tags",
+      "kind": "write",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/set-tags",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "inquiryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Persona inquiry ID (inq_...)",
+            "required": true,
+            "pattern": "^inq_[A-Za-z0-9_-]+$"
+          }
+        },
+        "body": {
+          "meta": {
+            "type": "object",
+            "description": "Set tag-name to the full list of tags to keep. Persona removes omitted tags. An empty list requests removal of all tags.",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "tag-name"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "tag-name": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -75,6 +1019,14 @@
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/approve",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
@@ -93,11 +1045,98 @@
         "method": "POST",
         "url": "https://api.withpersona.com/api/v1/inquiries/{inquiryId}/decline",
         "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
           "inquiryId": {
             "type": "string",
             "in": "path",
             "description": "Persona inquiry ID. Complete compliance review before declining. Declining prevents further inquiry progress and triggers associated workflows and webhooks.",
             "required": true
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__create_graph_query",
+      "name": "Create Graph Query",
+      "description": "Start an asynchronous graph query",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.withpersona.com/api/v1/graph-queries",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          }
+        },
+        "body": {
+          "data": {
+            "type": "object",
+            "description": "Graph query attributes with the template ID and its named parameters. Pass the returned data.id to Get Graph Query.",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": ["attributes"],
+              "additionalProperties": false,
+              "properties": {
+                "attributes": {
+                  "type": "object",
+                  "required": ["graph-query-template-id", "parameter-map"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "graph-query-template-id": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "ID of the saved Persona graph query template"
+                    },
+                    "parameter-map": {
+                      "type": "object",
+                      "description": "Map each template parameter name, such as account-id, to its value"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "persona__get_graph_query",
+      "name": "Get Graph Query",
+      "description": "Get graph query status and nodes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.withpersona.com/api/v1/graph-queries/{graphQueryId}",
+        "params": {
+          "Persona-Version": {
+            "type": "string",
+            "in": "header",
+            "description": "Persona API version",
+            "default": "2026-09-29",
+            "fixed": true,
+            "pattern": "^2026-09-29$"
+          },
+          "graphQueryId": {
+            "type": "string",
+            "in": "path",
+            "description": "Graph query ID from Create Graph Query (grphq_...). Check data.attributes.status and read data.attributes.nodes when completed.",
+            "required": true,
+            "pattern": "^grphq_[A-Za-z0-9_-]+$"
           }
         }
       }
@@ -117,5 +1156,38 @@
       "category": "compliance"
     }
   ],
-  "suggestedWith": ["sharepoint", "jira", "slack"]
+  "suggestedWith": ["sharepoint", "jira", "slack"],
+  "setupGuide": {
+    "title": "Persona setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Create a Persona API key",
+        "description": "In the Persona Dashboard, open API Keys and create a key for the environment you will use. Start with a sandbox key: it reaches sandbox inquiries only, so a wrong tool call cannot touch a real applicant.",
+        "url": "https://docs.withpersona.com/api-reference"
+      },
+      {
+        "step": 2,
+        "title": "Set the API key",
+        "description": "Set PERSONA_API_KEY on the project. Veryfront sends it as an Authorization: Bearer header on every call, so the key alone decides which Persona account and environment the tools reach."
+      },
+      {
+        "step": 3,
+        "title": "Verify access",
+        "description": "Run List Inquiries (read-only). It returns the account's most recent inquiries without changing them."
+      }
+    ],
+    "notes": [
+      "PERSONA_API_KEY is required; without it every tool fails closed.",
+      "User audit logs require a production Persona key with user_audit_log.read permission. Persona does not expose audit logs in its sandbox.",
+      "To list inquiry sessions and inspect device details, use a key with session read permission.",
+      "To list or get inquiry templates and list their versions, use a production Persona key with Inquiry Template read permission. Persona does not expose these resources in its sandbox.",
+      "To list or get importers, use a key with importer.read. If a batch job or its errors return 403, check the key's read permissions in the Persona Dashboard for that environment.",
+      "List Lists and Get List require the list.read permission on your Persona API key.",
+      "To list workflow runs and versions or get a run, use a Persona key with Workflow read permission. These tools do not trigger workflows.",
+      "Approve Inquiry and Decline Inquiry are marked as writes and need write authority.",
+      "To add, remove, or replace inquiry tags, use a key with Inquiry write permission (inquiry.write) and enable writes for the connection."
+    ],
+    "documentation": "https://docs.withpersona.com/api-reference"
+  }
 }

@@ -4,6 +4,7 @@ import {
   type RuntimeAgentPublicMetadata,
 } from "#veryfront/channels/control-plane.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
+import { isAppAgent } from "#veryfront/agent/ag-ui/app-agent.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { BaseHandler } from "../response/base.ts";
@@ -60,8 +61,9 @@ export class PublicAgentsListHandler extends BaseHandler {
         this.deps.getAllAgentIds()
           .map((id) => ({ id, agent: this.deps.getAgent(id) }))
           // A sub-agent (`listed: false`) is not picked directly; it stays callable as a delegate.
+          // The same rule decides which agent a route that names none resolves.
           .filter((entry): entry is { id: string; agent: NonNullable<typeof entry.agent> } =>
-            Boolean(entry.agent) && entry.agent?.config.listed !== false
+            isAppAgent(entry.agent)
           )
           .map(({ id, agent }) => getRuntimeAgentPublicMetadata(id, agent)),
       ))

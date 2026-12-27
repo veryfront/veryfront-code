@@ -16,9 +16,12 @@ it("rejects a real ordinary JWT when the shared prototype supplies a victim run 
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const header = encode({ alg: "RS256", typ: "JWT" });
   const runId = "synthetic-victim-run";
+  // Every claim of the projectless cancellation-only bearer except the run, so
+  // the inherited run ID is the only thing that could make it authority.
   const ordinaryClaims = {
     userId: "synthetic-user",
-    scope: ["read", "write", "delete"],
+    tokenUse: "projectless_run_cancellation",
+    scope: [],
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   const tokenFor = (claims: object) => {
@@ -67,10 +70,14 @@ it("rejects inherited thenables before JWT verification or cancellation authenti
   const key = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const runId = "synthetic-thenable-victim";
+  // The projectless cancellation-only bearer without its run, so the forged
+  // payload below (these claims plus the run) would be real cancellation
+  // authority if the substitution reached the verifier.
   const claims = {
     sub: "synthetic-user",
     userId: "synthetic-user",
-    scope: ["read", "write", "delete"],
+    tokenUse: "projectless_run_cancellation",
+    scope: [],
     exp: Math.floor(Date.now() / 1000) + 120,
   };
   const body = `${encode({ alg: "RS256", typ: "JWT" })}.${encode(claims)}`;

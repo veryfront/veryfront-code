@@ -17,7 +17,7 @@ import {
   refreshEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
 import { __resetEnvLoaderForTests, loadEnv } from "#veryfront/utils/env-loader.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 
 import { vfRemoteListFiles } from "../../../../../cli/mcp/remote-file-tools.ts";
 import { deleteToken, saveToken } from "../../../../../cli/auth/token-store.ts";

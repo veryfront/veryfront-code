@@ -1,6 +1,8 @@
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { isTenantSourceBuildError } from "#veryfront/errors/tenant-classification.ts";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
+import { isTransientProjectEnvHttpFailure } from "#veryfront/server/project-env/transient-failure.ts";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { sanitizeTelemetryAttributes, sanitizeTelemetryText } from "./telemetry-error.ts";
 import { MAX_APPLICATION_ERROR_CONTEXT_VALUE_LENGTH } from "./limits.ts";
@@ -228,6 +230,7 @@ export function initializeApplicationErrorReporter(options: {
 
 const TENANT_BUILD_ERROR_CLASS = "tenant-build";
 const SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS = "source-snapshot-changed";
+const UPSTREAM_TRANSIENT_ERROR_CLASS = "upstream-transient";
 
 /**
  * Tag applied by the module loader only after an explicit tenant-source
@@ -265,6 +268,14 @@ function isTenantBuildError(error: unknown): boolean {
   }
 }
 
+/** Keep expected failures visible without reporting them as framework faults. */
+function warningErrorClass(error: unknown): string | undefined {
+  if (isTenantBuildError(error)) return TENANT_BUILD_ERROR_CLASS;
+  if (isSourceSnapshotChangedError(error)) return SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS;
+  if (isTransientProjectEnvHttpFailure(error)) return UPSTREAM_TRANSIENT_ERROR_CLASS;
+  return undefined;
+}
+
 export function captureApplicationError(
   error: unknown,
   context: ApplicationErrorContext,
@@ -274,17 +285,7 @@ export function captureApplicationError(
   if (!currentReporter) return undefined;
 
   try {
-    // Tenant build/content failures stay captured for escalation analysis,
-    // but are tagged and downgraded so per-request tenant mistakes stop
-    // surfacing as error-level framework issues.
-    const errorClass = isTenantBuildError(error)
-      ? TENANT_BUILD_ERROR_CLASS
-      // A mutable source advancing mid-request is rejected so the caller can
-      // retry on one generation. That is expected under concurrent edits, not
-      // a framework fault, so it stays visible without paging at error level.
-      : isSourceSnapshotChangedError(error)
-      ? SOURCE_SNAPSHOT_CHANGED_ERROR_CLASS
-      : undefined;
+    const errorClass = warningErrorClass(error);
     const classifiedContext = errorClass
       ? {
         ...context,
@@ -329,6 +330,14 @@ export async function flushApplicationErrors(timeoutMs = 2_000): Promise<boolean
 export function isExpectedApplicationError(error: unknown): boolean {
   try {
     if (error instanceof DOMException && error.name === "AbortError") return true;
+    // An explicit remote-import allow-list refusal is dropped, not downgraded to
+    // the `tenant-build` warning that errors/tenant-classification.ts assigns to
+    // tenant build failures in general. The validator refuses only on an
+    // explicitly classified rule, and the response already carries the reason
+    // and the remedy, so a second copy adds no diagnostic value; a tenant build
+    // failure it cannot classify stays a `tenant-build` warning there. Raise the
+    // level here instead if these are ever wanted for allow-list tuning.
+    if (isApiImportRejection(error)) return true;
     // Client-class (4xx) VeryfrontErrors describe caller or tenant content
     // (e.g. a rejected hosted config), not a server fault. They are still
     // logged at their throw sites; reporting them per request would flood the

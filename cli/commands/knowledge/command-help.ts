@@ -36,6 +36,11 @@ export const knowledgeHelp: CommandHelp = {
         "Preserve an OKF bundle byte-for-byte while retaining bundle-relative Markdown paths",
     },
     {
+      flag: "--no-upload-original",
+      description:
+        "Keep local originals out of project uploads (default: upload them and record uploads/... as the resource)",
+    },
+    {
       flag: "--json, -j",
       description: "Output machine-readable JSON",
     },

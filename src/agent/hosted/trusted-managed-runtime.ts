@@ -84,6 +84,7 @@ export async function createTrustedManagedRuntime(
       allowedToolNames: new Set(options.projectToolNames),
       limits: options.toolLimits,
       assertActive: () => signal.throwIfAborted(),
+      ...(options.personActions ? { personActions: options.personActions } : {}),
     });
     signal.throwIfAborted();
     const combinedToolLimits = reserveExecutorToolMetadata(

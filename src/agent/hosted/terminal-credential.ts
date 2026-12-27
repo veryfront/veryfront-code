@@ -1,4 +1,5 @@
 import { registerHostedToolRunAuthorization } from "./tool-run-authorization.ts";
+import { hostedRunProjectId } from "./hosted-project-id.ts";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "../conversation/run-event-limits.ts";
 import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
 import { getPrivateStreamReader } from "#veryfront/security/private-stream.ts";
@@ -40,10 +41,13 @@ import {
   isCanonicalFileMutationTool,
   isRunEventWriterTool,
 } from "#veryfront/tool/platform-tool-policy.ts";
-import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
+import { createSharedPlatformMCPConfig } from "#veryfront/tool/remote-mcp.ts";
+import { snapshotToolApprovalArguments } from "#veryfront/tool/approval.ts";
+import { registerRemoteCallPreparation } from "#veryfront/tool/prepared-remote-call.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
+import { runWithWorkerHelper } from "../runtime/worker-helper-credential.ts";
 import { runWithProjectRunInferenceCredential } from "../runtime/project-run-inference-credential.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import type {
@@ -60,6 +64,7 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   bindTerminalRunResponseIdentity,
+  currentRunToolDefinitions,
   hasCurrentTerminalRunCredentialAuthority,
   isTerminalRunToolName,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
@@ -113,6 +118,8 @@ const credentials = createPrivateWeakStore<
     runId: string;
     agentId?: string;
     authToken?: string;
+    helperToken?: string;
+    inheritedToken?: string;
     apiUrl?: string;
     fetch?: typeof globalThis.fetch;
     eventWriters?: HostedRunEventWriterCapability[];
@@ -143,14 +150,15 @@ export function registerHostedTerminalCredential(
   verifyRunEventAppendToken?: ParseHostedChatRequestOptions["verifyRunEventAppendToken"],
   verifyRunTerminalToken?: ParseHostedChatRequestOptions["verifyRunTerminalToken"],
 ): void {
-  if (!token || token.length > 16384 || !request.projectId || !request.durableRootRun?.runId) {
+  const projectId = hostedRunProjectId(request);
+  if (!token || token.length > 16384 || !projectId || !request.durableRootRun?.runId) {
     return;
   }
   credentials.set(request, {
     verifyRunEventAppendToken,
     verifyRunTerminalToken,
     token,
-    projectId: request.projectId,
+    projectId,
     agentId: request.agentId,
     runId: request.durableRootRun.runId,
     authToken: request.authToken,
@@ -176,12 +184,20 @@ export function bindHostedToolRunAuthorization(
 ): void {
   const authority = credentials.get(request);
   const approvalRunId = hostedTerminalCanonicalRunId(request);
+  // A run with no current project binds its tools with no project: its tool
+  // context names none, and its credential is bound to the run's own project.
+  const noCurrentProject = !request.projectId && !target.projectId &&
+    !!request.serverResolvedRunProjectId &&
+    authority?.projectId === request.serverResolvedRunProjectId;
   if (
-    !authority?.projectId || authority.projectId !== target.projectId ||
+    !authority?.projectId ||
+    // Without a current project only a tool context with none binds, never one
+    // that names the run's own project.
+    (request.projectId ? authority.projectId !== target.projectId : !noCurrentProject) ||
     authority.runId !== target.runId || !approvalRunId
   ) return;
   registerHostedToolRunAuthorization(target, {
-    projectId: authority.projectId,
+    projectId: noCurrentProject ? undefined : authority.projectId,
     runId: authority.runId,
     approvalRunId,
   });
@@ -226,6 +242,41 @@ export function hostedTerminalRunFinalizer(
   };
 }
 
+/** Build the ordinary discovery transport and the protocol state shared by its variants. */
+export function createHostedApiDiscovery(
+  config: RemoteMCPToolSourceConfig,
+  server: AgentServiceMcpServerConfig,
+  fallback: (
+    config: RemoteMCPToolSourceConfig,
+    server?: AgentServiceMcpServerConfig,
+  ) => RemoteToolSource,
+  getAuthToken?: () => string | undefined,
+) {
+  const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
+    const original = typeof config.headers === "function"
+      ? await config.headers(context)
+      : config.headers;
+    const headers = new NativeHeaders(original);
+    // Run event authority comes only from the private run credential, never configured headers.
+    apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
+    if (getAuthToken) {
+      const token = getAuthToken();
+      if (!token) throw new Error("Hosted MCP credential authority is unavailable");
+      apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
+    }
+    return headers;
+  };
+  // Only the ordinary source runs discovery; the credential-specialized
+  // sources reuse the protocol and header annotations it records.
+  const shared = createSharedPlatformMCPConfig(config);
+  const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+  return { shared, liveHeaders, ordinary };
+}
+
+function isInputObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -235,6 +286,10 @@ export function hostedTerminalToolSourceFactory(
     server?: AgentServiceMcpServerConfig,
   ) => RemoteToolSource,
   getAuthToken?: () => string | undefined,
+  takeDiscovery?: (
+    config: RemoteMCPToolSourceConfig,
+    server: AgentServiceMcpServerConfig,
+  ) => ReturnType<typeof createHostedApiDiscovery> | undefined,
 ): (config: RemoteMCPToolSourceConfig, server?: AgentServiceMcpServerConfig) => RemoteToolSource {
   const authority = request ? credentials.get(request) : undefined;
   if (!authority) return fallback;
@@ -242,24 +297,8 @@ export function hostedTerminalToolSourceFactory(
   const parentEventWriter = getActiveHostedRunEventWriterCapability();
   return (config, server) => {
     if (server?.kind !== "veryfront-api") return fallback(config, server);
-    const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
-      const original = typeof config.headers === "function"
-        ? await config.headers(context)
-        : config.headers;
-      const headers = new NativeHeaders(original);
-      // Run event authority comes only from the private run credential, never configured headers.
-      apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
-      if (getAuthToken) {
-        const token = getAuthToken();
-        if (!token) throw new Error("Hosted MCP credential authority is unavailable");
-        apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
-      }
-      return headers;
-    };
-    // Only the ordinary source runs discovery; the credential-specialized
-    // sources reuse the protocol and header annotations it records.
-    const shared = shareRemoteMCPProtocolState(config);
-    const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+    const { shared, liveHeaders, ordinary } = takeDiscovery?.(config, server) ??
+      createHostedApiDiscovery(config, server, fallback, getAuthToken);
     // Project calls by the verified current run, reads included, carry its exact-run
     // event authority so that project mutations are accepted. Run event log tools
     // stay runtime-only.
@@ -308,45 +347,67 @@ export function hostedTerminalToolSourceFactory(
         return headers;
       },
     }, server);
-    return {
+    /** The child-run call completed with the run and the call that start it, or undefined for any other call. */
+    const childRunCall = (
+      name: string,
+      args: Record<string, unknown>,
+      context: ToolExecutionContext | undefined,
+    ) => {
+      const toolCallId = terminalToolCallIdHeaderValue(context);
+      if (
+        (name !== "create_run" && name !== "veryfront__create_run") ||
+        context?.runId !== authority.runId || !hasCurrentTerminalRunCredentialAuthority(context) ||
+        !toolCallId || !isInputObject(args) || !isInputObject(args.input) ||
+        !("target" in args.input)
+      ) return undefined;
+      const { input } = args;
+      return {
+        toolCallId,
+        args: {
+          ...args,
+          input: {
+            ...input,
+            ...(input.parent_run_id === undefined
+              ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
+              : {}),
+            ...(input.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
+          },
+        },
+      };
+    };
+    const source: RemoteToolSource = {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, mutation, terminal], context),
-      listTools: (context) => ordinary.listTools(context),
+      listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
       executeTool: async (name, args, context) => {
         if (isTerminalRunToolName(name)) return terminal.executeTool(name, args, context);
-        if (
-          (name === "create_run" || name === "veryfront__create_run") &&
-          context?.runId === authority.runId && hasCurrentTerminalRunCredentialAuthority(context) &&
-          terminalToolCallIdHeaderValue(context) &&
-          typeof args === "object" && args !== null && !Array.isArray(args) && "input" in args &&
-          typeof args.input === "object" && args.input !== null && !Array.isArray(args.input) &&
-          "target" in args.input
-        ) {
+        const child = childRunCall(name, args, context);
+        if (child) {
           // Runtime-owned invocation identity reaches ordinary admission; the API
           // still verifies the authenticated parent and its recorded tool start.
           await waitForHostedParentToolStart(
             parentEventWriter,
             authority.runId,
-            terminalToolCallIdHeaderValue(context)!,
+            child.toolCallId,
           );
-          const parentRunId = terminalRoute(authority.token, authority.runId).id;
-          const input = args.input as Record<string, unknown>;
-          return ordinary.executeTool(name, {
-            ...args,
-            input: {
-              ...input,
-              ...(input.parent_run_id === undefined ? { parent_run_id: parentRunId } : {}),
-              ...(input.tool_call_id === undefined
-                ? { tool_call_id: terminalToolCallIdHeaderValue(context) }
-                : {}),
-            },
-          }, context);
+          return ordinary.executeTool(name, child.args, context);
         }
         return isCanonicalFileMutationTool(name) || isCurrentRunProjectCall(name, context)
           ? mutation.executeTool(name, args, context)
           : ordinary.executeTool(name, args, context);
       },
     };
+    return registerRemoteCallPreparation(source, (name, args, context) => {
+      const child = childRunCall(name, args, context);
+      if (!child) return Promise.resolve(undefined);
+      const input = snapshotToolApprovalArguments(name, child.args);
+      return Promise.resolve({
+        toolName: name,
+        input,
+        // The completed input names both already, so sending it adds nothing.
+        execute: (current) => source.executeTool(name, input, current),
+      });
+    });
   };
 }
 
@@ -420,6 +481,8 @@ export function hostedInheritedRunAdmitter(
       projectId: childProjectId,
       conversationId: input.conversationId,
       parentRunId: parentId,
+      // Nested delegates keep the original request and tool contexts.
+      inheritedToken: parent.inheritedToken ?? parent.authToken,
       agentId: input.agentId,
       apiUrl: transport.apiUrl,
       fetch: send,
@@ -541,6 +604,7 @@ async function verifyInheritedTaskInputBinding(
 export async function acceptWorkflowInheritedRunAdmission(
   response: Response,
   binding: {
+    inheritedToken?: string;
     projectId: string;
     parentRunId: string;
     agentId: string;
@@ -552,6 +616,7 @@ export async function acceptWorkflowInheritedRunAdmission(
   dependencyParent?: HostedPlatformDependencyOwner,
 ): Promise<ConversationRunProjection | InheritedRunResult> {
   response = await normalizeInheritedExecutionResponse(response, binding);
+  if (!response.ok) return await acceptInheritedRunAdmission(response, binding, dependencyParent);
   const row = await response.clone().json();
   if (row?.status !== "completed" && row?.status !== "failed" && row?.status !== "cancelled") {
     return await acceptInheritedRunAdmission(response, binding, dependencyParent);
@@ -646,10 +711,38 @@ function assertInheritedLeaseReceipt(
   }
 }
 
+/** The longest API refusal detail an admission error repeats; problem details are short sentences. */
+const MAX_ADMISSION_REFUSAL_DETAIL_LENGTH = 1000;
+
+/**
+ * The refused admission with the API's own cause (veryfront-issue-inbox#5672): its code and detail name what to fix,
+ * e.g. a tool the agent lists that hosted agents cannot use. A body that is not a problem keeps the status alone.
+ */
+async function inheritedAdmissionRefusal(response: Response, agentId?: string): Promise<Error> {
+  let code: string | undefined;
+  let detail: string | undefined;
+  try {
+    const problem = await response.json();
+    if (typeof problem?.code === "string" && /^[A-Z0-9_]{1,64}$/.test(problem.code)) {
+      code = problem.code;
+    }
+    if (typeof problem?.detail === "string" && problem.detail.trim()) {
+      detail = problem.detail.trim().slice(0, MAX_ADMISSION_REFUSAL_DETAIL_LENGTH);
+    }
+  } catch {
+    // Not a problem body: the status still says the admission was refused.
+  }
+  const target = agentId ? ` for agent ${JSON.stringify(agentId)}` : "";
+  const status = code ? `${response.status} ${code}` : `${response.status}`;
+  const cause = detail ? ": " + detail : "";
+  return new Error(`Inherited child admission${target} failed (${status})${cause}`);
+}
+
 /** Bind an inherited admission response to private exact-child authority for trusted runtime adapters. */
 export async function acceptInheritedRunAdmission(
   response: Response,
   binding: {
+    inheritedToken?: string;
     projectId: string;
     conversationId?: string;
     parentRunId?: string;
@@ -662,13 +755,14 @@ export async function acceptInheritedRunAdmission(
   dependencyParent?: HostedPlatformDependencyOwner,
 ): Promise<ConversationRunProjection> {
   response = await normalizeInheritedExecutionResponse(response, binding);
-  if (!response.ok) throw new Error(`Inherited child admission failed (${response.status})`);
+  if (!response.ok) throw await inheritedAdmissionRefusal(response, binding.agentId);
   if (!response.headers.get("Cache-Control")?.includes("no-store")) {
     throw new Error("Inherited child credentials require no-store");
   }
   const row = await response.json();
   const token = response.headers.get(RUN_TERMINAL_TOKEN_HEADER);
   const authToken = response.headers.get("X-Veryfront-Run-Invocation-Token");
+  const helperToken = readInheritedHelperToken(response);
   const inferenceToken = response.headers.get("X-Veryfront-Inference-Token");
   const renewalToken = response.headers.get("X-Veryfront-Run-Renewal-Token");
   const eventToken = response.headers.get("X-Veryfront-Run-Event-Token");
@@ -715,6 +809,8 @@ export async function acceptInheritedRunAdmission(
       : {}),
     ...(taskInput ? { taskInput } : {}),
     authToken,
+    helperToken,
+    inheritedToken: binding.inheritedToken,
     renewalToken,
     eventToken,
     ...(inferenceToken ? { inferenceToken } : {}),
@@ -798,6 +894,7 @@ export function hostedInheritedInferenceModelResolver(
 
 type RenewedInheritedAuthority = Readonly<{
   invocation: string;
+  helper: string | undefined;
   inference: string;
   terminal: string;
   renewal: string;
@@ -806,7 +903,15 @@ type RenewedInheritedAuthority = Readonly<{
 
 const RUN_CREDENTIAL_ROTATION_HEADER = "X-Veryfront-Run-Credential-Rotation";
 const RUN_CREDENTIAL_ROTATION_VERSION = "v2";
+const RUN_HELPER_TOKEN_HEADER = "X-Veryfront-Run-Helper-Token";
+function readInheritedHelperToken(response: Response): string | undefined {
+  const token = response.headers.get(RUN_HELPER_TOKEN_HEADER);
+  if (token === null) return undefined;
+  if (!token || token.length > 16384) throw new Error("Inherited child helper token is invalid");
+  return token;
+}
 const RENEWED_INHERITED_AUTHORITY_HEADERS = [
+  RUN_HELPER_TOKEN_HEADER,
   "X-Veryfront-Run-Invocation-Token",
   "X-Veryfront-Inference-Token",
   RUN_TERMINAL_TOKEN_HEADER,
@@ -840,6 +945,7 @@ function readRenewedInheritedAuthority(
   }
   const authority = {
     invocation: response.headers.get("X-Veryfront-Run-Invocation-Token"),
+    helper: readInheritedHelperToken(response),
     inference: response.headers.get("X-Veryfront-Inference-Token"),
     terminal: response.headers.get(RUN_TERMINAL_TOKEN_HEADER),
     renewal: response.headers.get("X-Veryfront-Run-Renewal-Token"),
@@ -878,6 +984,7 @@ function rotateInheritedChildAuthority(
     });
   });
   authority.authToken = renewed.invocation;
+  authority.helperToken = renewed.helper;
   authority.inferenceToken = renewed.inference;
   authority.token = renewed.terminal;
   authority.renewalToken = renewed.renewal;
@@ -994,7 +1101,20 @@ export async function withHostedInheritedLease<T>(
     const result = await Promise.race([
       Promise.resolve().then(() => {
         signal.throwIfAborted();
-        return operation(signal);
+        return runWithWorkerHelper(() => {
+          signal.throwIfAborted();
+          if (!authority.authToken || !authority.apiUrl) {
+            throw new Error("Inherited child invocation authority is required");
+          }
+          // The fallback belongs to this lease too. Falling through to the
+          // signed request would select the parent's verified helper.
+          return {
+            baseUrl: authority.apiUrl,
+            runToken: authority.authToken,
+            inheritedToken: authority.inheritedToken,
+            token: authority.helperToken ?? authority.authToken,
+          };
+        }, () => operation(signal));
       }),
       renewal,
       expired,

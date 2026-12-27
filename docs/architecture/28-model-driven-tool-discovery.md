@@ -103,6 +103,39 @@ integer, or list of strings:
   in `notLoaded`.
 - `{"query":"veryfront__get_agent"}` searches and loads matching authorized executable
   tools. Their input schemas become visible on the next model step.
+  A namespace prefix such as `{"query":"outlook__"}` selects only authorized tools
+  in that exact namespace, returns up to ten members and loads their input schemas
+  for the next step without a separate `schema` call. Available and deferred members
+  can appear together. Repeating the query on the next model step prioritizes deferred
+  members so groups larger than ten can load in successive batches. `remaining` counts
+  members still unavailable, including those excluded by the current schema limit.
+  Platform resource groups use the catalog's discovery metadata, for example
+  `{"query":"veryfront__identity-access__users__"}`. They select only tools whose
+  platform domain and resource match, including unprefixed local platform tools.
+  Resource labels are lowercased with spaces replaced by hyphens in group keys:
+  catalog domain `identity-access` and resource `API keys` use
+  `veryfront__identity-access__api-keys__`. Catalog metadata and tool names retain
+  their original spelling.
+  An unmatched group retains integration catalog guidance. `search` accepts the same
+  prefix and returns up to ten metadata entries without loading them; use inventory
+  pagination to browse the rest. Exact-name and phrase queries
+  retain their five-result limit.
+
+The startup inventory lists up to twenty namespace groups from the complete
+run-authorized deferred catalog. For up to twenty deferred tools it also lists each
+tool individually. For larger catalogs it reserves up to twenty summaries for
+ungrouped tools and tools whose group entry was omitted. A platform tool with a
+resource group uses that entry to determine coverage, even when its broad namespace
+appears. The omitted tool count covers only tools left out of this summary list.
+
+Platform resource entries have a separate 2,560-character budget. Each entry
+gives the exact query once, the deferred count and a short plain
+subgroup label if all deferred members share one. For example, the `Users` resource
+can show `Project members` next to its query. The map reports how many entries it
+omitted. Resource entries cannot crowd connected apps out of the namespace map.
+Namespace counts include all deferred members of that namespace, including tools
+also listed under resource groups. Group counts describe deferred tools. A group entry
+never makes a tool callable and never includes tools outside the run's authorization.
 
 The `veryfront__tool_search` parameter schema declares no root `oneOf`, `anyOf`, or `allOf`
 because some providers reject root combinators. It also has no nested argument
@@ -125,8 +158,53 @@ metadata is navigation only and never grants execution permission.
 
 For queries with three or more terms, a candidate supported only by parameter
 descriptions must match at least half the terms. One incidental field description
-does not identify a capability. Name and tool-description matches retain their
-existing ranking, including integration catalog navigation.
+does not identify a capability. If only parameter text matches a multiword
+phrase, the runtime also evaluates individual terms across the catalog.
+Canonical integration queries retain their separate catalog navigation rules.
+
+The term pass sums inverse document frequency times the weight of each
+term's strongest matching field. BM25 with `k1 = 1.2` and `b = 0.75` orders
+tools with equal sums. Names and descriptions use their own
+average word counts for length normalization. A repeated parameter example
+contributes once per term regardless of schema size. The visible copy of a
+tool takes precedence over a deferred copy of the same name.
+
+Models ask in sentences, so the term pass reads the query as content words:
+
+- English function words (`who`, `has`, `to`, `this`, …) still contribute to the
+  score, where their document frequency already shrinks them, but they cannot be
+  the evidence that admits a candidate. Verbs the catalog itself uses (`get`,
+  `list`, `create`, `read`) are content words. With no content word matched, the
+  function words are all the query has and count as evidence.
+- A term is selective when it matches at most an eighth of the authorized
+  candidates, or two of them, and in no case more than half of them. Selectivity is
+  a property of the catalog, not of the other terms: averaging the terms let a term
+  that matches _nothing_ set the floor, so "who has access" reported a miss over a
+  catalog whose `list_project_members` description says who can use a project. The
+  two-candidate minimum is what a share cannot express: the sibling tools of one
+  capability share the noun that names it, so `file` matches both `list_files` and
+  `get_file` in a fourteen-tool chat catalog and still excludes the other twelve.
+  The half ceiling is the bound on that minimum: a term has to leave at least as
+  many candidates out as it admits, or a pair in a three-tool catalog would
+  discriminate nothing and answer "legacy loader" with an unrelated tool whose name
+  ends in it. A one-tool catalog therefore has no selective term and is carried by
+  full coverage alone.
+- Full coverage still answers for a candidate no term distinguishes, counted over
+  the content words the caller asked for and matched. A term no candidate matches
+  is a capability the catalog does not carry, so matching the rest stays partial
+  evidence and has to clear the floor; and function words never count towards
+  coverage, or a tool matching `the` would read "the weather" as answered in full.
+- A term that matches no candidate literally falls back to its stem: a light
+  suffix strip (`-ations`, `-ments`, `-ing`, `-ed`, `-s`, …, with `-ied` and `-ies`
+  read as a `-y` word, then a final silent `e` or consonant `y`) that keeps at
+  least four characters. A short `-y` word keeps its `y`, so "replies" finds
+  `reply` and not `replace`. The stem matches only
+  at the start of a word, so "invited" finds `invite_account_member` and
+  "navigating" finds `studio_navigate`, while "ported" does not match `export`.
+  The stem is a fallback only: a term that matches literally keeps its literal
+  selectivity, because `projects` names one tool and its stem `project` names every
+  tool that works in one. A single-word query reaches the term pass the same way.
+  The phrase pass stays literal.
 
 ### Bounded reference results
 
@@ -143,15 +221,24 @@ Root skill instructions remain inline. Advertised reference-file results from
 bypassing them. Loading a reference still requires the parent skill and its
 authorized reference path. Result retrieval does not widen file access.
 
-- Schema-free results: `{ name, description, status: "available" | "loaded" }`.
-  Input schemas are never returned by a search.
+- Each match includes `{ name, description, status: "available" | "loaded" }`.
+  After loading decisions, `query` and `names` add an optional `signature` for
+  both statuses so repeated queries show consistent input hints.
+  The signature summarizes top-level object parameters, lists
+  required fields first and marks optional fields with `?`. The runtime omits
+  the hint for provider-native tools, dynamic keys, conditional requirements,
+  other unsupported shapes, input schemas over
+  65,536 bytes or signatures over 256 ASCII characters. Only the explicit
+  `schema` mode returns full contracts. Validation and checkpointing are unchanged.
 - Searches the run's authorized catalog only, under the same project and
   integration gating as the eager path.
 - Deterministic, case-insensitive matching. Underscores are treated as spaces.
   A literal exact name loads only that authorized tool. Capability phrases retain
-  broad matching ranked by name, then description and parameter descriptions.
-  An already-visible tool wins when it matches more strongly. Equally relevant
-  deferred tools still load, so a visible catalog reader does not hide actions.
+  broad matching. A complete action after a namespace outranks an action
+  prefix, followed by other name matches, descriptions and parameter text.
+  An already-visible tool wins when it matches more strongly. A prefix or
+  BM25 advantage affects display order only. A deferred tool with the same
+  field evidence still loads within the schema budget.
 - Bounded on every axis: query bytes, candidate count, per-schema depth, node
   count and byte size, and total loaded schema budget. See the `TOOL_SEARCH_*`
   constants in `tool-exposure.ts`.

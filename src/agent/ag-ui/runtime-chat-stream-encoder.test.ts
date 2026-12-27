@@ -395,4 +395,67 @@ describe("agent/ag-ui-runtime-chat-stream-encoder", () => {
       { type: "reasoning-end", id: "reason-1" },
     ]);
   });
+
+  it("forwards declared display labels onto the tool-input-start it rebuilds", () => {
+    const encoder = createAgUiRuntimeChatStreamEncoder({ responseMessageId: "msg-1" });
+
+    assertEquals(
+      encoder.encode({
+        type: "tool-input-start",
+        toolCallId: "tool-1",
+        toolName: "search",
+        display: { running: "Searching the book", done: "Searched the book" },
+      }),
+      [
+        { type: "start-step" },
+        {
+          type: "tool-input-start",
+          toolCallId: "tool-1",
+          toolName: "search",
+          display: { running: "Searching the book", done: "Searched the book" },
+        },
+      ],
+    );
+  });
+
+  it("forwards declared labels on a late start that replays buffered deltas", () => {
+    const encoder = createAgUiRuntimeChatStreamEncoder({ responseMessageId: "msg-1" });
+
+    encoder.encode({ type: "tool-input-delta", toolCallId: "tool-2", inputTextDelta: '{"q":"a' });
+
+    assertEquals(
+      encoder.encode({
+        type: "tool-input-start",
+        toolCallId: "tool-2",
+        toolName: "search",
+        display: { running: "Searching the book" },
+      }),
+      [
+        {
+          type: "tool-input-start",
+          toolCallId: "tool-2",
+          toolName: "search",
+          display: { running: "Searching the book" },
+        },
+        { type: "tool-input-delta", toolCallId: "tool-2", inputTextDelta: '{"q":"a' },
+      ],
+    );
+  });
+
+  it("drops malformed display labels from the wire rather than forwarding them", () => {
+    const encoder = createAgUiRuntimeChatStreamEncoder({ responseMessageId: "msg-1" });
+
+    assertEquals(
+      encoder.encode({
+        type: "tool-input-start",
+        toolCallId: "tool-3",
+        toolName: "search",
+        display: { running: "  " },
+      }),
+      [
+        { type: "start-step" },
+        { type: "tool-input-start", toolCallId: "tool-3", toolName: "search" },
+      ],
+    );
+  });
 });

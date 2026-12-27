@@ -202,3 +202,41 @@ describe("OpenAI-compatible Chat Completions document input", () => {
     );
   });
 });
+
+for (const stream of [false, true]) {
+  Deno.test(`native OpenAI pinned Chat Completions sends an inline PDF (stream=${stream})`, async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const runtime = new OpenAIProvider().createModel("gpt-4.1", {
+      credential: "test-local-key",
+      openAITransport: "chat-completions",
+      fetch: (input, init) => {
+        requests.push({ url: String(input), body: JSON.parse(String(init?.body)) });
+        return Promise.resolve(
+          stream
+            ? new Response(
+              'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+              { headers: { "content-type": "text/event-stream" } },
+            )
+            : Response.json({
+              choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+            }),
+        );
+      },
+    });
+    const options = { prompt: [{ role: "user" as const, content: [pdfPart] }] };
+    if (stream) {
+      const result = await runtime.doStream(options);
+      for await (const _part of result.stream) { /* Drain the fixture stream. */ }
+    } else {
+      await runtime.doGenerate(options);
+    }
+    assertEquals(requests.map(({ url }) => url), ["https://api.openai.com/v1/chat/completions"]);
+    assertEquals(requests[0]!.body.messages, [{
+      role: "user",
+      content: [{
+        type: "file",
+        file: { filename: "request.pdf", file_data: pdfPart.url },
+      }],
+    }]);
+  });
+}

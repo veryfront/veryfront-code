@@ -87,6 +87,25 @@
           }
         }
       }
+    },
+    {
+      "id": "unstructured__get_job",
+      "name": "Get Job",
+      "description": "Get workflow job status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://platform.unstructuredapp.io/api/v1/jobs/{job_id}",
+        "params": {
+          "job_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Unstructured Platform job ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

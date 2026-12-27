@@ -43,10 +43,10 @@ describe("veryfront/runs/target", () => {
 describe("createRunsApiTransport", () => {
   it("does not replay documented dispatch acceptance after a committed response is lost", async () => {
     const guide = await Deno.readTextFile(
-      new URL("../../../../docs/guides/runs.md", import.meta.url),
+      new URL("../../../../docs/architecture/31-managed-executors.md", import.meta.url),
     );
     const factory = guide.match(/const executorSdk = createRunsSdk\(\{[\s\S]*?\n\}\);/)?.[0];
-    assert(factory, "The executor guide must define its own transport.");
+    assert(factory, "The executor architecture note must define its own transport.");
     const sdk = new Function(
       "createRunsSdk",
       "createRunsApiTransport",

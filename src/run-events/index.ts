@@ -1,6 +1,7 @@
 /**
  * The typed run event contract the Veryfront API publishes.
  *
+ * @beta
  * @remarks
  *
  * Every run event surface returns rows that carry a span envelope and a
@@ -121,6 +122,7 @@ export {
 export {
   getActivityDeltaPayloadSchema,
   getActivitySnapshotPayloadSchema,
+  getAgentRunDelegationUnavailablePayloadSchema,
   getAgentRunDetachedAcceptedPayloadSchema,
   getAgentRunIntegrationConnectionRefusedPayloadSchema,
   getChildRunStatusChangedPayloadSchema,

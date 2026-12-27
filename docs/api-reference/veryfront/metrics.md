@@ -1,7 +1,8 @@
 ---
 title: "veryfront/metrics"
 description: "Runtime/application metric hooks for project code."
-order: 22
+order: 23
+status: stable
 ---
 
 ## Import

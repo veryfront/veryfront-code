@@ -257,6 +257,51 @@ describe("chat/ag-ui", () => {
     assertEquals(state.toolCalls.size, 0);
   });
 
+  it("carries declared tool display labels from ToolCallStart onto the chunk", () => {
+    const state = createAgUiChatEventDecoderState();
+    const result = decodeAgUiSseChunk(
+      state,
+      [
+        "event: ToolCallStart",
+        'data: {"toolCallId":"tool-1","toolCallName":"veryfront__search_knowledge","display":{"running":"Searching the book","done":"Searched the book"}}',
+        "",
+        "",
+      ].join("\n"),
+    );
+
+    assertEquals(
+      result.events[0]?.chatEvents,
+      [{
+        type: "tool-input-start",
+        toolCallId: "tool-1",
+        toolName: "veryfront__search_knowledge",
+        display: { running: "Searching the book", done: "Searched the book" },
+        providerExecuted: true,
+      }],
+      "a declared label must reach the renderer; the browser has no other source for it",
+    );
+  });
+
+  it("drops malformed tool display metadata instead of forwarding it", () => {
+    const state = createAgUiChatEventDecoderState();
+    const result = decodeAgUiSseChunk(
+      state,
+      [
+        "event: ToolCallStart",
+        'data: {"toolCallId":"tool-2","toolCallName":"search","display":{"running":42,"done":"   "}}',
+        "",
+        "",
+      ].join("\n"),
+    );
+
+    assertEquals(result.events[0]?.chatEvents, [{
+      type: "tool-input-start",
+      toolCallId: "tool-2",
+      toolName: "search",
+      providerExecuted: true,
+    }]);
+  });
+
   it("exposes file metadata on the canonical UI chunk type", () => {
     const state = createAgUiChatEventDecoderState();
     const result = decodeAgUiSseChunk(

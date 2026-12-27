@@ -46,8 +46,10 @@ export const teamsConfig: OAuthServiceConfig = {
     "Chat.Read",
     "Chat.ReadWrite",
     "ChannelMessage.Send",
+    "ChannelMessage.Read.All",
     "Channel.ReadBasic.All",
     "Team.ReadBasic.All",
+    "User.ReadBasic.All",
     "offline_access",
   ],
 };
@@ -62,6 +64,7 @@ export const sharePointConfig: OAuthServiceConfig = {
   defaultScopes: [
     "Sites.Read.All",
     "Sites.ReadWrite.All",
+    "Files.ReadWrite",
     "Files.Read.All",
     "Files.ReadWrite.All",
     "offline_access",

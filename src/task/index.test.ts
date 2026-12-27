@@ -5,7 +5,7 @@ import * as discoveryModule from "./discovery.ts";
 import * as errorsModule from "./errors.ts";
 import * as taskModule from "./index.ts";
 import * as projectRuntimeModule from "./project-runtime.ts";
-import * as publicTaskModule from "veryfront/task";
+import * as publicTaskModule from "./public.ts";
 import * as runnerModule from "./runner.ts";
 import * as typesModule from "./types.ts";
 
@@ -22,10 +22,16 @@ const expectedRuntimeExports = [
   "runTask",
 ];
 
+/** Names only hosted projects can still import. */
+const removedFromPackage = ["deriveTaskId", "discoverTasks", "findTaskById"];
+
 describe("task/index.ts exports", () => {
   it("preserves the runtime export surface for veryfront/task", () => {
     assertEquals(Object.keys(taskModule).sort(), expectedRuntimeExports);
-    assertEquals(Object.keys(publicTaskModule).sort(), expectedRuntimeExports);
+    assertEquals(
+      Object.keys(publicTaskModule).sort(),
+      expectedRuntimeExports.filter((name) => !removedFromPackage.includes(name)),
+    );
   });
 
   it("keeps public exports wired to their owning modules", () => {

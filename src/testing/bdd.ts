@@ -187,6 +187,9 @@ function installDenoEnvOverlayFacade(): void {
 
 async function installDenoEnvOverlayStorage(): Promise<void> {
   if (!isDeno) return;
+  // A production server freezes its project environment without enabling test
+  // overlays. Importing the testing library there must leave that view intact.
+  if (Object.isFrozen(Deno.env) && !isTestOverlayAwareDenoEnvView(Deno.env)) return;
 
   const globalAny = globalThis as Record<string, unknown>;
   // Deno test files have separate globals but share one process. Use this

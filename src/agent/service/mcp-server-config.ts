@@ -2,7 +2,7 @@ import { createProjectScopedMcpUrl } from "./project-scoped-mcp-url.ts";
 export { createProjectScopedMcpUrl } from "./project-scoped-mcp-url.ts";
 import type { RemoteMCPToolSourceConfig } from "#veryfront/tool";
 import type { AgentMcpToolPolicy } from "../types.ts";
-import { buildStudioMcpHeaders } from "../project/live-studio-mcp-tools.ts";
+import { buildStudioMcpHeaders, type StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 import { clientAllowsStudioMcp, type RuntimeClientProfile } from "../runtime/client-profile.ts";
 
 export type AgentServiceVeryfrontApiMcpServerConfig = {
@@ -48,6 +48,11 @@ export type CreateAgentServiceRemoteMcpConfigInput = {
    * itself (a run with a delegated user grant). Studio MCP only.
    */
   studioProjectReferencesResolved?: boolean;
+  /**
+   * The workspace tabs the Studio chat request carried, forwarded to Studio MCP so
+   * `studio_current_location` can say which page the user is on. Studio MCP only.
+   */
+  studioTabs?: readonly StudioMcpTab[];
 };
 
 export function defaultAgentServiceMcpServers(): AgentServiceMcpServerConfig[] {
@@ -92,6 +97,7 @@ function createVeryfrontStudioRemoteMcpConfig(
     | "getProjectId"
     | "studioMcpUrl"
     | "studioProjectReferencesResolved"
+    | "studioTabs"
   >,
   server: AgentServiceVeryfrontStudioMcpServerConfig,
 ): RemoteMCPToolSourceConfig | null {
@@ -107,7 +113,10 @@ function createVeryfrontStudioRemoteMcpConfig(
         input.authToken,
         input.getProjectId?.() ?? null,
         input.conversationId,
-        { projectReferencesResolved: input.studioProjectReferencesResolved === true },
+        {
+          projectReferencesResolved: input.studioProjectReferencesResolved === true,
+          ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),
+        },
       ),
   };
 }

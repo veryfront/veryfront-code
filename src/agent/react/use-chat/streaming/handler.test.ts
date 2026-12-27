@@ -71,6 +71,60 @@ function recorder(): Recorder {
 }
 
 describe("use-chat streaming handler", () => {
+  for (const protocol of ["legacy", "ag-ui"] as const) {
+    it(`publishes text-end while the ${protocol} stream stays open`, async () => {
+      const rec = recorder();
+      const encoder = new TextEncoder();
+      const events = protocol === "legacy"
+        ? [
+          { type: "message-start", messageId: "msg-quiet" },
+          { type: "text-start", id: "t1" },
+          { type: "text-delta", id: "t1", delta: "Hello" },
+          { type: "text-end", id: "t1" },
+        ].map((data) => `data: ${JSON.stringify(data)}\n`).join("")
+        : [
+          {
+            event: "TextMessageStart",
+            data: { messageId: "msg-quiet", contentId: "t1", role: "assistant" },
+          },
+          {
+            event: "TextMessageContent",
+            data: { messageId: "msg-quiet", contentId: "t1", delta: "Hello" },
+          },
+          { event: "TextMessageEnd", data: { messageId: "msg-quiet", contentId: "t1" } },
+        ].map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+      let controller!: ReadableStreamDefaultController<Uint8Array>;
+      let drained!: () => void;
+      const consumed = new Promise<void>((resolve) => {
+        drained = resolve;
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c;
+          c.enqueue(encoder.encode(events));
+        },
+        // A second read means the handler has dispatched the whole first chunk.
+        pull() {
+          drained();
+        },
+      }, { highWaterMark: 0 });
+      const running =
+        (protocol === "legacy" ? handleStreamingResponse : handleAgUiStreamingResponse)(
+          stream,
+          rec.callbacks,
+        );
+      try {
+        await consumed;
+        assertEquals(rec.messages.length, 0, "the message has not finished");
+        assertEquals(rec.updates.at(-1)?.messageId, "msg-quiet");
+        assertEquals(rec.updates.at(-1)?.parts, [{ type: "text", text: "Hello", state: "done" }]);
+      } finally {
+        controller.close();
+        await running;
+      }
+    });
+  }
+
   it("assembles a text message across deltas and emits it on finish", async () => {
     const rec = recorder();
     await handleStreamingResponse(
@@ -111,6 +165,39 @@ describe("use-chat streaming handler", () => {
     );
     const textPart = rec.messages[0]!.parts.find((p) => p.type === "text");
     assertEquals((textPart as { text: string }).text, "abc");
+  });
+
+  it("keeps the streamed display labels on the tool part through its lifecycle", async () => {
+    const rec = recorder();
+    await handleStreamingResponse(
+      sseStream([
+        { type: "message-start", messageId: "msg-display" },
+        {
+          type: "tool-input-start",
+          toolCallId: "d1",
+          toolName: "search_knowledge",
+          display: { running: "Searching the book", done: "Searched the book" },
+        },
+        {
+          type: "tool-input-available",
+          toolCallId: "d1",
+          toolName: "search_knowledge",
+          input: { q: "pulpit" },
+        },
+        { type: "tool-output-available", toolCallId: "d1", output: { hits: 1 } },
+        { type: "message-finish" },
+      ]),
+      rec.callbacks,
+    );
+
+    const toolPart = rec.messages[0]!.parts.find((p) =>
+      p.type.startsWith("tool-") || p.type === "dynamic-tool"
+    );
+    assertEquals(
+      (toolPart as { display?: unknown }).display,
+      { running: "Searching the book", done: "Searched the book" },
+      "the label declared next to the tool must survive to the rendered part",
+    );
   });
 
   it("drives a full tool-call lifecycle to a result part", async () => {
@@ -776,4 +863,23 @@ describe("use-chat streaming handler", () => {
       { type: "text", text: "answer", state: "done" },
     ]);
   });
+});
+
+it("keeps live visitor capabilities out of data callbacks, messages and subsequent turns", async () => {
+  const recorded = recorder();
+  await handleAgUiStreamingResponse(
+    agUiSseStream([
+      {
+        event: "InputRequestCreated",
+        data: { inputRequest: { id: "request", answerToken: "visitor-fixture" } },
+      },
+      {
+        event: "InputRequestUpdated",
+        data: { inputRequest: { id: "request", status: "expired" } },
+      },
+    ]),
+    recorded.callbacks,
+  );
+  assertEquals(recorded.data.length, 2);
+  assert(!JSON.stringify(recorded).includes("visitor-fixture"));
 });

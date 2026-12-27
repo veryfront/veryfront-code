@@ -457,6 +457,78 @@ describe("WorkflowClient", () => {
     assertEquals(run?.output, { tickets: [{ category: "billing" }] });
   });
 
+  describe("four eyes on the run's own approvals", () => {
+    const reviewWorkflow = workflow({
+      id: "starter-review-workflow",
+      steps: [
+        waitForApproval("review", {
+          message: "Review the change",
+          approvers: ["alice@example.com", "bob@example.com"],
+        }),
+      ],
+    });
+
+    beforeEach(() => client.register(reviewWorkflow));
+
+    it("refuses the starter and lets another named approver decide", async () => {
+      const handle = await client.start("starter-review-workflow", {}, {
+        startedBy: "alice@example.com",
+      });
+      await handle.settled();
+      assertEquals((await backend.getRun(handle.runId))?.startedBy, "alice@example.com");
+
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+      assertEquals(approval.requestedBy, "alice@example.com");
+
+      await assertRejects(
+        () => client.approve(handle.runId, approval.id, "alice@example.com"),
+        VeryfrontError,
+        "cannot approve",
+      );
+      assertEquals((await backend.getPendingApprovals(handle.runId)).length, 1);
+
+      await client.approve(handle.runId, approval.id, "bob@example.com");
+      await waitFor(async () => (await backend.getRun(handle.runId))?.status === "completed");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("lets the starter reject their own run", async () => {
+      const handle = await client.start("starter-review-workflow", {}, {
+        startedBy: "alice@example.com",
+      });
+      await handle.settled();
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+
+      await client.reject(handle.runId, approval.id, "alice@example.com", "withdrawn");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("keeps the approvers-only check for a run started without a starter", async () => {
+      const handle = await client.start("starter-review-workflow", {});
+      await handle.settled();
+      assertEquals((await backend.getRun(handle.runId))?.startedBy, undefined);
+
+      const [approval] = await backend.getPendingApprovals(handle.runId);
+      assertExists(approval);
+      assertEquals(approval.requestedBy, undefined);
+
+      await client.approve(handle.runId, approval.id, "alice@example.com");
+      assertEquals(await backend.getPendingApprovals(handle.runId), []);
+    });
+
+    it("refuses a blank starter instead of dropping the check", async () => {
+      for (const startedBy of ["", "   "]) {
+        await assertRejects(
+          () => client.start("starter-review-workflow", {}, { startedBy }),
+          VeryfrontError,
+          "startedBy",
+        );
+      }
+    });
+  });
+
   describe("typed approval payload", () => {
     const schemaWorkflow = workflow({
       id: "typed-approval-workflow",
@@ -2419,6 +2491,68 @@ describe("WorkflowClient", () => {
           branch: null,
           environmentName: "production",
         },
+      });
+    });
+
+    describe("bearer of a resumed run (veryfront-issue-inbox#4516)", () => {
+      const tokens: Array<string | undefined> = [];
+      const tokenTool: Tool = {
+        id: "token-tool",
+        type: "function",
+        description: "Capture the workflow tool bearer",
+        inputSchema: defineSchema((v) => v.object({}).passthrough())(),
+        execute: (_input, context) => {
+          tokens.push(context?.authToken);
+          return Promise.resolve({ ok: true });
+        },
+      };
+      const tenant = (token: string, projectId = "project-1", projectSlug = "tests-1d0745b0") => ({
+        projectSlug,
+        projectId,
+        token,
+        productionMode: false,
+        branch: "main",
+      });
+
+      beforeEach(() => {
+        tokens.length = 0;
+        client.register(workflow({
+          id: "tenant-resume-token-workflow",
+          steps: [
+            step("before", { tool: tokenTool }),
+            waitForApproval("handoff", { message: "Continue", approvers: ["bob@example.com"] }),
+            step("after", { tool: tokenTool }),
+          ],
+        }));
+      });
+
+      async function startAndApproveUnder(resumeContext?: ReturnType<typeof tenant>) {
+        const handle = await runWithRequestContext(
+          tenant("attempt-1-token"),
+          () =>
+            client.start("tenant-resume-token-workflow", {}, { startedBy: "alice@example.com" }),
+        );
+        await handle.settled();
+        const [approval] = await backend.getPendingApprovals(handle.runId);
+        assertExists(approval);
+        const approve = () => client.approve(handle.runId, approval.id, "bob@example.com");
+        await (resumeContext ? runWithRequestContext(resumeContext, approve) : approve());
+        await waitFor(async () => (await backend.getRun(handle.runId))?.status === "completed");
+      }
+
+      it("sends the resuming execution's bearer, not the first attempt's", async () => {
+        await startAndApproveUnder(tenant("attempt-2-token"));
+        assertEquals(tokens, ["attempt-1-token", "attempt-2-token"]);
+      });
+
+      it("keeps the stored bearer when another project resumes the run", async () => {
+        await startAndApproveUnder(tenant("other-project-token", "project-2", "other-project"));
+        assertEquals(tokens, ["attempt-1-token", "attempt-1-token"]);
+      });
+
+      it("keeps the stored bearer when the resume carries no request context", async () => {
+        await startAndApproveUnder();
+        assertEquals(tokens, ["attempt-1-token", "attempt-1-token"]);
       });
     });
 

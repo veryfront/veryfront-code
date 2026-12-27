@@ -46,6 +46,8 @@ export const INTERNAL_ENDPOINTS = {
   // Legacy endpoint retained for backward compatibility (no active handler).
   DEV_LOADER: `${INTERNAL_PREFIX}/dev-loader.js`,
   CLIENT_LOG: `${INTERNAL_PREFIX}/log`,
+  /** Prefix of the local chat's tool approval decisions: then the approval id. */
+  DEV_TOOL_APPROVALS: `${INTERNAL_PREFIX}/dev/tool-approvals/`,
 
   // Production endpoints
   CLIENT_JS: `${INTERNAL_PREFIX}/client.js`,

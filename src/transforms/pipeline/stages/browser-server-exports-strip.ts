@@ -60,6 +60,7 @@ import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts"
 import { COMPILATION_ERROR, SERVER_ONLY_IN_CLIENT } from "#veryfront/errors";
 import { getErrorCollector } from "#veryfront/observability/error-collector.ts";
 import { getLoaderFromPath, isGeneratedContentOutput } from "../../esm/transform-utils.ts";
+import { isParserSourceDiagnostic } from "../../shared/source-diagnostics.ts";
 import { isTypeScript } from "../context.ts";
 import type { TransformContext, TransformPlugin } from "../types.ts";
 import { TransformStage } from "../types.ts";
@@ -81,10 +82,6 @@ export interface StripServerOnlyExportsOptions {
   classifySourceParseErrors?: boolean;
 }
 
-const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
-const ReflectApply = Reflect.apply;
-const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
-
 // This pass runs before compile, so no compile map exists yet. Checked-in build
 // output can still carry a stale map directive, and once a hook is stripped that
 // map may point at verbatim server-only source. Match only an actual trailing
@@ -96,36 +93,8 @@ function dropSourceMapSuffix(code: string): string {
   return code.replace(SOURCE_MAP_SUFFIX, "$1");
 }
 
-function readOwnDataProperty(value: unknown, key: PropertyKey): unknown {
-  if (
-    value === null ||
-    (typeof value !== "object" && typeof value !== "function")
-  ) {
-    return undefined;
-  }
-  try {
-    const descriptor = ReflectGetOwnPropertyDescriptor(value, key);
-    if (
-      descriptor !== undefined &&
-      ReflectApply(ObjectPrototypeHasOwnProperty, descriptor, ["value"]) === true
-    ) {
-      return descriptor.value;
-    }
-  } catch {
-    // A hostile proxy cannot provide trusted source-diagnostic evidence.
-  }
-  return undefined;
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isParserSourceDiagnostic(error: unknown): boolean {
-  const loc = readOwnDataProperty(error, "loc");
-  if (loc !== null && typeof loc === "object") return true;
-  if (readOwnDataProperty(error, "code") === "BABEL_PARSE_ERROR") return true;
-  return typeof readOwnDataProperty(error, "pos") === "number";
 }
 
 function createSourceParseCompilationError(

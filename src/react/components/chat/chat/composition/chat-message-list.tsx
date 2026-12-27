@@ -111,7 +111,7 @@ function ChatMessageListContent({
     onRetry,
   } = useChatMessageList();
   const chat = useChatRowContext();
-  const working = isLoading ? getWorkingStatus(messages) : null;
+  const working = isLoading ? getWorkingStatus(messages, chat?.streamingMessageId) : null;
 
   const setContentRef = React.useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;
@@ -122,7 +122,7 @@ function ChatMessageListContent({
   return (
     <div
       ref={setContentRef}
-      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-6", className)}
+      className={cn("max-w-[850px] mx-auto px-9 py-6 space-y-5", className)}
       {...props}
     >
       {children ?? (

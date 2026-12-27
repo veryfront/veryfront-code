@@ -1,3 +1,4 @@
+import { previewPokeId, recordPreviewFreshness } from "./preview-freshness-telemetry.ts";
 import { getBaseLogger } from "#veryfront/utils/logger/logger.ts";
 import { sanitizeUrlForSpan } from "#veryfront/utils/logger/redact.ts";
 import type { FileCache } from "../cache/file-cache.ts";
@@ -35,6 +36,7 @@ import {
   getPreviewInvalidationPrefixes as getPreviewInvalidationPrefixesHelper,
   getReconnectDelay as getReconnectDelayHelper,
   INVALIDATION_DEBOUNCE_MS,
+  isTerminalWebSocketCloseCode,
   parsePokeWebSocketMessage,
   WS_HEARTBEAT_INTERVAL_MS,
   WS_HEARTBEAT_TIMEOUT_MS,
@@ -248,6 +250,15 @@ export class WebSocketManager {
   };
 
   private apiToken: string;
+  /**
+   * The token the API refused for good, so the ladder does not offer it again. Held as the token
+   * itself rather than a flag because a request-scoped token comes and goes on the same manager
+   * (`setApiToken`): a refusal binds to the credential the refused socket was opened with, and a
+   * different token is always worth one connection.
+   */
+  private wsRefusedToken: string | null = null;
+  /** Project awaiting a replacement credential after a refusal or blocked retry. */
+  private wsStoppedProjectId: string | null = null;
   #createWebSocket: WebSocketFactory;
 
   constructor(private readonly deps: WebSocketDeps) {
@@ -257,6 +268,9 @@ export class WebSocketManager {
 
   setApiToken(token: string): void {
     this.apiToken = token;
+    if (this.wsStoppedProjectId !== null && token !== this.wsRefusedToken) {
+      this.connect(this.wsStoppedProjectId);
+    }
   }
 
   private getConnectionLogContext(context: Record<string, unknown> = {}): Record<string, unknown> {
@@ -480,6 +494,20 @@ export class WebSocketManager {
 
     this.cleanupTimers();
 
+    // The API refused this exact token for good. Every caller is covered here — the ladder, the
+    // heartbeat timeout and the adapter's own connect on initialize — so one refusal ends the loop
+    // instead of each entry point restarting it.
+    if (this.wsRefusedToken !== null && this.wsRefusedToken === this.apiToken) {
+      this.wsStoppedProjectId = projectId;
+      logger.debug(
+        "WebSocket not connecting: the API refused this token for good",
+        this.getConnectionLogContext({ projectId }),
+      );
+      return;
+    }
+
+    this.wsStoppedProjectId = null;
+
     if (this.wsConsecutiveFailures >= WS_RECONNECT_MAX_FAILURES) {
       // Intentional infinite-retry: once the failure cap is hit the counter
       // resets so reconnection continues at the maximum back-off delay rather
@@ -524,9 +552,16 @@ export class WebSocketManager {
       // Send the API token via a WebSocket subprotocol header instead of
       // a query-string parameter. Query strings can leak into server
       // access logs, proxy logs, and the browser's Referer header.
+      //
+      // The credential is read once, here, and the close handler below refuses that one rather
+      // than whatever `this.apiToken` holds by the time the close arrives: `setRequestToken` and
+      // `clearRequestToken` swap the token on this manager without replacing the socket, so a
+      // refusal read at close time could mark a perfectly good replacement credential as refused
+      // and leave the preview disconnected.
+      const connectionToken = this.apiToken;
       this.ws = IntrinsicReflectApply(this.#createWebSocket, undefined, [
         url,
-        [`bearer-${this.apiToken}`],
+        [`bearer-${connectionToken}`],
       ]) as WebSocket;
       this.wsConnectionId = sliceString(randomUUID(), 0, 8);
       this.wsErrorLogged = false;
@@ -574,6 +609,30 @@ export class WebSocketManager {
         this.cleanupTimers();
 
         if (this.disposed) return;
+
+        // A refusal the API spells out is not an outage: reconnecting with the same credential
+        // cannot change the answer, and retrying it made 151 refused upgrades over 9 projects in 27
+        // minutes on staging (veryfront-issue-inbox#6127). Logged once, at the one place that knows
+        // the ladder is being stopped.
+        if (isTerminalWebSocketCloseCode(event.code)) {
+          this.wsRefusedToken = connectionToken;
+          this.wsStoppedProjectId = projectId;
+          logger.error(
+            "WebSocket refused by the API; not reconnecting",
+            this.getConnectionLogContext({
+              projectId,
+              project_id: projectId,
+              connectionId,
+              url: sanitizeWebSocketLogUrl(url),
+              closeCode: event.code,
+              closeReason: event.reason,
+              consecutiveFailures: this.wsConsecutiveFailures,
+            }),
+          );
+          // Token setters can run while the refused socket is still closing.
+          if (this.apiToken !== connectionToken) this.connect(projectId);
+          return;
+        }
 
         this.wsConsecutiveFailures++;
         const delay = this.getReconnectDelay();
@@ -742,6 +801,18 @@ export class WebSocketManager {
       if (this.retireIfCredentialUnusable()) {
         // The domain cache is process-wide and needs no API credential.
         this.deps.invalidationCallbacks.clearDomainCache?.();
+        // The replica did receive this poke; record why it never invalidated.
+        const retiredContext = this.getActiveContentContext();
+        if (retiredContext?.sourceType === "branch") {
+          const pokeId = previewPokeId(message.type, message.payload);
+          for (const event of ["poke_received", "poke_skipped"] as const) {
+            recordPreviewFreshness(event, this.deps.projectSlug, retiredContext.branch, {
+              pokeId,
+              connectionId: this.wsConnectionId,
+              ...(event === "poke_skipped" ? { reason: "credential_unusable" as const } : {}),
+            });
+          }
+        }
         return;
       }
       const payload = message.payload;
@@ -806,6 +877,15 @@ export class WebSocketManager {
         timeSinceLastPokeMs: timeSinceLastPoke,
       });
 
+      const telemetryPokeId = !isProductionMode ? previewPokeId(message.type, payload) : undefined;
+      if (!isProductionMode) {
+        recordPreviewFreshness("poke_received", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+        });
+      }
+
       // In production mode, we accept branch-scoped pokes too.
       // Production renders always fetch published content, so clearing caches
       // on preview edits is safe and avoids stale content after publish.
@@ -820,8 +900,18 @@ export class WebSocketManager {
         );
       }
 
+      const recordSkip = (
+        reason: "other_branch" | "branch_id_on_default" | "unscoped_on_named",
+      ): void =>
+        recordPreviewFreshness("poke_skipped", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          reason,
+        });
+
       if (!isProductionMode) {
         if (normalizedBranchName && normalizedBranchName !== currentBranch) {
+          recordSkip("other_branch");
           this.clearPersistentBranchCache(normalizedBranchName);
           logger.debug(
             "[WebSocketManager] POKE SKIPPED - different branch name in preview mode",
@@ -832,6 +922,7 @@ export class WebSocketManager {
 
         if (!normalizedBranchName && normalizedBranchId) {
           if (currentBranch === null) {
+            recordSkip("branch_id_on_default");
             logger.debug(
               "[WebSocketManager] POKE SKIPPED - branchId-only poke for main preview",
               { hasBranchId: true },
@@ -853,6 +944,7 @@ export class WebSocketManager {
           // Skip only if we're previewing a different named branch.
           // `defaultBranchName` defaults to "main"; set it in deps for projects
           // using a different default branch (e.g., "master", "develop").
+          recordSkip("unscoped_on_named");
           logger.debug(
             "[WebSocketManager] POKE SKIPPED - unscoped poke for named branch preview",
             { hasCurrentBranch: true },
@@ -911,6 +1003,14 @@ export class WebSocketManager {
       } else {
         this.deps.clearMemoryCaches();
         logger.debug("All in-memory caches cleared immediately on POKE");
+      }
+
+      if (!isProductionMode) {
+        recordPreviewFreshness("poke_accepted", this.deps.projectSlug, currentBranch, {
+          pokeId: telemetryPokeId,
+          connectionId: this.wsConnectionId,
+          snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+        });
       }
 
       if (isPublishPoke && this.deps.projectSlug) {
@@ -1491,7 +1591,7 @@ export class WebSocketManager {
       });
     } finally {
       if (cacheInvalidated) {
-        this.sendPokeAck("selective", changedPaths);
+        this.sendPokeAck("selective", changedPaths, contentContext);
         this.noteInvalidationSettled(contextKey);
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
@@ -1699,7 +1799,7 @@ export class WebSocketManager {
       });
     } finally {
       if (cacheInvalidated) {
-        this.sendPokeAck("full");
+        this.sendPokeAck("full", undefined, contentContext);
         this.noteInvalidationSettled(contextKey);
         this.completePreviewInvalidation(previewInvalidationToken);
         for (const batch of failedEarlier) {
@@ -1787,7 +1887,17 @@ export class WebSocketManager {
     }
   }
 
-  private sendPokeAck(type: "selective" | "full", changedPaths?: string[]): void {
+  private sendPokeAck(
+    type: "selective" | "full",
+    changedPaths?: string[],
+    context?: ResolvedContentContext | null,
+  ): void {
+    if (context?.sourceType === "branch") {
+      recordPreviewFreshness("invalidation_complete", this.deps.projectSlug, context.branch, {
+        connectionId: this.wsConnectionId,
+        snapshotVersion: this.deps.getSourceSnapshotVersion?.(),
+      });
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
 
     try {

@@ -1,3 +1,4 @@
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -149,6 +150,8 @@ async function readFixedChannelKey(
 export async function startExecutorNodeBootstrap(
   options: ExecutorNodeBootstrapOptions,
 ): Promise<ExecutorNodeBootstrap> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   if (
     !isNodeRuntime() || process.release.name !== "node" ||
     Number(process.versions.node.split(".")[0]) < 22

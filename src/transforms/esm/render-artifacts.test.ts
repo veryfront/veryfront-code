@@ -251,6 +251,54 @@ describe("RenderArtifacts", () => {
     assertEquals(removeAttempts, 2);
   });
 
+  for (const step of ["makeTempDir", "cache lookup", "mkdir"]) {
+    it(`starts no further publication I/O after release during ${step}`, async () => {
+      const io = storage();
+      const creating = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const pause = async (operation: string) => {
+        if (operation !== step) return;
+        creating.resolve();
+        await finish.promise;
+      };
+      const afterRelease: string[] = [];
+      let releasing = false;
+      const artifacts = runWithCacheDir(
+        "/tmp/missing-cache",
+        () =>
+          new RenderArtifacts(input(), limits, {
+            ...io.fs,
+            async makeTempDir() {
+              await pause("makeTempDir");
+              return await io.fs.makeTempDir();
+            },
+            async realPath(path) {
+              if (releasing) afterRelease.push("realPath");
+              if (step === "cache lookup" && path.endsWith("missing-cache")) {
+                await pause("cache lookup");
+                throw Object.assign(new Error("missing cache"), { code: "ENOENT" });
+              }
+              return await io.fs.realPath(path);
+            },
+            mkdir: () => pause("mkdir"),
+            async createFileBytesExclusive(path, bytes) {
+              if (releasing) afterRelease.push("write");
+              await io.fs.createFileBytesExclusive(path, bytes);
+            },
+          }),
+      );
+      const preparing = artifacts.prepare();
+      await creating.promise;
+      releasing = true;
+      const released = artifacts.release();
+      assertEquals(io.removals, 0);
+      finish.resolve();
+      await Promise.all([assertRejects(() => preparing, Error, "released"), released]);
+      assertEquals(afterRelease, []);
+      assertEquals(io.removals, 1);
+    });
+  }
+
   it("waits for pending publication before releasing its directory", async () => {
     const io = storage();
     const writing = Promise.withResolvers<void>();

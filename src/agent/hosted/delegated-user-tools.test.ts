@@ -116,6 +116,16 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
         `/projects/${PROJECT_ID}/runs?sort_by=created_at&sort_order=desc`,
       ],
       [
+        "user_runs_list",
+        { account_id: ACCOUNT_ID, limit: 5 },
+        `/runs?limit=5&account_id=${ACCOUNT_ID}`,
+      ],
+      [
+        "user_conversations_list",
+        { account_id: ACCOUNT_ID, limit: 5 },
+        `/conversations?account_id=${ACCOUNT_ID}&limit=5`,
+      ],
+      [
         "user_conversations_list",
         { project_reference: "bright-mountain", search: "invoice" },
         "/conversations?project_reference=bright-mountain&search=invoice",
@@ -249,6 +259,15 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
       Error,
       "conversation_id cannot be combined with project_reference",
     );
+    await assertRejects(
+      () =>
+        execute(tools, "user_runs_list", {
+          project_reference: "bright-mountain",
+          account_id: ACCOUNT_ID,
+        }),
+      Error,
+      "account_id cannot be combined with project_reference",
+    );
     assertEquals(calls.length, 0);
   });
 
@@ -306,16 +325,16 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
     }
   });
 
-  it("tells the model why a read failed without echoing the API body", async () => {
-    const cases: Array<[number, string]> = [
-      [401, "refused this read (401)"],
-      [403, "refused this read (403)"],
-      [404, "found nothing for this reference (404)"],
-      [429, "rate limit was reached (429)"],
-      [500, "request failed (500)"],
-      [302, "request failed (302)"],
+  it("tells the model why a read failed, with the API's own reason only for a refusal", async () => {
+    const cases: Array<[number, string, boolean]> = [
+      [401, "refused this read (401)", false],
+      [403, "refused this read (403)", true],
+      [404, "found nothing for this reference (404)", true],
+      [429, "rate limit was reached (429)", false],
+      [500, "request failed (500)", false],
+      [302, "request failed (302)", false],
     ];
-    for (const [status, message] of cases) {
+    for (const [status, message, echoed] of cases) {
       const { client } = delegatedApi((call) =>
         // A 401 is retried once after a renewal the API refuses here.
         call.url.pathname.endsWith("/renew")
@@ -333,8 +352,130 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
         Error,
         message,
       );
-      assertEquals(errorText(error).includes("internal detail"), false);
+      assertEquals(
+        errorText(error).includes('Veryfront said: "internal detail".'),
+        echoed,
+        message,
+      );
+      assertEquals(errorText(error).includes("elsewhere.example"), false);
     }
+  });
+
+  it("returns each found project as its summary, not the whole project record", async () => {
+    const summary = {
+      id: PROJECT_ID,
+      slug: "bright-mountain",
+      name: "Bright Mountain",
+      account_id: ACCOUNT_ID,
+      account_name: "Bright Co",
+      type: "app",
+      created_at: "2026-12-01T10:00:00.000Z",
+      updated_at: "2026-12-20T10:00:00.000Z",
+    };
+    const { calls, client } = delegatedApi(() =>
+      Response.json({
+        data: [{
+          ...summary,
+          environments: [{ id: "env-1", name: "production", domains: ["bright.example"] }],
+          capabilities: Array.from({ length: 52 }, (_, index) => `capability-${index}`),
+          users: [{ id: "user-1", email: "owner@example.test", role: "owner" }],
+          config: {},
+          provider: { kind: "github" },
+          layout: {},
+        }],
+        page_info: { next: "page-2", self: null },
+      })
+    );
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      search: "bright",
+    });
+    assertEquals(result, { data: [summary], page_info: { next: "page-2" } });
+    assertEquals(calls.map((call) => `${call.url.pathname}${call.url.search}`), [
+      "/projects?search=bright",
+    ]);
+  });
+
+  it("counts every matching project across pages when asked for a count", async () => {
+    const OTHER_ACCOUNT_ID = "20000000-2000-4000-8000-200000000002";
+    const project = (index: number, accountId: string) => ({
+      id: `project-${index}`,
+      slug: `project-${index}`,
+      name: `Project ${index}`,
+      account_id: accountId,
+      account_name: accountId === ACCOUNT_ID ? "Bright Co" : "Other Co",
+    });
+    const pages: Record<string, { data: unknown[]; page_info: { next: string | null } }> = {
+      first: {
+        data: Array.from({ length: 100 }, (_, index) => project(index, ACCOUNT_ID)),
+        page_info: { next: "page-2" },
+      },
+      "page-2": {
+        data: [
+          // A project the previous page already returned is counted once.
+          project(99, ACCOUNT_ID),
+          ...Array.from({ length: 35 }, (_, index) => project(100 + index, OTHER_ACCOUNT_ID)),
+        ],
+        page_info: { next: null },
+      },
+    };
+    const { calls, client } = delegatedApi((call) =>
+      Response.json(pages[call.url.searchParams.get("cursor") ?? "first"])
+    );
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      access: "owned",
+      count: true,
+    });
+    assertEquals(result, {
+      total: 135,
+      complete: true,
+      by_account: [
+        { account_id: ACCOUNT_ID, account_name: "Bright Co", count: 100 },
+        { account_id: OTHER_ACCOUNT_ID, account_name: "Other Co", count: 35 },
+      ],
+    });
+    assertEquals(calls.map((call) => `${call.url.pathname}${call.url.search}`), [
+      "/projects?access=owned&limit=100",
+      "/projects?access=owned&limit=100&cursor=page-2",
+    ]);
+  });
+
+  it("reports a partial count when the projects run past the pages it reads", async () => {
+    let served = 0;
+    const { calls, client } = delegatedApi(() => {
+      const page = served++;
+      return Response.json({
+        data: Array.from({ length: 100 }, (_, index) => ({
+          id: `project-${page}-${index}`,
+          account_id: ACCOUNT_ID,
+        })),
+        page_info: { next: `page-${page + 1}` },
+      });
+    });
+    const result = await execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+      account_id: ACCOUNT_ID,
+      count: true,
+    }) as Record<string, unknown>;
+    assertEquals(calls.length, 100);
+    assertEquals(result.total, 10_000);
+    assertEquals(result.complete, false);
+    assertEquals(result.by_account, [{ account_id: ACCOUNT_ID, count: 10_000 }]);
+    assert(String(result.detail).includes("at least"));
+  });
+
+  it("refuses a count that also names a page", async () => {
+    const { calls, client } = delegatedApi(() => Response.json({ data: [] }));
+    for (const page of [{ limit: 10 }, { cursor: "page-2" }]) {
+      await assertRejects(
+        () =>
+          execute(createHostedDelegatedUserTools(client), "user_projects_search", {
+            count: true,
+            ...page,
+          }),
+        Error,
+        "leave out limit and cursor",
+      );
+    }
+    assertEquals(calls.length, 0);
   });
 
   it("stops a read when the tool call is aborted", async () => {
@@ -558,10 +699,11 @@ type WriteCall = Call & { body: string | undefined };
 function grantedApi(
   grant: string,
   respond: (call: WriteCall, index: number) => Response | Promise<Response>,
+  runId = RUN_ID,
 ) {
   const calls: WriteCall[] = [];
   const request = { authToken: RUN_TOKEN } as ParsedHostedChatRequest;
-  registerHostedDelegatedUserCredential(request, grant, RUN_ID, RUN_TOKEN);
+  registerHostedDelegatedUserCredential(request, grant, runId, RUN_TOKEN);
   const client = createHostedDelegatedUserApiClient(request, {
     apiBaseUrl: API_URL,
     fetch: ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -1048,6 +1190,62 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assert(keys[2] !== keys[0]);
   });
 
+  it("derives each write's Idempotency-Key from the run and the tool call", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(PHASE_2),
+      (call) =>
+        call.method === "GET"
+          ? Response.json({ id: SCHEDULE_ID, status: "active" })
+          : Response.json({ id: "created" }),
+    );
+    const tools = createHostedDelegatedUserTools(client);
+    const writes: Array<[HostedDelegatedUserToolName, unknown]> = [
+      ["user_project_create", { account_id: ACCOUNT_ID, name: "Bright" }],
+      ["user_schedule_set_status", {
+        project_reference: "p",
+        schedule_id: SCHEDULE_ID,
+        status: "paused",
+      }],
+      ["user_input_request_answer", { input_request_id: REQUEST_ID, values: { a: 1 } }],
+    ];
+    const keyOf = async (
+      name: HostedDelegatedUserToolName,
+      input: unknown,
+      toolCallId: string,
+    ) => {
+      const before = calls.length;
+      await execute(tools, name, input, { toolCallId } as { abortSignal?: AbortSignal });
+      const sent = calls.slice(before).filter((call) => call.method !== "GET");
+      assertEquals(sent.length, 1, name);
+      return sent[0]!.headers.get("idempotency-key");
+    };
+    const seen = new Set<string>();
+    for (const [name, input] of writes) {
+      const first = await keyOf(name, input, `call_${name}_1`);
+      assert(typeof first === "string" && first.length > 0, name);
+      // The same tool call run again (a lost answer, a resumed run) sends the same key.
+      assertEquals(await keyOf(name, input, `call_${name}_1`), first, name);
+      // Another tool call with the same input is another change.
+      const second = await keyOf(name, input, `call_${name}_2`);
+      assert(second !== first, name);
+      for (const key of [first, second!]) {
+        assert(!seen.has(key), name);
+        seen.add(key);
+      }
+    }
+    // Another run's same tool call id is another change.
+    const other = grantedApi(grantWith(PHASE_2), () => Response.json({ id: "created" }), "run_2");
+    await execute(
+      createHostedDelegatedUserTools(other.client),
+      "user_project_create",
+      { account_id: ACCOUNT_ID, name: "Bright" },
+      { toolCallId: "call_user_project_create_1" } as { abortSignal?: AbortSignal },
+    );
+    const otherKey = other.calls.at(-1)!.headers.get("idempotency-key");
+    assert(typeof otherKey === "string" && otherKey.length > 0);
+    assert(!seen.has(otherKey));
+  });
+
   it("accepts only the answer values the input contract allows", () => {
     const { client } = grantedApi(grantWith(PHASE_2), () => Response.json({}));
     const tools = createHostedDelegatedUserTools(client);
@@ -1125,7 +1323,7 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
     assertEquals(claimed, 0);
   });
 
-  it("explains a refused change to the model without echoing the API body", async () => {
+  it("explains a refused change to the model with the API's reason, never the rest of its body", async () => {
     const cases: Array<[Response, string]> = [
       [
         problem(403, "This route is not available to a delegated grant"),
@@ -1144,11 +1342,21 @@ describe("agent/hosted/delegated-user-tools capability tools", () => {
         "Veryfront refused the request because the agent may not send these fields (403). Nothing changed.",
       ],
       [
-        problem(403, "secret-detail-from-api"),
-        "The Veryfront API refused this change (403). The person may not have permission for it. Nothing changed.",
+        problem(403, "Only an account owner can change schedules."),
+        'The Veryfront API refused this change (403). Veryfront said: "Only an account owner can change schedules." The person may not have permission for it. Nothing changed.',
       ],
-      [new Response("secret-detail-from-api", { status: 422 }), "rejected this change (422)"],
-      [new Response("secret-detail-from-api", { status: 500 }), "may or may not have been applied"],
+      [
+        problem(409, "The schedule is already active."),
+        'The Veryfront API rejected this change (409). Veryfront said: "The schedule is already active." Nothing changed.',
+      ],
+      [
+        new Response("secret-detail-from-api", { status: 422 }),
+        "The Veryfront API rejected this change (422). Check the input. Nothing changed.",
+      ],
+      [
+        new Response(JSON.stringify({ detail: "secret-detail-from-api" }), { status: 500 }),
+        "may or may not have been applied",
+      ],
     ];
     for (const [response, expected] of cases) {
       const { client } = grantedApi(
@@ -1343,6 +1551,26 @@ describe("agent/hosted/delegated-user-tools user_agent_create", () => {
     assertEquals(reads(calls).length, 4);
     // Backs off: 1 s, then doubling up to the 10 s cap.
     assertEquals(clock.sleeps, [1_000, 2_000, 4_000, 8_000]);
+  });
+
+  it("replays the card a tool call opened when that tool call runs again", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("executed", { http_status: 201, body: { id: "support" } }),
+    ]);
+    const run = (toolCallId: string) =>
+      execute(tools, "user_agent_create", AGENT_INPUT, {
+        toolCallId,
+      } as { abortSignal?: AbortSignal });
+    await run("call_agent_1");
+    await run("call_agent_1");
+    await run("call_agent_2");
+    const keys = posts(calls).map((call) => call.headers.get("idempotency-key"));
+    assertEquals(keys.length, 3);
+    assert(typeof keys[0] === "string" && keys[0].length > 0);
+    // The retry of the same tool call sends the key that opened the card, so the API returns that card.
+    assertEquals(keys[1], keys[0]);
+    // Another tool call asks again under its own key.
+    assert(keys[2] !== keys[0]);
   });
 
   it("returns the approval refusal on a denial and does not try again", async () => {
@@ -2628,6 +2856,122 @@ describe("agent/hosted/delegated-user-tools agent sharing tools", () => {
     } finally {
       console.restore();
     }
+  });
+  it("passes the API's reason for a refused share to the model, without opening a card", async () => {
+    const { calls, client } = grantedApi(grantWith(ALL), (call) =>
+      isChange(call)
+        ? new Response(
+          JSON.stringify({
+            type: "https://api.veryfront.com/errors/state-conflict",
+            title: "State Conflict",
+            status: 409,
+            slug: "state-conflict",
+            detail: "Turn on Available in account for this agent and deploy it to share it.",
+            suggestion: "internal-suggestion-text",
+          }),
+          {
+            status: 409,
+            headers: {
+              "Content-Type": "application/problem+json",
+              "X-Request-Secret": "header-secret-value",
+            },
+          },
+        )
+        : Response.json({}, { status: 500 }));
+    const tools = createHostedDelegatedUserTools(client, fakeClock());
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    const message = (error as Error).message;
+    assertEquals(
+      message,
+      'The Veryfront API rejected this change (409). Veryfront said: "Turn on Available in account for this agent and deploy it to share it." (state-conflict). Nothing changed.',
+    );
+    assertEquals(message.includes("internal-suggestion-text"), false);
+    assertEquals(message.includes("header-secret-value"), false);
+    assertEquals(message.includes(TOKEN), false);
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 0);
+  });
+
+  it("keeps a refused share's plain message when the answer is not JSON", async () => {
+    const { calls, client } = grantedApi(
+      grantWith(ALL),
+      (call) =>
+        isChange(call)
+          ? new Response("<html>upstream said secret-html-body</html>", {
+            status: 409,
+            headers: { "Content-Type": "text/html" },
+          })
+          : Response.json({}, { status: 500 }),
+    );
+    const tools = createHostedDelegatedUserTools(client, fakeClock());
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    assertEquals(
+      (error as Error).message,
+      "The Veryfront API rejected this change (409). Check the input. Nothing changed.",
+    );
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 0);
+  });
+
+  it("still waits on the card for a 403 approval-required, whose detail the model never sees", async () => {
+    const { calls, tools } = approvalApi([
+      () => approvalStatus("pending"),
+      () =>
+        approvalStatus("executed", { http_status: 200, body: EXECUTED_BODIES.user_agent_share }),
+    ]);
+    const result = await execute(tools, "user_agent_share", SHARE_INPUT);
+    assertEquals((result as { status: string }).status, "executed");
+    assertEquals(
+      JSON.stringify(result).includes("This action needs the person's approval."),
+      false,
+    );
+    assertEquals(changes(calls).length, 1);
+    assertEquals(reads(calls).length, 2);
+
+    const denied = approvalApi([() => approvalStatus("denied")]);
+    const refusal = await execute(denied.tools, "user_agent_share", SHARE_INPUT);
+    assertEquals(JSON.stringify(refusal).includes("Veryfront said"), false);
+    assertEquals(changes(denied.calls).length, 1);
+  });
+
+  it("keeps the plain message when an approved share ends in a 401 or a 429", async () => {
+    for (const httpStatus of [401, 429]) {
+      const { tools } = approvalApi([
+        () =>
+          approvalStatus("failed", {
+            http_status: httpStatus,
+            body: { slug: "rate-limited", detail: "internal-limit-detail" },
+          }),
+      ]);
+      const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+      const message = (error as Error).message;
+      assert(message.includes(`refused it when it ran (${httpStatus})`), message);
+      assertEquals(message.includes("internal-limit-detail"), false, message);
+      assertEquals(message.includes("Veryfront said"), false, message);
+    }
+  });
+
+  it("passes the API's reason to the model when an approved share is refused as it runs", async () => {
+    const { calls, tools } = approvalApi([
+      () =>
+        approvalStatus("failed", {
+          http_status: 409,
+          body: {
+            slug: "state-conflict",
+            detail: "Turn on Available in account for this agent and deploy it to share it.",
+          },
+        }),
+    ]);
+    const error = await assertRejects(() => execute(tools, "user_agent_share", SHARE_INPUT));
+    const message = (error as Error).message;
+    assert(message.includes("refused it when it ran (409)"), message);
+    assert(
+      message.includes(
+        'Veryfront said: "Turn on Available in account for this agent and deploy it to share it." (state-conflict).',
+      ),
+      message,
+    );
+    assertEquals(changes(calls).length, 1);
   });
 });
 

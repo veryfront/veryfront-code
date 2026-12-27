@@ -8,7 +8,7 @@ import type {
   RedisEventPublisherConfig,
   RedisEventPublisherImplementation,
   RedisRuntimeProvider,
-} from "veryfront/extensions/distributed";
+} from "veryfront/internal/extensions/distributed";
 import { createRedisEventPublisher, type RedisEventPublisherClient } from "./event-publisher.ts";
 import {
   createRedisClientManager,

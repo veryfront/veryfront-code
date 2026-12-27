@@ -34,7 +34,7 @@ describe("shared agent runtime bootstrap", () => {
           environmentName: "staging",
           releaseId: "source-release",
         },
-        credentials: { authToken: "consumer-token", sourceAuthToken: "source-read-token" },
+        credentials: { authToken: "consumer-token" },
       });
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
         requestId: "run_1",
@@ -103,6 +103,7 @@ describe("shared agent runtime bootstrap", () => {
               "x-environment-name": "staging",
               "x-environment-id": SOURCE_ENV,
               "x-token": "consumer-token",
+              "x-veryfront-source-token": "source-read-token",
             },
             body,
           },

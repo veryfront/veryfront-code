@@ -6,7 +6,7 @@
 
 import { assertEquals, assertMatch } from "@std/assert";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import type { KreuzbergExtractor } from "veryfront/extensions/compat";
+import type { KreuzbergExtractor } from "veryfront/internal/extensions/compat";
 
 /** Three pages: text on pages 1 and 3, page 2 blank. */
 export async function buildThreePagePdfWithBlankMiddle(): Promise<ArrayBuffer> {

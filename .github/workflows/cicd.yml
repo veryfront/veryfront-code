@@ -187,15 +187,15 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
-        check: [test-layout, format, lint, typecheck, test-typecheck]
+        check: [test-layout, format, lint, typecheck, test-typecheck, scripts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Configure test migration baselines
-        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' || matrix.check == 'scripts' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -232,11 +232,21 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
+      # test:scripts also runs Node-based script tests.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'lint' || matrix.check == 'scripts' }}
         with:
           node-version: "24"
           package-manager-cache: false
+      - name: Check the changelog on stable version bumps
+        if: ${{ matrix.check == 'scripts' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: |
+          version=$(jq -r '.version' deno.json)
+          base="$TEST_LAYOUT_MIGRATION_BASE_REF"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" != "$(git show "$base:deno.json" | jq -r '.version')" ]]; then
+            git fetch --tags origin
+            deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check
+          fi
       - name: Run ${{ matrix.check }}
         run: |
           case "${{ matrix.check }}" in
@@ -262,11 +272,16 @@ jobs:
               ;;
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
+            # Tests for scripts/ and CI tooling. deno.json excludes scripts/
+            # from the unit planner, so no other lane runs them.
+            scripts) deno task test:scripts ;;
           esac
-      # test:scripts is a local task; CI needs this focused generator lane.
-      - name: Run Runs fixture generator regression tests
+      - name: Check generated API SDK coverage and drift
         if: ${{ matrix.check == 'typecheck' }}
-        run: deno task test:file scripts/generate-runs-fixtures.test.ts
+        run: |
+          deno task contracts:api:check
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
 
   # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
   # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in
@@ -318,7 +333,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
-          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --summary
+          # Keep file and rule diagnostics in CI logs so a failing gate is actionable.
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check
 
   # ============================================
   # CI: Tests
@@ -331,7 +347,7 @@ jobs:
     timeout-minutes: 35
     name: "tests (integration shard ${{ matrix.shard }}/3)"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3]
     steps:
@@ -436,7 +452,7 @@ jobs:
     needs: [npm-compatibility-artifact]
     name: "tests (node shard ${{ matrix.shard }}/4)"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -501,6 +517,9 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=npm,tar \
             scripts/ci/npm-compatibility-artifact.ts pack npm dist/npm-compatibility "${GITHUB_SHA}"
+      - name: Refuse unapproved breaks to stable public exports
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        run: deno task public-api:check
       - name: Install runtime resolver fixture
         run: |
           npm ci --ignore-scripts --prefix tests/node/resolver-dependencies
@@ -529,7 +548,7 @@ jobs:
     needs: [npm-compatibility-artifact]
     name: "tests (runtime critical flow: ${{ matrix.runtime }})"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         runtime: [deno, node, bun]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -582,7 +601,7 @@ jobs:
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: coverage shard ${{ matrix.shard }}/16
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -614,7 +633,7 @@ jobs:
     timeout-minutes: 10
     name: coverage gate
     needs: [coverage-shards, tested-run]
-    if: ${{ always() && (github.event_name != 'merge_group' || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ always() && ((github.event_name != 'merge_group' && github.event_name != 'pull_request') || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Require coverage shards
         env:
@@ -630,10 +649,24 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
       - name: Download unit coverage lcov files
+        id: transfer
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          NODE_OPTIONS: --import=./scripts/ci/coverage-connection.mjs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
+        with: &shard-download
           path: coverage-profiles
           pattern: coverage-shard-*
+      - name: Retry coverage download after a connection timeout
+        id: retry
+        if: ${{ success() && steps.transfer.outcome == 'failure' && steps.transfer.outputs.connect_timeout == 'true' }}
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: *shard-download
+      - name: Require coverage download
+        if: ${{ !cancelled() && steps.transfer.outcome != 'success' && steps.retry.outcome != 'success' }}
+        run: exit 1
       - name: Run coverage gate
         id: coverage
         run: |
@@ -1014,9 +1047,9 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
       # The JS retry action can hold a cancelled run until the runner's forced
-      # termination. Own the process group in a native step for the queue only.
+      # termination. Own the process group in a native step for PRs and the queue.
       - name: Run cancellable binary e2e
-        if: ${{ github.event_name == 'merge_group' }}
+        if: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
         timeout-minutes: 30
         shell: bash
         run: |
@@ -1047,7 +1080,7 @@ jobs:
           sys.exit(128 + cancelled if cancelled is not None else code if code >= 0 else 128 - code)
           PY
       - uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        if: ${{ github.event_name != 'merge_group' }}
+        if: ${{ github.event_name != 'merge_group' && github.event_name != 'pull_request' }}
         with:
           timeout_minutes: 30
           max_attempts: 2
@@ -1061,173 +1094,173 @@ jobs:
   # revision; jobs executing repository code keep their read permissions.
   cancel-after-ci:
     needs: [ci]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage:
     needs: [coverage]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests:
     needs: [tests]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-node:
     needs: [tests-node]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-node-sandbox:
     needs: [tests-node-sandbox]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-bun:
     needs: [tests-bun]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-binary-e2e:
     needs: [tests-binary-e2e]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-e2e-rsc-browser:
     needs: [tests-e2e-rsc-browser]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-merged-coverage-gate:
     needs: [merged-coverage-gate]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tested-run:
     needs: [tested-run]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-shards:
     needs: [coverage-shards]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-integration:
     needs: [tests-integration]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-npm-compatibility-artifact:
     needs: [npm-compatibility-artifact]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-npm-smoke-node-versions:
     needs: [npm-smoke-node-versions]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-npm-install-smoke:
     needs: [tests-npm-install-smoke]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-runtime-critical-flow:
     needs: [tests-runtime-critical-flow]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-qlty-check:
     needs: [qlty-check]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-source-coverage-context-ownership:
     needs: [source-coverage-context-ownership]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-source-coverage-connected-local:
     needs: [source-coverage-connected-local]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-merged-coverage:
     needs: [merged-coverage]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-node-executor:
     needs: [coverage-node-executor]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-integration-client:
     needs: [coverage-integration-client]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   # The aggregate gates can fail on their own (runner, timeout or shell failure) after
   # every prerequisite passed; observe them directly so the other lane stops too.
   cancel-after-quality-gate-merge:
     needs: [quality-gate-merge]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-quality-gate-artifact:
     needs: [quality-gate-artifact]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   quality-gate-merge:
     name: quality gate (merge)
@@ -1336,7 +1369,7 @@ jobs:
     needs: [npm-smoke-node-versions, npm-compatibility-artifact]
     name: "tests (npm install smoke: Node ${{ matrix.node-version }})"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         node-version: ${{ fromJSON(needs.npm-smoke-node-versions.outputs.node_versions) }}
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -1518,6 +1551,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Every publishing job needs this job. Lint makes the same check on pull
+      # requests, but a manual or maintenance run can reach publishing without it.
+      - name: Refuse a version that is not approved for release
+        run: node scripts/release-policy.mjs
       - name: Detect release type
         id: check
         env:
@@ -1541,6 +1578,21 @@ jobs:
           echo "stable_release_requested=${STABLE_RELEASE_REQUESTED}" >> $GITHUB_OUTPUT
 
           if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # An unchanged stable version skips both publishers. Once npm has
+            # that version, the next main push needs an RC line to reach staging.
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              metadata=$(curl --fail --silent --show-error --max-time 20 \
+                https://registry.npmjs.org/veryfront/latest)
+              if ! latest=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$metadata"); then
+                echo "::error::Cannot determine the stable version of veryfront on npm" >&2
+                exit 1
+              fi
+              if [[ "$VERSION" == "$latest" ]]; then
+                next="${VERSION%.*}.$((${VERSION##*.} + 1))-rc"
+                echo "::error::stable $VERSION already published; open the $next line" >&2
+                exit 1
+              fi
+            fi
             echo "is_stable=true" >> $GITHUB_OUTPUT
             if [[ "$STABLE_RELEASE_REQUESTED" == "true" ]]; then
               echo "::notice::Stable release requested: $VERSION → will publish as latest"
@@ -1823,6 +1875,8 @@ jobs:
     # GitHub release and framework pins go ahead from the release assets, this
     # job ends with a warning, and the npm hold watch alerts a person.
     # Serialize npm publication and RC tag writes independently of dispatch.
+    # A run that gets the lock while a newer admitted RC waits for it gives way,
+    # so only the newest waiting RC publishes (scripts/ci/npm-hold.md).
     concurrency:
       group: veryfront-rc-publication
       queue: max
@@ -1833,8 +1887,8 @@ jobs:
     outputs:
       # published: npm shows this RC and its rc tags; pending: npm acknowledged
       # it but does not show it yet; deferred: an earlier RC npm has not shown
-      # kept this one off npm.
-      npm_state: ${{ steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
+      # kept this one off npm; superseded: a newer waiting RC publishes instead.
+      npm_state: ${{ steps.superseded.outputs.by != '' && 'superseded' || steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
     permissions:
       actions: read
       contents: read
@@ -1847,18 +1901,49 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
+      # Nothing has been written to npm yet, so giving way here cancels nothing.
+      # Any doubt (an API error included) publishes this RC. The watchdog publishes
+      # again when the newer one fails, so without it no RC gives way.
+      - name: Check for a newer waiting RC
+        id: superseded
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.REGISTRY_WATCHDOG_DISABLED != 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          # Lists runs and jobs (actions: read) and compares commits.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deno run --no-config --allow-net=api.github.com \
+            --allow-env=GITHUB_REPOSITORY,GITHUB_RUN_ID,GITHUB_OUTPUT,GH_TOKEN \
+            --allow-write="$GITHUB_OUTPUT" \
+            scripts/ci/rc-publication-queue.ts superseded
+
+      # The registry gate watchdog reads this step's result: do not rename it.
+      - name: Record superseded RC publication
+        if: ${{ steps.superseded.outputs.by != '' }}
+        env:
+          SUPERSEDED_BY: ${{ steps.superseded.outputs.by }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
+        run: |
+          message="npm does not get ${VERSION}: superseded by ${SUPERSEDED_BY}. Its GitHub release and framework pins use the release assets and are not affected."
+          echo "::notice::${message}"
+          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ steps.superseded.outputs.by == '' }}
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
       - name: Pin npm CLI for publication
+        if: ${{ steps.superseded.outputs.by == '' }}
         env:
           NPM_CLI_VERSION: "11.12.1"
         run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}" # zizmor: ignore[adhoc-packages] pinned exact npm CLI, as in the stable release job
 
       - name: Download tested npm compatibility artifact
+        if: ${{ steps.superseded.outputs.by == '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1870,6 +1955,7 @@ jobs:
       # record this run's version and packages (issue-inbox#4564).
       - name: Check earlier RC publications
         id: rc-check
+        if: ${{ steps.superseded.outputs.by == '' }}
         # prior 6m + unsettled 8m, plus materialize
         timeout-minutes: 20
         env:
@@ -1916,18 +2002,33 @@ jobs:
             0) ;;
             75 | 124 | 137)
               defer_rc "npm has not shown an earlier RC it acknowledged."
+              if [[ -s "$RC_PUBLICATION_MARKER.deferred" ]] &&
+                read -r intent_id < "$RC_PUBLICATION_MARKER.deferred" &&
+                [[ "$intent_id" =~ ^[0-9]+$ ]]; then
+                echo "deferred-intent=$intent_id" >> "$GITHUB_OUTPUT"
+              fi
               exit 0
               ;;
             *) exit "$unsettled_status" ;;
           esac
           scripts/ci/publish-npm-packages.sh rc-publication-marker "$RC_PUBLICATION_MARKER"
 
+      # Only the first deferral needs a marker. Later runs still check npm.
+      - name: Record deferred RC publication
+        if: ${{ steps.rc-check.outputs.deferred-intent != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}
+          path: ${{ runner.temp }}/rc-publication.deferred
+          if-no-files-found: error
+          retention-days: 7
+
       # Uploaded before the first npm write, so no failure, cancellation or
       # lost runner can hide a write that may still land.
       # A re-run keeps its earlier attempt's identical intent instead of
       # replacing it, because a replacement deletes it before uploading.
       - name: Record RC publication intent
-        if: ${{ steps.rc-check.outputs.deferred != 'true' && steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' && steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-intent
@@ -1937,7 +2038,7 @@ jobs:
 
       - name: Publish tested RC npm artifact
         id: publish
-        if: ${{ steps.rc-check.outputs.deferred != 'true' }}
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' }}
         # publish 8m + own 62m
         timeout-minutes: 72
         env:
@@ -2156,6 +2257,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Read version
         id: version
@@ -2178,6 +2280,8 @@ jobs:
             exit 1
           fi
           public_release_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/veryfront/veryfront/releases/tags/${TAG}")
           case "$public_release_status" in
             200)
@@ -2216,6 +2320,13 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
+
+      - name: Check stable changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check \
+            > "veryfront-${VERSION}.md"
 
       - name: Publish tested stable npm artifact
         env:
@@ -2261,6 +2372,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/public-release
+          cp "veryfront-${VERSION}.md" dist/public-release/
           for file in binaries/veryfront-*/veryfront-* dist/sbom-${VERSION}/*.json; do
             [ -f "$file" ] || continue
             cp -- "$file" dist/public-release/
@@ -2393,19 +2505,46 @@ jobs:
           done < <(jq -r '.packages[]' "$index")
 
       # Every asset must carry the build provenance this run signed for it.
+      # Eight verifications run at once: one at a time held the framework pins
+      # for 400-600 s over ~100 assets. Every asset is still verified, and each
+      # failing one is named.
       - name: Verify release asset attestations
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_DIGEST: ${{ github.sha }}
         run: |
           set -euo pipefail
-          for asset in public-release-assets/*; do
-            gh attestation verify "$asset" \
+          shopt -s nullglob
+          assets=(public-release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets to verify" >&2
+            exit 1
+          fi
+          # Concurrent verifies on a cold runner race to initialise the
+          # Sigstore TUF cache and fail with "no valid Sigstore verifiers could
+          # be initialized". Fetch the trusted root once and hand it to each.
+          export TRUSTED_ROOT="${RUNNER_TEMP}/attestation-trusted-root.jsonl"
+          gh attestation trusted-root > "$TRUSTED_ROOT"
+          if [ ! -s "$TRUSTED_ROOT" ]; then
+            echo "::error::Empty Sigstore trusted root" >&2
+            exit 1
+          fi
+          verify_status=0
+          printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 8 bash -c '
+            if ! log="$(gh attestation verify "$1" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
               --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
               --source-digest "$SOURCE_DIGEST" \
-              --deny-self-hosted-runners > /dev/null
-          done
+              --deny-self-hosted-runners 2>&1 > /dev/null)"; then
+              printf "::error::Release asset %s failed attestation verification\n%s\n" "${1##*/}" "$log" >&2
+              exit 1
+            fi
+          ' verify-attestation || verify_status=$?
+          if [ "$verify_status" -ne 0 ]; then
+            echo "::error::Release asset attestation verification failed (xargs status ${verify_status})" >&2
+            exit 1
+          fi
 
       - name: Create release GitHub App token
         id: release-app-token
@@ -2531,15 +2670,14 @@ jobs:
             fi
 
             run_with_retry() {
-              local description="$1"
-              shift
-              local fatal_status=""
-              if [[ "${1:-}" == "--fatal-status" ]]; then
-                fatal_status="$2"
-                shift 2
+              local description="$1" phase="$2"
+              shift 2
+              local attempt=1 status delay deadline
+              local attempts="$retry_attempts"
+              if [[ "$phase" == draft ]]; then
+                attempts="${GH_RELEASE_RETRY_ATTEMPTS:-5}"
+                if (( attempts > 5 )); then attempts=5; fi
               fi
-              local attempt=1
-              local status
 
               while true; do
                 if "$@"; then
@@ -2547,20 +2685,60 @@ jobs:
                 else
                   status="$?"
                 fi
-                if [[ -n "$fatal_status" && "$status" -eq "$fatal_status" ]]; then
+                if [[ "$phase" == draft && "$status" -eq "$retry_fatal_status" ]]; then
                   return 1
                 fi
-                if [[ "$attempt" -ge "$retry_attempts" ]]; then
-                  echo "::error::${description} failed after ${retry_attempts} attempts." >&2
+                if (( attempt >= attempts )); then
+                  echo "::error::${description} failed after ${attempts} attempts." >&2
                   return 1
                 fi
 
-                echo "::warning::${description} failed on attempt ${attempt}/${retry_attempts}. Retrying." >&2
-                if [[ "$retry_delay_seconds" -gt 0 ]]; then
-                  sleep "$((retry_delay_seconds * attempt))"
+                if [[ "$phase" == draft ]]; then
+                  # Bound retries from the first 5xx without timing out a healthy transfer.
+                  if (( attempt == 1 )); then deadline=$((SECONDS + 180)); fi
+                  delay=$((retry_delay_seconds * 2 ** (attempt - 1)))
+                  if (( SECONDS + delay >= deadline )); then
+                    echo "::error::${description} would exceed the retry deadline." >&2
+                    return 1
+                  fi
+                else
+                  delay=$((retry_delay_seconds * attempt))
+                fi
+                echo "::warning::${description} failed on attempt ${attempt}/${attempts}. Retrying in ${delay}s." >&2
+                if (( delay > 0 )); then sleep "$delay"; fi
+                if [[ "$phase" == draft ]] && (( SECONDS >= deadline )); then
+                  echo "::error::${description} reached the retry deadline." >&2
+                  return 1
                 fi
                 attempt=$((attempt + 1))
               done
+            }
+
+            # gh uses the same exit code for client and server errors. Only a reported
+            # HTTP 5xx can send a draft write back through the retry loop.
+            write_draft() {
+              local output
+              if output="$(gh "$@" 2>&1)"; then
+                if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+                return 0
+              fi
+              printf '%s\n' "$output" >&2
+              local http_status='(^|[[:space:](])HTTP[[:space:]]+'
+              # A batch may report several errors. A refusal always wins.
+              if [[ "$output" =~ ${http_status}[0-46-9][0-9]{2}([^0-9]|$) ]]; then
+                return "$retry_fatal_status"
+              elif [[ "$output" =~ ${http_status}5[0-9]{2}([^0-9]|$) ]]; then
+                return 1
+              elif [[ "$2" == create ]]; then
+                # A lost response can hide a completed create. Confirm it without another POST.
+                local is_draft
+                if is_draft="$(gh release view "$tag" --repo "$repo" --json isDraft --jq '.isDraft' 2>/dev/null)" &&
+                  [[ "$is_draft" == true ]]; then
+                  echo "::warning::Reusing existing GitHub release draft ${tag}." >&2
+                  return 0
+                fi
+              fi
+              return "$retry_fatal_status"
             }
 
             delete_release() {
@@ -2634,7 +2812,7 @@ jobs:
                 create_args+=(--prerelease)
               fi
 
-              gh "${create_args[@]}"
+              write_draft "${create_args[@]}"
             }
 
             incomplete_draft_created=false
@@ -2651,7 +2829,7 @@ jobs:
 
             run_with_retry \
               "GitHub release draft creation" \
-              --fatal-status "$retry_fatal_status" \
+              draft \
               create_draft_release
             if [[ "$existing_public_release_verified" == true ]]; then
               trap - EXIT
@@ -2681,7 +2859,8 @@ jobs:
             # GitHub CLI uploads the complete asset batch with five concurrent workers.
             run_with_retry \
               "GitHub release assets upload" \
-              gh release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
+              draft \
+              write_draft release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
             incomplete_draft_created=false
 
             publish_args=(release edit "$tag" --repo "$repo" --draft=false)
@@ -2690,7 +2869,7 @@ jobs:
             elif [[ "$latest" == true ]]; then
               publish_args+=(--prerelease=false --latest)
             fi
-            run_with_retry "GitHub release publication" gh "${publish_args[@]}"
+            run_with_retry "GitHub release publication" publish gh "${publish_args[@]}"
 
             trap - EXIT
           }
@@ -2734,20 +2913,50 @@ jobs:
             "public-release-assets/veryfront-${VERSION}.release-packages.json"; do
             package_assets+=("${asset##*/}")
           done
-          for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64 \
-            "${package_assets[@]}"; do
+          assets=(veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64
+            "${package_assets[@]}")
+          for asset in "${assets[@]}"; do
             test -s "public-release-assets/$asset"
-            curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
+          done
+          verify_asset() {
+            local asset="$1" expected actual
+            if ! curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
               --proto '=https' --proto-redir '=https' \
               --output "$probe_dir/$asset" \
-              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"
+              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"; then
+              echo "::error::Canonical public release download failed for $asset"
+              return 1
+            fi
             expected="$(sha256sum "public-release-assets/$asset" | cut -d ' ' -f 1)"
             actual="$(sha256sum "$probe_dir/$asset" | cut -d ' ' -f 1)"
             if [ "$actual" != "$expected" ]; then
               echo "::error::Canonical public release bytes differ for $asset"
-              exit 1
+              return 1
+            fi
+          }
+          # Download and compare up to 8 assets at once; every asset's own exit
+          # status is collected, so any failed download or byte mismatch fails.
+          max_parallel=8
+          pids=()
+          failed=0
+          collect() {
+            if ! wait "${pids[$1]}"; then
+              failed=1
+            fi
+          }
+          for index in "${!assets[@]}"; do
+            if ((index >= max_parallel)); then
+              collect "$((index - max_parallel))"
+            fi
+            verify_asset "${assets[$index]}" &
+            pids[index]=$!
+          done
+          for ((index = ${#assets[@]} - max_parallel; index < ${#assets[@]}; index++)); do
+            if ((index >= 0)); then
+              collect "$index"
             fi
           done
+          exit "$failed"
 
       - name: Create source repo release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
@@ -2756,10 +2965,14 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |
+          notes="public-release-assets/veryfront-${VERSION}.md"
+          test -s "$notes"
+          cat "$notes" > source-notes.md
+          printf '\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v%s\n' "$VERSION" >> source-notes.md
           gh release create "v${VERSION}" \
             --title "v${VERSION}" \
             --generate-notes \
-            --notes "Binaries available at: https://github.com/veryfront/veryfront/releases/tag/v${VERSION}"
+            --notes-file source-notes.md
 
   registry-validation-rc:
     name: release asset validation (RC)
@@ -2776,6 +2989,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         timeout-minutes: 5
         env:
@@ -2806,10 +3025,21 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
+        id: registry-npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
       - name: Validate exact registry release
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2822,6 +3052,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -2831,6 +3068,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -2852,6 +3090,33 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
+      - name: Save third-party npm cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   npm-registry-validation-rc:
     name: registry validation (npm RC)
@@ -2873,6 +3138,8 @@ jobs:
         run: |
           if [ "$NPM_RESULT" != "success" ]; then
             echo "::warning::npm RC publication finished with $NPM_RESULT; npm registry validation is skipped. The release and its pins use the release assets." >&2
+          elif [ "$NPM_STATE" = "superseded" ]; then
+            echo "::notice::A newer RC publishes to npm instead of this one; npm registry validation is skipped."
           elif [ "$NPM_STATE" != "published" ]; then
             echo "::warning::npm does not show this RC yet ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
           fi
@@ -2888,13 +3155,24 @@ jobs:
           set -euo pipefail
           container_name="veryfront-registry-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker rm -f "$container_name" >/dev/null 2>&1 || true' EXIT INT TERM
+          # This failure-only path runs before Buildx. Match its mirror-first
+          # behavior without rerunning the diagnostic or ignoring pull refusals.
+          image=mirror.gcr.io/library/node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7
+          if ! pull_log="$(docker pull "$image" 2>&1)"; then
+            case "$pull_log" in
+              *"manifest unknown"*|*": not found")
+                echo "::warning::Node manifest missing from mirror.gcr.io. Using the original pinned image."
+                image="${image#mirror.gcr.io/library/}" ;;
+              *) echo "$pull_log" >&2; exit 1 ;;
+            esac
+          fi
           docker run --rm --init \
             --name "$container_name" \
             --user 1000:1000 --read-only --cap-drop ALL \
             --security-opt no-new-privileges=true --network=bridge \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --workdir /source --env RC_VERSION --env GITHUB_SHA \
-            node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7 \
+            "$image" \
             node --experimental-transform-types --input-type=module -e '
           import { readFileSync } from "node:fs";
           import { diagnoseRegistryPackages, formatRegistryReleaseFailure, REQUEST_TIMEOUT_MS } from "./scripts/ci/registry-release-integrity.ts";
@@ -2925,6 +3203,13 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         timeout-minutes: 5
@@ -2956,11 +3241,23 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
+        id: registry-npm-cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
       - name: Validate exact registry release
         if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2974,6 +3271,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -2983,6 +3287,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -3004,6 +3309,33 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
+      - name: Save third-party npm cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   quality-gate-registry:
     # Serialize dispatches; the current RC tag check rejects superseded releases.
@@ -3076,6 +3408,13 @@ jobs:
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.version-check.outputs.is_stable == 'true' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         timeout-minutes: 5
@@ -3107,7 +3446,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         env:
@@ -3127,6 +3466,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -3136,6 +3482,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \

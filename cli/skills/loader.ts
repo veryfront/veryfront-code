@@ -1,6 +1,5 @@
-import { createFileSystem } from "veryfront/platform";
-import { cwd } from "veryfront/platform";
-import { basename } from "veryfront/platform/path";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
+import { basename } from "veryfront/internal/platform/path";
 import { parseSkillFrontmatter, validateSkillMetadata } from "veryfront/skill";
 import type { LoadedSkill } from "./types.ts";
 
@@ -80,7 +79,7 @@ export async function listCoreSkills(
 
 /**
  * Read a core skill's SKILL.md body or one of its references, such as
- * `references/ROUTES.md`. Works in the npm package and compiled binary too.
+ * `references/INTEGRATIONS.md`. Works in the npm package and compiled binary too.
  */
 export async function readCoreSkillDocument(
   skillName: string,

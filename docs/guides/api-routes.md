@@ -236,6 +236,39 @@ and `parts` fields. The route responds with AG-UI SSE and pairs with `useChat`
 configured for `/api/ag-ui` on the client. See the [Chat UI](./chat-ui.md)
 guide.
 
+### Require authorization for an agent
+
+AG-UI routes accept callers by default. CSRF checks do not authenticate a caller.
+Set `authorize` to require credentials before agent lookup, request parsing, or
+execution, including when an isolated route references an agent by id:
+
+```ts
+// app/api/ag-ui/route.ts
+import { createAgUiHandler } from "veryfront/agent";
+import { getEnv } from "veryfront/platform/env";
+
+export const POST = createAgUiHandler("assistant", {
+  authorize: (request) => {
+    const token = getEnv("AG_UI_TOKEN");
+    return Boolean(token) && request.headers.get("authorization") === `Bearer ${token}`;
+  },
+});
+```
+
+Set `AG_UI_TOKEN` to a secret in your project's environment. Programmatic callers
+send that secret as `Authorization: Bearer <TOKEN>`. Missing or invalid credentials
+receive HTTP 401 before the agent runs. An unset secret rejects all callers.
+
+The callback receives a cloned request and can return a boolean or a `Response`,
+synchronously or asynchronously. Return `true` to continue, `false` for HTTP 401,
+or a `Response` to send your own status, headers, and body. A thrown error stops
+the request with a generic HTTP 500. The request body limit applies before the
+callback runs. Agent checks use the same authorization callback.
+
+For browser chat, validate your application's session cookie in `authorize`.
+Do not ship the bearer secret to the browser. Templates leave authorization off
+because they do not define an application sign-in flow.
+
 ## Verify it worked
 
 Call each handler with `curl` from another terminal while `veryfront dev` is

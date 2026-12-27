@@ -1,5 +1,8 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
-import { type DevUiAssetProvider, DevUiAssetProviderName } from "veryfront/extensions/dev-ui";
+import {
+  type DevUiAssetProvider,
+  DevUiAssetProviderName,
+} from "veryfront/internal/extensions/dev-ui";
 import extensionPackage from "../deno.json" with { type: "json" };
 import extDevUiReact from "./index.ts";
 

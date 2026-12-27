@@ -1,14 +1,12 @@
 import {
+  type ModelRuntimeCallOptions,
+  type ModelRuntimeToolDefinition,
+  type OpenAICompatibleChatRequest,
+  type RemoteFileUrlPolicy,
   toOpenAICompatibleMessages,
   toOpenAICompatibleTools,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type {
-  ModelRuntimeCallOptions,
-  ModelRuntimeToolDefinition,
-  OpenAICompatibleChatRequest,
-  RemoteFileUrlPolicy,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   rejectsOpenAISamplingParams,
   resolveOpenAIReasoningConfig,
@@ -28,6 +26,8 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
 }
 
 export type OpenAIChatRequestCapabilities = {
+  /** Native OpenAI accepts inline base64 PDF file parts. */
+  readonly inlinePdfInput?: boolean;
   readonly reasoningWithFunctionTools?: boolean;
   readonly preserveSystemMessages?: boolean;
   /**
@@ -111,6 +111,7 @@ export function buildOpenAIChatRequest(
   const dropSamplingParams = reasoningEnabled || samplingRejected || fixedSampling;
   const messages = toOpenAICompatibleMessages(options.prompt, {
     preserveSystemMessages: capabilities?.preserveSystemMessages,
+    inlinePdfInput: capabilities?.inlinePdfInput,
     fileUrlPolicy,
   });
 

@@ -70,6 +70,65 @@ function errorChainMatches(
   return false;
 }
 
+const MAX_LOGGED_CAUSE_MESSAGE_LENGTH = 300;
+
+// A URL runs to the next whitespace: query values may hold any other character.
+// A URL runs to the next whitespace: query values may hold any other character.
+// Deno names the destination host again, in parentheses, right after the URL.
+const URL_IN_MESSAGE = /\bhttps?:\/\/\S+(?:\s+\([^()\s]+\))?/g;
+const IPV4_ADDRESS = /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g;
+const IPV6_ADDRESS = /\[[0-9a-fA-F:]+\](?::\d+)?/g;
+
+/**
+ * A cause message fit to log. A fetch failure's message names the request URL,
+ * whose query string can carry tokens and whose host can be an internal name,
+ * and the socket addresses. The log line already names the path, so every URL
+ * (with the host Deno repeats after it) and every IP address is replaced. The
+ * reason comes last, so an overlong message keeps its tail.
+ */
+function boundCauseMessage(message: string): string {
+  const redacted = message.replace(URL_IN_MESSAGE, "<url>").replace(IPV4_ADDRESS, "<address>")
+    .replace(IPV6_ADDRESS, "<address>");
+  return redacted.length <= MAX_LOGGED_CAUSE_MESSAGE_LENGTH
+    ? redacted
+    : `…${redacted.slice(-(MAX_LOGGED_CAUSE_MESSAGE_LENGTH - 1))}`;
+}
+
+/**
+ * Name what a failed upstream fetch failed on. A fetch failure surfaces as
+ * `TypeError: fetch failed`; the socket-level reason (a refused connection, a
+ * reset, a connection closed before the response) sits in its cause chain,
+ * which the logger does not serialize.
+ */
+export function describeUpstreamErrorCause(
+  error: unknown,
+): { causeCode?: string; causeMessage?: string } {
+  if (!isError(error)) return {};
+  const seen = new Set<object>();
+  let current: unknown = readOwnErrorDetails(error)?.cause;
+  let causeCode: string | undefined;
+  let causeMessage: string | undefined;
+
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH; depth++) {
+    if (typeof current !== "object" || current === null || seen.has(current)) break;
+    seen.add(current);
+    const details = readOwnErrorDetails(current);
+    if (!details) break;
+    if (causeCode === undefined && typeof details.code === "string" && details.code !== "") {
+      causeCode = details.code;
+    }
+    if (typeof details.message === "string" && details.message !== "") {
+      causeMessage = boundCauseMessage(details.message);
+    }
+    current = details.cause;
+  }
+
+  return {
+    ...(causeCode === undefined ? {} : { causeCode }),
+    ...(causeMessage === undefined ? {} : { causeMessage }),
+  };
+}
+
 /**
  * Check if a fetch error is a transient connection error worth retrying.
  * These occur when renderer pods are being recycled or temporarily unavailable.
@@ -112,19 +171,48 @@ export function isControlPlaneRunExecutePost(request: Request, pathname: string)
     CONTROL_PLANE_RUN_EXECUTE_PATH.test(pathname);
 }
 
+export function isControlPlaneRunDispatchPost(request: Request, pathname: string): boolean {
+  return isControlPlaneRunExecutePost(request, pathname) ||
+    isControlPlaneRunStreamPost(request, pathname);
+}
+
 /**
- * A run execution dispatch refused at connect time never reached a runtime, so
- * its caller may dispatch it again. Any other failure (reset, timeout, unknown)
- * may have reached the runtime and stays a 502. Only the final error is judged,
- * which is sound because run execute dispatches are single-shot
- * (getUpstreamRetryCount returns 0 for them; retry.test.ts pins that).
+ * A run dispatch (execute, or a resumed stream) refused at connect time on
+ * every attempt never reached a runtime, so its caller may dispatch it again.
+ * Any other failure (reset, timeout, unknown) on any attempt may have reached
+ * the runtime and stays a 502. Every attempt is judged, not only the last: a
+ * bodyless resumed stream is retried after a reset too, and that first attempt
+ * may have been delivered.
  */
-export function isRefusedRunExecuteDispatch(
+export function isRefusedRunDispatch(
   request: Request,
   pathname: string,
-  error: unknown,
+  attemptErrors: readonly unknown[],
 ): boolean {
-  return isControlPlaneRunExecutePost(request, pathname) && isConnectionRefusedError(error);
+  return isControlPlaneRunDispatchPost(request, pathname) &&
+    isEveryAttemptRefused(attemptErrors);
+}
+
+function isEveryAttemptRefused(attemptErrors: readonly unknown[]): boolean {
+  return attemptErrors.length > 0 && attemptErrors.every(isConnectionRefusedError);
+}
+
+function isNameLookupError(error: unknown): boolean {
+  return errorChainMatches(
+    error,
+    (message, code) =>
+      code === "ENOTFOUND" || code === "EAI_AGAIN" ||
+      message.includes("failed to lookup address information"),
+  );
+}
+
+/**
+ * Whether no upstream attempt got a connection, because each was refused or
+ * the host name did not resolve. Nothing was delivered then.
+ */
+export function isEveryAttemptUnconnected(attemptErrors: readonly unknown[]): boolean {
+  return attemptErrors.length > 0 &&
+    attemptErrors.every((error) => isConnectionRefusedError(error) || isNameLookupError(error));
 }
 
 function getRequestBodyReplayKind(request: Request): RequestBodyReplayKind {

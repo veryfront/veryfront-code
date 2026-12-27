@@ -29,6 +29,8 @@ const MAX_PENDING_TEXT_LENGTH = 8_000;
 const ELLIPSIS = "…";
 
 const SENTENCE_TERMINATORS: ReadonlySet<string> = new Set([".", "!", "?", ELLIPSIS]);
+/** A reference abbreviation whose period does not end the sentence: "(p. 52)", "pp.", "ch.". */
+const REFERENCE_ABBREVIATION = /(?:^|[\s([])(?:p|pp|ch|chap|vol|fig|cf)\.$/i;
 const SENTENCE_CLOSERS: ReadonlySet<string> = new Set([
   '"',
   "'",
@@ -414,7 +416,7 @@ function trackCharacter(state: TextState, char: string, isSpace: boolean): void 
   state.escaped = char === "\\" && !state.escaped && state.codeSpan === 0 &&
     state.fence === null;
   if (SENTENCE_TERMINATORS.has(char)) {
-    state.afterTerminator = true;
+    state.afterTerminator = !(char === "." && REFERENCE_ABBREVIATION.test(state.line));
   } else if (!isSpace && !(state.afterTerminator && SENTENCE_CLOSERS.has(char))) {
     state.afterTerminator = false;
   }

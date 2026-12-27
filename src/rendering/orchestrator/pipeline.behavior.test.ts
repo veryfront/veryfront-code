@@ -3,6 +3,7 @@ import {
   assert,
   assertEquals,
   assertRejects,
+  assertStrictEquals,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -19,6 +20,7 @@ import {
   COMPILATION_ERROR,
   createError,
   FILE_NOT_FOUND,
+  MDX_COMPILE_ERROR,
   SSG_GENERATION_ERROR,
   toError,
   VeryfrontError,
@@ -49,6 +51,7 @@ import { resolveSSRControlOutcome } from "#veryfront/rendering/ssr-outcome.ts";
 import {
   getAttachedDataResponseMetadata,
   unwrapDataResponseMetadataError,
+  wrapDataResponseMetadataError,
 } from "#veryfront/data/response-metadata.ts";
 import { notFound } from "#veryfront/data/helpers.ts";
 import { createNotFoundLikeError } from "#veryfront/platform/adapters/fs/veryfront/read-operations-helpers.ts";
@@ -79,6 +82,7 @@ const SNAPSHOT_B_PIN_KEY = cacheKeyForDependencies(SNAPSHOT_B_DEPENDENCIES);
 function createPipeline(
   pagePath: string,
   overrides: Partial<RenderPipelineConfig> = {},
+  preparePageBundles?: RenderPipelineConfig["pageRenderer"]["preparePageBundles"],
 ): RenderPipeline {
   const config: RenderPipelineConfig = {
     pageResolver: {
@@ -95,12 +99,14 @@ function createPipeline(
       persistResult: async () => {},
     } as any,
     pageRenderer: {
-      preparePageBundles: async () => ({
+      preloadComponentPage: async () => {},
+      preparePageBundles: preparePageBundles ?? (async () => ({
         pageElement: {},
         pageBundle: {},
-      }),
+      })),
     } as any,
     layoutOrchestrator: {
+      preloadFrameworkProviders: async () => {},
       collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
       preloadLayoutModules: async () => ({
         tsxTotal: 0,
@@ -211,12 +217,166 @@ describe("RenderPipeline behavior", () => {
     __resetStaleMdxEsmRecoveryStateForTests();
   });
 
+  describe("page and provider preload", () => {
+    const loadedPage = { PageComponent: () => null, clientModuleCode: "page" };
+    const providers = { PageContextProvider: () => null, RouterProvider: () => null };
+
+    /** A pipeline that records what ran, and whose data fetch waits for `data`. */
+    function createPreloadPipeline(
+      events: string[],
+      options: {
+        path?: string;
+        data?: () => Promise<void>;
+        preloadPage?: (signal: AbortSignal) => Promise<typeof loadedPage>;
+        preloadProviders?: () => Promise<typeof providers>;
+        onPrepare?: (loadedPage: unknown) => void;
+        onApply?: (providers: unknown) => void;
+      } = {},
+    ): RenderPipeline {
+      const pipeline = createPipeline(options.path ?? "/project/app/page.tsx", {
+        pageRenderer: {
+          preloadComponentPage: (
+            _pageInfo: unknown,
+            _cachedModule: unknown,
+            pageOptions: { abortSignal: AbortSignal },
+          ) => {
+            events.push("preload page");
+            return options.preloadPage?.(pageOptions.abortSignal) ?? Promise.resolve(loadedPage);
+          },
+          preparePageBundles: async (...args: unknown[]) => {
+            events.push("prepare page");
+            options.onPrepare?.(args[4]);
+            return { pageElement: {}, pageBundle: {} };
+          },
+        } as any,
+        layoutOrchestrator: {
+          collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
+          preloadFrameworkProviders: () => {
+            events.push("preload providers");
+            return options.preloadProviders?.() ?? Promise.resolve(providers);
+          },
+          applyLayoutsAndWrappers: async (...args: unknown[]) => {
+            options.onApply?.(args[19]);
+            return args[0];
+          },
+        } as any,
+      });
+      (pipeline as any).resolveDataFetching = async () => {
+        events.push("data started");
+        await options.data?.();
+        events.push("data ready");
+        return { params: {}, pageProps: {}, layoutProps: new Map() };
+      };
+      return pipeline;
+    }
+
+    function render(pipeline: RenderPipeline, abortSignal?: AbortSignal) {
+      const url = new URL("https://site.test/");
+      return pipeline.renderPage("/preload", {
+        delivery: "string",
+        url,
+        request: new Request(url),
+        abortSignal,
+      });
+    }
+
+    it("loads the page and its providers while the data is fetched", async () => {
+      const events: string[] = [];
+      const data = Promise.withResolvers<void>();
+      const preloaded = Promise.withResolvers<void>();
+      const pipeline = createPreloadPipeline(events, {
+        data: () => data.promise,
+        preloadProviders: async () => {
+          preloaded.resolve();
+          return providers;
+        },
+      });
+
+      const result = render(pipeline);
+      await preloaded.promise;
+      assertEquals(events.includes("preload page"), true);
+      assertEquals(events.includes("data ready"), false);
+
+      data.resolve();
+      await result;
+      assertEquals(events.slice(-2), ["data ready", "prepare page"]);
+    });
+
+    it("renders with what it preloaded instead of loading it again", async () => {
+      const used: unknown[] = [];
+      const pipeline = createPreloadPipeline([], {
+        onPrepare: (page) => used.push(page),
+        onApply: (wrapped) => used.push(wrapped),
+      });
+
+      await render(pipeline);
+
+      assertStrictEquals(used[0], loadedPage);
+      assertStrictEquals(used[1], providers);
+    });
+
+    it("leaves a failed preload for the render to load and report", async () => {
+      const used: unknown[] = [];
+      const pipeline = createPreloadPipeline([], {
+        preloadPage: () => Promise.reject(new Error("preload failed")),
+        preloadProviders: () => Promise.reject(new Error("preload failed")),
+        onPrepare: (page) => used.push(page),
+        onApply: (wrapped) => used.push(wrapped),
+      });
+
+      const result = await render(pipeline);
+
+      assertStringIncludes(String(result.html), "ok");
+      assertEquals(used, [undefined, undefined]);
+    });
+
+    it("stops the preload when the data decides the response", async () => {
+      const events: string[] = [];
+      let preloadSignal: AbortSignal | undefined;
+      const missing = createNotFoundLikeError("no such post");
+      const pipeline = createPreloadPipeline(events, {
+        preloadPage: (signal) => {
+          preloadSignal = signal;
+          return new Promise(() => {});
+        },
+        data: () => Promise.reject(missing),
+      });
+
+      await assertRejects(() => render(pipeline));
+
+      assertEquals(preloadSignal?.aborted, true);
+      assertEquals(events.includes("prepare page"), false);
+    });
+
+    it("does not preload anything for a script page", async () => {
+      const events: string[] = [];
+      await render(createPreloadPipeline(events, { path: "/project/pages/feed.ts" }));
+
+      assertEquals(events, ["data started", "data ready", "prepare page"]);
+    });
+
+    it("stops waiting for the preload when the request is aborted", async () => {
+      const owner = new AbortController();
+      const events: string[] = [];
+      const pipeline = createPreloadPipeline(events, {
+        preloadPage: () => {
+          queueMicrotask(() => owner.abort(new Error("disconnected")));
+          return new Promise(() => {});
+        },
+      });
+
+      await assertRejects(() => render(pipeline, owner.signal));
+      assertEquals(events.includes("prepare page"), false);
+    });
+  });
+
   it("threads render cancellation through layout preload and application", async () => {
     const controller = new AbortController();
     let preloadSignal: AbortSignal | undefined;
     let applySignal: AbortSignal | undefined;
     const pipeline = createPipeline("/project/pages/cancel-layout.tsx", {
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: "/project/layout.tsx" }],
@@ -262,6 +422,7 @@ describe("RenderPipeline behavior", () => {
   function createPipelineWithFailingLayout(error: Error): RenderPipeline {
     const pipeline = createPipeline("/project/pages/index.tsx", {
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: "/project/app/layout.tsx" }],
@@ -964,6 +1125,7 @@ describe("RenderPipeline behavior", () => {
     let hydrationLayoutProps: Record<string, Record<string, unknown>> | undefined;
     const pipeline = createPipeline("/project/pages/behavior-render-layout-props.tsx", {
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: layoutPath }],
@@ -1105,6 +1267,7 @@ describe("RenderPipeline behavior", () => {
         },
       } as any,
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [
@@ -1170,6 +1333,7 @@ describe("RenderPipeline behavior", () => {
     const pagePath = "/project/pages/response-metadata.ts";
     const pipeline = createPipeline(pagePath, {
       pageRenderer: {
+        preloadComponentPage: async () => {},
         preparePageBundles: async () => ({
           collectedMetadata: {},
           scriptResult: {
@@ -1204,6 +1368,7 @@ describe("RenderPipeline behavior", () => {
     const pageError = new Error("Page data failed");
     const pipeline = createPipeline(pagePath, {
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: layoutPath }],
@@ -1258,6 +1423,7 @@ describe("RenderPipeline behavior", () => {
     const layoutPath = "/project/layouts/root.tsx";
     const pipeline = createPipeline(pagePath, {
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: layoutPath }],
@@ -1443,6 +1609,7 @@ describe("RenderPipeline behavior", () => {
         },
       } as any,
       pageRenderer: {
+        preloadComponentPage: async () => {},
         preparePageBundles: async () => {
           renderAttempts++;
           if (renderAttempts === 1) {
@@ -1492,6 +1659,7 @@ describe("RenderPipeline behavior", () => {
         },
       } as any,
       pageRenderer: {
+        preloadComponentPage: async () => {},
         preparePageBundles: async () => {
           renderAttempts++;
           if (renderAttempts === 1) {
@@ -1544,6 +1712,7 @@ describe("RenderPipeline behavior", () => {
         },
       } as any,
       pageRenderer: {
+        preloadComponentPage: async () => {},
         preparePageBundles: () => {
           renderAttempts++;
           // A shipped broken import keeps producing this message, so an
@@ -1949,6 +2118,36 @@ describe("RenderPipeline behavior", () => {
     );
   });
 
+  it("keeps MDX errors in page data but out of metadata and CSS fallback logs", async () => {
+    const entries = captureLogs();
+    const slug = "/mdx-source-error";
+    const failure = MDX_COMPILE_ERROR.create({ detail: "Invalid <SourceMarker>" });
+    const pipeline = createPipeline(
+      "/project/pages/mdx-source-error.mdx",
+      {},
+      () => Promise.reject(failure),
+    );
+    // The CSS render can carry the same failure with request-local response headers.
+    pipeline.renderPage = () =>
+      Promise.reject(wrapDataResponseMetadataError(failure, {
+        headers: { "x-page": "test" },
+      }));
+    const data = await pipeline.resolvePageData(slug, {
+      projectId: "mdx-source-error",
+      request: new Request(`http://localhost${slug}`),
+      url: new URL(`http://localhost${slug}`),
+    });
+
+    assertEquals(data.frontmatter, {});
+    assertEquals(data.headings, []);
+    assertStringIncludes(data.cssError ?? "", "SourceMarker");
+    assertEquals(JSON.stringify(entries).includes("SourceMarker"), false);
+    for (const message of ["Frontmatter/headings extraction failed", "CSS generation failed"]) {
+      const record = entries.find((entry) => entry.message === message);
+      assertEquals(record?.context?.rule, "mdx-compile-error");
+    }
+  });
+
   it("resolvePageData includes mdx frontmatter and headings from prepared bundles", async () => {
     const slug = "/behavior-mdx-metadata";
     const projectId = "proj-mdx-metadata";
@@ -2155,6 +2354,7 @@ describe("RenderPipeline behavior", () => {
         }),
       } as any,
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [
@@ -2227,12 +2427,14 @@ describe("RenderPipeline behavior", () => {
     let appliedLayoutProps: Map<string, Record<string, unknown>> | undefined;
     const pipeline = createPipeline(pagePath, {
       pageRenderer: {
+        preloadComponentPage: async () => {},
         preparePageBundles: async () => ({
           pageElement: {},
           pageBundle: {},
         }),
       } as any,
       layoutOrchestrator: {
+        preloadFrameworkProviders: async () => {},
         collectLayouts: async () => ({
           layoutBundle: undefined,
           nestedLayouts: [{ kind: "tsx", componentPath: layoutPath }],

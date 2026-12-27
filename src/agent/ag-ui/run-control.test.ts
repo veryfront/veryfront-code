@@ -471,7 +471,9 @@ describe("agent/ag-ui-run-control", () => {
     assertEquals(await response.text(), "");
   });
 
-  for (const parkReason of ["integration_auth_park", "form_input_park"]) {
+  for (
+    const parkReason of ["integration_auth_park", "form_input_park", "delegated_approval_park"]
+  ) {
     /**
      * An integration-auth park cancels the runtime turn, then resumes the same run
      * once the integration is connected. The ordinary cancel keeps a tombstone so a

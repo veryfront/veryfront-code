@@ -1,3 +1,15 @@
+import {
+  drainSharedInitialization,
+  isSharedInitializationAborted,
+  joinSharedInitialization,
+  onSharedInitializationSettled,
+  type SharedInitialization,
+  startSharedInitialization,
+} from "#veryfront/platform/adapters/shared-initialization.ts";
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import type { DirectoryEntry, ResolvedContentContext } from "./types.ts";
 import type { ProjectFile } from "../../veryfront-api-client/index.ts";
@@ -102,7 +114,7 @@ function listEntries(
 export class DirectoryOperations extends VeryfrontOperationsBase {
   private dirTree: Map<string, DirNode> | null = null;
   private treeScopeKey: string | null = null;
-  private buildingTree: Promise<Map<string, DirNode>> | null = null;
+  private buildingTree: SharedInitialization<Map<string, DirNode>> | null = null;
   private buildingTreeScopeKey: string | null = null;
   private buildingTreeGeneration: number | null = null;
   private treeGeneration = 0;
@@ -184,7 +196,13 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
   private async ensureTreeBuilt(
     contentContext: ResolvedContentContext | null | undefined,
   ): Promise<Map<string, DirNode>> {
+    const signal = resolveRequestSignal(undefined);
+    signal?.throwIfAborted();
     const scopeKey = scopeFileOperationToRequestAuthority(buildDirCacheKeyPrefix(contentContext));
+    if (this.buildingTree && isSharedInitializationAborted(this.buildingTree)) {
+      await drainSharedInitialization(this.buildingTree, signal);
+      return await this.ensureTreeBuilt(contentContext);
+    }
     const isScopeInvalidated = () =>
       this.contextProvider?.isPersistentCacheInvalidated?.(scopeKey) ?? false;
     if (this.dirTree && this.treeScopeKey === scopeKey && !isScopeInvalidated()) {
@@ -195,23 +213,29 @@ export class DirectoryOperations extends VeryfrontOperationsBase {
       const building = this.buildingTree;
       const buildingScopeKey = this.buildingTreeScopeKey;
       const buildingGeneration = this.buildingTreeGeneration;
-      const tree = await building;
+      const tree = await joinSharedInitialization(building, signal);
       if (buildingScopeKey === scopeKey && buildingGeneration === this.treeGeneration) return tree;
       return await this.ensureTreeBuilt(contentContext);
     }
 
     const generation = this.treeGeneration;
-    const building = this.buildTree(generation, contentContext, scopeKey);
+    const building = startSharedInitialization((sharedSignal) =>
+      runWithAmbientAbortSignal(
+        sharedSignal,
+        () => this.buildTree(generation, contentContext, scopeKey),
+      )
+    );
     this.buildingTree = building;
     this.buildingTreeScopeKey = scopeKey;
     this.buildingTreeGeneration = generation;
-    try {
-      return await building;
-    } finally {
-      this.buildingTree = null;
-      this.buildingTreeScopeKey = null;
-      this.buildingTreeGeneration = null;
-    }
+    onSharedInitializationSettled(building, () => {
+      if (this.buildingTree === building) {
+        this.buildingTree = null;
+        this.buildingTreeScopeKey = null;
+        this.buildingTreeGeneration = null;
+      }
+    });
+    return await joinSharedInitialization(building, signal);
   }
 
   private buildTree(

@@ -21,6 +21,10 @@
  *
  * @module routing/api/module-loader/dependency-store-plugin
  */
+import {
+  createApiImportRejection,
+  isApiImportRejection,
+} from "#veryfront/errors/api-import-rejection.ts";
 import type { Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { resolveBareSpecifier } from "#veryfront/transforms/esm/http-cache-helpers.ts";
@@ -267,8 +271,13 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     return { path, namespace: DEPENDENCY_NAMESPACE };
   }
 
-  function failure(error: unknown): { errors: Array<{ text: string }> } {
-    return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
+  function failure(error: unknown): { errors: Array<{ text: string; detail?: unknown }> } {
+    return {
+      errors: [{
+        text: error instanceof Error ? error.message : String(error),
+        detail: isApiImportRejection(error) ? error : undefined,
+      }],
+    };
   }
 
   return {
@@ -283,7 +292,9 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
             const builtin = args.path.startsWith("node:") ? args.path : `node:${args.path}`;
             const restricted = restrictedRuntimeModuleReason(builtin) ??
               restrictedRuntimeModuleReason(args.path);
-            if (restricted) return failure(new Error(`A dependency is ${restricted}`));
+            if (restricted) {
+              return failure(createApiImportRejection(`A dependency is ${restricted}`));
+            }
             return { path: args.path, external: true };
           }
           // Any other remote module's imports belong to the remote import plugin.

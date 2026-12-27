@@ -14,6 +14,7 @@ import {
   bumpVersionAssignments,
   getNewVersion,
 } from "./release-version.ts";
+import { assertReleaseAllowed } from "./release-policy.mjs";
 import { exit, getArgs } from "../src/platform/compat/process.ts";
 import { promptUser } from "../cli/utils/index.ts";
 
@@ -242,6 +243,7 @@ async function runRelease() {
 	console.log(`Current version: ${currentVersion}`);
 	const newVersion = getNewVersion(currentVersion, versionArg!);
 	console.log(`Target version:  ${newVersion}`);
+	assertReleaseAllowed(newVersion, "Release target");
 
 	if (DRY_RUN) {
 		console.log("DRY RUN: No changes will be made.");
@@ -278,6 +280,8 @@ async function runRelease() {
 		denoJson.version = newVersion;
 	}
 
+	await runCommand(["deno", "task", "release:changelog"]);
+
 	// 2.5 Update examples
 	await updateExampleVersions(newVersion);
 
@@ -300,30 +304,28 @@ async function runRelease() {
 	console.log("\n🔧 Regenerating version-embedding artifacts...");
 	await runCommand(["deno", "task", "generate"]);
 
-	// 4. Git commit, tag, and push (CI will handle npm publish + binary upload)
-	console.log("\n📦 Committing and tagging release...");
+	// The stable publisher rejects an existing tag and tags the tested merge itself.
+	console.log("\n📦 Committing release...");
 	await runCommand(["git", "add", "."]);
 	await runCommand(["git", "commit", "-m", `Release v${newVersion}`]);
-	await runCommand(["git", "tag", `v${newVersion}`]);
 
 	if (!args["no-publish"]) {
 		if (DRY_RUN) {
-			console.log("\n🚀 [DRY RUN] Would push to GitHub (triggers CI publish)");
+			console.log("\n🚀 [DRY RUN] Would push the release branch to GitHub");
 		} else {
-			const response = await promptUser("\n🚀 Push to GitHub? This will trigger CI to publish npm + binaries. [y/N]");
+			const response = await promptUser("\n🚀 Push the release branch to GitHub? [y/N]");
 			const shouldPush = args.yes || response?.toLowerCase() === "y";
 			if (shouldPush) {
 				await runCommand(["git", "push"]);
-				await runCommand(["git", "push", "--tags"]);
-				console.log(`\n✅ Pushed v${newVersion} - CI will publish npm package and binaries`);
+				console.log(`\n✅ Pushed v${newVersion} - CI publishes after merge to main`);
 			} else {
 				console.log("\nSkipping push. Run manually:");
-				console.log(`  git push && git push --tags`);
+				console.log(`  git push`);
 			}
 		}
 	}
 
-	console.log("\n✨ Release complete!");
+	console.log("\n✨ Release preparation complete!");
 }
 
 async function main() {

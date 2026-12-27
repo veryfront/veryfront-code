@@ -1,6 +1,6 @@
 import { deleteEnv, getEnv, setEnv } from "#cli/process-env";
 import { refreshLoggerConfig } from "#cli/logger-config";
-import { isTruthyEnvValue } from "veryfront/utils";
+import { isTruthyEnvValue } from "veryfront/internal/utils";
 
 export interface DevLogController {
   isVerbose(): boolean;

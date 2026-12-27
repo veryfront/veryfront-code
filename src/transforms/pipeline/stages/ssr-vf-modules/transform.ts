@@ -418,6 +418,7 @@ async function rewriteFallbackRelativeImports(
     reactVersion: ctx.reactVersion,
     reactPeers: ctx.reactPeers,
     localReact: true,
+    recordManifest: false,
   });
   return cacheResult.code;
 }
@@ -748,6 +749,7 @@ async function transformFrameworkCodeUncoalesced(
       reactVersion: ctx.reactVersion,
       reactPeers: ctx.reactPeers,
       localReact: true,
+      recordManifest: false,
     });
 
     // Cache the final transformed code

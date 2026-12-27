@@ -14,6 +14,7 @@
  * Types only. No runtime, no engine imports: this file is safe to pull into
  * `veryfront/ui/adapter` from a consumer-authored adapter.
  *
+ * @beta
  * @module react/components/ui/adapter/contract
  */
 import type * as React from "react";

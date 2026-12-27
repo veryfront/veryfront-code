@@ -1,3 +1,4 @@
+import { describeAgentToolApprovalRules } from "../tool-approval-rules.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
 import { isKnowledgeEnabled } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import type { DiscoveryResult } from "#veryfront/discovery/types.ts";
@@ -37,6 +38,7 @@ import { CONFIG_INVALID } from "#veryfront/errors";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { copyActsForPeopleDeclaration } from "#veryfront/tool/acts-for-person.ts";
 
 const objectSetPrototypeOf = Object.setPrototypeOf;
 const objectFreeze = Object.freeze;
@@ -130,6 +132,11 @@ export type DiscoverProjectAgentRuntimeInput = {
   sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
   /** Explicit host-owned capability for a trusted local or dedicated runtime. */
   allowHostProjectCodeExecution?: boolean;
+  /**
+   * Whether to import the project's evals into `evals`. Defaults to true. A caller that never
+   * reads `evals` sets false: discovery imports each eval module and its test-only imports.
+   */
+  discoverEvals?: boolean;
 };
 
 /** Project discovery plus the normalized policy owned by that exact source. */
@@ -280,6 +287,7 @@ export async function discoverProjectAgentRuntime(
         allowHostProjectCodeExecution: input.allowHostProjectCodeExecution,
         agentEntrypoint,
       });
+      if (input.discoverEvals === false) discoveryOptions.evalDirs = [];
 
       const currentSourcePolicy = normalizeSourceIntegrationPolicy(config.integrations);
       return await runWithEffectiveSourceIntegrationPolicy(
@@ -300,7 +308,8 @@ export async function discoverProjectAgentRuntime(
             });
             return discovery;
           });
-          return { ...discovery, sourceIntegrationPolicy };
+          // Preserve the exact discovery identity used for pre-override selector observations.
+          return Object.assign(discovery, { sourceIntegrationPolicy });
         },
       );
     },
@@ -370,11 +379,19 @@ export async function createRuntimeAgentDefinitionFromAgent(
     ...(config.knowledgeSearchFirst === undefined
       ? {}
       : { knowledgeSearchFirst: config.knowledgeSearchFirst }),
+    ...(config.toolApproval === undefined
+      ? {}
+      : { toolApproval: describeAgentToolApprovalRules(config.toolApproval, runtimeAgent.id) }),
     ...(deniedToolNames === undefined ? {} : { deniedTools: deniedToolNames }),
     ...(config.delegates === undefined ? {} : { delegates: config.delegates }),
     ...(mcpServers === undefined ? {} : { mcpServers }),
+    ...(config.actsForPeople === undefined
+      ? {}
+      : { actsForPeople: copyActsForPeopleDeclaration(config.actsForPeople) }),
   };
 }
+
+export { hasDiscoverySelectorDrift } from "#veryfront/discovery/discovery-engine.ts";
 
 /** Return project agent runtime agent ID candidates. */
 export function getProjectAgentRuntimeAgentIdCandidates(

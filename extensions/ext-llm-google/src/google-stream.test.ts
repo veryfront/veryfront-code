@@ -1,7 +1,10 @@
 import { type Stub, stub } from "#std/testing/mock";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { ProviderRequestError, ProviderStreamProtocolError } from "veryfront/provider/shared";
+import {
+  ProviderRequestError,
+  ProviderStreamProtocolError,
+} from "veryfront/internal/provider/shared";
 import {
   extractGoogleUsage,
   MAX_GOOGLE_RETAINED_STATE_BYTES,

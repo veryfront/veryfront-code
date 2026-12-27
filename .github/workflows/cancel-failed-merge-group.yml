@@ -1,4 +1,4 @@
-name: Cancel failed merge-group run
+name: Cancel failed CI run
 
 on:
   workflow_call:
@@ -8,14 +8,14 @@ permissions:
 
 jobs:
   cancel:
-    if: ${{ github.event_name == 'merge_group' }}
+    if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       # Preserve always() aggregators so required gates can report failed dependencies.
-      # Heavy jobs stop on cancellation through their merge-group-only guards.
+      # Heavy jobs stop on cancellation through their cancellation guards.
       # No checkout: repository code must never execute with this write token.
-      - name: Cancel the failed merge-group run
+      - name: Cancel the failed PR or merge-group run
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"

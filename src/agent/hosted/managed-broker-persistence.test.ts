@@ -13,6 +13,7 @@ import {
 } from "./managed-broker-persistence.ts";
 import { createHostedRunEventWriterCapability } from "./child-run-event-writer-token.ts";
 import { createConversationHostedTerminalAdapter } from "../conversation/hosted-terminal.ts";
+import { getRunIdentity } from "#veryfront/runtime/run-identity.ts";
 
 const run = {
   runId: "run-1",
@@ -106,6 +107,26 @@ describe("managed persistence authority validation", () => {
         run: { ...run, canonicalRunId: canonicalId },
       })
     );
+    fixture.assertNoEffects();
+  });
+
+  it("binds the canonical run id to the model run event sink handed to the executor", async () => {
+    const fixture = authorities();
+    const persistence = createManagedBrokerPersistenceFromCapability({
+      capability: createHostedRunEventWriterCapability({
+        apiUrl: "https://api.example.test",
+        runId: run.runId,
+        canonicalRunId: canonicalId,
+        runEventAppendToken: "synthetic-event-token",
+      }),
+      terminal: fixture.terminal,
+      run: { ...run, canonicalRunId: canonicalId },
+    });
+    try {
+      assertEquals(getRunIdentity(persistence.modelRunEventSink), canonicalId);
+    } finally {
+      await persistence.cleanup();
+    }
     fixture.assertNoEffects();
   });
 

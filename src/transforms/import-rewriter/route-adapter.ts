@@ -170,27 +170,39 @@ export async function resolveEsmUserDependenciesForRoute(
   return esmDeps;
 }
 
-export function rewriteCompiledVeryfrontImportsForRoute(code: string): string {
-  let transformed = code;
+function compiledShimName(specifier: string, index: number): string {
+  if (specifier === "veryfront") return "_vf_runtime.mjs";
+  const subpath = specifier.slice("veryfront/".length);
+  // Keep simple names readable and reserve a separate namespace for ambiguous ones.
+  if (subpath !== "runtime" && /^[a-z0-9.-]+(\/[a-z0-9.-]+)*$/.test(subpath)) {
+    return `_vf_${subpath.replaceAll("/", "_")}.mjs`;
+  }
+  return `_vf_$${index}.mjs`;
+}
 
-  transformed = transformed.replace(
-    /from\s+["']veryfront["']/g,
-    'from "./_vf_runtime.mjs"',
-  );
-  transformed = transformed.replace(
-    /import\s*\(\s*["']veryfront["']\s*\)/g,
-    'import("./_vf_runtime.mjs")',
-  );
-  transformed = transformed.replace(
-    /from\s+["']veryfront\/([^"']+)["']/g,
-    (_match, subpath: string) => `from "./_vf_${subpath.replace(/\//g, "_")}.mjs"`,
-  );
-  transformed = transformed.replace(
-    /import\s*\(\s*["']veryfront\/([^"']+)["']\s*\)/g,
-    (_match, subpath: string) => `import("./_vf_${subpath.replace(/\//g, "_")}.mjs")`,
-  );
-
-  return transformed;
+/** Keep the exact specifier with its sidecar. A filename is never a module identity. */
+export function rewriteCompiledVeryfrontImportsForRoute(
+  code: string,
+  shims = new Map<string, string>(),
+): Promise<string> {
+  return replaceSpecifiers(code, (specifier, dynamic) => {
+    if (specifier !== "veryfront" && !specifier.startsWith("veryfront/")) return;
+    // A handler can first call import() after its temporary directory is gone.
+    if (dynamic) {
+      try {
+        return import.meta.resolve(specifier);
+      } catch {
+        // Let import() reject at the call site so the handler can catch it.
+        return;
+      }
+    }
+    let file = shims.get(specifier);
+    if (!file) {
+      file = compiledShimName(specifier, shims.size);
+      shims.set(specifier, file);
+    }
+    return `./${file}`;
+  });
 }
 
 export function rewriteCompiledUserDependencyImportsForRoute(

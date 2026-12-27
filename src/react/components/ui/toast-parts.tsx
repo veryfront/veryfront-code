@@ -32,8 +32,10 @@ export const toastVariants = cva(
     variants: {
       variant: {
         default: "",
-        success: "border-l-4 border-l-[var(--status-success)]",
-        destructive: "border-l-4 border-l-[var(--status-error)]",
+        // The 4px rail is the variant's only colour cue - a bare graphic on the
+        // `--popover` surface - so it takes the `-graphic` hue for its 3:1.
+        success: "border-l-4 border-l-[var(--status-success-graphic)]",
+        destructive: "border-l-4 border-l-[var(--status-error-graphic)]",
       },
     },
     defaultVariants: {

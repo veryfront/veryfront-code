@@ -227,6 +227,43 @@
           }
         }
       }
+    },
+    {
+      "id": "pinecone__fetch_vectors",
+      "name": "Fetch Vectors",
+      "description": "Fetch vectors by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{indexHostPrefix}.pinecone.io/vectors/fetch",
+        "params": {
+          "indexHostPrefix": {
+            "type": "string",
+            "in": "path",
+            "description": "Index data-plane host without the trailing '.pinecone.io': for a Describe Index host of 'my-index-abc1234.svc.aped-4627-b74a.pinecone.io' pass 'my-index-abc1234.svc.aped-4627-b74a'. Requests can only reach '<indexHostPrefix>.pinecone.io', so each call may target a different index while credentials stay confined to Pinecone-owned hosts.",
+            "required": true
+          },
+          "api_version": {
+            "type": "string",
+            "in": "header",
+            "headerName": "X-Pinecone-API-Version",
+            "description": "Pinecone API version date",
+            "default": "2025-10"
+          },
+          "ids": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Vector IDs to fetch (1 to 1000)",
+            "required": true
+          },
+          "namespace": {
+            "type": "string",
+            "in": "query",
+            "description": "Index namespace. Omit for the default namespace."
+          }
+        }
+      }
     }
   ],
   "prompts": [

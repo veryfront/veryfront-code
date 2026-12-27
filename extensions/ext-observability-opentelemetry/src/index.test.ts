@@ -7,7 +7,7 @@
 import { assertEquals, assertExists } from "@std/assert";
 import { describe, it } from "@std/testing/bdd";
 
-import { VERSION } from "veryfront/utils";
+import { VERSION } from "veryfront/internal/utils";
 import factory, {
   logAttributes,
   resolveOtlpExtensionConfig,

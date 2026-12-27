@@ -1,6 +1,10 @@
 import { registerModelProvider } from "#veryfront/provider";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import {
+  accountRulesOnlyGate,
+  bindAccountApprovalRules,
+} from "#veryfront/tool/account-approval-rules.ts";
 import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
 import {
   assert,
@@ -98,6 +102,54 @@ it("defaultHostedInvokeAgentInputSchema accepts child-agent selection", () => {
       result_mode: "structured",
     },
   );
+});
+
+it("defaultHostedInvokeAgentInputSchema accepts a model call that omits description", () => {
+  // Shape of a real model call that the runtime used to refuse before any child run started.
+  const modelCall = {
+    prompt: "Synthesize the child findings in the root voice.",
+    context: { source: "notes" },
+    agent_id: "child-agent",
+    result_mode: "summary" as const,
+  };
+  assertEquals(getDefaultHostedInvokeAgentInputSchema().parse(modelCall), modelCall);
+
+  const jsonSchema = schemaToJsonSchema(getDefaultHostedInvokeAgentInputSchema());
+  assertEquals(jsonSchema.required?.includes("description") ?? false, false);
+  assertEquals(jsonSchema.required?.includes("agent_id"), true);
+});
+
+it("invoke_agent resolves a missing description before selecting the child agent", async () => {
+  const seenDescriptions: string[] = [];
+  const invokeTool = createDefaultHostedInvokeAgentTool(createTestOptions({
+    options: {
+      resolveChildAgentId: (input) => {
+        seenDescriptions.push(input.description);
+        throw new Error("stop after child selection");
+      },
+    },
+  }));
+
+  for (
+    const call of [
+      { prompt: "Synthesize the child findings in the root voice please." },
+      { description: "  ", prompt: "Review auth" },
+      { description: " inspect auth ", prompt: "Inspect auth flow." },
+      { prompt: "   " },
+    ]
+  ) {
+    await assertRejects(
+      () => invokeTool.execute({ ...call, context: {}, agent_id: "child-agent" }),
+      Error,
+      "stop after child selection",
+    );
+  }
+  assertEquals(seenDescriptions, [
+    "Delegated task",
+    "Delegated task",
+    "inspect auth",
+    "Delegated task",
+  ]);
 });
 
 it("invoke_agent exposes provider-compatible selection bounds and preserves runtime nonblank validation", () => {
@@ -440,7 +492,10 @@ it("fixed hosted delegates keep every explicit input over project-agent settings
 });
 
 it("default hosted invoke resolves and runs configured child against the target project", async () => {
+  const requestToolApproval = () => Promise.reject(new Error("Nothing is asked"));
+  bindAccountApprovalRules(requestToolApproval, () => Promise.resolve([]));
   const captured: {
+    accountRules?: boolean;
     model?: string;
     bootstrapSkill?: string;
     temperature?: number;
@@ -509,6 +564,7 @@ it("default hosted invoke resolves and runs configured child against the target 
             closeSandbox: () => Promise.resolve(),
           }),
         startRuntime: (input) => {
+          captured.accountRules = accountRulesOnlyGate(input) !== undefined;
           captured.model = input.forkModel;
           captured.bootstrapSkill = input.bootstrapSkill;
           captured.temperature = input.temperature;
@@ -548,8 +604,10 @@ it("default hosted invoke resolves and runs configured child against the target 
       project_reference: "target-project",
     },
     "extraction-agent",
-    { toolCallId: "tool-call-configured-child" },
+    { toolCallId: "tool-call-configured-child", requestToolApproval },
   );
+
+  assertEquals(captured.accountRules, true);
 
   assertEquals("success" in result && result.success, true);
   assertEquals(captured.model, "resolved-configured-model");
@@ -1799,5 +1857,182 @@ it("invoke_agent retains authored child batching controls through actual provide
     assertEquals(seen.length, 3);
   } finally {
     unregister();
+  }
+});
+
+it("child denials and selectors treat both names of a renamed platform tool as one tool", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  const project = { description: "Project" };
+  for (const denied of ["read_sandbox_file", "veryfront__read_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        veryfront__get_sandbox_file: platform,
+        veryfront__get_file: platform,
+        get_sandbox_file: project,
+      },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file", "get_sandbox_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__get_sandbox_file", "veryfront__get_file"],
+  };
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      toolNames: ["read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_sandbox_file"],
+  );
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__read_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});
+
+it("child denials and selectors cover a renamed platform tool bound under its previous name", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const denied of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: { veryfront__read_sandbox_file: platform, veryfront__get_file: platform },
+    }, [denied]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"]);
+  }
+
+  const input = {
+    description: "read a file",
+    prompt: "Read the file.",
+    context: {},
+    agent_id: "reader",
+    tools: ["veryfront__read_sandbox_file", "veryfront__get_file"],
+  };
+  for (const selector of ["get_sandbox_file", "veryfront__get_sandbox_file"]) {
+    assertEquals(
+      defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+        system: "Read files.",
+        toolNames: [selector],
+        mcpServers: [],
+      }).tools,
+      ["veryfront__read_sandbox_file"],
+    );
+  }
+  assertEquals(
+    defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig(input, {
+      system: "Read files.",
+      deniedToolNames: ["veryfront__get_sandbox_file"],
+      mcpServers: [],
+    }).tools,
+    ["veryfront__get_file"],
+  );
+});
+
+it("child denials of a renamed platform tool hold against the child's own selection", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  for (const bound of ["veryfront__get_sandbox_file", "veryfront__read_sandbox_file"]) {
+    for (
+      const denied of [
+        "read_sandbox_file",
+        "get_sandbox_file",
+        "veryfront__read_sandbox_file",
+        "veryfront__get_sandbox_file",
+      ]
+    ) {
+      const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+        { ok: true, forkTools: { [bound]: platform, veryfront__get_file: platform } },
+        [denied],
+        [bound, "veryfront__get_file"],
+      );
+      assert(filtered.ok);
+      assertEquals(Object.keys(filtered.forkTools), ["veryfront__get_file"], `${bound}: ${denied}`);
+      const excluded = defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied], {
+        ok: true,
+        forkTools: { [bound]: platform },
+      });
+      assertEquals(excluded.has(bound), true, `${bound}: ${denied}`);
+    }
+  }
+  // Any other platform tool keeps the rule that the child's selection of the
+  // reserved name stands against a denial of the bare name.
+  const other = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools(
+    { ok: true, forkTools: { veryfront__get_file: platform } },
+    ["get_file"],
+    ["veryfront__get_file"],
+  );
+  assert(other.ok);
+  assertEquals(Object.keys(other.forkTools), ["veryfront__get_file"]);
+});
+
+it("child denials of a renamed platform tool leave a project tool with the other name alone", () => {
+  const platform = markTrustedHostToolProvenance({ description: "Platform" });
+  const project = { description: "Project" };
+  for (
+    const [denied, other] of [
+      ["read_sandbox_file", "get_sandbox_file"],
+      ["get_sandbox_file", "read_sandbox_file"],
+    ]
+  ) {
+    // A bare request may be a project tool, so only its exact name is denied here.
+    assertEquals(
+      defaultHostedInvokeAgentToolInternals.applyChildAgentExecutionConfig({
+        description: "read a file",
+        prompt: "Read the file.",
+        context: {},
+        agent_id: "reader",
+        tools: [other!, `veryfront__${other}`, denied!, `veryfront__${denied}`],
+      }, { system: "Read files.", deniedToolNames: [denied!], mcpServers: [] }).tools,
+      [other!],
+    );
+
+    // With a project tool under the other name, only the exact name is excluded.
+    assertEquals(
+      [...defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied!], {
+        ok: true,
+        forkTools: { [other!]: project, [`veryfront__${other}`]: platform },
+      })],
+      [denied!, `veryfront__${denied}`, `veryfront__${other}`],
+    );
+    // Without one, the other name names the denied platform tool.
+    assertEquals(
+      [...defaultHostedInvokeAgentToolInternals.forkExcludedToolNames([denied!], {
+        ok: true,
+        forkTools: { [`veryfront__${other}`]: platform },
+      })],
+      [denied!, other!, `veryfront__${denied}`, `veryfront__${other}`],
+    );
+    // The platform tool is removed under both names and the project tool stays.
+    const filtered = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        [other!]: project,
+        [`veryfront__${other}`]: platform,
+        [`veryfront__${denied}`]: platform,
+      },
+    }, [denied!]);
+    assert(filtered.ok);
+    assertEquals(Object.keys(filtered.forkTools), [other!]);
+    // A project tool that carries the written name does not keep the platform tool enabled.
+    const collided = defaultHostedInvokeAgentToolInternals.withoutDeniedForkTools({
+      ok: true,
+      forkTools: {
+        [denied!]: project,
+        [`veryfront__${other}`]: platform,
+        [`veryfront__${denied}`]: platform,
+      },
+    }, [denied!]);
+    assert(collided.ok);
+    assertEquals(Object.keys(collided.forkTools), []);
   }
 });

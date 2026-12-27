@@ -1,7 +1,8 @@
 ---
 title: "veryfront/middleware"
 description: "CORS, rate limiting, logging, and timeout middleware."
-order: 23
+order: 24
+status: stable
 ---
 
 ## Import

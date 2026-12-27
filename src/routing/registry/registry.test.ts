@@ -9,6 +9,7 @@ import {
 } from "#veryfront/errors/error-registry.ts";
 import { createSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
 import { __registerLogRecordEmitter, refreshLoggerConfig } from "#veryfront/utils/logger/logger.ts";
+import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
@@ -445,6 +446,37 @@ describe("routing/registry/RouteRegistry", () => {
       const body = await result?.json() as { type?: string; title?: string; category?: string };
       assertEquals(body.type?.includes("unknown-error"), true);
       assertEquals(body.category, "GENERAL");
+    });
+
+    it("answers 499 and logs no error when the client disconnected", async () => {
+      const levels: string[] = [];
+      __registerLogRecordEmitter((entry) => levels.push(entry.level));
+      try {
+        const registry = new RouteRegistry();
+        registry.register({
+          metadata: { name: "aborted", priority: 100 },
+          handle: () => Promise.reject(createClientDisconnectedError()),
+        });
+
+        const result = await registry.execute(makeReq(), makeCtx());
+
+        assertEquals(result?.status, 499);
+        assertEquals(levels.includes("error"), false);
+      } finally {
+        __registerLogRecordEmitter(null);
+      }
+    });
+
+    it("keeps a look-alike abort error from a handler a 500", async () => {
+      const registry = new RouteRegistry();
+      registry.register({
+        metadata: { name: "look-alike", priority: 100 },
+        handle: () => Promise.reject(new DOMException("HTTP client disconnected", "AbortError")),
+      });
+
+      const result = await registry.execute(makeReq(), makeCtx());
+
+      assertEquals(result?.status, 500);
     });
 
     it("should return RFC 9457 response with correct slug for VeryfrontError", async () => {

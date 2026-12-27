@@ -106,8 +106,26 @@ export function useChatContextOptional(): ChatContextValue | null {
   return React.useContext(ChatContext);
 }
 
-/** Render chat context provider. */
-export const ChatContextProvider = ChatContext.Provider;
+/**
+ * Render chat context provider. It also hides any row context from an outer
+ * `<Chat.Root>`, so rows under a nested provider read this chat, not the outer
+ * one.
+ */
+export function ChatContextProvider(
+  { value, children }: { value: ChatContextValue; children?: React.ReactNode },
+): React.JSX.Element {
+  return (
+    <ChatContext.Provider value={value}>
+      <ChatRowContext.Provider value={null}>{children}</ChatRowContext.Provider>
+    </ChatContext.Provider>
+  );
+}
+
+/**
+ * Provides the chat context alone. Internal: `<Chat.Root>` renders it with
+ * {@link ChatRowContextProvider} inside.
+ */
+export const ChatRootContextProvider = ChatContext.Provider;
 
 /**
  * What a transcript row reads from the chat: the values that change when a
@@ -118,6 +136,8 @@ export const ChatContextProvider = ChatContext.Provider;
  * context.
  */
 export interface ChatRowContextValue {
+  /** Whether a turn is in flight; changes only when one starts or ends. */
+  isLoading?: boolean;
   status?: ChatStatus;
   streamingMessageId?: string | null;
   /** Id of the last message in the transcript. */
@@ -153,6 +173,7 @@ export function useChatRowContext(): ChatRowContextValue | null {
 
 function toChatRowContextValue(chat: ChatContextValue): ChatRowContextValue {
   return {
+    isLoading: chat.isLoading,
     status: chat.status,
     streamingMessageId: chat.streamingMessageId,
     latestMessageId: chat.messages.at(-1)?.id,

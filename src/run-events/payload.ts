@@ -106,6 +106,17 @@ export const getAgentRunIntegrationConnectionRefusedPayloadSchema = defineRunEve
   })
 );
 
+/**
+ * Payload of a scheduled run that could not act as the person, because none of
+ * their standing consents covers it. Viewers receive both fields.
+ */
+export const getAgentRunDelegationUnavailablePayloadSchema = defineRunEventSchema((v) =>
+  variant(v, "AGENT_RUN_DELEGATION_UNAVAILABLE", {
+    reason: v.enum(["no_covering_consent"]),
+    message: requiredString(v),
+  })
+);
+
 /** Payload of a run that started. */
 export const getRunStartedPayloadSchema = defineRunEventSchema((v) =>
   variant(v, "RUN_STARTED", { runId: optionalString(v) })
@@ -464,6 +475,7 @@ const runEventPayloadSchemasByType = {
   MODEL_CALL_COMPLETED: getModelCallCompletedPayloadSchema,
   AGENT_RUN_DETACHED_ACCEPTED: getAgentRunDetachedAcceptedPayloadSchema,
   AGENT_RUN_INTEGRATION_CONNECTION_REFUSED: getAgentRunIntegrationConnectionRefusedPayloadSchema,
+  AGENT_RUN_DELEGATION_UNAVAILABLE: getAgentRunDelegationUnavailablePayloadSchema,
   UNKNOWN: getUnknownRunEventPayloadSchema,
 };
 

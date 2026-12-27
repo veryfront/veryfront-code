@@ -6,7 +6,7 @@
  *
  * @example
  * ```ts
- * import { readIntegrationThrowableContext } from "veryfront/integrations/diagnostics";
+ * import { readIntegrationThrowableContext } from "veryfront/internal/integrations/diagnostics";
  *
  * const context = readIntegrationThrowableContext(new Error("Operation failed"));
  * console.log(context); // undefined when no validated integration context exists

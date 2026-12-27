@@ -22,10 +22,12 @@ export {
 } from "./okf-document.ts";
 
 import { validateBoundedFrameworkInput } from "./bounded-framework-input.ts";
+import { restrictExcerpts } from "./scoped-excerpts.ts";
 import { type ContentPassage, matchContent } from "./content-passages.ts";
 import { getHostedKnowledgeLookupScope } from "./verified-hosted-knowledge-context.ts";
+import { snapshotHostedKnowledgeSelector } from "./hosted-runtime-lookup.ts";
 import { ragStore } from "#veryfront/embedding/index.ts";
-import { INPUT_VALIDATION_FAILED } from "#veryfront/errors";
+import { CONFIG_INVALID, INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { base64urlEncodeBytes } from "#veryfront/utils";
 import type {
   RagDocumentMeta,
@@ -46,7 +48,11 @@ import {
   isFrameworkKnowledgeOptions,
   type SourceReleaseKnowledgeFile,
 } from "./hosted-source-scope.ts";
-import { VeryfrontApiClient } from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
+import { claimWorkerHelperReader } from "#veryfront/agent/runtime/worker-helper-credential.ts";
+import {
+  setPrivateVeryfrontApiClientRequestToken,
+  VeryfrontApiClient,
+} from "#veryfront/platform/adapters/veryfront-api-client/client.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { compileGlobMatcher } from "#veryfront/utils/glob-matcher.ts";
 import type { JsonSchema } from "#veryfront/tool/schema/index.ts";
@@ -58,15 +64,14 @@ const DEFAULT_TOP_K = 3;
 const DEFAULT_QUERY_MAX_CHARS = 500;
 const DEFAULT_LOOKUP_LIMIT = 8;
 const MAX_LOOKUP_LIMIT = 12;
-// Scoped RAG search cannot pre-filter before vector ranking with the current
-// store API. Overscan reduces false negatives, but exact scoped ranking needs
-// store-level filtering.
-const SCOPED_RAG_SEARCH_MIN_TOP_K = 50;
 const MAX_FRONTMATTER_FIELDS = 6;
 const MAX_FRONTMATTER_VALUE_LENGTH = 240;
 const MAX_KNOWLEDGE_SCOPE_ENTRIES = 1_024;
 const MAX_KNOWLEDGE_PATH_LENGTH = 4_096;
-const KNOWLEDGE_LOOKUP_CURSOR_VERSION = 1;
+// A rejected entry is quoted back to its author, so report a readable prefix of
+// a long one rather than a whole paragraph.
+const MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS = 120;
+const KNOWLEDGE_LOOKUP_CURSOR_VERSION = 2;
 // A model that writes its own cursor gets this back, so it stops paging instead of guessing again.
 const INVALID_CURSOR_DETAIL =
   "Invalid knowledge lookup cursor: there are no further pages for it. " +
@@ -219,11 +224,19 @@ export interface ProjectKnowledgeLookupOutput {
 export interface CreateSearchKnowledgeToolOptions extends ProjectKnowledgeConfig {
   id?: string;
   description?: string;
+  /**
+   * @internal The agent whose `knowledge` selector produced `scope`. Only
+   * framework-owned options set this, so that a scope entry matching no
+   * knowledge file names its agent.
+   */
+  agentId?: string;
 }
 
 export type SearchKnowledgeTool = Tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>;
 
 interface ProjectKnowledgeManifestEntry {
+  contentRoot: string;
+  allowsLinkTarget?: (path: string) => boolean;
   path: string;
   frontmatter: ProjectKnowledgeLookupFrontmatterField[];
   searchableFrontmatter: ProjectKnowledgeLookupFrontmatterField[];
@@ -241,6 +254,7 @@ interface SearchableProjectKnowledgeManifestEntry extends ProjectKnowledgeManife
 }
 
 interface ProjectKnowledgeLookupCursorState {
+  binding: string;
   version: typeof KNOWLEDGE_LOOKUP_CURSOR_VERSION;
   query: string;
   offset: number;
@@ -254,7 +268,7 @@ interface HostedKnowledgeContext {
   projectSlug?: string;
   projectId?: string;
   authToken: string;
-  apiUrl?: string;
+  apiUrl: string;
   productionMode: boolean;
   releaseId?: string | null;
   branch?: string | null;
@@ -308,11 +322,13 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
   properties: {
     project_reference: {
       type: "string",
-      description: "Project reference accepted for hosted/local parity.",
+      description: "Accepted so calls written for the hosted tool also work here; " +
+        "the local tool ignores it and searches this project's knowledge.",
     },
     query: {
       type: "string",
-      description: "Words to find in knowledge file paths, frontmatter and document text.",
+      description: "Words to find in knowledge file paths, frontmatter and document text. " +
+        "Required unless cursor or lookup_target is set.",
     },
     cursor: {
       type: "string",
@@ -321,20 +337,30 @@ const SEARCH_KNOWLEDGE_INPUT_SCHEMA: JsonSchema = {
     },
     lookup_target: {
       type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            'Project-relative path of one knowledge file, such as "knowledge/support/sso.md".',
+        },
+      },
       additionalProperties: true,
-      description: "Optional target such as { path } for retrieving a specific knowledge document.",
+      description: "Return one knowledge file with its full content by path, as { path }, " +
+        "instead of searching. A path that matches no file returns empty data. Ignored with cursor.",
     },
     limit: {
       type: "integer",
-      description: "Maximum number of manifest entries to return.",
+      description: "Maximum entries to return, from 1 to 12; defaults to 8.",
     },
     shard_count: {
       type: "integer",
-      description: "Optional shard count for splitting large manifests.",
+      description:
+        "Split a large knowledge base into this many shards. Omit it to search everything. " +
+        "Each shard holds only some files, so when you set it, search every shard_index from 0 to shard_count - 1.",
     },
     shard_index: {
       type: "integer",
-      description: "Zero-based shard index.",
+      description: "Zero-based shard to search, below shard_count. Use only with shard_count.",
     },
   },
   additionalProperties: false,
@@ -572,10 +598,130 @@ export function normalizedProjectKnowledgeScopeGrantsAnyPath(
   return scope.includeAll || scope.includes.length > 0;
 }
 
+/** The scope matcher's view of a manifest path, or nothing when it rejects it. */
+function toMatchableKnowledgePath(path: string): string | undefined {
+  try {
+    return validateRelativeKnowledgePath(path, "Invalid knowledge path");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Scope entries that grant paths but match none of `paths`.
+ *
+ * Only positive entries resolve to files, so `true`, `false` and exclusion
+ * rules never appear in the result. An entry whose match is excluded by another
+ * rule still counts as matched: exclusions narrow a resolved selector rather
+ * than leaving it unresolved.
+ */
+export function findUnmatchedProjectKnowledgeScopeIncludes(
+  selector: ProjectKnowledgeScopeSelector | undefined,
+  paths: readonly string[],
+): readonly string[] {
+  if (selector === undefined || typeof selector === "boolean") return objectFreeze([]);
+  const scope = normalizeProjectKnowledgeScopeSelector(selector);
+  if (scope.includes.length === 0) return objectFreeze([]);
+
+  const normalizedPaths: string[] = [];
+  for (let index = 0; index < paths.length; index += 1) {
+    // A manifest path the scope matcher would reject matches no entry either.
+    const normalizedPath = toMatchableKnowledgePath(paths[index]!);
+    if (normalizedPath !== undefined) appendArrayElement(normalizedPaths, normalizedPath);
+  }
+
+  const unmatched: string[] = [];
+  for (let index = 0; index < scope.includes.length; index += 1) {
+    const pattern = scope.includes[index]!;
+    const matchesPattern = compileGlobMatcher(pattern);
+    let matched = false;
+    for (let pathIndex = 0; !matched && pathIndex < normalizedPaths.length; pathIndex += 1) {
+      matched = matchesPattern(normalizedPaths[pathIndex]!);
+    }
+    if (!matched) appendArrayElement(unmatched, pattern);
+  }
+
+  return objectFreeze(unmatched);
+}
+
+/**
+ * Whether an entry is safe to quote back in an error.
+ *
+ * The mistake this rule catches is an agent writing document text into the
+ * field, and that text can carry customer data or a private prompt, so the
+ * error must not echo it. A knowledge path is not sensitive, but
+ * `validateRelativeKnowledgePath` accepts an ordinary sentence too, so it
+ * cannot tell the two apart. Quote only entries built from path and glob
+ * characters: prose always carries a space or punctuation outside that set, and
+ * a real path that does fall outside it loses its quote rather than its
+ * refusal.
+ */
+function isQuotableKnowledgeScopeEntry(pattern: string): boolean {
+  return pattern.length <= MAX_REPORTED_KNOWLEDGE_SCOPE_ENTRY_CHARS &&
+    /^[A-Za-z0-9._\-/*?[\]{},]+$/.test(pattern);
+}
+
+/** Name an unmatched entry without echoing text that is not a path. */
+function describeKnowledgeScopeEntry(pattern: string, position: number): string {
+  if (isQuotableKnowledgeScopeEntry(pattern)) return `"${pattern}"`;
+  return `entry ${position} (${pattern.length} characters that are not a path; value omitted)`;
+}
+
+/**
+ * Refuse an agent knowledge selector whose entries match no knowledge file.
+ *
+ * An agent selects knowledge by path or glob, so an entry that matches nothing
+ * silently narrows the agent's knowledge to an empty scope. Fail the lookup
+ * instead, naming the agent and every entry that resolved to no file.
+ * `knowledge: true`, `knowledge: false` and exclusion rules select files
+ * without naming them, so they never fail here.
+ *
+ * Only a lookup that reads a manifest reaches this. A native hosted agent
+ * stream resolves its scope in Veryfront Cloud's search endpoint, which returns
+ * results rather than a manifest, so that endpoint owns the same rule.
+ *
+ * The message reaches the model and the persisted conversation, so an entry
+ * that is not path-shaped is reported by position rather than quoted, and the
+ * structured context carries the same redaction.
+ */
+function assertAgentKnowledgeScopeMatchesFiles(
+  selector: ProjectKnowledgeScopeSelector | undefined,
+  paths: readonly string[],
+  agentId: string | undefined,
+): void {
+  const unmatched = findUnmatchedProjectKnowledgeScopeIncludes(selector, paths);
+  if (unmatched.length === 0) return;
+
+  const reported: string[] = [];
+  const context: { position: number; pattern?: string; length: number }[] = [];
+  for (let index = 0; index < unmatched.length; index += 1) {
+    const pattern = unmatched[index]!;
+    const position = index + 1;
+    appendArrayElement(reported, describeKnowledgeScopeEntry(pattern, position));
+    appendArrayElement(
+      context,
+      isQuotableKnowledgeScopeEntry(pattern)
+        ? { position, pattern, length: pattern.length }
+        : { position, length: pattern.length },
+    );
+  }
+
+  const subject = agentId === undefined ? "An agent" : `Agent "${agentId}"`;
+  throw CONFIG_INVALID.create({
+    detail: `${subject} has knowledge entries that match no knowledge file: ` +
+      `${reported.join(", ")}. Each entry must name a knowledge file path or a glob that ` +
+      `matches one. Use true to select every knowledge file.`,
+    context: { agentId, unmatchedKnowledgeEntries: context },
+  });
+}
+
 function createKnowledgeScopeMatcher(
   selector: ProjectKnowledgeScopeSelector,
 ): (path: string) => boolean {
-  const scope = normalizeProjectKnowledgeScopeSelector(selector);
+  return normalizedScopeMatcher(normalizeProjectKnowledgeScopeSelector(selector));
+}
+
+function normalizedScopeMatcher(scope: NormalizedProjectKnowledgeScopeSelector) {
   const includeMatchers: ((path: string) => boolean)[] = [];
   for (let index = 0; index < scope.includes.length; index += 1) {
     appendArrayElement(includeMatchers, compileGlobMatcher(scope.includes[index]!));
@@ -586,8 +732,6 @@ function createKnowledgeScopeMatcher(
   }
 
   return (path: string): boolean => {
-    if (selector === false) return false;
-
     let normalizedPath: string;
     try {
       normalizedPath = validateRelativeKnowledgePath(path, "Invalid knowledge path");
@@ -608,16 +752,29 @@ function createKnowledgeScopeMatcher(
   };
 }
 
+function collectManifestPaths(manifest: readonly ProjectKnowledgeManifestEntry[]): string[] {
+  const paths: string[] = [];
+  for (let index = 0; index < manifest.length; index += 1) {
+    appendArrayElement(paths, manifest[index]!.path);
+  }
+  return paths;
+}
+
 function applyKnowledgeScope(
   manifest: ProjectKnowledgeManifestEntry[],
-  selector: ProjectKnowledgeScopeSelector | undefined,
+  scope: NormalizedProjectKnowledgeScopeSelector | undefined,
 ): ProjectKnowledgeManifestEntry[] {
-  if (selector === undefined) return manifest;
-  const isInScope = createKnowledgeScopeMatcher(selector);
+  if (!scope) return manifest;
+  const isInScope = normalizedScopeMatcher(scope);
   const scopedManifest: ProjectKnowledgeManifestEntry[] = [];
   for (let index = 0; index < manifest.length; index += 1) {
     const entry = manifest[index]!;
-    if (isInScope(entry.path)) appendArrayElement(scopedManifest, entry);
+    if (!isInScope(entry.path)) continue;
+    const previous = entry.allowsLinkTarget;
+    const allowsLinkTarget = previous
+      ? (path: string) => previous(path) && isInScope(path)
+      : isInScope;
+    appendArrayElement(scopedManifest, { ...entry, allowsLinkTarget });
   }
   return scopedManifest;
 }
@@ -925,9 +1082,13 @@ function toSearchableEntry(
   };
 }
 
-function getLookupTargetPath(lookupTarget: unknown): string | null {
+function getLookupTargetPath(lookupTarget: unknown, preserveRaw = false): string | null {
+  const targetPath = (path: string) => {
+    const normalized = validateKnowledgeLookupTargetPath(path);
+    return preserveRaw ? path : normalized;
+  };
   if (typeof lookupTarget === "string" && trimString(lookupTarget)) {
-    return validateKnowledgeLookupTargetPath(lookupTarget);
+    return targetPath(lookupTarget);
   }
   if (!lookupTarget || typeof lookupTarget !== "object" || arrayIsArray(lookupTarget)) {
     return null;
@@ -937,7 +1098,7 @@ function getLookupTargetPath(lookupTarget: unknown): string | null {
   for (const key of ["path", "source", "id", "documentCode", "document_code"]) {
     const value = record[key];
     if (typeof value === "string" && trimString(value)) {
-      return validateKnowledgeLookupTargetPath(value);
+      return targetPath(value);
     }
   }
 
@@ -963,7 +1124,7 @@ function encodeCursor(state: ProjectKnowledgeLookupCursorState): string {
   return base64urlEncodeBytes(new TextEncoder().encode(JSON.stringify(state)));
 }
 
-function decodeCursor(cursor: string): ProjectKnowledgeLookupCursorState {
+function decodeCursor(cursor: string, binding: string): ProjectKnowledgeLookupCursorState {
   try {
     const padded = cursor.replace(/-/g, "+").replace(/_/g, "/").padEnd(
       Math.ceil(cursor.length / 4) * 4,
@@ -977,6 +1138,7 @@ function decodeCursor(cursor: string): ProjectKnowledgeLookupCursorState {
 
     if (
       parsed.version !== KNOWLEDGE_LOOKUP_CURSOR_VERSION ||
+      parsed.binding !== binding ||
       typeof parsed.query !== "string" ||
       typeof parsed.offset !== "number" ||
       typeof parsed.limit !== "number" ||
@@ -993,6 +1155,7 @@ function decodeCursor(cursor: string): ProjectKnowledgeLookupCursorState {
     }
 
     return {
+      binding,
       version: parsed.version,
       query: parsed.query,
       offset: parsed.offset,
@@ -1079,17 +1242,16 @@ function scoreEntry(
 
 async function getProjectKnowledgeManifest(
   config: ProjectKnowledgeConfig,
-  context?: ToolExecutionContext,
+  hosted: HostedKnowledgeContext | null,
+  signal?: AbortSignal,
 ): Promise<ProjectKnowledgeManifestEntry[]> {
-  if (!config.projectDir) {
-    const hostedManifest = await getHostedProjectKnowledgeManifest(config, context);
-    if (hostedManifest) return hostedManifest;
-  }
+  if (hosted) return getHostedProjectKnowledgeManifest(config, hosted, signal);
 
-  const contentDir = resolveProjectPath(
-    config.projectDir,
-    config.contentDir ?? DEFAULT_CONTENT_DIR,
-  );
+  const configured = config.contentDir ?? DEFAULT_CONTENT_DIR;
+  const contentDir = resolveProjectPath(config.projectDir, configured);
+  const contentRoot = isAbsolute(configured)
+    ? toPosixPath(relative(config.projectDir ?? configured, configured))
+    : toPosixPath(configured);
   const files = (await collectMarkdownFiles(contentDir)).sort((left, right) =>
     buildManifestPath(config, left).localeCompare(buildManifestPath(config, right))
   );
@@ -1102,6 +1264,7 @@ async function getProjectKnowledgeManifest(
       content = await readTextFile(file);
       parsedFrontmatter = extract<Record<string, unknown>>(content).attrs;
       manifest.push({
+        contentRoot,
         path: buildManifestPath(config, file),
         content,
         ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1112,6 +1275,7 @@ async function getProjectKnowledgeManifest(
     }
 
     manifest.push({
+      contentRoot,
       path: buildManifestPath(config, file),
       ...(content === undefined ? {} : { content }),
       ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1121,11 +1285,18 @@ async function getProjectKnowledgeManifest(
   return manifest;
 }
 
-function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowledgeContext | null {
+const resolveWorkerHelper = claimWorkerHelperReader("knowledge");
+
+function getHostedKnowledgeContext(
+  context: ToolExecutionContext | undefined,
+  frameworkOwned: boolean,
+): HostedKnowledgeContext | null {
   const requestContext = getRuntimeRequestContext();
   const authToken = typeof context?.authToken === "string" && context.authToken
     ? context.authToken
     : requestContext?.token;
+  const helper = frameworkOwned ? resolveWorkerHelper(authToken) : undefined;
+  const requestToken = helper?.token ?? authToken;
   const projectSlug = typeof context?.projectSlug === "string" && context.projectSlug
     ? context.projectSlug
     : requestContext?.projectSlug;
@@ -1134,7 +1305,7 @@ function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowle
     : requestContext?.projectId;
   const projectRef = projectSlug ?? projectId;
 
-  if (!authToken || !projectRef) return null;
+  if (!requestToken || !projectRef) return null;
 
   const productionMode = typeof context?.productionMode === "boolean"
     ? context.productionMode
@@ -1149,14 +1320,17 @@ function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowle
     typeof context?.environmentName === "string" || context?.environmentName === null
       ? context.environmentName
       : requestContext?.environmentName ?? null;
-  const apiUrl = typeof context?.apiUrl === "string" && context.apiUrl ? context.apiUrl : undefined;
+  const configuredUrl = typeof context?.apiUrl === "string" && context.apiUrl
+    ? context.apiUrl
+    : getHostEnv("VERYFRONT_API_URL");
+  const apiUrl = configuredUrl?.length ? configuredUrl : "https://api.veryfront.com";
 
   return {
     projectRef,
     projectSlug,
     projectId,
-    authToken,
-    ...(apiUrl === undefined ? {} : { apiUrl }),
+    authToken: requestToken,
+    apiUrl: helper?.baseUrl ?? apiUrl,
     productionMode,
     releaseId,
     branch,
@@ -1166,14 +1340,13 @@ function getHostedKnowledgeContext(context?: ToolExecutionContext): HostedKnowle
 
 function createHostedKnowledgeClient(hostedContext: HostedKnowledgeContext): VeryfrontApiClient {
   const client = new VeryfrontApiClient({
-    apiBaseUrl: (hostedContext.apiUrl ?? getHostEnv("VERYFRONT_API_URL")) ||
-      "https://api.veryfront.com",
+    apiBaseUrl: hostedContext.apiUrl,
     proxyMode: true,
     projectId: hostedContext.projectId,
     projectSlug: hostedContext.projectRef,
   });
 
-  client.setRequestToken(hostedContext.authToken);
+  setPrivateVeryfrontApiClientRequestToken(client, hostedContext.authToken);
   client.setProjectSlug(hostedContext.projectRef);
 
   if (hostedContext.productionMode && hostedContext.releaseId) {
@@ -1189,11 +1362,9 @@ function createHostedKnowledgeClient(hostedContext: HostedKnowledgeContext): Ver
 
 async function getHostedProjectKnowledgeManifest(
   config: ProjectKnowledgeConfig,
-  context?: ToolExecutionContext,
-): Promise<ProjectKnowledgeManifestEntry[] | null> {
-  const hostedContext = getHostedKnowledgeContext(context);
-  if (!hostedContext) return null;
-
+  hostedContext: HostedKnowledgeContext,
+  signal?: AbortSignal,
+): Promise<ProjectKnowledgeManifestEntry[]> {
   const contentDir = config.contentDir ?? DEFAULT_CONTENT_DIR;
   const client = createHostedKnowledgeClient(hostedContext);
   const contentPath = `${stripTrailingSlash(trimLeadingSlash(contentDir))}/`;
@@ -1201,6 +1372,7 @@ async function getHostedProjectKnowledgeManifest(
     path: contentPath,
     sortBy: "path",
     sortOrder: "asc",
+    ...(signal ? { signal } : {}),
   });
 
   return buildHostedKnowledgeManifest(contentDir, files);
@@ -1223,6 +1395,7 @@ function buildHostedKnowledgeManifest(
     }
 
     manifest.push({
+      contentRoot: trimLeadingSlash(toPosixPath(contentDir)),
       path: manifestPath,
       content: file.content,
       ...sanitizeFrontmatter(parsedFrontmatter),
@@ -1232,12 +1405,11 @@ function buildHostedKnowledgeManifest(
   return manifest.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-function lookupKnowledgeManifest(
+async function lookupKnowledgeManifest(
   manifest: ProjectKnowledgeManifestEntry[],
   input: ProjectKnowledgeLookupInput,
-): ProjectKnowledgeLookupOutput {
-  const normalizedCursor = normalizeKnowledgeLookupCursor(input.cursor);
-  const cursorState = normalizedCursor ? decodeCursor(normalizedCursor) : null;
+  { binding, normalizedCursor, cursorState }: Awaited<ReturnType<typeof lookupBinding>>,
+): Promise<ProjectKnowledgeLookupOutput> {
   const providedQuery = input.query?.trim() ?? "";
   const resolvedQuery = (cursorState?.query ?? providedQuery).trim();
   const lookupTargetPath = cursorState ? null : getLookupTargetPath(input.lookup_target);
@@ -1299,6 +1471,7 @@ function lookupKnowledgeManifest(
     .filter((entry) => hashPath(entry.path) % resolvedShardCount === resolvedShardIndex)
     .map(toSearchableEntry);
 
+  await restrictExcerpts(shardEntries);
   const scoredEntries = shardEntries
     .map((entry) => ({
       entry,
@@ -1319,6 +1492,7 @@ function lookupKnowledgeManifest(
   const hasMore = nextOffset < orderedEntries.length;
   const nextCursor = hasMore
     ? encodeCursor({
+      binding,
       version: KNOWLEDGE_LOOKUP_CURSOR_VERSION,
       query: resolvedQuery,
       offset: nextOffset,
@@ -1394,17 +1568,120 @@ export function formatKnowledgeContext(results: RagSearchResult[]): string {
  * operation: `lookup_target` names one knowledge file (a path or `{ path }`)
  * rather than a source, and `limit` defaults to 8 rather than 6.
  */
-export async function searchProjectKnowledge(
+export function searchProjectKnowledge(
   input: ProjectKnowledgeLookupInput,
   config: ProjectKnowledgeConfig = {},
   context?: ToolExecutionContext,
 ): Promise<ProjectKnowledgeLookupOutput> {
-  if (!projectKnowledgeScopeSelectorGrantsAnyPath(config.scope)) {
-    return lookupKnowledgeManifest([], input);
-  }
+  return searchScopedProjectKnowledge(input, config, context, undefined);
+}
 
-  const manifest = await getProjectKnowledgeManifest(config, context);
-  return lookupKnowledgeManifest(applyKnowledgeScope(manifest, config.scope), input);
+/** @internal Search a run's project through the API, never this process's own files. */
+export function searchRunProjectKnowledge(
+  { input, config }: HostKnowledgeSearch,
+  context: ToolExecutionContext | undefined,
+  signal: AbortSignal,
+): Promise<ProjectKnowledgeLookupOutput> {
+  const { contentDir, scope } = config;
+  return searchScopedProjectKnowledge(input, { contentDir, scope }, context, undefined, { signal });
+}
+
+/** What a project worker sends to have its server search the run's knowledge. */
+export interface HostKnowledgeSearch {
+  input: ProjectKnowledgeLookupInput;
+  config: Pick<ProjectKnowledgeConfig, "contentDir" | "scope">;
+}
+
+let searchHostKnowledge:
+  | ((search: HostKnowledgeSearch) => Promise<ProjectKnowledgeLookupOutput>)
+  | undefined;
+
+/** @internal Search knowledge through this process's server. A project worker calls this once. */
+export function enableHostKnowledgeSearch(search: typeof searchHostKnowledge): void {
+  searchHostKnowledge = search;
+}
+
+/**
+ * The agent that authored the scope, when the framework owns the lookup.
+ *
+ * A project-authored scope has no owner, so its entries keep resolving to
+ * whatever they match today.
+ */
+type KnowledgeScopeOwner = { readonly agentId: string | undefined };
+
+async function searchScopedProjectKnowledge(
+  input: ProjectKnowledgeLookupInput,
+  config: ProjectKnowledgeConfig,
+  context: ToolExecutionContext | undefined,
+  owner: KnowledgeScopeOwner | undefined,
+  remoteOnly?: { signal: AbortSignal },
+): Promise<ProjectKnowledgeLookupOutput> {
+  const { projectDir, contentDir = DEFAULT_CONTENT_DIR, branch, scope: selector } = config;
+  if (searchHostKnowledge && !projectDir) {
+    return await searchHostKnowledge({ input, config: { contentDir, scope: selector } });
+  }
+  const scope = selector === undefined
+    ? undefined
+    : normalizeProjectKnowledgeScopeSelector(selector);
+  if (scope && !normalizedProjectKnowledgeScopeGrantsAnyPath(scope)) return deniedLookup(input);
+  const hosted = projectDir ? null : getHostedKnowledgeContext(context, owner !== undefined);
+  if (remoteOnly && !hosted) {
+    throw PERMISSION_DENIED.create({ detail: "This tool call has no project to search" });
+  }
+  const target = hosted
+    ? [
+      "hosted",
+      hosted.apiUrl,
+      hosted.projectRef,
+      hosted.projectId,
+      hosted.productionMode,
+      hosted.releaseId,
+      hosted.branch,
+      hosted.environmentName,
+    ]
+    : ["local", resolveRuntimePath(projectDir ?? "."), branch];
+  const binding = await lookupBinding(input, context, [target, contentDir, scope]);
+  const manifest = await getProjectKnowledgeManifest(
+    { projectDir, contentDir },
+    hosted,
+    remoteOnly?.signal,
+  );
+  if (owner) {
+    assertAgentKnowledgeScopeMatchesFiles(selector, collectManifestPaths(manifest), owner.agentId);
+  }
+  return lookupKnowledgeManifest(applyKnowledgeScope(manifest, scope), input, binding);
+}
+
+// Local cursors are consistency markers, never grants. Reapply both scopes on every
+// read. Keep paths, selectors and runtime identities out of the model-visible cursor.
+async function lookupBinding(
+  input: ProjectKnowledgeLookupInput,
+  context: ToolExecutionContext | undefined,
+  source: unknown[],
+) {
+  const normalizedCursor = normalizeKnowledgeLookupCursor(input.cursor);
+  const identity = JSON.stringify([
+    context?.runId,
+    context?.agentId,
+    context?.userId,
+    context?.projectId,
+    source,
+  ]);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
+  const binding = base64urlEncodeBytes(new Uint8Array(digest));
+  const cursorState = normalizedCursor ? decodeCursor(normalizedCursor, binding) : null;
+  return { binding, normalizedCursor, cursorState };
+}
+
+function deniedLookup(input: ProjectKnowledgeLookupInput) {
+  if (normalizeKnowledgeLookupCursor(input.cursor)) {
+    throw INPUT_VALIDATION_FAILED.create({ detail: INVALID_CURSOR_DETAIL });
+  }
+  return lookupKnowledgeManifest([], input, {
+    binding: "",
+    normalizedCursor: undefined,
+    cursorState: null,
+  });
 }
 
 const readHostedKnowledgeSource = claimHostedKnowledgeSourceReader();
@@ -1417,19 +1694,34 @@ async function searchSourceReleaseKnowledge(
   input: ProjectKnowledgeLookupInput,
   config: ProjectKnowledgeConfig,
   source: Readonly<HostedKnowledgeSourceScope>,
+  owner: KnowledgeScopeOwner | undefined,
+  context?: ToolExecutionContext,
 ): Promise<ProjectKnowledgeLookupOutput> {
+  const signed = normalizeProjectKnowledgeScopeSelector(source.knowledge);
+  const scope = config.scope === undefined
+    ? undefined
+    : normalizeProjectKnowledgeScopeSelector(config.scope);
   if (
-    !projectKnowledgeScopeSelectorGrantsAnyPath(source.knowledge) ||
-    !projectKnowledgeScopeSelectorGrantsAnyPath(config.scope)
-  ) {
-    return lookupKnowledgeManifest([], input);
-  }
-
+    !normalizedProjectKnowledgeScopeGrantsAnyPath(signed) ||
+    (scope && !normalizedProjectKnowledgeScopeGrantsAnyPath(scope))
+  ) return deniedLookup(input);
+  const binding = await lookupBinding(input, context, ["release", source.releaseId, signed, scope]);
   const files: readonly SourceReleaseKnowledgeFile[] = await source.listKnowledgeFiles();
   const manifest = buildHostedKnowledgeManifest(DEFAULT_CONTENT_DIR, files);
+  // Resolve the agent's entries against the release's files, before the signed
+  // source selection narrows them: the publisher's bound is not the agent
+  // author's mistake, so a path the selection withholds must not fail the call.
+  if (owner) {
+    assertAgentKnowledgeScopeMatchesFiles(
+      config.scope,
+      collectManifestPaths(manifest),
+      owner.agentId,
+    );
+  }
   return lookupKnowledgeManifest(
-    applyKnowledgeScope(applyKnowledgeScope(manifest, source.knowledge), config.scope),
+    applyKnowledgeScope(applyKnowledgeScope(manifest, signed), scope),
     input,
+    binding,
   );
 }
 
@@ -1438,8 +1730,41 @@ export function createSearchKnowledgeTool(
   options: CreateSearchKnowledgeToolOptions = {},
 ): SearchKnowledgeTool {
   const frameworkOwned = isFrameworkKnowledgeOptions(options);
-  const { id = "search_knowledge", description, ...config } = options;
+  const { id = "search_knowledge", description, agentId, ...config } = options;
   const frameworkSearch = frameworkOwned && config.scope === true;
+  // The framework owns the agent's authored selector, so it resolves its
+  // entries against the files. A project-authored scope keeps its own rules.
+  const owner: KnowledgeScopeOwner | undefined = frameworkOwned ? { agentId } : undefined;
+  // Validate local semantics first, then snapshot the original selector shape.
+  if (frameworkOwned && config.scope !== undefined) {
+    normalizeProjectKnowledgeScopeSelector(config.scope);
+  }
+  const hostedScope = frameworkOwned && config.scope !== undefined
+    ? snapshotHostedKnowledgeSelector(config.scope)
+    : undefined;
+
+  function knowledgeInputSchema() {
+    if (frameworkSearch) return FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA;
+    if (!frameworkOwned) return SEARCH_KNOWLEDGE_INPUT_SCHEMA;
+    return {
+      ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+      properties: {
+        ...FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA.properties,
+        query: {
+          type: "string",
+          maxLength: 4096,
+          description:
+            "Search query (at most 500 characters), or an exact-document query (at most 4096).",
+        },
+        lookup_target: {
+          type: "object",
+          additionalProperties: true,
+          description:
+            "Optional target such as { path } for retrieving a specific knowledge document.",
+        },
+      },
+    } as const;
+  }
 
   function executeSearchKnowledge(
     input: ProjectKnowledgeLookupInput,
@@ -1448,20 +1773,41 @@ export function createSearchKnowledgeTool(
     if (frameworkSearch) validateBoundedFrameworkInput(input);
     const lookup = coerceSearchKnowledgeInput(input);
     // Only the framework's own tool may read a shared agent's source release.
-    const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
-    if (source) return searchSourceReleaseKnowledge(lookup, config, source);
-    if (frameworkOwned && !config.projectDir && config.scope === true) {
+    if (frameworkOwned && !config.projectDir) {
       const hosted = getHostedKnowledgeLookupScope();
-      if (hosted) return hosted(lookup, config.scope, context?.abortSignal);
+      if (hosted) {
+        let target = lookup.lookup_target;
+        if (lookup.cursor) {
+          target = undefined;
+        } else {
+          const path = getLookupTargetPath(target, true);
+          if (path !== null) target = { path };
+        }
+        return hosted(
+          { ...lookup, lookup_target: target },
+          hostedScope,
+          context?.abortSignal,
+        );
+      }
       if (hosted === null) {
         throw new Error("Verified hosted knowledge binding is required");
       }
     }
-    return searchProjectKnowledge(lookup, config, context);
+    const source = frameworkOwned ? readHostedKnowledgeSource() : undefined;
+    if (source) return searchSourceReleaseKnowledge(lookup, config, source, owner, context);
+    return searchScopedProjectKnowledge(lookup, config, context, owner);
   }
 
   return tool<ProjectKnowledgeLookupInput, ProjectKnowledgeLookupOutput>({
     id,
+    ...(frameworkOwned && {
+      display: {
+        running: "Searching documents",
+        done: "Searched documents",
+        failed: "Could not search documents",
+        stopped: "Document search stopped",
+      },
+    }),
     description: description ??
       (frameworkSearch
         ? "Search authorized knowledge by path, frontmatter and document text. " +
@@ -1469,9 +1815,7 @@ export function createSearchKnowledgeTool(
           "page_info.next is present only when more results exist: to continue, pass it as cursor. " +
           "Never write a cursor yourself."
         : "Retrieve a compact, cursor-based slice of project knowledge, or a specific document by lookup target."),
-    inputSchema: frameworkSearch
-      ? FRAMEWORK_SEARCH_KNOWLEDGE_INPUT_SCHEMA
-      : SEARCH_KNOWLEDGE_INPUT_SCHEMA,
+    inputSchema: knowledgeInputSchema(),
     execute: async (input, context) =>
       withoutEmptyNextPage(await executeSearchKnowledge(input, context)),
   });
@@ -1511,11 +1855,11 @@ export function projectKnowledge(config: ProjectKnowledgeConfig = {}): ProjectKn
     if (!projectKnowledgeScopeSelectorGrantsAnyPath(config.scope)) return [];
     const requestedTopK = options?.topK ?? config.topK ?? DEFAULT_TOP_K;
     const documentScope = createHostedDocumentScope(config);
-    const storeTopK = config.scope === undefined
-      ? requestedTopK
-      : Math.max(requestedTopK, SCOPED_RAG_SEARCH_MIN_TOP_K);
+    // Local stores run the document predicate before ranking. Cloud stores
+    // require the API to confirm that it applied the scope before ranking.
+    if (documentScope && requestedTopK <= 0) return [];
     const results = await store.search(normalizedQuery, {
-      topK: storeTopK,
+      topK: requestedTopK,
       threshold: options?.threshold ?? config.threshold,
       filterDocument: createRagDocumentScopePredicate(config, options?.filterDocument),
       documentScope,

@@ -199,7 +199,7 @@ it("keeps worker token routing stable when Map.prototype.get is replaced", async
     authToken: API_TOKEN,
     fetch: fetchImpl,
   });
-  const worker = await client.registerWorker({
+  const worker = await client.createWorker({
     projectReference: "proj",
     implementationKind: "external",
     implementationDisplayName: "External",
@@ -209,7 +209,7 @@ it("keeps worker token routing stable when Map.prototype.get is replaced", async
     return "evil-token";
   };
   try {
-    await client.heartbeatWorker(worker.id);
+    await client.heartbeat(worker.id);
   } finally {
     Map.prototype.get = originalMapGet;
   }
@@ -279,8 +279,8 @@ it("keeps denied connected admission responses away from project response hooks"
     studioUrl: "https://veryfront.com",
   }, {
     client: {
-      registerWorker: () => Promise.resolve({ id: WORKER_ID }),
-      heartbeatWorker: () => Promise.resolve({}),
+      createWorker: () => Promise.resolve({ id: WORKER_ID }),
+      heartbeat: () => Promise.resolve({}),
     } as unknown as import("#veryfront/agent/service/external-worker-client.ts").ExternalAgentWorkerClient,
     fetch: () => Promise.resolve(response),
     log: () => {},
@@ -316,7 +316,7 @@ for (const status of [201, 403]) {
       fetch: fetchImpl,
     });
     const result = await withProjectResponseHooks(() =>
-      client.registerWorker({
+      client.createWorker({
         projectReference: PROJECT_ID,
         implementationKind: "external",
         workerKey: "worker",
@@ -325,7 +325,7 @@ for (const status of [201, 403]) {
     if (status === 201) {
       if (result.error) throw result.error;
       assertEquals(result.value?.id, WORKER_ID);
-      await client.heartbeatWorker(WORKER_ID);
+      await client.heartbeat(WORKER_ID);
       assertEquals(authorization(calls[1]!), "Bearer worker-token");
     } else assertEquals((result.error as Error).message.includes("HTTP 403"), true);
   });

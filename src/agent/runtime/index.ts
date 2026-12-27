@@ -1,4 +1,13 @@
-import { MAX_RUNTIME_PROVIDER_STREAM_RETRIES } from "./provider-stream-retry-policy.ts";
+import {
+  type SnapshotAgentToolApprovalRule,
+  snapshotAgentToolApprovalRules,
+} from "../tool-approval-rules.ts";
+import {
+  MAX_RUNTIME_PROVIDER_STREAM_RETRIES,
+  resolveRuntimeProviderStreamRetryDelayMs,
+} from "./provider-stream-retry-policy.ts";
+import { performanceMonotonicClock } from "../streaming/lifecycle/clock.ts";
+import { sleep } from "#veryfront/utils/sleep.ts";
 import {
   MAX_STEPS_REACHED_METADATA_KEY,
   normalizeRunStepCount,
@@ -8,6 +17,7 @@ import {
 } from "./run-step-budget.ts";
 import {
   introduceToolCallOccurrence,
+  runWithResumedToolCallDispatch,
   runWithToolCallOccurrenceDispatch,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
 import {
@@ -29,12 +39,15 @@ import {
   agentManualPauseBoundary,
   type AgentPauseCheckpoint,
   isAgentManualPauseBoundary,
+  MAX_AGENT_PAUSE_CHECKPOINT_BYTES,
+  measureAgentPauseContinuationBytes,
   parseAgentPauseCheckpoint,
 } from "./manual-pause.ts";
 import { getAgentRuntimeToolCallPart } from "./message-adapter.ts";
 import {
   admitTerminalDispatch,
   createTerminalRunControl,
+  inheritTerminalRunControl,
   isTerminalRunControlError,
   terminalCompletionResponse,
   terminalDispatchRecord,
@@ -112,7 +125,10 @@ import {
   DURABLE_RUN_EVENT_PERSISTENCE_FAILED,
   isVeryfrontError,
 } from "#veryfront/errors";
-import { readRuntimeProviderStreamFailureCause } from "#veryfront/runtime/provider-stream-error-provenance.ts";
+import {
+  readRuntimeProviderStreamFailureCause,
+  readStreamFailureDiagnosticCause,
+} from "#veryfront/runtime/provider-stream-error-provenance.ts";
 import { generateId } from "#veryfront/utils/id.ts";
 import { detectPlatform, getPlatformCapabilities } from "#veryfront/platform/core-platform.ts";
 import {
@@ -120,6 +136,7 @@ import {
   isProxyWithoutHooks,
 } from "#veryfront/platform/compat/error-introspection.ts";
 import { createAgentMemory, type Memory, NoMemory } from "#veryfront/agent/memory/index.ts";
+import { normalizeEagerLoadingConfig } from "#veryfront/agent/eager-loading-config.ts";
 import { beginMemoryTransaction } from "#veryfront/agent/memory/memory.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -130,8 +147,14 @@ import {
   withSpan,
 } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { setActiveSpanAttributes as setOtelActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { convertToTextGenerationRuntimeRequestMessages } from "./text-generation-runtime-message-converter.ts";
-import { recordOversizedAttachmentsOnRefusal } from "./oversized-attachments.ts";
+import {
+  buildAttachmentContextFromParts,
+  convertToTextGenerationRuntimeRequestMessages,
+} from "./text-generation-runtime-message-converter.ts";
+import {
+  isOversizedAttachment,
+  recordOversizedAttachmentsOnRefusal,
+} from "./oversized-attachments.ts";
 import {
   attachProviderMetadata,
   isProviderReplayDelivered,
@@ -146,8 +169,13 @@ import {
   createRuntimeMcpSourceCleanup,
   getRuntimeRemoteToolSources,
   getRuntimeUnavailableOptionalRemoteTools,
+  isInlineMcpServersBlocked,
+  reportBlockedInlineMcpServers,
 } from "./mcp-server-tool-sources.ts";
-import { runWithRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
+import {
+  runWithInlineMcpServersBlocked,
+  runWithRuntimeRemoteToolSources,
+} from "./remote-tool-source-context.ts";
 import {
   hasRuntimeObservationCapability,
   type RuntimeObservationCapability,
@@ -166,7 +194,11 @@ import {
   withRuntimeProviderStreamErrorProvenance,
 } from "./chat-stream-handler.ts";
 import { StreamLifecycleFailure } from "#veryfront/agent/streaming/lifecycle/index.ts";
+import { createRepeatedToolDiscoveryGuard, rediscoveredTool } from "./repeated-tool-discovery.ts";
 import { repairToolCall } from "./repair-tool-call.ts";
+import { createSensitiveToolInputs, type SensitiveToolInputs } from "./sensitive-tool-inputs.ts";
+import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
+import { readSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import { MiddlewareChain } from "../middleware/chain.ts";
 import {
   getTurnInputValidator,
@@ -240,6 +272,7 @@ import {
   validateRuntimeSkillBootstrapResult,
 } from "./skill-bootstrap.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
+import { collectToolDisplays } from "#veryfront/tool/display.ts";
 import {
   prepareFrameworkSkillBootstrap,
   runWithFrameworkSkillBootstrap,
@@ -254,6 +287,7 @@ import {
 } from "./empty-response-recovery.ts";
 import {
   closeAgentConfigToolSelector,
+  getChildToolBoundary,
   getProviderReplayInvokeAgentToolCallsSchema,
   getRuntimeAllowedRemoteTools,
   getRuntimeForwardedIntegrationToolDefs,
@@ -318,6 +352,7 @@ import {
 } from "#veryfront/integrations/source-policy.ts";
 import { runWithRemoteIntegrationToolDiscoveryScope } from "#veryfront/integrations/remote-tools.ts";
 import {
+  isFinalAnswerStep,
   prepareAgentRuntimeStep,
   resolveStepToolChoice,
   startsUserTurn,
@@ -331,6 +366,7 @@ import {
   type DeferredToolSummary,
   flattenSystemInstructions,
   hasRuntimeToolInventory,
+  withDeferredToolGroups,
   withRuntimeToolInventory,
 } from "./tool-inventory.ts";
 import {
@@ -374,7 +410,10 @@ export {
 } from "./provider-tool-compat.ts";
 export { accumulateUsage, getMaxSteps, normalizeInput } from "./input-utils.ts";
 export { createStreamState, processStream } from "./chat-stream-handler.ts";
-import { resolveStreamLifecycleModeFromEnv } from "./stream-lifecycle-mode.ts";
+import {
+  resolveStreamLifecycleModeFromEnv,
+  type StreamLifecycleMode,
+} from "./stream-lifecycle-mode.ts";
 export type {
   ChatStreamCallbacks,
   ChatStreamState,
@@ -408,6 +447,8 @@ import { closeSSEStream, generateMessageId, sendSSE } from "./sse-utils.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
+  getToolDisplay,
+  getToolSensitiveArguments,
   isDynamicTool,
   resolveConfiguredTool,
   type ToolConfigEntry,
@@ -440,8 +481,11 @@ import {
   resolveAgentModelTransport,
   type ResolvedModelTransport,
   revokeModelRuntimeResolver,
+  routeModelRuntimeResolver,
 } from "./model-transport.ts";
+import { readReceivedCatalogScopeForModel } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { createProjectRunInferenceModelResolver } from "./project-run-inference-credential.ts";
+import { resolveHostManagedModel } from "./host-model-resolver.ts";
 import { buildRuntimeUsageTraceAttributes, type RuntimeUsageTraceInput } from "./trace-usage.ts";
 import {
   pickDefinedUsageFields,
@@ -454,8 +498,8 @@ import {
   listToolExposure,
   loadToolExposureNames,
   parseToolSearchNames,
+  readListedToolExposureContract,
   readStepToolExposure,
-  readToolExposureContract,
   reserveStepToolNames,
   searchToolExposure,
   searchToolExposureMetadata,
@@ -470,6 +514,8 @@ import {
   type ToolSearchMatch,
   type ToolSearchResult,
 } from "./tool-exposure.ts";
+import { startupModelTools } from "./startup-model-tools.ts";
+import { withToolSignatures } from "./tool-signature.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { createToolResultContext, type ToolResultContext } from "./tool-result-context.ts";
 import {
@@ -482,6 +528,7 @@ import {
   enforceProviderRequestBudget,
   inspectProviderRequestBudget,
   memoizeRequestBudgetInspection,
+  type ProviderRequestBudgetInput,
   type ServedRequestLimit,
 } from "./final-request-budget.ts";
 import { projectHistoricalToolResultsForBudget } from "./aggregate-tool-result-projection.ts";
@@ -721,6 +768,7 @@ const PROVIDER_VISIBLE_MESSAGE_PART_FIELDS = [
   "title",
   "mediaType",
   "filename",
+  "estimatedTokens",
   "uploadId",
   "upload_id",
   "uploadPath",
@@ -1235,27 +1283,150 @@ function hasRetryableProviderCause(error: unknown): boolean {
   return false;
 }
 
-function hasRuntimeVisibleStreamProgress(state: ChatStreamState): boolean {
-  return state.accumulatedText.length > 0 || state.reasoningParts.length > 0 ||
+function readProviderStreamRetryAfterMs(error: unknown): unknown {
+  // Active lifecycle mode keeps the provider error beside its failure, not on it.
+  const providerFailure =
+    error instanceof StreamLifecycleFailure && error.lifecycleError.source === "provider"
+      ? readStreamFailureDiagnosticCause(error)
+      : readRuntimeProviderStreamFailureCause(error);
+  if (!providerFailure.found || !isRecord(providerFailure.cause)) return undefined;
+  return ObjectGetOwnPropertyDescriptor(providerFailure.cause, "retryAfterMs")?.value;
+}
+
+/**
+ * Progress a failed attempt made that a replay cannot take back. Reasoning is
+ * excluded: the client has seen it only as closed reasoning blocks, and a replay
+ * opens its own block instead of rewriting them.
+ */
+function hasRuntimeCommittedStreamProgress(state: ChatStreamState): boolean {
+  return state.accumulatedText.length > 0 ||
     state.toolCalls.size > 0 || state.toolResults.length > 0 ||
     state.suppressedToolCalls.length > 0 || state.finishReason !== null ||
     intrinsicArraySome(ObjectValues(state.usage), (value) => value !== undefined && value !== 0);
 }
 
-function shouldRetryRuntimeProviderStreamFailure(input: {
-  error: unknown;
+/**
+ * What one model call's provider attempts have sent to the client. Only
+ * reasoning blocks can precede a replay; every other event commits the call.
+ */
+interface ProviderStreamAttemptOutput {
+  sawNonReasoningEvent: boolean;
+  /** Open reasoning blocks by id, with the observation their start carried. */
+  openReasoningBlocks: Map<string, unknown>;
+  /**
+   * When the last non-empty reasoning delta was sent, or when the call started.
+   * Strict stream watchdogs ignore delimiters and empty deltas, so those do not
+   * count as progress here either.
+   */
+  lastProgressAtMs: number;
+}
+
+function createProviderStreamAttemptOutput(): ProviderStreamAttemptOutput {
+  return {
+    sawNonReasoningEvent: false,
+    openReasoningBlocks: createPrivateMap(),
+    lastProgressAtMs: performanceMonotonicClock.nowMs(),
+  };
+}
+
+function noteProviderStreamAttemptChunk(
+  output: ProviderStreamAttemptOutput,
+  chunk: Uint8Array,
+): void {
+  const payload = createPrivateTextDecoder().decode(chunk);
+  let event:
+    | { type?: unknown; id?: unknown; delta?: unknown; privateRuntimeObservation?: unknown }
+    | undefined;
+  if (privateTextStartsWith(payload, "data: ")) {
+    try {
+      const parsed = privateJsonParse(privateTextSlice(payload, "data: ".length));
+      if (isRecord(parsed)) event = parsed;
+    } catch {
+      event = undefined;
+    }
+  }
+  if (event === undefined || typeof event.id !== "string") {
+    output.sawNonReasoningEvent = true;
+    return;
+  }
+  switch (event.type) {
+    case "reasoning-start":
+      output.openReasoningBlocks.set(event.id, event.privateRuntimeObservation);
+      return;
+    case "reasoning-delta":
+      if (typeof event.delta === "string" && event.delta.length > 0) {
+        output.lastProgressAtMs = performanceMonotonicClock.nowMs();
+      }
+      return;
+    case "reasoning-end":
+      output.openReasoningBlocks.delete(event.id);
+      return;
+    default:
+      output.sawNonReasoningEvent = true;
+  }
+}
+
+/**
+ * Close the reasoning blocks a failed attempt left open. A provider that rejects
+ * its stream mid-reasoning ends the attempt without a `reasoning-end`, and the
+ * replay must not open its own block inside an unterminated one.
+ */
+function closeProviderStreamAttemptReasoning(
+  output: ProviderStreamAttemptOutput,
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+): void {
+  for (const [id, observation] of output.openReasoningBlocks) {
+    sendSSE(controller, encoder, {
+      type: "reasoning-end",
+      id,
+      ...(observation === undefined ? {} : { privateRuntimeObservation: observation }),
+    });
+  }
+}
+
+/**
+ * Give a replay's reasoning blocks their own ids. Providers restart block ids on
+ * every request, and stream consumers treat a repeated id as a replay of the
+ * closed block: they drop its content and the signature on its end event.
+ */
+function rewriteReplayReasoningSseChunkId(
+  chunk: Uint8Array,
+  retryAttempt: number,
+  encoder: TextEncoder,
+): Uint8Array {
+  if (retryAttempt === 0) return chunk;
+  const payload = createPrivateTextDecoder().decode(chunk);
+  if (!privateTextStartsWith(payload, "data: ")) return chunk;
+  let event: unknown;
+  try {
+    event = privateJsonParse(privateTextSlice(payload, "data: ".length));
+  } catch {
+    return chunk;
+  }
+  if (
+    !isRecord(event) || typeof event.id !== "string" ||
+    (event.type !== "reasoning-start" && event.type !== "reasoning-delta" &&
+      event.type !== "reasoning-end")
+  ) {
+    return chunk;
+  }
+  const id = `${event.id}:retry:${retryAttempt}`;
+  return encodePrivateText(`data: ${privateJsonStringify({ ...event, id })}\n\n`, encoder);
+}
+
+function canReplayProviderStream(input: {
   state: ChatStreamState;
   attempts: number;
   abortSignal: AbortSignal | undefined;
   hasUsageProgress: boolean;
-  hasEmittedStreamEvent: boolean;
+  attemptOutput: ProviderStreamAttemptOutput;
 }): boolean {
   return input.attempts < MAX_RUNTIME_PROVIDER_STREAM_RETRIES &&
     (input.abortSignal === undefined || !isAbortSignalAborted(input.abortSignal)) &&
-    hasRetryableProviderCause(input.error) &&
     !input.hasUsageProgress &&
-    !input.hasEmittedStreamEvent &&
-    !hasRuntimeVisibleStreamProgress(input.state);
+    !input.attemptOutput.sawNonReasoningEvent &&
+    !hasRuntimeCommittedStreamProgress(input.state);
 }
 
 function isTextSseChunk(chunk: Uint8Array): boolean {
@@ -1757,6 +1928,15 @@ function buildGeneratedAssistantMessage(
 
 const TOOL_SEARCH_NEXT_STEP_NAME_LIMIT = 5;
 
+function toolSearchMissNextStep(
+  result: ToolSearchResult | ToolMetadataSearchResult,
+  fallback: string,
+): string {
+  return ObjectHasOwn(result, "suggestedGroup")
+    ? `No executable tool matched. Try veryfront__tool_search with query: "${result.suggestedGroup}".`
+    : fallback;
+}
+
 function toolSearchLoadedNextStep(matches: readonly ToolSearchMatch[]): string {
   let names = "";
   let listed = 0;
@@ -1902,12 +2082,21 @@ function executeFrameworkToolSearch(input: {
       available,
     });
     reserveAvailable(result.matches);
+    let nextStep = result.miss
+      ? toolSearchMissNextStep(
+        result,
+        "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name.",
+      )
+      : "Signatures summarize inputs. Call available tools directly. To load a deferred tool for the next step, pass its exact name as query.";
+    if (result.remaining !== undefined && result.remaining > 0) {
+      nextStep +=
+        " More group members remain. Use inventory: 'all' and its nextCursor to browse the remaining authorized names, or query this group to load successive batches.";
+    }
     return {
       result: {
         ...result,
-        nextStep: result.miss
-          ? "No executable tool matched. Use inventory to browse authorized tool names. A project resource title is not a tool name."
-          : "These are metadata matches, not input contracts. Call an available tool directly, or use schema with one exact deferred name to read its input schema and load it for the next step.",
+        matches: withToolSignatures(result.matches, available, deferred),
+        nextStep,
       },
       checkpoint: checkpoint(),
     };
@@ -1917,7 +2106,7 @@ function executeFrameworkToolSearch(input: {
     if (typeof name !== "string" || !name) {
       throw new Error("veryfront__tool_search schema requires one exact tool name string");
     }
-    const contract = readToolExposureContract({ name, authorized: input.plan.authorized });
+    const contract = readListedToolExposureContract({ name, authorized: input.plan.authorized });
     if (contract === undefined) {
       return {
         result: {
@@ -2012,7 +2201,11 @@ function executeFrameworkToolSearch(input: {
       step: input.plan,
     });
     return {
-      result: { ...result, nextStep: toolSearchNamesNextStep(result) },
+      result: {
+        ...result,
+        matches: withToolSignatures(result.matches, available, deferred),
+        nextStep: toolSearchNamesNextStep(result),
+      },
       checkpoint: checkpoint(),
     };
   }
@@ -2029,24 +2222,38 @@ function executeFrameworkToolSearch(input: {
     maxLoadedTools: input.plan.maxLoadedTools,
     step: input.plan,
   });
-  const alreadyVisible =
-    filterPrivateArray(result.matches, (match) => match.status === "available")[0];
+  let nextStep: string;
+  if (result.loadedCount > 0) {
+    nextStep = toolSearchLoadedNextStep(result.matches);
+  } else if (somePrivateArray(result.matches, (match) => match.status === "available")) {
+    nextStep =
+      "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it.";
+  } else if (result.notLoaded !== undefined) {
+    nextStep =
+      "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step.";
+  } else if (
+    somePrivateArray(
+      deferred,
+      (tool) => !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
+    )
+  ) {
+    nextStep = toolSearchMissNextStep(
+      result,
+      "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name.",
+    );
+  } else {
+    nextStep = "Continue with the available tools or answer without a tool.";
+  }
+  if (result.remaining !== undefined && result.remaining > 0) {
+    nextStep += result.notLoaded?.length
+      ? " More group members remain, but the current tool limit prevents loading them. Browse inventory: 'all' for their names."
+      : " More group members remain. Repeat this query on the next model step to load the next batch.";
+  }
   return {
     result: {
       ...result,
-      nextStep: alreadyVisible
-        ? "Matching candidates are already available. A search match does not establish that a tool can perform the request; check its contract before calling it."
-        : result.loadedCount > 0
-        ? toolSearchLoadedNextStep(result.matches)
-        : result.notLoaded !== undefined
-        ? "A matching tool could not be loaded within the current tool limit. Continue with the available tools, or load it by exact name in a later step."
-        : somePrivateArray(
-            deferred,
-            (tool) =>
-              !IntrinsicReflectApply(IntrinsicSetHas, input.state.loadedToolNames, [tool.name]),
-          )
-        ? "No executable tool matched this query. Use veryfront__tool_search with inventory: 'all' to browse authorized tool names, then use schema with one exact name. A project resource title is not a tool name."
-        : "Continue with the available tools or answer without a tool.",
+      matches: withToolSignatures(result.matches, available, deferred),
+      nextStep,
     },
     checkpoint: checkpoint(),
   };
@@ -2522,6 +2729,7 @@ type RuntimeStepRequestInput = {
   languageModel: ModelRuntime;
   /** Provider tool-schema rules for this step's model and wire surface. */
   toolSchemaOptions: ReturnType<typeof resolveStepToolSchemaOptions>;
+  broadCatalog: boolean;
   baseSystemPrompt: Parameters<typeof synchronizeRuntimeToolInventory>[0];
   integrationToolDiscovery: Parameters<typeof withIntegrationToolDiscoveryStatus>[1];
   runRuntimeContext: Parameters<typeof withAgentRunRuntimeContext>[1];
@@ -2541,7 +2749,8 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       !input.agentWriteFinalResponseToolGuardEnabled
     ? filterVisibleProviderTools(input.providerTools, visibleToolNames)
     : [];
-  const runtimeTools = convertToolsToRuntimeTools(tools, {
+  const modelTools = startupModelTools(tools, input.plan.bootstrapToolNames);
+  const runtimeTools = convertToolsToRuntimeTools(modelTools, {
     model: input.model,
     ...input.toolSchemaOptions,
     providerTools: stepProviderTools,
@@ -2550,24 +2759,28 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
       input.bootstrapToolNames,
     ),
   });
+  const deferred = input.agentWriteFinalResponseToolGuardEnabled
+    ? filterPrivateArray(
+      input.plan.deferred,
+      (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
+    )
+    : input.plan.deferred;
   const systemPrompt = withIntegrationToolDiscoveryStatus(
-    synchronizeRuntimeToolInventory(
-      input.baseSystemPrompt,
-      runtimeTools,
-      input.agentWriteFinalResponseToolGuardEnabled
-        ? filterPrivateArray(
-          input.plan.deferred,
-          (tool) => shouldHideProjectToolAfterAgentWriteSuccess(tool.name),
-        )
-        : [],
-    ),
+    synchronizeRuntimeToolInventory(input.baseSystemPrompt, runtimeTools, deferred),
     input.integrationToolDiscovery,
   );
+  // A standalone agent has no hosted inventory. Add its map to this request only
+  // so the next step rebuilds it from the tools that are still deferred.
+  const providerPrompt = input.broadCatalog && runtimeTools &&
+      ObjectHasOwn(runtimeTools, TOOL_SEARCH_TOOL_NAME) &&
+      !hasRuntimeToolInventory(input.baseSystemPrompt)
+    ? withDeferredToolGroups(systemPrompt, deferred)
+    : systemPrompt;
   return {
     tools,
     runtimeTools,
     systemPrompt,
-    providerSystemPrompt: withAgentRunRuntimeContext(systemPrompt, input.runRuntimeContext),
+    providerSystemPrompt: withAgentRunRuntimeContext(providerPrompt, input.runRuntimeContext),
     // A server-local runtime fetches attachments from this machine, where a
     // loopback or private-network URL resolves; only a remote provider needs
     // the URL to be reachable from the internet.
@@ -2582,6 +2795,15 @@ function assembleRuntimeStepRequest(input: RuntimeStepRequestInput) {
  * declares them. A model built here names its own catalog; a managed hosted
  * proxy registers no facts, so it reads the catalog its run scope carries.
  */
+/** Catalog scope of a model this process did not build: one it received, else the ambient one. */
+function readUnbuiltModelCatalogScopeKey(languageModel: ModelRuntime) {
+  const received = readReceivedCatalogScopeForModel(languageModel);
+  if (received !== undefined) return received;
+  return languageModel.provider === "veryfront-cloud"
+    ? currentVeryfrontCloudCatalogScopeKey()
+    : undefined;
+}
+
 function readServedModelLimit(
   languageModel: ModelRuntime,
   model: string,
@@ -2589,9 +2811,7 @@ function readServedModelLimit(
   const facts = readVeryfrontCloudModelFacts(languageModel);
   const catalogScopeKey = facts
     ? facts.catalogScopeKey
-    : languageModel.provider === "veryfront-cloud"
-    ? currentVeryfrontCloudCatalogScopeKey()
-    : undefined;
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   if (catalogScopeKey === undefined) return facts?.servedLimit;
   // A settled model keeps the limit it was built with, so a bounded catalog
   // cache evicting its scope cannot turn the budget check off.
@@ -2613,7 +2833,9 @@ function requiresServedModelAdmission(languageModel: ModelRuntime, model: string
   const facts = readVeryfrontCloudModelFacts(languageModel);
   if (!facts && languageModel.provider !== "veryfront-cloud") return false;
   if (readServedModelLimit(languageModel, model) !== undefined) return true;
-  const catalogScopeKey = facts ? facts.catalogScopeKey : currentVeryfrontCloudCatalogScopeKey();
+  const catalogScopeKey = facts
+    ? facts.catalogScopeKey
+    : readUnbuiltModelCatalogScopeKey(languageModel);
   return catalogScopeKey !== undefined && !isVeryfrontCloudCatalogLoadedForScope(catalogScopeKey);
 }
 
@@ -2629,6 +2851,28 @@ const unlimitedServedAdmissions = new WeakSet<TurnProviderRequestAdmission>();
 
 function admitWithoutServedLimit(admission: TurnProviderRequestAdmission): void {
   unlimitedServedAdmissions.add(admission);
+}
+
+/** Project the same upload references for budget inspection, validation and dispatch. */
+function projectOversizedAttachments(messages: Message[], context?: number): Message[] {
+  return mapPrivateArray(messages, (message) => {
+    if (
+      message.role !== "user" ||
+      !somePrivateArray(message.parts, (part) => isOversizedAttachment(part, context))
+    ) {
+      return message;
+    }
+    const parts = filterPrivateArray(
+      message.parts,
+      (part) => !isOversizedAttachment(part, context),
+    );
+    const annotation = buildAttachmentContextFromParts(message.parts, context);
+    if (annotation) pushPrivateArray(parts, { type: "text", text: annotation });
+    const projected = { ...message, parts };
+    propagateSyntheticMessageMarks(message, projected);
+    if (isRuntimeGeneratedUserMessage(message)) markRuntimeGeneratedUserMessage(projected);
+    return projected;
+  });
 }
 
 /**
@@ -2665,7 +2909,7 @@ async function fitRuntimeStepRequestToServedBudget(input: {
 }): Promise<{
   modelMessages: Message[];
   plan: ToolExposurePlan;
-  servedLimit: ServedRequestLimit | undefined;
+  budgetFor: (request: ReturnType<typeof assembleRuntimeStepRequest>) => ProviderRequestBudgetInput;
   /**
    * Apply and checkpoint schema evictions. Call only once the request has
    * passed final enforcement and provider-request validation, so a rejected
@@ -2676,33 +2920,35 @@ async function fitRuntimeStepRequestToServedBudget(input: {
   const servedLimit = unlimitedServedAdmissions.has(input.turnAdmission)
     ? undefined
     : readServedModelLimit(input.languageModel, input.model);
-  let modelMessages = input.modelMessages;
+  let modelMessages = projectOversizedAttachments(input.modelMessages, servedLimit?.context);
   let plan = input.plan;
   let commitToolExposure = async () => {};
+  // Inspection, initial dispatch and upload recovery must use the same served limits.
+  const budgetFor = (
+    request: ReturnType<typeof assembleRuntimeStepRequest>,
+  ): ProviderRequestBudgetInput => ({
+    model: input.languageModel,
+    ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
+    ...(input.providerOptions === undefined ? {} : { providerOptions: input.providerOptions }),
+    system: request.providerSystemPrompt,
+    messages: request.providerMessages,
+    tools: request.runtimeTools,
+    responseFormat: input.responseFormat,
+    limit: servedLimit,
+    requestedOutputTokens: input.requestedOutputTokens,
+    explicitOutputTokens: input.explicitOutputTokens,
+    additionalOutputTokens: input.additionalOutputTokens,
+  });
   if (servedLimit?.context === undefined) {
-    return { modelMessages, plan, servedLimit, commitToolExposure };
+    return { modelMessages, plan, budgetFor, commitToolExposure };
   }
-  const inspect = memoizeRequestBudgetInspection((
-    messages: Message[],
-    candidatePlan: ToolExposurePlan,
-  ) => {
-    const request = input.assembleRequest(messages, candidatePlan);
-    // Inspect the effective wire request, so native provider controls decide
-    // whether compaction is needed, exactly as final enforcement does.
-    return inspectProviderRequestBudget({
-      model: input.languageModel,
-      ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
-      ...(input.providerOptions === undefined ? {} : { providerOptions: input.providerOptions }),
-      system: request.providerSystemPrompt,
-      messages: request.providerMessages,
-      tools: request.runtimeTools,
-      responseFormat: input.responseFormat,
-      limit: servedLimit,
-      requestedOutputTokens: input.requestedOutputTokens,
-      explicitOutputTokens: input.explicitOutputTokens,
-      additionalOutputTokens: input.additionalOutputTokens,
-    });
-  }, () => (input.toolResultContext?.size ?? 0) > 0);
+  const inspect = memoizeRequestBudgetInspection(
+    (
+      messages: Message[],
+      candidatePlan: ToolExposurePlan,
+    ) => inspectProviderRequestBudget(budgetFor(input.assembleRequest(messages, candidatePlan))),
+    () => (input.toolResultContext?.size ?? 0) > 0,
+  );
   if (input.supportsToolCalling && input.toolResultContext) {
     modelMessages = projectHistoricalToolResultsForBudget({
       sourceMessages: input.sourceMessages,
@@ -2737,7 +2983,7 @@ async function fitRuntimeStepRequestToServedBudget(input: {
       };
     }
   }
-  return { modelMessages, plan, servedLimit, commitToolExposure };
+  return { modelMessages, plan, budgetFor, commitToolExposure };
 }
 
 function shouldHandleToolResultRead(input: {
@@ -3040,7 +3286,7 @@ function applicationExecutionContext(
   context: ToolExecutionContext | undefined,
   providerObservedSkillBodies?: readonly ProviderObservedSkillBody[],
 ): ToolExecutionContext {
-  const projected: ToolExecutionContext = {};
+  const projected: ToolExecutionContext = inheritTerminalRunControl(context, {});
   if (providerObservedSkillBodies !== undefined) {
     setProviderObservedSkillBodies(projected, providerObservedSkillBodies);
   }
@@ -3210,6 +3456,42 @@ function configuredCatalogHasTool(input: {
   };
 }
 
+/** The arguments a tool marks as sensitive, from the step's own definitions, its config and the registry. */
+function namedSensitiveArguments(
+  toolName: string,
+  plan: ToolExposurePlan,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
+): readonly string[] {
+  let names = getToolSensitiveArguments(toolName, toolsConfig);
+  for (let index = 0; index < plan.authorized.length; index++) {
+    const definition = plan.authorized[index]!;
+    if (definition.name !== toolName) continue;
+    names = concatPrivateArrays(names, readSensitiveArguments(definition, toolName) ?? []);
+  }
+  return names;
+}
+
+/**
+ * The arguments to hide in a call, by the name the model gave it. A platform tool also answers to
+ * its previous short name when no other tool has it, and provider history keeps the name as given.
+ */
+function stepSensitiveArguments(
+  toolName: string,
+  plan: ToolExposurePlan,
+  toolsConfig: boolean | Record<string, ToolConfigEntry> | undefined,
+): readonly string[] {
+  let platformName: string | undefined;
+  for (let index = 0; index < plan.authorized.length; index++) {
+    const name = plan.authorized[index]!.name;
+    if (name === toolName) return namedSensitiveArguments(toolName, plan, toolsConfig);
+    if (platformMcpLegacyName(name) === toolName) platformName = name;
+  }
+  const names = namedSensitiveArguments(toolName, plan, toolsConfig);
+  return platformName === undefined
+    ? names
+    : concatPrivateArrays(names, namedSensitiveArguments(platformName, plan, toolsConfig));
+}
+
 async function traceConfiguredToolExecution(input: {
   mode: "generate" | "stream";
   agentId: string;
@@ -3225,9 +3507,16 @@ async function traceConfiguredToolExecution(input: {
   context: ToolExecutionContext;
   allowedRemoteToolNames: string[] | undefined;
   remoteToolSources: ReturnType<typeof getRuntimeRemoteToolSources>;
+  /** The run blocks inline MCP servers; agents this tool invokes inherit the block. */
+  inlineMcpServersBlocked: boolean;
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest | undefined;
   strictConfiguredToolsOnly?: boolean;
   frameworkLocalTools?: Record<string, Tool>;
+  /** The agent's tool approval rules, applied to this call. */
+  toolApprovalRules?: readonly SnapshotAgentToolApprovalRule[];
+  forwardedRemoteToolDefinitions?: ToolDefinition[];
+  /** Holds the values `args` has masked; the tool runs with the exact ones. */
+  sensitiveInputs?: SensitiveToolInputs;
 }): Promise<unknown> {
   admitTerminalDispatch(input.context, {
     callId: input.toolCallId,
@@ -3257,30 +3546,43 @@ async function traceConfiguredToolExecution(input: {
       const refusal = input.failures.refuse(input.toolName, input.args, hasTool);
       try {
         if (refusal !== undefined) throw refusal;
+        const exactArgs = input.sensitiveInputs?.exactInput(
+          input.toolCallId,
+          input.toolName,
+          input.args,
+        ) ?? input.args;
         const inheritedRemoteToolSources = bindRuntimeRemoteToolSourcesToCredentialOwner(
           constrainRuntimeRemoteToolSources(
             input.remoteToolSources,
             input.allowedRemoteToolNames,
+            getChildToolBoundary(input.allowedRemoteToolNames, input.toolName),
           ),
           input.context,
         );
-        const result = await runWithRuntimeRemoteToolSources(
-          inheritedRemoteToolSources,
-          () =>
-            executeConfiguredTool(
-              input.toolName,
-              input.args,
-              input.toolsConfig,
-              input.context,
-              input.allowedRemoteToolNames,
-              input.remoteToolSources,
-              input.sourceIntegrationPolicy,
-              {
-                strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
-                frameworkLocalTools: input.frameworkLocalTools,
-              },
-            ),
-        );
+        const executeTool = () =>
+          runWithRuntimeRemoteToolSources(
+            inheritedRemoteToolSources,
+            () =>
+              executeConfiguredTool(
+                input.toolName,
+                exactArgs,
+                input.toolsConfig,
+                input.context,
+                input.allowedRemoteToolNames,
+                input.remoteToolSources,
+                input.sourceIntegrationPolicy,
+                {
+                  strictConfiguredToolsOnly: input.strictConfiguredToolsOnly,
+                  frameworkLocalTools: input.frameworkLocalTools,
+                  toolApprovalRules: input.toolApprovalRules,
+                  forwardedRemoteToolDefinitions: input.forwardedRemoteToolDefinitions,
+                },
+              ),
+          );
+        // Agents this tool invokes inherit the run's inline MCP servers block.
+        const result = await (input.inlineMcpServersBlocked
+          ? runWithInlineMcpServersBlocked(executeTool)
+          : executeTool());
         const resultError = getToolResultError(result);
         if (resultError !== undefined) {
           // Identify the tool, not the failure text: `resultError` is a raw
@@ -3303,7 +3605,8 @@ async function traceConfiguredToolExecution(input: {
           }),
         );
         return result;
-      } catch (error) {
+      } catch (thrown) {
+        const error = input.sensitiveInputs?.scrubError(input.toolCallId, thrown) ?? thrown;
         setOtelActiveSpanAttributes({
           ...buildRuntimeToolTraceAttributes({
             mode: input.mode,
@@ -3456,6 +3759,13 @@ export type AgentRuntimeInternalOptions = {
   modelCallThinking?: RuntimeReasoningOption & { enabled: boolean };
   /** Host-owned per-model stream deadlines. Omitted fields keep framework defaults. */
   modelStreamTimeouts?: ModelStreamTimeouts;
+  /**
+   * Idle timeout of the host watchdog that observes this runtime's stream. The
+   * wait before a provider stream replay stays inside it.
+   */
+  streamIdleTimeoutMs?: number;
+  /** Stream lifecycle mode to use instead of the one the host environment selects. */
+  streamLifecycleMode?: StreamLifecycleMode;
   /** Observe original producer settlement before it starts, including its full cleanup. */
   onStreamCompletion?: (completion: Promise<void>) => void;
   /** Exact pending tool invocation trusted by the hosted control plane. */
@@ -3486,6 +3796,13 @@ export type AgentRuntimeInternalOptions = {
    * of, such as the steps of one fork. Absent: a new record for the run.
    */
   permanentToolFailures?: PermanentToolFailureRecord;
+  /**
+   * Host-owned: this runtime runs the last step of a larger run's step budget,
+   * such as the last step of a fork that runs each step in its own runtime.
+   * Its last model step then lets the model call no tool, so the run ends with
+   * an answer. Never read from agent or project configuration.
+   */
+  finalAnswerStep?: boolean;
 };
 
 type AgentRuntimeGenerateArgs = [
@@ -3587,6 +3904,8 @@ export class AgentRuntime {
   #modelResolverState: AgentRuntimeModelResolverState;
   #modelCallThinking: AgentRuntimeInternalOptions["modelCallThinking"];
   #modelStreamTimeouts: AgentRuntimeInternalOptions["modelStreamTimeouts"];
+  readonly #streamIdleTimeoutMs: AgentRuntimeInternalOptions["streamIdleTimeoutMs"];
+  readonly #streamLifecycleMode: AgentRuntimeInternalOptions["streamLifecycleMode"];
   #onStreamCompletion: AgentRuntimeInternalOptions["onStreamCompletion"];
   #persistRecoveryBoundary: AgentRuntimeInternalOptions["persistRecoveryBoundary"];
   #recoveryContinuation: AgentPauseCheckpoint | undefined;
@@ -3596,6 +3915,8 @@ export class AgentRuntime {
   #runtimeObservationCapability: AgentRuntimeInternalOptions["runtimeObservationCapability"];
   #shouldEndTurn: AgentRuntimeInternalOptions["shouldEndTurn"];
   readonly #permanentToolFailures: AgentRuntimeInternalOptions["permanentToolFailures"];
+  readonly #toolApprovalRules: readonly SnapshotAgentToolApprovalRule[] | undefined;
+  readonly #finalAnswerStep: boolean;
   private id: string;
   private config: AgentConfig;
   private memory: Memory<Message>;
@@ -3619,6 +3940,8 @@ export class AgentRuntime {
     }
     this.#modelCallThinking = internalOptions.modelCallThinking;
     this.#modelStreamTimeouts = internalOptions.modelStreamTimeouts;
+    this.#streamIdleTimeoutMs = internalOptions.streamIdleTimeoutMs;
+    this.#streamLifecycleMode = internalOptions.streamLifecycleMode;
     this.#manualPause = internalOptions.manualPause;
     this.#onStreamCompletion = internalOptions.onStreamCompletion;
     this.#persistRecoveryBoundary = internalOptions.persistRecoveryBoundary;
@@ -3631,11 +3954,14 @@ export class AgentRuntime {
     this.#runtimeObservationCapability = internalOptions.runtimeObservationCapability;
     this.#shouldEndTurn = internalOptions.shouldEndTurn;
     this.#permanentToolFailures = internalOptions.permanentToolFailures;
+    this.#toolApprovalRules = snapshotAgentToolApprovalRules(config.toolApproval, id);
+    this.#finalAnswerStep = internalOptions.finalAnswerStep === true;
     this.#modelResolverState = internalOptions.resolveModelRuntime
       ? { status: "available", resolver: internalOptions.resolveModelRuntime }
       : { status: "absent" };
     this.id = id;
-    this.config = { ...config };
+    // Direct construction skips agent(), so resolve the eager fields here too.
+    this.config = { ...normalizeEagerLoadingConfig(config) };
     if (ObjectGetPrototypeOf(config) === null) ObjectSetPrototypeOf(this.config, null);
     // Direct construction (ag-ui, forks, internal run streams, public callers)
     // must close `tools: false` exactly as agent() does: startup tools/skill,
@@ -4066,19 +4392,29 @@ export class AgentRuntime {
     const projectRunResolver = resolverState.status === "absent"
       ? createProjectRunInferenceModelResolver()
       : undefined;
+    // Inside a project worker the host routes the model and makes its calls.
+    // The resolver it returns is drawn per call and revoked like the others.
+    const hostModel = resolverState.status === "absent" && !projectRunResolver
+      ? await resolveHostManagedModel(this.config, modelOverride)
+      : undefined;
     const resolveModelRuntime = resolverState.status === "available"
       ? resolverState.resolver
-      : projectRunResolver;
+      : projectRunResolver ?? hostModel?.resolver;
     if (resolverState.status === "available") {
       this.#modelResolverState = { status: "consumed" };
     }
     try {
+      // A resolver whose models another process builds names the runtime model.
+      const routedModel = await routeModelRuntimeResolver(
+        resolveModelRuntime,
+        modelOverride === undefined || modelOverride === "" ? this.config.model : modelOverride,
+      );
       return {
         transport: await resolveAgentModelTransport({
           agentId: this.id,
           config: this.config,
           context,
-          modelOverride,
+          modelOverride: routedModel ?? hostModel?.modelId ?? modelOverride,
           mode,
           resolveModelRuntime,
           modelCallThinking: this.#modelCallThinking,
@@ -4312,11 +4648,10 @@ export class AgentRuntime {
                       await observeGeneratedAgentMessage(message);
                     },
                     turnPersistence.prepareTerminalDispatch,
-                    {
-                      ...terminalControl.binding,
+                    terminalControl.bind({
                       agentId: this.id,
                       projectId: tryGetCacheKeyContext()?.projectId,
-                    },
+                    }),
                     context,
                     runRuntimeContext,
                     supportsToolCalling,
@@ -4477,13 +4812,17 @@ export class AgentRuntime {
       const encoder = new PrivateTextEncoder();
       const streamAbortSignal = abortScope.signal;
       const streamCacheCtx = tryGetCacheKeyContext();
-      const toolContext = {
-        ...terminalControl.binding,
-        agentId: this.id,
-        abortSignal: streamAbortSignal,
-        projectId: streamCacheCtx?.projectId,
-        ...context,
-      };
+      // The caller's own terminal associations, when it has any, win over
+      // this invocation's, as its other fields do.
+      const toolContext = inheritTerminalRunControl(
+        context,
+        terminalControl.bind({
+          agentId: this.id,
+          abortSignal: streamAbortSignal,
+          projectId: streamCacheCtx?.projectId,
+          ...context,
+        }),
+      );
       const textPartId = generateId("text");
 
       // Resolve model BEFORE creating the ReadableStream. If this throws
@@ -4878,6 +5217,7 @@ export class AgentRuntime {
       const forwardedRemoteToolDefinitions = hasToolReplacements
         ? undefined
         : getRuntimeForwardedIntegrationToolDefs(this.config);
+      if (!hasToolReplacements) await reportBlockedInlineMcpServers(this.config);
       const remoteToolSources = hasToolReplacements
         ? undefined
         : getRuntimeRemoteToolSources(this.config, undefined, this.id);
@@ -4912,6 +5252,7 @@ export class AgentRuntime {
         this.config.bootstrapSkill === undefined || skillState.hasSubmittedFormInput;
 
       const searchFirstTurn = startsUserTurn(currentMessages);
+      const discoveryGuard = createRepeatedToolDiscoveryGuard();
       for (let step = 0; step < maxSteps; step++) {
         throwIfAborted(abortSignal);
         this.status = "thinking";
@@ -4957,7 +5298,10 @@ export class AgentRuntime {
           runtimeContext: stepRuntimeContext,
           step,
           systemPrompt: currentSystemPrompt,
-          toolContextBase: { ...toolContextBase, abortSignal },
+          toolContextBase: inheritTerminalRunControl(toolContextBase, {
+            ...toolContextBase,
+            abortSignal,
+          }),
           strictConfiguredToolsOnly: hasToolReplacements,
           frameworkLocalTools,
           toolExposureState,
@@ -4974,6 +5318,9 @@ export class AgentRuntime {
             reloadable: runtimeStepToolLoading.mode === "deferred",
           })
           : preparedStep.toolExposurePlan;
+        const sensitiveInputs = createSensitiveToolInputs((name) =>
+          stepSensitiveArguments(name, preparedStep.toolExposurePlan, runtimeToolsConfig)
+        );
         if (!startupSkillLoaded) {
           await executeStartupSkill({
             agentId: this.id,
@@ -4998,9 +5345,12 @@ export class AgentRuntime {
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: runtimeToolsConfig,
+                toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               });
@@ -5043,6 +5393,7 @@ export class AgentRuntime {
               languageModel,
               effectiveModel,
             ),
+            broadCatalog: this.config.tools === true,
             baseSystemPrompt,
             integrationToolDiscovery: preparedStep.integrationToolDiscovery,
             runRuntimeContext,
@@ -5092,7 +5443,8 @@ export class AgentRuntime {
         }
         const request = assembleRequest(modelMessages);
         currentSystemPrompt = request.systemPrompt;
-        const { tools, runtimeTools, providerSystemPrompt, providerMessages } = request;
+        const { tools, runtimeTools, providerSystemPrompt } = request;
+        let { providerMessages } = request;
         setSpanAttributes(loopSpan, {
           "tool.loading.mode": runtimeStepToolLoading.mode,
           "tool.loading.provenance": toolLoadingResolution.provenance,
@@ -5113,27 +5465,14 @@ export class AgentRuntime {
           });
           // Reject an over-budget request before the turn is accepted, so a
           // rejected input is rolled back instead of committed to memory.
-          const { maxOutputTokens } = enforceProviderRequestBudget({
-            model: languageModel,
-            ...(reasoning === undefined ? {} : { reasoning }),
-            ...(providerOptions === undefined ? {} : { providerOptions }),
-            system: providerSystemPrompt,
-            messages: providerMessages,
-            tools: runtimeTools,
-            responseFormat: outputSchema?.responseFormat,
-            limit: fittedRequest.servedLimit,
-            requestedOutputTokens,
-            explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-            additionalOutputTokens,
-          });
+          let { maxOutputTokens } = enforceProviderRequestBudget(fittedRequest.budgetFor(request));
           await validateProviderRequest(
             providerSystemPrompt,
             modelMessages,
             { beforeAcceptance: fittedRequest.commitToolExposure },
           );
-          let result: Awaited<ReturnType<typeof generateText>>;
-          try {
-            result = await generateText({
+          const dispatch = () =>
+            generateText({
               model: languageModel,
               system: providerSystemPrompt,
               messages: providerMessages,
@@ -5144,6 +5483,12 @@ export class AgentRuntime {
               ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
                 firstCallOfUserTurn: searchFirstTurn && step === 0,
                 hasNextStep: step + 1 < maxSteps,
+                finalAnswerStep: discoveryGuard.shouldAnswer(step) || isFinalAnswerStep({
+                  runMaxSteps,
+                  step,
+                  maxSteps,
+                  lastStepOfRun: this.#finalAnswerStep,
+                }),
               }),
               ...(this.config.parallelToolCalls === undefined
                 ? {}
@@ -5154,13 +5499,22 @@ export class AgentRuntime {
               ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
               abortSignal,
             });
+          let result: Awaited<ReturnType<typeof generateText>>;
+          try {
+            result = await dispatch();
           } catch (error) {
-            // Later turns replay a refused attachment only as its reference.
-            recordOversizedAttachmentsOnRefusal(error, modelMessages);
-            throw error;
+            if (!recordOversizedAttachmentsOnRefusal(error, modelMessages)) throw error;
+            throwIfAborted(abortSignal);
+            const references = projectOversizedAttachments(modelMessages);
+            const retry = assembleRequest(references);
+            providerMessages = retry.providerMessages;
+            maxOutputTokens =
+              enforceProviderRequestBudget(fittedRequest.budgetFor(retry)).maxOutputTokens;
+            await validateProviderRequest(providerSystemPrompt, references);
+            result = await dispatch();
           }
           setSpanAttributes(span, buildRuntimeUsageTraceAttributes(result.usage));
-          return result;
+          return sensitiveInputs.maskResult(result);
         });
         throwIfAborted(abortSignal);
 
@@ -5396,6 +5750,8 @@ export class AgentRuntime {
           }, outputSchema);
         }
 
+        const firstToolIndex = toolCalls.length;
+        let searchMatch: string | undefined;
         const isFinalMaxStepsToolTurn = step + 1 >= maxSteps;
 
         try {
@@ -5560,6 +5916,7 @@ export class AgentRuntime {
                     plan: effectiveToolExposurePlan,
                     state: toolExposureState,
                   });
+                  searchMatch = rediscoveredTool(search.result);
                   if (didReloadProjectAgentWriteTool(search.result)) {
                     agentWriteFinalResponseToolGuardEnabled = false;
                   }
@@ -5717,24 +6074,32 @@ export class AgentRuntime {
                 );
                 executionContext.projectId = cacheCtx?.projectId ?? toolContext?.projectId;
                 throwIfAborted(abortSignal);
-                const result = await traceConfiguredToolExecution({
-                  mode: "generate",
-                  agentId: this.id,
-                  toolName: tc.toolName,
-                  toolCallId: tc.toolCallId,
-                  args: toolCall.args,
-                  admittedTurn,
-                  owner: currentMessages,
-                  failures: this.#permanentToolFailuresFor(currentMessages),
-                  prepareTerminalDispatch,
-                  toolsConfig: runtimeToolsConfig,
-                  context: executionContext,
-                  allowedRemoteToolNames,
-                  remoteToolSources,
-                  sourceIntegrationPolicy,
-                  strictConfiguredToolsOnly: hasToolReplacements,
-                  frameworkLocalTools,
-                });
+                const result = await runWithToolCallOccurrenceDispatch(
+                  { id: tc.toolCallId },
+                  () =>
+                    traceConfiguredToolExecution({
+                      mode: "generate",
+                      agentId: this.id,
+                      toolName: tc.toolName,
+                      toolCallId: tc.toolCallId,
+                      args: toolCall.args,
+                      sensitiveInputs,
+                      admittedTurn,
+                      owner: currentMessages,
+                      failures: this.#permanentToolFailuresFor(currentMessages),
+                      prepareTerminalDispatch,
+                      toolsConfig: runtimeToolsConfig,
+                      toolApprovalRules: this.#toolApprovalRules,
+                      forwardedRemoteToolDefinitions,
+                      context: executionContext,
+                      allowedRemoteToolNames,
+                      remoteToolSources,
+                      inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
+                      sourceIntegrationPolicy,
+                      strictConfiguredToolsOnly: hasToolReplacements,
+                      frameworkLocalTools,
+                    }),
+                );
                 await this.notifyToolResult({
                   mode: "generate",
                   toolName: tc.toolName,
@@ -5837,6 +6202,13 @@ export class AgentRuntime {
           throw error;
         }
 
+        discoveryGuard.recordStep(
+          step,
+          response.toolCalls.length === 1 && toolCalls.length === firstToolIndex + 1
+            ? toolCalls[firstToolIndex]
+            : undefined,
+          searchMatch,
+        );
         if (isFinalMaxStepsToolTurn) {
           maxStepsParsedOutput = await tryParseMaxStepsOutput(response.text, outputSchema);
           await observeGeneratedProviderTurnFinishOnce({
@@ -5980,6 +6352,7 @@ export class AgentRuntime {
     if (ObjectGetPrototypeOf(this.config) === null) ObjectSetPrototypeOf(runtimeStepConfig, null);
     const allowedRemoteToolNames = getRuntimeAllowedRemoteTools(this.config);
     const forwardedRemoteToolDefinitions = getRuntimeForwardedIntegrationToolDefs(this.config);
+    if (!checkpoint) await reportBlockedInlineMcpServers(this.config);
     const remoteToolSources = getRuntimeRemoteToolSources(this.config, undefined, this.id);
     await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(remoteToolSources);
     const unavailableOptionalRemoteTools = getRuntimeUnavailableOptionalRemoteTools(
@@ -6017,56 +6390,57 @@ export class AgentRuntime {
       ? startsUserTurn(currentMessages)
       : checkpoint.searchFirstPending === true;
 
+    const buildRecoveryContinuation = (nextStep: number) => ({
+      version: 1,
+      nextStep,
+      messages: currentMessages,
+      toolCalls,
+      usage: totalUsage,
+      latestAssistantText,
+      completed: completedWithinStepBudget,
+      ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
+      recoveredEmptyResponse,
+      startupSkillLoaded,
+      ...(searchFirstPending ? { searchFirstPending } : {}),
+      recoveredInterruptedLocalToolBatch,
+      hasSubmittedFormInput: skillState.hasSubmittedFormInput,
+      activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
+      // Omitted when empty so checkpoints without trusted loads keep the prior shape.
+      ...(() => {
+        const ids = getTrustedSkillLoadResultIds(currentMessages);
+        if (hasAmbiguousTrustedSkillLoadResultIds(currentMessages)) {
+          return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(currentMessages) };
+        }
+        return ids.length > 0 ? { trustedSkillLoadResultIds: ids } : {};
+      })(),
+      resumeToolCallExecuted,
+      agentWriteFinalResponseToolGuardEnabled,
+      interruptedLocalToolBatchRecoveryStep,
+      interruptedLocalToolBatchRecoveryText,
+      providerMetadata: mapPrivateArray(
+        filterPrivateArray(
+          currentMessages,
+          (message) => readAttachedProviderMetadata(message) !== undefined,
+        ),
+        (message) => ({
+          messageId: message.id,
+          metadata: readAttachedProviderMetadata(message)!,
+        }),
+      ),
+      runtimeGeneratedMessageIds: mapPrivateArray(
+        filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
+        (message) => message.id,
+      ),
+      ...(() => {
+        const permanentToolFailures = this.#permanentToolFailuresFor(currentMessages).export();
+        return permanentToolFailures ? { permanentToolFailures } : {};
+      })(),
+      toolExposureCheckpoint: pauseToolExposureAuthorized
+        ? createToolExposureCheckpoint(pauseToolExposureAuthorized, toolExposureState)
+        : initialToolExposureCheckpoint,
+    });
     const captureRecoveryContinuation = (nextStep: number): AgentPauseCheckpoint =>
-      parseAgentPauseCheckpoint({
-        version: 1,
-        nextStep,
-        messages: currentMessages,
-        toolCalls,
-        usage: totalUsage,
-        latestAssistantText,
-        completed: completedWithinStepBudget,
-        ...(finalFinishReason ? { finishReason: finalFinishReason } : {}),
-        recoveredEmptyResponse,
-        startupSkillLoaded,
-        ...(searchFirstPending ? { searchFirstPending } : {}),
-        recoveredInterruptedLocalToolBatch,
-        hasSubmittedFormInput: skillState.hasSubmittedFormInput,
-        activeSkillDelegationOverrides: skillState.activeSkillDelegationOverrides,
-        // Omitted when empty so checkpoints without trusted loads keep the prior shape.
-        ...(() => {
-          const ids = getTrustedSkillLoadResultIds(currentMessages);
-          if (hasAmbiguousTrustedSkillLoadResultIds(currentMessages)) {
-            return { trustedSkillLoadResultRefs: getTrustedSkillLoadResultRefs(currentMessages) };
-          }
-          return ids.length > 0 ? { trustedSkillLoadResultIds: ids } : {};
-        })(),
-        resumeToolCallExecuted,
-        agentWriteFinalResponseToolGuardEnabled,
-        interruptedLocalToolBatchRecoveryStep,
-        interruptedLocalToolBatchRecoveryText,
-        providerMetadata: mapPrivateArray(
-          filterPrivateArray(
-            currentMessages,
-            (message) => readAttachedProviderMetadata(message) !== undefined,
-          ),
-          (message) => ({
-            messageId: message.id,
-            metadata: readAttachedProviderMetadata(message)!,
-          }),
-        ),
-        runtimeGeneratedMessageIds: mapPrivateArray(
-          filterPrivateArray(currentMessages, isRuntimeGeneratedUserMessage),
-          (message) => message.id,
-        ),
-        ...(() => {
-          const permanentToolFailures = this.#permanentToolFailuresFor(currentMessages).export();
-          return permanentToolFailures ? { permanentToolFailures } : {};
-        })(),
-        toolExposureCheckpoint: pauseToolExposureAuthorized
-          ? createToolExposureCheckpoint(pauseToolExposureAuthorized, toolExposureState)
-          : initialToolExposureCheckpoint,
-      });
+      parseAgentPauseCheckpoint(buildRecoveryContinuation(nextStep));
     const pauseAtBoundary = async (nextStep: number) => {
       if (this.#persistRecoveryBoundary) {
         const runtimeContinuation = captureRecoveryContinuation(nextStep);
@@ -6084,6 +6458,28 @@ export class AgentRuntime {
       try {
         saved = captureRecoveryContinuation(nextStep);
       } catch {
+        // #2804: a continuation over the stored bound cannot pause here. Refuse the request with
+        // its size so the run continues (and stays cancellable) instead of holding unconfirmed.
+        let continuationBytes: number | undefined;
+        try {
+          continuationBytes = measureAgentPauseContinuationBytes(
+            buildRecoveryContinuation(nextStep),
+          );
+        } catch {
+          continuationBytes = undefined;
+        }
+        if (
+          continuationBytes !== undefined &&
+          continuationBytes > MAX_AGENT_PAUSE_CHECKPOINT_BYTES &&
+          this.#manualPause.refuse &&
+          (await this.#manualPause.refuse(continuationBytes))
+        ) {
+          logger.warn(
+            "Agent pause was refused because its continuation is over the stored bound; continuing",
+            { continuationBytes, maxBytes: MAX_AGENT_PAUSE_CHECKPOINT_BYTES },
+          );
+          return;
+        }
         if (this.#manualPause.release && !(await this.#manualPause.release())) return;
         logger.warn(
           "Agent is held at a safe boundary because its pause continuation cannot be saved",
@@ -6136,6 +6532,7 @@ export class AgentRuntime {
       owesResumeToolCall: !resumeToolCallExecuted && this.#resumeToolCall !== undefined,
     });
     if (runStepBudgetUsed) finalFinishReason = RUN_STEP_BUDGET_FINISH_REASON;
+    const discoveryGuard = createRepeatedToolDiscoveryGuard();
     for (
       let step = startStep;
       !completedWithinStepBudget && step < stepLimit;
@@ -6196,6 +6593,9 @@ export class AgentRuntime {
           reloadable: toolLoadingResolution.mode === "deferred",
         })
         : preparedStep.toolExposurePlan;
+      const sensitiveInputs = createSensitiveToolInputs((name) =>
+        stepSensitiveArguments(name, preparedStep.toolExposurePlan, this.config.tools)
+      );
       if (!startupSkillLoaded) {
         await executeStartupSkill({
           agentId: this.id,
@@ -6273,9 +6673,12 @@ export class AgentRuntime {
               failures: this.#permanentToolFailuresFor(currentMessages),
               prepareTerminalDispatch,
               toolsConfig: this.config.tools,
+              toolApprovalRules: this.#toolApprovalRules,
+              forwardedRemoteToolDefinitions,
               context,
               allowedRemoteToolNames,
               remoteToolSources,
+              inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
               sourceIntegrationPolicy,
               frameworkLocalTools,
             });
@@ -6320,7 +6723,16 @@ export class AgentRuntime {
       });
 
       if (!resumeToolCallExecuted && this.#resumeToolCall) {
-        const resumeToolCall = this.#resumeToolCall;
+        const exactResumeToolCall = this.#resumeToolCall;
+        // Everything recorded or streamed below has the mask; only the tool gets the exact call.
+        const resumeToolCall = {
+          ...exactResumeToolCall,
+          input: sensitiveInputs.maskCall(
+            exactResumeToolCall.id,
+            exactResumeToolCall.name,
+            exactResumeToolCall.input,
+          ),
+        };
         resumeToolCallExecuted = true;
         const inputText = privateJsonStringify(resumeToolCall.input);
         const streamedCall: StreamingToolCall = {
@@ -6335,6 +6747,7 @@ export class AgentRuntime {
           encoder,
           streamedCall,
           (name) => isDynamicTool(name, this.config.tools),
+          (name) => getToolDisplay(name, this.config.tools),
         );
         sendSSE(controller, encoder, {
           type: "tool-input-available",
@@ -6367,7 +6780,13 @@ export class AgentRuntime {
               candidate.calls,
               (call) =>
                 call.toolCallId === resumeToolCall.id && call.toolName === resumeToolCall.name &&
-                providerValuesEqual(call.input, resumeToolCall.input, new IntrinsicWeakMap()),
+                (providerValuesEqual(call.input, resumeToolCall.input, new IntrinsicWeakMap()) ||
+                  // A turn recorded before its tool marked the argument holds the exact call.
+                  providerValuesEqual(
+                    call.input,
+                    exactResumeToolCall.input,
+                    new IntrinsicWeakMap(),
+                  )),
             )
           ) admittedTurn = candidate;
           // A newer assistant envelope is a turn boundary, never inferred replay provenance.
@@ -6447,7 +6866,8 @@ export class AgentRuntime {
           }
           callbacks?.onToolCall?.(toolCall);
           const startTime = Date.now();
-          const result = await runWithToolCallOccurrenceDispatch(
+          // An explicit resume: an approval already decided for this call is adopted, not asked again.
+          const result = await runWithResumedToolCallDispatch(
             streamedCall,
             () =>
               traceConfiguredToolExecution({
@@ -6456,14 +6876,18 @@ export class AgentRuntime {
                 toolName: resumeToolCall.name,
                 toolCallId: resumeToolCall.id,
                 args: toolCall.args,
+                sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
+                toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               }),
@@ -6562,6 +6986,7 @@ export class AgentRuntime {
             languageModel,
             effectiveModel,
           ),
+          broadCatalog: this.config.tools === true,
           baseSystemPrompt,
           integrationToolDiscovery: preparedStep.integrationToolDiscovery,
           runRuntimeContext,
@@ -6611,7 +7036,8 @@ export class AgentRuntime {
       }
       const request = assembleRequest(modelMessages);
       currentSystemPrompt = request.systemPrompt;
-      const { tools, runtimeTools, providerSystemPrompt, providerMessages } = request;
+      const { tools, runtimeTools, providerSystemPrompt } = request;
+      let { providerMessages } = request;
       setOtelActiveSpanAttributes({
         "tool.loading.mode": resolveRuntimeToolLoading(runtimeStepConfig).mode,
         "tool.loading.provenance": toolLoadingResolution.provenance,
@@ -6633,51 +7059,50 @@ export class AgentRuntime {
       const genAiProviderName = resolveRuntimeGenAiProviderName(effectiveModel);
       // Reject an over-budget request before the turn is accepted, so a
       // rejected input is rolled back instead of committed to memory.
-      const { maxOutputTokens } = enforceProviderRequestBudget({
-        model: languageModel,
-        ...(reasoning === undefined ? {} : { reasoning }),
-        ...(providerOptions === undefined ? {} : { providerOptions }),
-        system: providerSystemPrompt,
-        messages: providerMessages,
-        tools: runtimeTools,
-        responseFormat: outputSchema?.responseFormat,
-        limit: fittedRequest.servedLimit,
-        requestedOutputTokens,
-        explicitOutputTokens: isMaxOutputTokensOverride(maxOutputTokensOverride),
-        additionalOutputTokens,
-      });
+      let { maxOutputTokens } = enforceProviderRequestBudget(fittedRequest.budgetFor(request));
       await validateProviderRequest(
         providerSystemPrompt,
         modelMessages,
         { beforeAcceptance: fittedRequest.commitToolExposure },
       );
-      const streamLifecycleMode = resolveStreamLifecycleModeFromEnv();
+      const streamLifecycleMode = this.#streamLifecycleMode ??
+        resolveStreamLifecycleModeFromEnv();
       const streamModel = withRuntimeProviderStreamErrorProvenance(languageModel);
       const firstCallOfUserTurn = searchFirstPending;
       searchFirstPending = false;
-      const streamSource = createRuntimeStreamSource((streamSignal) =>
-        streamTextForObservedAgentRuntime({
-          model: streamModel,
-          system: providerSystemPrompt,
-          messages: providerMessages,
-          tools: runtimeTools,
-          experimental_repairToolCall: repairToolCall,
-          maxOutputTokens,
-          ...(temperature === undefined ? {} : { temperature }),
-          ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
-            firstCallOfUserTurn,
-            hasNextStep: step + 1 < maxSteps,
+      // Outside the source's renames, so the marks are found by the name the call runs under.
+      const streamSource = sensitiveInputs.maskStream(createRuntimeStreamSource(
+        (streamSignal) =>
+          streamTextForObservedAgentRuntime({
+            model: streamModel,
+            system: providerSystemPrompt,
+            messages: providerMessages,
+            tools: runtimeTools,
+            experimental_repairToolCall: repairToolCall,
+            maxOutputTokens,
+            ...(temperature === undefined ? {} : { temperature }),
+            ...resolveStepToolChoice(preparedStep.requiredToolName, runtimeTools, {
+              firstCallOfUserTurn,
+              hasNextStep: step + 1 < maxSteps,
+              finalAnswerStep: discoveryGuard.shouldAnswer(step) || isFinalAnswerStep({
+                runMaxSteps,
+                step,
+                maxSteps,
+                lastStepOfRun: this.#finalAnswerStep,
+              }),
+            }),
+            ...(this.config.parallelToolCalls === undefined
+              ? {}
+              : { parallelToolCalls: this.config.parallelToolCalls }),
+            ...(headers ? { headers } : {}),
+            ...(providerOptions ? { providerOptions } : {}),
+            ...(reasoning ? { reasoning } : {}),
+            ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
+            abortSignal: streamSignal,
           }),
-          ...(this.config.parallelToolCalls === undefined
-            ? {}
-            : { parallelToolCalls: this.config.parallelToolCalls }),
-          ...(headers ? { headers } : {}),
-          ...(providerOptions ? { providerOptions } : {}),
-          ...(reasoning ? { reasoning } : {}),
-          ...(outputSchema ? { responseFormat: outputSchema.responseFormat } : {}),
-          abortSignal: streamSignal,
-        })
-      );
+        runtimeToolNames,
+        mapPrivateArray(effectiveToolExposurePlan.authorized, (tool) => tool.name),
+      ));
 
       let state = createStreamState();
       // Hold a possible replay only while it remains a prefix of the text the
@@ -6837,9 +7262,15 @@ export class AgentRuntime {
         deferredRecoverySseText = "";
         deferredRecoveryCallbackText = "";
       };
-      let sawProviderStreamEvent = false;
-      const enqueueStepChunk = (chunk: Uint8Array): void => {
-        sawProviderStreamEvent = true;
+      const providerStreamAttemptOutput = createProviderStreamAttemptOutput();
+      let providerStreamRetryAttempts = 0;
+      const enqueueStepChunk = (attemptChunk: Uint8Array): void => {
+        const chunk = rewriteReplayReasoningSseChunkId(
+          attemptChunk,
+          providerStreamRetryAttempts,
+          encoder,
+        );
+        noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
         enqueuePrivateStream(controller, chunk);
       };
       const stepController = deferredRecoveryOutput === undefined
@@ -6847,8 +7278,13 @@ export class AgentRuntime {
           enqueue: enqueueStepChunk,
         } as ReadableStreamDefaultController
         : {
-          enqueue(chunk: Uint8Array) {
-            sawProviderStreamEvent = true;
+          enqueue(attemptChunk: Uint8Array) {
+            const chunk = rewriteReplayReasoningSseChunkId(
+              attemptChunk,
+              providerStreamRetryAttempts,
+              encoder,
+            );
+            noteProviderStreamAttemptChunk(providerStreamAttemptOutput, chunk);
             if (releasedDeferredRecoveryOutput) {
               enqueuePrivateStream(
                 controller,
@@ -6876,7 +7312,6 @@ export class AgentRuntime {
           },
         } as ReadableStreamDefaultController;
       bindRuntimeStreamForwardingController(stepController, controller);
-      let providerStreamRetryAttempts = 0;
       let sawProviderStreamUsage = false;
       while (true) {
         try {
@@ -6910,6 +7345,9 @@ export class AgentRuntime {
             requireProviderFinish:
               languageModel.runtimeCapabilities?.toolCallStreamRequiresFinish === true,
             providerExecutedToolNames: getProviderExecutedToolNames(runtimeTools),
+            // From this step's own definitions, so a config-only or replaced
+            // tool is described by the labels it actually runs with.
+            toolDisplays: collectToolDisplays(tools),
             availableToolNames: acceptedRuntimeToolNames,
             dynamicToolNames: runtimeToolNames.filter((name) =>
               isDynamicTool(name, this.config.tools)
@@ -6930,21 +7368,46 @@ export class AgentRuntime {
           }, abortSignal);
           break;
         } catch (error) {
+          const refusal =
+            error instanceof StreamLifecycleFailure && error.lifecycleError.source === "provider"
+              ? readStreamFailureDiagnosticCause(error)
+              : undefined;
+          const replaceUploads = recordOversizedAttachmentsOnRefusal(
+            refusal?.found ? refusal.cause : error,
+            modelMessages,
+          );
           if (
-            !shouldRetryRuntimeProviderStreamFailure({
-              error,
+            !canReplayProviderStream({
               state,
               attempts: providerStreamRetryAttempts,
               abortSignal,
               hasUsageProgress: sawProviderStreamUsage,
-              hasEmittedStreamEvent: sawProviderStreamEvent,
+              attemptOutput: providerStreamAttemptOutput,
             })
-          ) {
-            // Later turns replay a refused attachment only as its reference.
-            recordOversizedAttachmentsOnRefusal(error, modelMessages);
+          ) throw error;
+
+          if (replaceUploads) {
+            // Reopen the stream once with a smaller, separately validated request.
+            const references = projectOversizedAttachments(modelMessages);
+            const retry = assembleRequest(references);
+            providerMessages = retry.providerMessages;
+            maxOutputTokens =
+              enforceProviderRequestBudget(fittedRequest.budgetFor(retry)).maxOutputTokens;
+            await validateProviderRequest(providerSystemPrompt, references);
+          } else if (!hasRetryableProviderCause(error)) {
             throw error;
           }
 
+          const silentMs = performanceMonotonicClock.nowMs() -
+            providerStreamAttemptOutput.lastProgressAtMs;
+          closeProviderStreamAttemptReasoning(providerStreamAttemptOutput, stepController, encoder);
+          const retryDelayMs = replaceUploads ? 0 : resolveRuntimeProviderStreamRetryDelayMs(
+            readProviderStreamRetryAfterMs(error),
+            this.#streamIdleTimeoutMs === undefined
+              ? undefined
+              : this.#streamIdleTimeoutMs - silentMs,
+          );
+          if (retryDelayMs > 0) await sleep(retryDelayMs, abortSignal);
           providerStreamRetryAttempts += 1;
           state = createStreamState();
         }
@@ -6976,6 +7439,8 @@ export class AgentRuntime {
       }
       finalFinishReason = state.finishReason ?? finalFinishReason;
 
+      const firstToolIndex = toolCalls.length;
+      let searchMatch: string | undefined;
       const streamedToolCalls: StreamingToolCall[] = [];
       for (const toolCall of state.toolCalls.values()) {
         pushPrivateArray(streamedToolCalls, toolCall);
@@ -7162,6 +7627,7 @@ export class AgentRuntime {
               encoder,
               toolCall,
               (name) => isDynamicTool(name, this.config.tools),
+              (name) => getToolDisplay(name, this.config.tools),
             );
           }
         }
@@ -7267,6 +7733,7 @@ export class AgentRuntime {
             encoder,
             toolCall,
             (name) => isDynamicTool(name, this.config.tools),
+            (name) => getToolDisplay(name, this.config.tools),
           );
         }
         const incompleteToolCall: ToolCall = {
@@ -7577,6 +8044,7 @@ export class AgentRuntime {
               plan: effectiveToolExposurePlan,
               state: toolExposureState,
             });
+            searchMatch = rediscoveredTool(search.result);
             if (didReloadProjectAgentWriteTool(search.result)) {
               agentWriteFinalResponseToolGuardEnabled = false;
             }
@@ -7733,14 +8201,18 @@ export class AgentRuntime {
                 toolName: tc.name,
                 toolCallId: tc.id,
                 args: toolCall.args,
+                sensitiveInputs,
                 admittedTurn,
                 owner: currentMessages,
                 failures: this.#permanentToolFailuresFor(currentMessages),
                 prepareTerminalDispatch,
                 toolsConfig: this.config.tools,
+                toolApprovalRules: this.#toolApprovalRules,
+                forwardedRemoteToolDefinitions,
                 context: executionContext,
                 allowedRemoteToolNames,
                 remoteToolSources,
+                inlineMcpServersBlocked: isInlineMcpServersBlocked(this.config),
                 sourceIntegrationPolicy,
                 frameworkLocalTools,
               }),
@@ -7850,6 +8322,14 @@ export class AgentRuntime {
         );
       }
 
+      discoveryGuard.recordStep(
+        step,
+        streamedToolCalls.length === 1 && state.suppressedToolCalls.length === 0 &&
+          toolCalls.length === firstToolIndex + 1
+          ? toolCalls[firstToolIndex]
+          : undefined,
+        searchMatch,
+      );
       // The host may end the turn once this step's tool results are recorded
       // (a confirmed project switch does). The turn completes here: a recovered
       // execution must not call the model again either, so the boundary below

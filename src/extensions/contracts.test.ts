@@ -7,12 +7,27 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
-import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { register, reset, resolve, tryResolve, unregister } from "./contracts.ts";
+import {
+  currentInstallTarget,
+  formatInstallCommandFor,
+  type ProjectInstallTargetDetector,
+  runtimeInstallTarget,
+  setProjectInstallTargetDetector,
+} from "./install-target.ts";
 
 describe("extensions/contracts", () => {
+  let previousDetector: ProjectInstallTargetDetector | undefined;
+
+  beforeEach(() => {
+    // Pin the client so these tests do not depend on the repo's manifests.
+    previousDetector = setProjectInstallTargetDetector(() => "deno");
+  });
+
   afterEach(() => {
     reset();
+    setProjectInstallTargetDetector(previousDetector);
   });
 
   describe("resolve()", () => {
@@ -51,7 +66,7 @@ describe("extensions/contracts", () => {
       const error = assertThrows(
         () => resolve("Bundler"),
         VeryfrontError,
-        "deno add @veryfront/ext-bundler-esbuild",
+        "deno add npm:@veryfront/ext-bundler-esbuild",
         "a recommended contract must still raise the registry missing-extension error",
       ) as VeryfrontError;
       assertEquals(
@@ -61,7 +76,7 @@ describe("extensions/contracts", () => {
       );
       assertEquals(
         error.detail,
-        "Install it with: deno add @veryfront/ext-bundler-esbuild",
+        "Install it with: deno add npm:@veryfront/ext-bundler-esbuild",
         "detail must name the package to install",
       );
     });
@@ -77,9 +92,53 @@ describe("extensions/contracts", () => {
         assertThrows(
           () => resolve(contract),
           Error,
-          `deno add ${packageName}`,
+          `deno add npm:${packageName}`,
         );
       }
+    });
+
+    it("names npm in an npm project, not deno add", () => {
+      // A plain Node script that imports defineSchema from veryfront/schemas
+      // in an npm project must not be told to run a Deno command.
+      setProjectInstallTargetDetector(() => "npm");
+      const error = assertThrows(
+        () => resolve("SchemaValidator"),
+        VeryfrontError,
+        'Missing extension for contract "SchemaValidator". Install it with: npm install @veryfront/ext-schema-zod',
+      ) as VeryfrontError;
+      assertEquals(error.detail, "Install it with: npm install @veryfront/ext-schema-zod");
+    });
+
+    it("names the project's pnpm, Yarn, or Bun client", () => {
+      for (
+        const [client, command] of [
+          ["pnpm", "pnpm add @veryfront/ext-schema-zod"],
+          ["yarn", "yarn add @veryfront/ext-schema-zod"],
+          ["bun", "bun add @veryfront/ext-schema-zod"],
+        ] as const
+      ) {
+        setProjectInstallTargetDetector(() => client);
+        assertThrows(() => resolve("SchemaValidator"), VeryfrontError, command);
+      }
+    });
+
+    it("falls back to the runtime's client when no project detector is installed", () => {
+      // The browser-safe schemas entry never loads the manifest detector.
+      // The suite runs on Deno, Node and Bun, so the runtime is pinned where a
+      // literal is asserted and computed where the live runtime decides.
+      setProjectInstallTargetDetector(undefined);
+      assertEquals(currentInstallTarget(), runtimeInstallTarget());
+      assertEquals(
+        formatInstallCommandFor("@veryfront/ext-schema-zod", runtimeInstallTarget("node")),
+        "npm install @veryfront/ext-schema-zod",
+      );
+      assertThrows(
+        () => resolve("SchemaValidator"),
+        VeryfrontError,
+        `Install it with: ${
+          formatInstallCommandFor("@veryfront/ext-schema-zod", runtimeInstallTarget())
+        }`,
+      );
     });
   });
 

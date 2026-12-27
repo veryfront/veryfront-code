@@ -95,7 +95,8 @@ describe("admitted project dispatch ordering", () => {
           attempt_id: body().executionAttemptId,
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
-          expires_at: new Date(Date.now() + 100).toISOString(),
+          // Observed halfway through, so a busy runner has half a second of slack.
+          expires_at: new Date(Date.now() + 1_000).toISOString(),
           execution_expires_at: new Date(Date.now() + 10000).toISOString(),
         }));
       },
@@ -111,7 +112,7 @@ describe("admitted project dispatch ordering", () => {
         new Promise<never>((_resolve, reject) => {
           rescue = setTimeout(
             () => reject(new Error("Ownership monitor failed to stop dispatch")),
-            1000,
+            5_000,
           );
         }),
       ]);
@@ -288,6 +289,25 @@ describe("captured internal task schema admission", () => {
       const f = await fixture(value);
       await assertRejects(() => prepareProjectRunBrokerIngress(f.request, f.context));
     }
+  });
+});
+
+describe("captured tool run admission", () => {
+  it("admits a tool selection without schema capture and refuses a mismatched target", async () => {
+    const accepted = { ...body(), kind: "tool", target: "tool:transfer-funds" };
+    Reflect.deleteProperty(accepted, "schema_snapshot_protocol");
+    const f = await fixture(accepted);
+    const selected = await prepareProjectRunBrokerIngress(f.request, f.context);
+    assertEquals(selected.kind, "tool");
+    assertEquals(selected.target, "tool:transfer-funds");
+    // A tool run carries the tool's own schemas, so the capture protocol is never sent for one.
+    const captured = await fixture({ ...accepted, schema_snapshot_protocol: 1 });
+    await assertRejects(() => prepareProjectRunBrokerIngress(captured.request, captured.context));
+    // The target must name the same kind, as it must for a task or a workflow.
+    const mismatched = await fixture({ ...accepted, target: "task:transfer-funds" });
+    await assertRejects(() =>
+      prepareProjectRunBrokerIngress(mismatched.request, mismatched.context)
+    );
   });
 });
 

@@ -1,7 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import * as publicMetrics from "veryfront/metrics";
-import { ANSI, LEVEL_COLORS, LEVEL_GLYPHS } from "veryfront/utils/logger";
+import { ANSI, LEVEL_COLORS, LEVEL_GLYPHS } from "veryfront/internal/utils/logger";
 
 it("keeps Sentry lifecycle outside public package subpaths", async () => {
   const config = JSON.parse(

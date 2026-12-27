@@ -11,6 +11,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import type { ErrorCategory } from "#veryfront/errors";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import type { WorkerSkillCatalog } from "#veryfront/skill/worker-catalog.ts";
 
 /**
  * Serialized request data that can cross the Worker boundary via postMessage.
@@ -124,9 +125,12 @@ export type WorkerRequest =
   | ExecutePagesRouteRequest
   | InspectApiRouteMethodsRequest
   | FetchDataRequest
+  | RunWorkRequest
   | RenderSSRRequest;
 
 export interface ExecuteAppRouteRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-app-route";
   id: string;
@@ -142,11 +146,15 @@ export interface ExecuteAppRouteRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot exposed through the handler context. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
   /** Required per-request application identity snapshot admitted by the host boundary. */
   applicationIdentity: ApplicationIdentity | null;
 }
 
 export interface ExecutePagesRouteRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
   traceparent?: string;
   type: "execute-pages-route";
   id: string;
@@ -160,6 +168,8 @@ export interface ExecutePagesRouteRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot exposed through the handler context. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
   /** Required per-request application identity snapshot admitted by the host boundary. */
   applicationIdentity: ApplicationIdentity | null;
 }
@@ -179,6 +189,8 @@ export interface InspectApiRouteMethodsRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable per-request project env snapshot used in module semantics. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
 
 /**
@@ -217,7 +229,53 @@ export interface FetchDataRequest {
   sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
   /** Immutable project env snapshot included in worker generation semantics. */
   projectEnv?: Record<string, string>;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
+
+/** Handlers a {@link RunWorkRequest} can name. */
+export const PROJECT_WORK_KINDS = ["agent", "task"] as const;
+
+/** What a {@link RunWorkRequest} runs. The worker has one handler per kind. */
+export type ProjectWorkKind = (typeof PROJECT_WORK_KINDS)[number];
+
+/** The project environment a work request runs in, beside its variables. */
+export interface ProjectWorkEnvironment {
+  projectId?: string;
+  projectSlug?: string;
+  environmentId?: string;
+}
+
+/**
+ * Runs one piece of project code that is not an HTTP request, such as an
+ * agent's tool call. The host names the handler and passes JSON; the handler
+ * finds the project's code in `module`.
+ *
+ * Every request carries its own project environment, integration policy and
+ * deadline. A cancelled or late request is stopped on its own; other requests
+ * of the worker keep running.
+ */
+export interface RunWorkRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
+  type: "run-work";
+  id: string;
+  kind: ProjectWorkKind;
+  module: PreparedWorkerModule;
+  /** JSON text the handler of `kind` reads. */
+  input: string;
+  /** How long the request may run once the worker has it. */
+  timeoutMs: number;
+  /** Exact source-owned integration policy for this project execution. */
+  sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  projectEnv?: Record<string, string>;
+  environment?: ProjectWorkEnvironment;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
+}
+
+/** Maximum UTF-8 size of a work request's input, and of its output (10 MiB). */
+export const MAX_PROJECT_WORK_JSON_BYTES = 10 * 1024 * 1024;
 
 export interface RenderSSRRequest {
   type: "render-ssr";
@@ -254,6 +312,8 @@ export interface RenderSSRRequest {
   /** Prepared layouts, in `layoutModulePaths` order. */
   layoutModules?: PreparedWorkerModule[];
   pageRender?: IsolatedPageRenderContext;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
 }
 
 /** Request values the framework providers expose to a worker-rendered page. */
@@ -364,12 +424,21 @@ export interface WorkerSSRWireError {
 
 export type WorkerResponse =
   | WorkerResultResponse
+  | WorkerRouteStreamResponse
   | WorkerAgentHandoffResponse
   | WorkerRouteMethodsResponse
   | WorkerDataResultResponse
+  | WorkerWorkResultResponse
   | WorkerSSRResultResponse
   | WorkerPreparedModuleCapacityResponse
   | WorkerErrorResponse;
+
+export interface WorkerWorkResultResponse {
+  type: "work-result";
+  id: string;
+  /** JSON text the handler returned. */
+  output: string;
+}
 
 export interface WorkerSSRResultResponse {
   type: "ssr-result";
@@ -386,6 +455,119 @@ export interface WorkerResultResponse {
   response: SerializedResponse;
 }
 
+// ---------------------------------------------------------------------------
+// Streamed Route Responses
+// ---------------------------------------------------------------------------
+
+/** Status line and headers of a route response whose body is streamed. */
+export interface SerializedResponseHead {
+  status: number;
+  statusText: string;
+  headers: [string, string][];
+}
+
+/**
+ * Host-side result of a route whose response body is streamed. The worker
+ * pool hands it to its caller once the head has arrived; it is built on the
+ * host and never crosses the worker boundary.
+ */
+export interface WorkerRouteStreamResponse {
+  type: "route-stream";
+  id: string;
+  response: SerializedResponseHead & { body: ReadableStream<Uint8Array> };
+  /** Settles once the body has ended, failed or been cancelled. Never rejects. */
+  completion: Promise<WorkerRouteStreamCompletion>;
+}
+
+/** What the worker reported when a streamed response finished. */
+export interface WorkerRouteStreamCompletion {
+  traceRecords?: string;
+}
+
+/** @internal Worker starts a streamed response. Body frames follow under credit. */
+export interface WorkerRouteStreamHead {
+  type: "route-stream-head";
+  id: string;
+  response: SerializedResponseHead;
+}
+
+/** @internal Host allows the worker to send the frame or end with `sequence`. */
+export interface WorkerRouteStreamCredit {
+  type: "route-stream-credit";
+  id: string;
+  sequence: number;
+}
+
+/** @internal One body frame of at most `MAX_WORKER_ROUTE_STREAM_FRAME_BYTES`. */
+export interface WorkerRouteStreamFrame {
+  type: "route-stream-frame";
+  id: string;
+  sequence: number;
+  chunk: Uint8Array;
+}
+
+/** @internal The body ended. Sent under the credit of `sequence`. */
+export interface WorkerRouteStreamEnd {
+  traceRecords?: string;
+  type: "route-stream-end";
+  id: string;
+  sequence: number;
+}
+
+/** @internal The body failed after the head was sent. */
+export interface WorkerRouteStreamError {
+  traceRecords?: string;
+  type: "route-stream-error";
+  id: string;
+  error: SerializedError;
+}
+
+/** @internal Host asks the worker to stop one route request. */
+export interface WorkerRouteCancel {
+  type: "route-cancel";
+  id: string;
+}
+
+/** @internal Worker stopped a route request the host cancelled. */
+export interface WorkerRouteCancelled {
+  traceRecords?: string;
+  type: "route-cancelled";
+  id: string;
+  /** Project code of a work request still runs; `work-settled` follows once it ends. */
+  running?: boolean;
+}
+
+/** @internal Project code of a cancelled work request has ended. */
+export interface WorkerWorkSettled {
+  type: "work-settled";
+  id: string;
+}
+
+/** Maximum bytes in one frame of a streamed route response (64 KiB). */
+export const MAX_WORKER_ROUTE_STREAM_FRAME_BYTES = 64 * 1024;
+
+/** Limits of one streamed route response, enforced on the host. */
+export interface RouteStreamLimits {
+  /** Longest wait for a frame the host has asked for (default: 60_000). */
+  streamIdleTimeoutMs: number;
+  /** Longest a response body may take from its head to its end (default: 900_000). */
+  streamTotalTimeoutMs: number;
+  /** Most body bytes one streamed response may carry (default: 64 MiB). */
+  maxStreamedResponseBytes: number;
+  /** Longest a cancelled request may take to stop before its worker is replaced (default: 5_000). */
+  streamCancelGraceMs: number;
+}
+
+export const DEFAULT_ROUTE_STREAM_LIMITS: Readonly<RouteStreamLimits> = Object.freeze({
+  streamIdleTimeoutMs: 60_000,
+  streamTotalTimeoutMs: 15 * 60 * 1000,
+  maxStreamedResponseBytes: 64 * 1024 * 1024,
+  streamCancelGraceMs: 5_000,
+});
+
+/** Which limit of a streamed response, or of its cancellation, was passed. */
+export type RouteStreamBreach = "idle" | "total" | "bytes" | "cancel";
+
 /**
  * A route returned the AG-UI handler's response for an agent id the worker
  * cannot resolve. Agents live in the host realm, so the host runs the agent
@@ -395,7 +577,12 @@ export interface WorkerAgentHandoffResponse {
   traceRecords?: string;
   type: "agent-handoff";
   id: string;
-  agentId: string;
+  /**
+   * The agent the route named. Absent when the route named none: the host
+   * resolves the app's agent for this request and refuses an id the app does
+   * not offer.
+   */
+  agentId?: string;
   /** The request the route passed to the AG-UI handler. */
   request: SerializedRequest;
   /** Handler context the worker resolved; structured data only. */
@@ -424,6 +611,8 @@ export interface WorkerErrorResponse {
   type: "error";
   id: string;
   error: SerializedError;
+  /** The module of a work request failed to load, and this worker keeps that failure. */
+  moduleFailed?: boolean;
 }
 
 /**
@@ -498,8 +687,10 @@ export interface WorkerPoolConfig {
   /** Idle timeout before evicting a worker (default: 300_000 = 5 minutes) */
   idleTimeoutMs: number;
   /**
-   * Absolute wall-clock request deadline, including stream backpressure
-   * (default: 30_000).
+   * Absolute wall-clock request deadline, including page stream backpressure
+   * (default: 30_000). A route whose response body is streamed must send its
+   * response head within it; the body is then bounded by
+   * {@link RouteStreamLimits}.
    */
   requestTimeoutMs: number;
   /** Health check interval (default: 30_000) */

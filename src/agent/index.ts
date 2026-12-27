@@ -120,6 +120,17 @@ export { runWithRunEventSink } from "../runtime/run-event-sink-context.ts";
 export type { ToolResultContextLimits } from "./runtime/tool-result-context.ts";
 
 export type {
+  ActsForPeopleAudienceDeclaration,
+  ActsForPeopleDeclaration,
+  ActsForPeopleReadCapability,
+  ActsForPeopleSensitiveCapability,
+  ActsForPeopleWriteCapability,
+  ActsForPersonCapability,
+  ActsForPersonName,
+  AudienceScopeReference,
+} from "../tool/acts-for-person.ts";
+
+export type {
   Agent,
   AgentConfig,
   AgentContext,
@@ -128,6 +139,8 @@ export type {
   AgentMcpHttpTransport,
   AgentMcpServerAuth,
   AgentMcpServerConfig,
+  AgentMcpToolApproval,
+  AgentMcpToolApprovalPolicy,
   AgentMcpToolPolicy,
   AgentOutputSchema,
   AgentResponse,
@@ -339,7 +352,7 @@ export {
   type WorkflowStep,
 } from "./composition/index.ts";
 
-export { agent } from "./factory.ts";
+export { agent, createEphemeralAgent } from "./factory.ts";
 export { isResponseLike } from "./service/response-like.ts";
 export {
   type AgentContract,
@@ -703,6 +716,7 @@ export {
   type DerivedHostedAgUiChatContext as DerivedAgentServiceAgUiChatContext,
   deriveHostedAgUiChatContext,
   deriveHostedAgUiChatContext as deriveAgentServiceAgUiChatContext,
+  getHostedAgUiChatForwardedConfigSchema,
   type HostedAgUiChatForwardedConfig,
   type HostedAgUiChatForwardedConfig as AgentServiceAgUiChatForwardedConfig,
   hostedAgUiChatForwardedConfigSchema,
@@ -714,6 +728,9 @@ export {
   buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation,
   buildHostedChatRequestFromRuntimeAgentInvocation,
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
+  getHostedChatRequestSchema,
+  getHostedChatRuntimeOverridesSchema,
+  getHostedDurableRootRunDescriptorSchema,
   type HostedChatRequest,
   type HostedChatRequestInput,
   hostedChatRequestSchema,
@@ -734,6 +751,19 @@ export {
 } from "./hosted/runtime-request-config.ts";
 export {
   buildRuntimeAgentControlPlaneStreamRequestFromInvocation,
+  getRuntimeAgentContextItemSchema,
+  getRuntimeAgentIdSchema,
+  getRuntimeAgentProjectContextSchema,
+  getRuntimeAgentRunContextSchema,
+  getRuntimeAgentRunIdSchema,
+  getRuntimeAgentRunInvocationSchema,
+  getRuntimeAgentServiceIdSchema,
+  getRuntimeAgentSourceContextSchema,
+  getRuntimeAgentTargetKindSchema,
+  getRuntimeAgentToolCallIdSchema,
+  getRuntimeAgentToolNameSchema,
+  getRuntimeAgentToolSchema,
+  getRuntimeAgentValidatedClaimsSchema,
   parseRuntimeAgentRunInvocation,
   parseRuntimeAgentRunInvocationOrError,
   type RuntimeAgentContextItem,
@@ -990,6 +1020,8 @@ export {
   ensureConversationProjectLink,
   fetchConversationRecord,
   findLatestUserConversationMessageContext,
+  getConversationMessageRecordSchema,
+  getConversationRecordSchema,
   persistConversationUserMessage,
   type PersistConversationUserMessageFailure,
   persistLatestConversationUserMessage,
@@ -1019,7 +1051,6 @@ export type {
   ConversationSortOrder,
   ConversationsProblem,
   ConversationStatus,
-  ConversationType,
   CreateConversationInitialMessageInput,
   CreateConversationInput,
   CreateConversationMessageBranchInput,
@@ -1061,7 +1092,6 @@ export {
   bootstrapHostedChildRun,
   type BootstrapHostedChildRunInput,
   type BootstrapHostedChildRunResult,
-  buildHostedChildConversationBody,
   type HostedChildConversationBodyInput,
 } from "./hosted/child-bootstrap.ts";
 export {
@@ -1102,6 +1132,7 @@ export {
   ConversationRunEventSchema,
   conversationRunEventTypes,
   encodeConversationRunEvents,
+  getConversationRunEventSchema,
   normalizeEncodedConversationRunEvents,
 } from "./conversation/run-events.ts";
 export {
@@ -1229,7 +1260,9 @@ export {
 } from "./hosted/child-stream-watchdog.ts";
 export {
   DEFAULT_HOSTED_CHILD_AGENT_ID,
+  getHostedChildForkToolInputSchema,
   type HostedChildForkRuntimeConfig,
+  type HostedChildForkToolCallInput,
   type HostedChildForkToolInput,
   hostedChildForkToolInputSchema,
   resolveHostedChildForkRuntimeConfig,
@@ -1257,6 +1290,7 @@ export {
   type DefaultHostedInvokeAgentProjectRefresh,
   type DefaultHostedInvokeAgentProjectRefresh as DefaultAgentServiceInvokeAgentProjectRefresh,
   defaultHostedInvokeAgentSelectionSchema,
+  type DefaultHostedInvokeAgentToolCallInput,
   type DefaultHostedInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolOptions as DefaultAgentServiceInvokeAgentToolOptions,
   type DefaultHostedInvokeAgentToolResult,
@@ -1267,6 +1301,8 @@ export {
   type DefaultHostedInvokeAgentTraceAttributes as DefaultAgentServiceInvokeAgentTraceAttributes,
   executeDefaultHostedInvokeAgentTool,
   executeDefaultHostedInvokeAgentTool as executeDefaultAgentServiceInvokeAgentTool,
+  getDefaultHostedInvokeAgentInputSchema,
+  getDefaultHostedInvokeAgentSelectionSchema,
 } from "./hosted/default-invoke-agent-tool.ts";
 export {
   buildDefaultHostedChildForkToolSet,
@@ -1371,7 +1407,9 @@ export {
 export {
   createRuntimeProjectFilesClient,
   getRuntimeProjectFile,
+  getRuntimeProjectFileListItemSchema,
   getRuntimeProjectFiles,
+  getRuntimeProjectFileSchema,
   type RuntimeGetProjectFileOptions,
   type RuntimeProjectFile,
   type RuntimeProjectFileListItem,
@@ -1433,6 +1471,7 @@ export {
 export {
   buildRuntimeLoadedSkillResponse,
   buildRuntimeSkillDefinition,
+  getRuntimeSkillFrontmatterSchema,
   normalizeRuntimeSkillReferencePath,
   type ParsedRuntimeSkillDocument,
   parseRuntimeSkillDocument,
@@ -1615,8 +1654,13 @@ export {
   finalizeConversationAgentRun,
   flushConversationRunEventBatches,
   flushConversationRunEventQueue,
+  getAppendConversationRunEventsResponseSchema,
   getCanonicalRunStatus,
+  getCompleteConversationRunResponseSchema,
   getConversationRun,
+  getConversationRunProjectionSchema,
+  getConversationRunStatusSchema,
+  getConversationRunTargetsSchema,
   isActiveConversationRunStatus,
   isAppendableConversationRunProjection,
   isCursorMismatchConversationRunAppendError,
@@ -1635,9 +1679,13 @@ export {
   type ClaimExternalAgentWorkerRunInput,
   type CompleteExternalAgentWorkerRunInput,
   createExternalAgentWorkerClient,
+  type CreateExternalAgentWorkerInput,
   type ExternalAgentWorker,
   type ExternalAgentWorkerClient,
   type ExternalAgentWorkerClientOptions,
+  type ExternalAgentWorkerDeletion,
+  type ExternalAgentWorkerExactRun,
+  ExternalAgentWorkerExactRunSchema,
   type ExternalAgentWorkerRequestSnapshot,
   ExternalAgentWorkerRequestSnapshotSchema,
   type ExternalAgentWorkerRun,
@@ -1647,11 +1695,16 @@ export {
   ExternalAgentWorkerSessionSchema,
   type RecordExternalAgentWorkerSessionInput,
   type RegisterExternalAgentWorkerInput,
+  type RenewExternalAgentWorkerRunLeaseInput,
+  type UpdateExternalAgentWorkerRunSessionInput,
 } from "./service/external-worker-client.ts";
 export {
   buildInvokeAgentChildRunLifecycleCustomEvent,
   buildInvokeAgentChildRunProgressEvents,
   buildInvokeAgentChildRunStateDelta,
+  getInvokeAgentChildRunLifecycleCustomEventSchema,
+  getInvokeAgentChildRunLifecycleValueSchema,
+  getInvokeAgentChildRunStateDeltaSchema,
   type InvokeAgentChildRunLifecycleCustomEvent,
   InvokeAgentChildRunLifecycleCustomEventSchema,
   type InvokeAgentChildRunLifecycleValue,
@@ -1798,6 +1851,8 @@ export {
   createAgUiDetachedStartHandler,
   executeAgUiDetachedStart,
   type ExecuteAgUiDetachedStartInput,
+  getAgUiDetachedStartAcceptedSchema,
+  getAgUiDetachedStartRequestSchema,
 } from "./ag-ui/detached-start.ts";
 export type { AgUiResumeValue } from "./ag-ui/tool-shared.ts";
 export {
@@ -1817,6 +1872,7 @@ export {
   AgUiResumeSignalSchema,
   createAgUiCancelHandler,
   createAgUiResumeHandler,
+  getAgUiResumeSignalSchema,
 } from "./ag-ui/run-control.ts";
 export {
   type AgUiSseEvent,
@@ -1839,6 +1895,7 @@ export {
   type AgUiRuntimeRestrictions,
   applyAgUiRuntimeRestrictions,
   createAgUiHandler,
+  getAgUiRequestSchema,
   hasAgUiRuntimeRestrictions,
 } from "./ag-ui/handler.ts";
 export {

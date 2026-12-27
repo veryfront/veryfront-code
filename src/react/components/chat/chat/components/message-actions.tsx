@@ -5,7 +5,7 @@ import { CheckIcon, CopyIcon, PencilIcon, RefreshCwIcon } from "../../../ui/icon
 import { useClipboard } from "../hooks/use-clipboard.ts";
 
 const ACTION_BUTTON =
-  "inline-flex items-center justify-center size-7 rounded-full text-[var(--faint)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
+  "inline-flex items-center justify-center size-7 rounded-full text-[var(--foreground)] transition-colors hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--edge-medium)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--background)]";
 
 /** Props accepted by the context-free message action bar. */
 export interface MessageActionBarProps {

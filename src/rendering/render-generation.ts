@@ -4,7 +4,8 @@ import { completeOnResponseBodyConsumption } from "#veryfront/platform/compat/ht
 
 /** A renderer already bound to one immutable artifact generation. */
 export interface RenderGenerationExecutor {
-  render(request: Request): Promise<Response>;
+  /** Recheck this request's authority after any shared startup waits. */
+  render(request: Request, assertAuthorized?: () => void): Promise<Response>;
   /**
    * Stop execution and settle only when no executor can access the artifacts.
    * Sending a termination signal or closing a listener alone is insufficient.
@@ -15,6 +16,8 @@ export interface RenderGenerationExecutor {
 
 export interface RenderGenerationOptions {
   executor: RenderGenerationExecutor;
+  /** Interrupt unfinished streams and the graceful drain when their executor exits. */
+  executorExit?: AbortSignal;
   /** Release this owner's artifact references; retry safely after failure. */
   releaseArtifacts(): Promise<void>;
   /** Explicit admission budget. There is no hidden queue. */
@@ -34,6 +37,7 @@ export interface RenderGenerationOptions {
 export class RenderGeneration {
   readonly #render: RenderGenerationExecutor["render"];
   readonly #stop: RenderGenerationExecutor["stop"];
+  readonly #executorExit?: AbortSignal;
   readonly #releaseArtifacts: RenderGenerationOptions["releaseArtifacts"];
   readonly #maxConcurrentRenders: number;
   readonly #drainTimeoutMs: number;
@@ -58,13 +62,18 @@ export class RenderGeneration {
     const { executor, releaseArtifacts } = options;
     this.#render = executor.render.bind(executor);
     this.#stop = executor.stop.bind(executor);
+    this.#executorExit = options.executorExit;
     this.#releaseArtifacts = releaseArtifacts.bind(options);
     this.#maxConcurrentRenders = maxConcurrentRenders;
     this.#drainTimeoutMs = drainTimeoutMs;
   }
 
   /** Completion callback errors do not change rendering or admission settlement. */
-  async render(request: Request, onComplete?: () => void): Promise<Response> {
+  async render(
+    request: Request,
+    onComplete?: () => void,
+    assertAuthorized?: () => void,
+  ): Promise<Response> {
     request.signal.throwIfAborted();
     if (!this.#accepting) {
       throw SERVICE_OVERLOADED.create({ detail: "Render generation is draining" });
@@ -83,12 +92,14 @@ export class RenderGeneration {
     };
     this.#active.add(finish);
     try {
-      const response = await this.#render(request);
+      assertAuthorized?.();
+      const response = await this.#render(request, assertAuthorized);
       return completeOnResponseBodyConsumption(
         response,
         finish,
         request.signal,
         { highWaterMark: 0 },
+        { failureSignal: this.#executorExit },
       );
     } catch (error) {
       finish();
@@ -109,15 +120,19 @@ export class RenderGeneration {
 
   async #close(): Promise<void> {
     if (!this.#drainFinished) {
-      if (this.#active.size > 0 && this.#drainTimeoutMs > 0) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
+      // Cancellation may still be waiting on the dead executor. End the grace
+      // period on exit, but keep reservations until stop confirms quiescence.
+      if (this.#active.size > 0 && this.#drainTimeoutMs > 0 && !this.#executorExit?.aborted) {
+        const drained = Promise.withResolvers<void>();
+        const finishDrain = () => drained.resolve();
+        this.#drained = finishDrain;
+        const timer = setTimeout(finishDrain, this.#drainTimeoutMs);
+        this.#executorExit?.addEventListener("abort", finishDrain, { once: true });
         try {
-          await new Promise<void>((resolve) => {
-            this.#drained = resolve;
-            timer = setTimeout(resolve, this.#drainTimeoutMs);
-          });
+          await drained.promise;
         } finally {
           clearTimeout(timer);
+          this.#executorExit?.removeEventListener("abort", finishDrain);
           this.#drained = undefined;
         }
       }

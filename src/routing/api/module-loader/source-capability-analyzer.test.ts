@@ -12,6 +12,23 @@ async function dynamicCodeGeneration(source: string): Promise<boolean> {
   return analysis.hasDynamicCodeGeneration;
 }
 
+describe("analyzeSourceCapabilities: object literal bindings", () => {
+  it("keeps property writes, spreads and class reassignments visible", async () => {
+    const sources = [
+      "const o = {}; o.run = eval; o.run('1');",
+      "const a = { run: eval }; const b = { ...a }; b.run('1');",
+      "let o = {}; o = class { static run = eval }; o.run('1');",
+    ];
+    for (const source of sources) {
+      assertEquals(await dynamicCodeGeneration(source), true, source);
+    }
+    assertEquals(
+      await dynamicCodeGeneration("const a = { run: () => 1 }; const b = { ...a }; b.run();"),
+      false,
+    );
+  });
+});
+
 describe("analyzeSourceCapabilities: a property whose value reads itself", () => {
   it("finishes on benign self-reading properties", async () => {
     const sources = [

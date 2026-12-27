@@ -4,6 +4,7 @@ import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/te
 import { DEPENDENCY_SNAPSHOT_STORE_UNAVAILABLE } from "#veryfront/errors/error-registry/server.ts";
 import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
 import { RenderHandler } from "./render-handler.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { RSCRenderer } from "#veryfront/rendering/rsc/server-renderer/index.ts";
@@ -19,8 +20,67 @@ import { type MDXLoadModuleOptions, mdxRenderer } from "#veryfront/transforms/md
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 
+import { FakeTime } from "#std/testing/time";
+import { MODULE_LOAD_TIMEOUT_MS } from "#veryfront/rendering/orchestrator/module-collection.ts";
+import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
+
+for (const cause of ["abort", "deadline"]) {
+  it(`cancels the RSC content module load on ${cause}`, async () => {
+    using time = new FakeTime();
+    const owner = new AbortController();
+    const adapter = createMockAdapter();
+    adapter.fs.files.set("/project/app/page.mdx", "# Hello");
+    const handler = new RenderHandler("/project", () => null, "production", "app", { adapter });
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const original = mdxRenderer.loadModuleESM;
+    const mutable = mdxRenderer as { loadModuleESM: typeof original };
+    mutable.loadModuleESM = (_code, options) => {
+      started.resolve((options as MDXLoadModuleOptions)?.signal);
+      return new Promise<never>(() => {});
+    };
+    try {
+      const result = handler.handle(
+        "/",
+        new URLSearchParams(),
+        new Request("http://localhost/", { signal: owner.signal }),
+      );
+      const outcome = result.catch((error) => error);
+      const signal = await started.promise;
+      const reason = new Error("disconnected");
+      if (cause === "abort") owner.abort(reason);
+      else await time.tickAsync(MODULE_LOAD_TIMEOUT_MS);
+      assertEquals(signal?.aborted, true);
+      if (cause === "abort") assertEquals((await outcome) === reason, true);
+      else {
+        assertEquals(signal?.reason instanceof TimeoutError, true);
+        assertEquals((await result).status, 500);
+      }
+    } finally {
+      mutable.loadModuleESM = original;
+    }
+  });
+}
+
 describe("server/services/rsc/orchestrators/render-handler", () => {
   describe("handle", () => {
+    it("keeps malformed frontmatter out of render error logs", async () => {
+      const adapter = createMockAdapter();
+      adapter.fs.files.set("/project/app/page.mdx", "---\ntitle: [SourceMarker\n---\n# Hello");
+      const handler = new RenderHandler("/project", () => null, "production", "app", { adapter });
+      const records: LogEntry[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => records.push(entry));
+      try {
+        const response = await handler.handle("/", new URLSearchParams());
+        assertEquals(response.status, 500);
+        assertEquals(JSON.stringify(records).includes("SourceMarker"), false);
+        assertEquals(records.find((entry) => entry.message === "Render error:")?.context, {
+          rule: "frontmatter",
+        });
+      } finally {
+        unsubscribe();
+      }
+    });
+
     it("propagates storage failures raised after snapshot validation to the transport boundary", async () => {
       const adapter = createMockAdapter();
       adapter.fs.files.set(

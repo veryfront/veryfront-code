@@ -1,3 +1,6 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { appendPrivateArray } from "#veryfront/security/private-array.ts";
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
@@ -42,12 +45,14 @@ export const SOURCE_INTEGRATION_POLICY_CONTEXT_KEY = "__vfSourceIntegrationPolic
 /**
  * Sanitized cause handed to the replay turn failure hook.
  *
- * Only the already-sanitized `{message, code}` pair that the runtime sends on
- * the stream crosses this boundary. The raw provider error never does.
+ * Only the already-sanitized `{message, code, limit}` triple that the runtime
+ * sends on the stream crosses this boundary. The raw provider error never does,
+ * and `limit` carries nothing but the public credit-limit kind.
  */
 export type ProviderReplayTurnFailure = {
   message: string;
   code?: string;
+  limit?: CreditLimit;
 };
 
 export const MAX_PROVIDER_REPLAY_INVOKE_AGENT_TOOL_CALLS = 100;
@@ -96,6 +101,7 @@ export type RuntimeToolFilterConfig = AgentConfig & {
       parameters: Record<string, unknown>;
       outputSchema?: Record<string, unknown>;
       discovery?: ToolDiscoveryMetadata;
+      registeredMcpServer?: ToolDefinition["registeredMcpServer"];
     }
   >;
   __vfToolExposureCheckpoint?: ToolExposureCheckpoint;
@@ -212,13 +218,59 @@ export function resolveRuntimeToolLoading(
   );
 }
 
+// A project server builds the coordinator's selection from declarations and
+// additive grants. A filter from any other origin remains a run restriction.
+type ProjectToolSelection = {
+  sourceLimit?: readonly string[];
+  delegates?: ReadonlySet<string>;
+  allowlist?: readonly string[];
+};
+const projectSelections = createPrivateWeakStore<string[], ProjectToolSelection>();
+
+function originalSourceLimit(names: string[] | undefined): readonly string[] | undefined {
+  if (names === undefined) return undefined;
+  const selection = projectSelections.get(names);
+  return selection ? selection.sourceLimit : snapshotStringArray(names) ?? [];
+}
+
+/** Remember the limit in force before the handler added API and Studio tools. */
+export function markProjectToolSelection(names: string[], previous?: string[]): string[] {
+  projectSelections.set(names, { sourceLimit: originalSourceLimit(previous) });
+  return names;
+}
+
+/** Bind the run restrictions to this invocation's filter, never the reusable agent. */
+export function projectRunToolFilter(
+  names: string[],
+  previous: string[] | undefined,
+  delegates: ReadonlySet<string>,
+  allowlist: ReadonlySet<string> | null,
+): string[] {
+  const selection = [...names];
+  projectSelections.set(selection, {
+    sourceLimit: originalSourceLimit(previous),
+    delegates,
+    allowlist: allowlist ? [...allowlist] : undefined,
+  });
+  return selection;
+}
+
+export function getChildToolBoundary(names: string[] | undefined, toolName: string) {
+  const boundary = names && projectSelections.get(names);
+  return boundary?.delegates?.has(toolName) ? boundary : undefined;
+}
+
 export function getRuntimeAllowedRemoteTools(config: AgentConfig): string[] | undefined {
   const configWithRuntimeFilters = config as RuntimeToolFilterConfig;
   if (!Object.hasOwn(configWithRuntimeFilters, "__vfAllowedRemoteTools")) {
     return undefined;
   }
   const raw = configWithRuntimeFilters.__vfAllowedRemoteTools;
-  return snapshotStringArray(raw) ?? [];
+  const snapshot = snapshotStringArray(raw);
+  if (!snapshot) return [];
+  const boundary = projectSelections.get(raw as string[]);
+  if (boundary) projectSelections.set(snapshot, boundary);
+  return snapshot;
 }
 
 /** Maximum number of authored startup tool schemas. */
@@ -227,7 +279,10 @@ export const MAX_CONFIGURED_BOOTSTRAP_TOOLS = 16;
 /** Snapshot an authored startup selection without widening its tool authorization. */
 export function snapshotConfiguredToolBootstrapNames(
   value: unknown,
-  field: "bootstrapTools" | "optionalBootstrapTools" = "bootstrapTools",
+  field:
+    | "bootstrapTools"
+    | "optionalBootstrapTools"
+    | `hostToolPolicy.optionalEagerToolsByScope.${"account" | "project"}` = "bootstrapTools",
 ): readonly string[] {
   if (value === undefined) return [];
   const names = ArrayIsArray(value) && value.length <= MAX_CONFIGURED_BOOTSTRAP_TOOLS
@@ -436,7 +491,9 @@ export function getRuntimeForwardedIntegrationToolDefs(
         typeof def.description === "string",
     )
     .map((def) => {
+      const registeredMcpServer = readRegisteredMcpServer(def);
       const definition: ToolDefinition = {
+        ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
         name: def.name,
         description: def.description,
         parameters: typeof def.parameters === "object" && def.parameters !== null &&

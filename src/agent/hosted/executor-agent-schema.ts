@@ -151,6 +151,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     mediaType: v.string(),
     filename: v.string().optional(),
     uploadId: v.string().optional(),
+    estimatedTokens: v.number().int().nonnegative().optional(),
     uploadPath: v.string().optional(),
   };
   const parts = v.union([
@@ -196,6 +197,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     toolCallAdmissions: v.literal(true).optional(),
     runtimeObservations: v.literal(true).optional(),
     privateToolResultSessionId: v.string().uuid().optional(),
+    canonicalRunId: v.string().uuid().optional(),
     messages: v.array(
       v.object({
         id: v.string(),

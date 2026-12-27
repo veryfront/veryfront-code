@@ -220,6 +220,38 @@ export class MetricsRecorder {
     }
   }
 
+  recordReleaseAssetBuild(
+    input: {
+      dependencyMode: "source" | "immutable";
+      outcome: "success" | "failure";
+      durationMs: number;
+      dependencyCount?: number;
+      failureCode?: string;
+    },
+  ): void {
+    const attributes = sanitizeTelemetryAttributes({
+      dependency_mode: input.dependencyMode,
+      outcome: input.outcome,
+      ...(input.failureCode ? { failure_code: input.failureCode } : {}),
+    });
+    safelyRecord(() => this.instruments.releaseAssetBuildCounter?.add(1, attributes));
+    safelyRecord(() =>
+      this.instruments.releaseAssetBuildDuration?.record(
+        nonNegativeFiniteMeasure(input.durationMs),
+        attributes,
+      )
+    );
+    const dependencyCount = input.dependencyCount;
+    if (dependencyCount !== undefined) {
+      safelyRecord(() =>
+        this.instruments.releaseAssetBuildDependencyCount?.record(
+          nonNegativeSafeInteger(dependencyCount),
+          attributes,
+        )
+      );
+    }
+  }
+
   recordDataFetch(
     durationMs: number,
     attributes?: Record<string, string>,

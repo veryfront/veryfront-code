@@ -97,18 +97,11 @@ set of label names, such as `environment`, `branch`, `status`, `route`,
 query that filters on them is rejected. The error message lists the label names
 you can filter on.
 
+Record metrics in project code or a typed project tool that calls `veryfront/metrics`.
+
 ## Relationship to OpenTelemetry
 
-`veryfront/metrics` writes to the active OpenTelemetry metrics API. Export
-routing is owned by the runtime process:
-
-- Shared Veryfront runtimes use platform-owned OTel env vars and filter
-  project-supplied telemetry routing keys.
-- Dedicated project runtimes may use deployment environment variables because
-  they run in their own process boundary.
-- Local or customer-cloud deployments can use any Prometheus-compatible backend
-  that the runtime config points at; Studio should treat the backend as an
-  implementation detail.
+`veryfront/metrics` writes to the active OpenTelemetry metrics API. Configure export routing in your local or self-hosted runtime. Veryfront Cloud manages hosted export routing.
 
 Regular OpenTelemetry traces and metrics describe runtime behavior. Project
 metrics describe product, app, and eval behavior inside one project.
@@ -123,13 +116,6 @@ Project metrics are aggregate signals that you query over time. They are not
 the report transport and should not include eval inputs, outputs, traces, or
 judge evidence.
 
-## MCP posture
-
-Do not expose arbitrary raw metric writes over MCP. Agents that need to create
-metrics should call project code or a typed project tool that uses
-`veryfront/metrics`; that keeps project scoping, label policy, rate limits, and
-redaction in one framework path.
-
 ## Verify it worked
 
 Deploy or run the code path that emits the metric, then query the metric name
@@ -140,7 +126,7 @@ the `project.metrics.read` permission:
 
 - REST: `POST /projects/{project_reference}/metrics/query`
 - GraphQL: `Query.projectMetrics`
-- MCP: the `veryfront__query_project_metrics` tool
+- MCP: the `veryfront__query_metrics` tool
 
 The query takes these fields:
 

@@ -4,6 +4,12 @@ import {
   telemetryErrorType,
 } from "#veryfront/observability/telemetry-error.ts";
 import type { RetryConfig } from "../types.ts";
+import {
+  isInterruptedProjectCall,
+  PendingProjectCall,
+  type ProjectCallOptions,
+  startProjectCall,
+} from "./project-callback.ts";
 
 const apply = Reflect.apply;
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -39,14 +45,48 @@ export const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
 const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
 
 /**
+ * Whether a failed attempt may run again. Waits for `retryIf` when it runs in another process, and
+ * never repeats an attempt whose project code stopped without an answer.
+ */
+export async function mayRetryWorkflowError(
+  error: Error,
+  config: RetryConfig | undefined,
+  options?: ProjectCallOptions,
+): Promise<boolean> {
+  const decision = decideRetry(error, config, options);
+  if (!(decision instanceof PendingProjectCall)) return decision;
+  try {
+    return await decision.answer === true;
+  } catch {
+    options?.signal?.throwIfAborted();
+    return false;
+  }
+}
+
+/**
  * Shared transient-error classification for workflow retries. Callers are
  * responsible for non-cooperative-error bookkeeping before consulting this.
  */
 export function isRetryableWorkflowError(error: Error, config: RetryConfig | undefined): boolean {
+  return decideRetry(error, config) === true;
+}
+
+function decideRetry(
+  error: Error,
+  config: RetryConfig | undefined,
+  options?: ProjectCallOptions,
+): boolean | PendingProjectCall<unknown> {
+  if (isInterruptedProjectCall(error)) return false;
   const retryIf = readOwnDataField(config, "retryIf");
   if (typeof retryIf === "function") {
     try {
-      return apply(retryIf, config, [error]) === true;
+      const decision = startProjectCall(
+        retryIf as (error: Error) => unknown,
+        config,
+        [error],
+        options,
+      );
+      return decision instanceof PendingProjectCall ? decision : decision === true;
     } catch {
       return false;
     }

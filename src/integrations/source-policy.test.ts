@@ -6,8 +6,10 @@ import {
   intersectSourceIntegrationPolicies,
   isIntegrationToolAllowedBySourcePolicy,
   isSourceIntegrationPolicyManifest,
+  MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH,
   normalizeSourceIntegrationPolicy,
   parseIntegrationToolIdentity,
+  parseRegisteredMcpServerToolName,
   parseSourceIntegrationPolicyManifest,
   resolveSourceIntegrationPolicyManifest,
 } from "./source-policy.ts";
@@ -97,6 +99,61 @@ describe("source integration policy", () => {
     assertEquals(parseIntegrationToolIdentity("github__"), null);
     assertEquals(parseIntegrationToolIdentity("GitHub__list_repos"), null);
     assertEquals(parseIntegrationToolIdentity("github__list repos"), null);
+  });
+
+  it("recognizes registered MCP server tool names outside the catalog namespace (#4640)", () => {
+    assertEquals(parseIntegrationToolIdentity("acme-crm__searchContacts"), {
+      integration: "acme-crm",
+      toolId: "searchContacts",
+    });
+    assertEquals(parseRegisteredMcpServerToolName("acme-crm__get__record"), {
+      slug: "acme-crm",
+      tool: "get__record",
+    });
+    // A catalog name or the platform namespace is never a registered server's slug.
+    assertEquals(parseRegisteredMcpServerToolName("github__listRepos"), null);
+    assertEquals(parseRegisteredMcpServerToolName("veryfront__listProjects"), null);
+    assertEquals(parseIntegrationToolIdentity("github__listRepos"), null);
+    // Slugs follow `^[a-z][a-z0-9-]{1,39}$`; tools `^[A-Za-z0-9_-]+$`.
+    assertEquals(parseRegisteredMcpServerToolName("a__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName("Acme__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme_crm__search"), null);
+    assertEquals(parseRegisteredMcpServerToolName(`${"a".repeat(41)}__search`), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme__search.contacts"), null);
+    assertEquals(parseRegisteredMcpServerToolName("acme__"), null);
+  });
+
+  it("refuses registered MCP server tool names longer than the API serves (#4640)", () => {
+    assertEquals(MAX_REGISTERED_MCP_SERVER_TOOL_NAME_LENGTH, 64);
+    // `acme-crm__` is 10 characters; the tool part fills the rest.
+    const longest = `acme-crm__${"A".repeat(54)}`;
+    const tooLong = `acme-crm__${"A".repeat(55)}`;
+    assertEquals(longest.length, 64);
+    assertEquals(tooLong.length, 65);
+    assertEquals(parseRegisteredMcpServerToolName(longest), {
+      slug: "acme-crm",
+      tool: "A".repeat(54),
+    });
+    assertEquals(parseIntegrationToolIdentity(longest), {
+      integration: "acme-crm",
+      toolId: "A".repeat(54),
+    });
+    assertEquals(parseRegisteredMcpServerToolName(tooLong), null);
+    // The capital letters keep the name out of the canonical integration grammar too.
+    assertEquals(parseIntegrationToolIdentity(tooLong), null);
+  });
+
+  it("narrows registered MCP server tools by their slug like integrations", () => {
+    const policy = normalizeSourceIntegrationPolicy({ allow: { github: {} } });
+    assertEquals(isIntegrationToolAllowedBySourcePolicy("acme-crm__searchContacts", policy), false);
+    assertEquals(
+      isIntegrationToolAllowedBySourcePolicy("acme-crm__searchContacts", {
+        schemaVersion: 1,
+        mode: "allowlist",
+        integrations: { "acme-crm": { allowedToolIds: null } },
+      }),
+      true,
+    );
   });
 
   it("reserves the double-underscore namespace for fail-closed integration tools", () => {

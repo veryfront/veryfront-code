@@ -139,6 +139,28 @@ describe("putRemoteFileFromLocal", () => {
       await Deno.remove(tempDir, { recursive: true });
     }
   });
+  it("reads the file ID from either name the API uses for it", async () => {
+    const tempDir = await makeTempDir();
+    const localPath = `${tempDir}/note.md`;
+    await Deno.writeTextFile(localPath, "# Note\n");
+    try {
+      for (const answer of [{ id: "file-1" }, { file_id: "file-1" }]) {
+        const client = createMockClient({
+          put: () => Promise.resolve({ path: "knowledge/note.md", ...answer }),
+        });
+        const result = await putRemoteFileFromLocal(
+          client,
+          "my-project",
+          "knowledge/note.md",
+          localPath,
+        );
+        assertEquals(result, { path: "knowledge/note.md", file_id: "file-1" });
+      }
+    } finally {
+      await Deno.remove(tempDir, { recursive: true });
+    }
+  });
+
   it("sends create-only and update-only guards without automatic retries", async () => {
     const tempDir = await makeTempDir();
     const localPath = `${tempDir}/proof.md`;
@@ -315,6 +337,31 @@ describe("deleteRemoteFile", () => {
     await deleteRemoteFile(client, "my-project", "knowledge/q1-report.md");
 
     assertEquals(capturedPath, "/projects/my-project/files/knowledge%2Fq1-report.md");
+  });
+
+  it("guards a delete with the branch and the expected version", async () => {
+    const paths: string[] = [];
+    const client = createMockClient({
+      delete: (path) => {
+        paths.push(path);
+        return Promise.resolve({});
+      },
+    });
+    const version = "6f1a1d1e-0000-4000-8000-000000000001";
+
+    // The expected version is appended beside a selector and alone without one,
+    // so the content API answers 409 instead of deleting a newer write.
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", { branch: "next" }, {
+      versionId: version,
+    });
+    await deleteRemoteFile(client, "my-project", "knowledge/q1.md", undefined, {
+      versionId: version,
+    });
+
+    assertEquals(paths, [
+      `/projects/my-project/files/knowledge%2Fq1.md?ref=branch%3Anext&expected_version_id=${version}`,
+      `/projects/my-project/files/knowledge%2Fq1.md?expected_version_id=${version}`,
+    ]);
   });
 });
 

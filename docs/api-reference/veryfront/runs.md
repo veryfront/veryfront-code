@@ -2,6 +2,7 @@
 title: "veryfront/runs"
 description: "Canonical durable runs for task, workflow, eval, and schedule-triggered execution."
 order: 33
+status: stable
 ---
 
 ## Import
@@ -100,6 +101,8 @@ const events = await runs.events(accepted.run.run_id);
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
 ### `veryfront/runs/target`
+
+**Beta:** this import path can change in a minor release.
 
 Typed SDK for the Runs target contract, with the pinned contract's operation, input and output types, and the canonical Veryfront API transport it sends requests through. The legacy client stays at `veryfront/runs` until the cutover removes it.
 

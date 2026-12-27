@@ -122,8 +122,19 @@ export type SyncProbeRunner = (cmd: string, args: string[]) => string | undefine
 /** The parts of the host process that a process-state probe reads. */
 export type ProcessStateHost = Pick<RuntimeProcess, "kill" | "platform">;
 
+/**
+ * The part of `Deno.Command` a probe needs. Declared here because published
+ * declarations resolve `Deno` to @deno/shim-deno, which lacks `Command`.
+ */
+export interface DenoProbeRuntime {
+  Command: new (
+    command: string,
+    options: { args: string[]; stdin: "null"; stdout: "piped"; stderr: "null" },
+  ) => { outputSync(): { success: boolean; stdout: Uint8Array } };
+}
+
 /** A probe runner that uses Deno's synchronous subprocess API. */
-export function createDenoProbeRunner(deno: Pick<typeof Deno, "Command">): SyncProbeRunner {
+export function createDenoProbeRunner(deno: DenoProbeRuntime): SyncProbeRunner {
   return (probeCmd, probeArgs) => {
     const output = new deno.Command(probeCmd, {
       args: probeArgs,
@@ -627,7 +638,13 @@ function createExitedCaptureRelease(
           return;
         }
         onGroupEmpty();
-        if (budget.chunksReceived !== seenChunks) {
+        // A chain of immediates can keep Deno running even the confirmation
+        // timers without polling the pipes. Such a turn is not idle. Check
+        // before scheduling our own immediate so we don't count it as work.
+        if (
+          budget.chunksReceived !== seenChunks ||
+          getNodeCompatibilityProcess()?.getActiveResourcesInfo?.().includes("Immediate")
+        ) {
           restartChecks();
           return;
         }
@@ -659,9 +676,9 @@ type ImmediateScheduler = {
  *
  * So each counted iteration is a timer armed from an immediate, followed by an
  * immediate armed from that timer. Armed outside the timer phase, the timer
- * cannot run in the iteration under way; the loop polls for I/O before the one
- * in which it runs. The immediate then runs after that iteration delivered its
- * reads.
+ * cannot run in the iteration under way. The caller first excludes turns
+ * kept runnable by other immediates, which can run timers without an I/O poll.
+ * The final immediate runs after that iteration delivers its reads.
  *
  * Every Deno version this path supports provides immediates. Without them the
  * callback runs after as many timer turns, which is the evidence the capture

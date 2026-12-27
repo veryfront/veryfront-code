@@ -12,7 +12,7 @@ import type {
   EmbeddingRuntime,
   ModelRuntime,
   RuntimeAssistantContentPart,
-} from "veryfront/provider/types";
+} from "veryfront/internal/provider/types";
 import {
   buildProviderError,
   createGoogleRequestInit,
@@ -33,11 +33,11 @@ import {
   readRemoteFileUrlPolicy,
   requestJson,
   requestStream,
+  type RuntimeUsage,
   stringifyJsonValue,
   TOOL_INPUT_PENDING_THRESHOLD_MS,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type { RuntimeUsage } from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   buildGoogleGenerateContentRequest,
   type OpenAICompatibleLanguageOptions,
@@ -65,7 +65,7 @@ import {
 } from "./google-stream.ts";
 
 // Re-export error classes so extension tests can import them from this module
-// and from `veryfront/provider/shared` interchangeably.
+// and from `veryfront/internal/provider/shared` interchangeably.
 export {
   buildProviderError,
   isNumberArray,

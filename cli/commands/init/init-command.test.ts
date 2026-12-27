@@ -13,7 +13,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { stripAnsi } from "../../ui/ansi.ts";
 import {
   CODING_AGENT_SKILL_COMMAND,
@@ -573,4 +573,32 @@ describe("offerCloudProjectAfterInit", () => {
     assertEquals(logged[0], "  Cloud setup could not finish: Network unavailable");
     assertStringIncludes(logged[1]!, "set up inference in one of these ways");
   });
+});
+
+describe("headless init", () => {
+  for (const cloud of [true, false]) {
+    it(`honors cloud=${cloud} before git initialization without prompts`, async () => {
+      const parentDir = await makeTempDir();
+      const linked: string[] = [];
+      try {
+        await initCommand({
+          name: "starter",
+          parentDir,
+          template: "minimal",
+          cloud,
+          skipInstall: true,
+          skipEnvPrompt: true,
+          quiet: true,
+        }, {
+          chooseCloudProject: async (dir, _prompt, options) => {
+            if (options?.create) linked.push(dir);
+            return "linked";
+          },
+        });
+        assertEquals(linked, cloud ? [join(parentDir, "starter")] : []);
+      } finally {
+        await remove(parentDir, { recursive: true });
+      }
+    });
+  }
 });

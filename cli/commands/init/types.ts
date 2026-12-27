@@ -22,6 +22,7 @@ export interface InitOptions {
    * catalog, or a public GitHub repository as `<owner>/<repo>`.
    */
   template?: InitTemplate | (string & Record<never, never>);
+  cloud?: boolean;
   skipInstall?: boolean;
   skipEnvPrompt?: boolean;
   integrations?: IntegrationName[];

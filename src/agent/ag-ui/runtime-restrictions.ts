@@ -1,3 +1,11 @@
+import {
+  isRenamedPlatformToolSwitchedOff,
+  renamedPlatformToolNameCounterpart,
+  renamedPlatformToolSpellings,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import type {
   AgentConfig,
   AgentMcpServerConfig,
@@ -74,6 +82,54 @@ function toToolNameLookup(names: readonly string[]): ToolNameLookup {
   return lookup;
 }
 
+/**
+ * A Veryfront API server policy entry for either name of a renamed platform
+ * tool covers that one tool. Other servers match their policy names exactly.
+ */
+function toServerToolNameLookup(
+  server: AgentMcpServerConfig,
+  names: readonly string[],
+): ToolNameLookup {
+  return toToolNameLookup(
+    "kind" in server && server.kind === "veryfront-api"
+      ? withRenamedPlatformToolNames(names)
+      : names,
+  );
+}
+
+/**
+ * A boolean reference stored under either name of a renamed platform tool
+ * selects that tool. Only a reference in the reserved platform namespace is
+ * matched by its other name: a bare reference may be served by a project tool
+ * or by another server, so it is matched exactly.
+ */
+function isAllowedBooleanReference(allowedTools: ToolNameLookup, toolName: string): boolean {
+  if (allowedTools[toolName] === true) return true;
+  if (!isReservedPlatformToolName(toolName)) return false;
+  const renamed = renamedPlatformToolNameCounterpart(toolName);
+  return renamed !== undefined && allowedTools[renamed] === true;
+}
+
+/**
+ * Whether the configuration switches a selected renamed platform tool off
+ * under either of its names. Narrowing must not keep such a selection while
+ * dropping the entry that switches the tool off. Only an established platform
+ * reference is dropped: a reference in the reserved platform namespace, or a
+ * trusted host binding. A bare reference may be served by a project tool or
+ * by another server, so it is kept and the entries that switch the platform
+ * tool off are carried through with it.
+ */
+function isSwitchedOffRenamedReference(
+  tools: Exclude<AgentConfig["tools"], boolean | undefined>,
+  toolName: string,
+): boolean {
+  const configuredTool = tools[toolName];
+  const namesPlatformTool = hasTrustedHostToolProvenance(configuredTool) ||
+    (configuredTool === true && isReservedPlatformToolName(toolName));
+  return namesPlatformTool &&
+    isRenamedPlatformToolSwitchedOff(toolName, (name) => tools[name] === false);
+}
+
 function filterAllowedNames(
   names: readonly string[],
   allowedTools: ToolNameLookup,
@@ -100,8 +156,12 @@ function restrictConfiguredMcpServers(
     const server = servers[serverIndex];
     if (server === undefined) continue;
     const policy: AgentMcpToolPolicy = { ...(server.toolPolicy ?? {}) };
-    const allowedByServer = policy.allow === undefined ? undefined : toToolNameLookup(policy.allow);
-    const deniedByServer = policy.deny === undefined ? undefined : toToolNameLookup(policy.deny);
+    const allowedByServer = policy.allow === undefined
+      ? undefined
+      : toServerToolNameLookup(server, policy.allow);
+    const deniedByServer = policy.deny === undefined
+      ? undefined
+      : toServerToolNameLookup(server, policy.deny);
     const allow: string[] = [];
     for (let toolIndex = 0; toolIndex < allowedToolNames.length; toolIndex++) {
       const toolName = allowedToolNames[toolIndex];
@@ -134,10 +194,10 @@ function getConfiguredMcpToolNames(
     // retained policy below, including policy-free first-party sources.
     const allowedByServer = server.toolPolicy?.allow === undefined
       ? undefined
-      : toToolNameLookup(server.toolPolicy.allow);
+      : toServerToolNameLookup(server, server.toolPolicy.allow);
     const deniedByServer = server.toolPolicy?.deny === undefined
       ? undefined
-      : toToolNameLookup(server.toolPolicy.deny);
+      : toServerToolNameLookup(server, server.toolPolicy.deny);
     for (let toolIndex = 0; toolIndex < allowedToolNames.length; toolIndex++) {
       const toolName = allowedToolNames[toolIndex];
       if (
@@ -275,13 +335,37 @@ function restrictConfiguredTools(
     const canonicalRemoteName = getRemoteToolProvenance(configuredTool);
     if (
       configuredTool !== undefined &&
+      !isSwitchedOffRenamedReference(tools, toolName) &&
       (allowedTools[toolName] === true ||
+        // A reference that a project tool serves is matched by its exact name only.
+        (configuredTool === true && !resolveVisibleLocalTool(toolName, sourceAgentId) &&
+          isAllowedBooleanReference(allowedTools, toolName)) ||
         (canonicalRemoteName !== undefined && allowedTools[canonicalRemoteName] === true))
     ) {
       intersected[toolName] = configuredTool;
+      carrySwitchedOffRenamedEntries(tools, intersected, toolName);
     }
   }
   return intersected;
+}
+
+/**
+ * Keep the entries that switch a renamed platform tool off, in the spelling
+ * they were written in, next to a kept reference to either name of the tool.
+ * A kept bare reference may resolve to the platform tool later, and that
+ * resolution must still see the tool switched off. Only `false` entries are
+ * copied, so this never enables anything.
+ */
+function carrySwitchedOffRenamedEntries(
+  tools: Exclude<AgentConfig["tools"], boolean | undefined>,
+  intersected: Exclude<AgentConfig["tools"], boolean | undefined>,
+  toolName: string,
+): void {
+  const spellings = renamedPlatformToolSpellings(toolName);
+  for (let index = 0; index < spellings.length; index++) {
+    const spelling = spellings[index];
+    if (spelling !== undefined && tools[spelling] === false) intersected[spelling] = false;
+  }
 }
 
 function getVisibleLocalToolNames(agentId: string | undefined): ToolNameLookup {

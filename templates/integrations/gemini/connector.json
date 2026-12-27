@@ -367,6 +367,30 @@
           }
         }
       }
+    },
+    {
+      "id": "gemini__list_file_search_stores",
+      "name": "List File Search Stores",
+      "description": "List file search stores",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://generativelanguage.googleapis.com/v1beta/fileSearchStores",
+        "params": {
+          "pageSize": {
+            "type": "number",
+            "in": "query",
+            "description": "File search stores per page (maximum 20)",
+            "default": 10
+          },
+          "pageToken": {
+            "type": "string",
+            "in": "query",
+            "description": "Pass nextPageToken from the previous page"
+          }
+        }
+      }
     }
   ],
   "prompts": [

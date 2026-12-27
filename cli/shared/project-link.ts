@@ -1,6 +1,6 @@
 import { isJsonMode } from "./json-output.ts";
 import { isNotFoundError, lstat, realPath } from "veryfront/fs";
-import { join, relative } from "veryfront/platform/path";
+import { join, relative } from "veryfront/internal/platform/path";
 
 const PROJECT_LINK_VERSION = 1 as const;
 const PROJECT_LINK_DIRECTORY = ".veryfront";

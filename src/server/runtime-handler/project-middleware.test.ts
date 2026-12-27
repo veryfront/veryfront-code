@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { HandlerContext } from "#veryfront/types";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
@@ -53,6 +54,12 @@ function createAdapter(
     exists: (path: string) => {
       assertContext();
       return Promise.resolve(middlewareSource !== undefined && path.endsWith("/middleware.ts"));
+    },
+    stat: (path: string) => {
+      assertContext();
+      return middlewareSource !== undefined && path.endsWith("/middleware.ts")
+        ? Promise.resolve({ isFile: true, isDirectory: false, isSymlink: false })
+        : Promise.reject(FILE_NOT_FOUND.create({ detail: path }));
     },
     readFile: () => {
       assertContext();

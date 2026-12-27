@@ -1,7 +1,10 @@
+import { isConfirmingSource, markConfirmingExecute } from "./approval-start-gate.ts";
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
 import { markTrustedHostToolProvenance } from "./host-tool-provenance.ts";
 import { dynamicTool } from "./factory.ts";
+import { markSourceToolApproval, readToolApprovalMetadata } from "./approval.ts";
 import { markRemoteToolProvenance } from "./remote-tool-provenance.ts";
 import type { RemoteToolSource, Tool, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
@@ -58,26 +61,35 @@ export function createToolsFromRemoteDefinitions(
     }
     materializedNames.add(toolName);
 
+    const execute = async (input: unknown, context?: ToolExecutionContext) =>
+      await source.executeTool(definition.name, toToolInputRecord(input), context);
     const remoteTool = markRemoteToolProvenance(
       dynamicTool({
         id: toolName,
         description: definition.description,
+        display: definition.display,
         // The remote JSON Schema is provider metadata; the remote server owns
         // semantic validation. Keep the local admission path data-only so a
         // caller-controlled accessor cannot run inside a schema adapter.
         inputSchema: {},
         inputSchemaJson: definition.parameters,
+        sensitiveArguments: definition.sensitiveArguments,
         ...(definition.outputSchema ? { outputSchemaJson: definition.outputSchema } : {}),
         mcp: {
           title: definition.title,
-          annotations: definition.annotations,
+          annotations: readOwnProperty(definition, "annotations"),
         },
-        execute: async (input, context) =>
-          await source.executeTool(definition.name, toToolInputRecord(input), context),
+        execute: isConfirmingSource(source) ? markConfirmingExecute(execute) : execute,
       }),
       definition.name,
     );
     copyToolDiscoveryMetadata(definition, remoteTool);
+    if (definition.approval !== undefined) {
+      markSourceToolApproval(
+        remoteTool,
+        readToolApprovalMetadata(definition.approval, definition.name),
+      );
+    }
     entries.push([
       toolName,
       hasTrustedPlatformSource(source) ? markTrustedHostToolProvenance(remoteTool) : remoteTool,

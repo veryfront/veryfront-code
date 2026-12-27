@@ -1,6 +1,7 @@
 /**
  * Cache category barrel — generic cache and proxy-grade token cache.
  *
+ * @beta
  * @module extensions/cache
  */
 

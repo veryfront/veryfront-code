@@ -22,8 +22,8 @@ import {
   requiresProjectEnvInternalAuthorization,
 } from "./internal-authorization.ts";
 import {
-  isTransientProjectEnvStatus,
   markTransientProjectEnvFailure,
+  markTransientProjectEnvHttpFailure,
 } from "./transient-failure.ts";
 
 const baseLogger = getBaseLogger("PROJECT-ENV");
@@ -205,7 +205,7 @@ function projectAuthorizationError(status: number): Error {
   const error = NETWORK_ERROR.create({
     detail: "Project environment authorization request failed",
   });
-  return isTransientProjectEnvStatus(status) ? markTransientProjectEnvFailure(error) : error;
+  return markTransientProjectEnvHttpFailure(error, status);
 }
 
 /**
@@ -215,6 +215,9 @@ function projectAuthorizationError(status: number): Error {
  * management endpoint before host-level internal credentials may retrieve secret
  * values. This prevents a tenant-controlled environment ID from turning the
  * runtime's internal credentials into a cross-project confused deputy.
+ *
+ * `token` authorizes the read and may be a visitor's session. `projectToken`
+ * is the project's own token and names the project on the internal request.
  *
  * Both requests go to the host-owned `VERYFRONT_API_INTERNAL_URL` origin when
  * it is set, otherwise to `apiBaseUrl`. Deployments that configure internal
@@ -228,6 +231,7 @@ export async function fetchProjectEnvVars(
   environmentId: string,
   token: string,
   signal?: AbortSignal,
+  projectToken: string = token,
 ): Promise<Record<string, string>> {
   // The internal origin is host-owned. Project overlays and project env files
   // cannot redirect either the tenant credential or the host credential.
@@ -279,7 +283,8 @@ export async function fetchProjectEnvVars(
       projectSlug,
       environmentId,
       signal,
-      { "x-project-slug": projectSlug },
+      // Names the project the values are read for, so the API can check it too.
+      { "x-project-slug": projectSlug, "x-token": projectToken },
     );
   }
 
@@ -291,9 +296,7 @@ export async function fetchProjectEnvVars(
       status: response.status,
     });
     const error = NETWORK_ERROR.create({ detail: "Internal project environment request failed" });
-    throw isTransientProjectEnvStatus(response.status)
-      ? markTransientProjectEnvFailure(error)
-      : error;
+    throw markTransientProjectEnvHttpFailure(error, response.status);
   }
 
   try {

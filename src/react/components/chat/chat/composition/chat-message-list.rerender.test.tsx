@@ -9,6 +9,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type MarkdownRendererProps, MarkdownRendererProvider } from "../../markdown.tsx";
 import { ChatRoot } from "./chat-root.tsx";
 import { ChatMessageList } from "./chat-message-list.tsx";
+import {
+  ChatContextProvider,
+  type ChatContextValue,
+  useChatRowContext,
+} from "../contexts/chat-context.tsx";
+import { useChat } from "#veryfront/agent/react/use-chat/use-chat.ts";
 
 /** Install the browser globals the list needs; jsdom has no scrolling. */
 function installListDom(dom: JSDOM): () => void {
@@ -103,6 +109,83 @@ describe("ChatMessageList while a message streams", () => {
       const firstPaint = renders.get("Finished") ?? 0;
       for (const input of ["A", "An", "And"]) flushSync(() => render(input));
       assertEquals(renders.get("Finished"), firstPaint, "typing didn't re-render the answer");
+    } finally {
+      if (root) await unmountReactRoot(root);
+      restore();
+    }
+  });
+});
+
+describe("chat row context", () => {
+  it("follows the nearest public chat provider under Chat.Root", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installListDom(dom);
+    let root: Root | undefined;
+    function AgentName() {
+      return <span id="agent">{useChatRowContext()?.agent?.name}</span>;
+    }
+    const inner = {
+      messages: [],
+      isLoading: false,
+      error: null,
+      input: "",
+      setInput: () => {},
+      onSubmit: () => {},
+      models: [],
+      agent: { name: "Inner agent" },
+      attachments: [],
+      isEmpty: true,
+      isAtBottom: true,
+      scrollToBottom: () => {},
+      theme: {},
+    } as unknown as ChatContextValue;
+
+    try {
+      const element = document.getElementById("root");
+      assert(element);
+      root = createRoot(element);
+      flushSync(() =>
+        root!.render(
+          <ChatRoot messages={[]} agent={{ name: "Outer agent" }}>
+            <ChatContextProvider value={inner}>
+              <AgentName />
+            </ChatContextProvider>
+          </ChatRoot>,
+        )
+      );
+      assertEquals(document.getElementById("agent")?.textContent, "Inner agent");
+    } finally {
+      if (root) await unmountReactRoot(root);
+      restore();
+    }
+  });
+});
+
+describe("useChat callbacks", () => {
+  it("keep their identity when options are passed inline", async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      url: "https://example.com/",
+    });
+    const restore = installListDom(dom);
+    let root: Root | undefined;
+    const seen: Array<Pick<ReturnType<typeof useChat>, "reload" | "editMessage">> = [];
+    function Probe({ tick }: { tick: number }) {
+      const chat = useChat({ api: `/api/chat`, body: { tick } });
+      seen.push({ reload: chat.reload, editMessage: chat.editMessage });
+      return null;
+    }
+
+    try {
+      const element = document.getElementById("root");
+      assert(element);
+      root = createRoot(element);
+      flushSync(() => root!.render(<Probe tick={1} />));
+      flushSync(() => root!.render(<Probe tick={2} />));
+      assert(seen.length >= 2);
+      assertEquals(seen.at(-1)!.reload, seen[0]!.reload, "reload kept its identity");
+      assertEquals(seen.at(-1)!.editMessage, seen[0]!.editMessage, "editMessage kept its identity");
     } finally {
       if (root) await unmountReactRoot(root);
       restore();

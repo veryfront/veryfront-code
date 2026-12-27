@@ -3,7 +3,11 @@
  *
  * These types describe the framework-owned message parts and stream events used
  * by AG-UI-aligned chat clients, hooks, and adapters.
+ *
+ * @beta
  */
+
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 
 export type ChatPartState = "streaming" | "done";
 
@@ -61,6 +65,9 @@ export interface ChatSourceDocumentPart {
   passage?: string;
 }
 
+/** How a tool call's approval settled. */
+export type ToolApprovalOutcome = "approved" | "denied" | "expired" | "cancelled";
+
 /** State for chat tool. */
 export type ChatToolState =
   | "input-streaming"
@@ -74,6 +81,8 @@ export interface ChatToolPart<NAME extends string = string, INPUT = unknown, OUT
   type: `tool-${NAME}`;
   toolCallId: string;
   toolName: NAME;
+  /** Public state labels supplied by the builder. */
+  display?: Readonly<ToolDisplay>;
   state: ChatToolState;
   input?: INPUT;
   output?: OUTPUT;
@@ -96,6 +105,8 @@ export interface ChatDynamicToolPart {
   type: "dynamic-tool";
   toolCallId: string;
   toolName: string;
+  /** Public state labels supplied by the builder. */
+  display?: Readonly<ToolDisplay>;
   state: ChatToolState;
   input?: unknown;
   output?: unknown;
@@ -271,6 +282,8 @@ export type ChatStreamEvent =
     type: "tool-input-start";
     toolCallId: string;
     toolName: string;
+    /** Public state labels declared next to the tool's code. */
+    display?: Readonly<ToolDisplay>;
   } & ChatStreamEventBase)
   | ({
     type: "tool-input-delta";
@@ -294,6 +307,13 @@ export type ChatStreamEvent =
     type: "tool-approval-request";
     approvalId: string;
     toolCallId: string;
+  }
+  | {
+    type: "tool-approval-response";
+    approvalId: string;
+    toolCallId: string;
+    /** How the approval settled. Only `approved` lets the call run. */
+    outcome: ToolApprovalOutcome;
   }
   | ({
     type: "tool-output-available";
@@ -461,7 +481,10 @@ export type ChatUiMessageChunk<TMessageMetadata = ChatMessageMetadata> =
     filename?: string;
     size?: number;
   }
-  | NamedToolCallChunk<"tool-input-start">
+  | (NamedToolCallChunk<"tool-input-start"> & {
+    /** Public state labels declared next to the tool's code. */
+    display?: Readonly<ToolDisplay>;
+  })
   | (ToolCallChunk<"tool-input-delta"> & {
     inputTextDelta: string;
   })
@@ -477,6 +500,10 @@ export type ChatUiMessageChunk<TMessageMetadata = ChatMessageMetadata> =
   | ToolCallChunk<"tool-output-denied">
   | (ToolCallChunk<"tool-approval-request"> & {
     approvalId: string;
+  })
+  | (ToolCallChunk<"tool-approval-response"> & {
+    approvalId: string;
+    outcome: ToolApprovalOutcome;
   })
   | {
     type: "error";

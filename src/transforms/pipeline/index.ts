@@ -400,6 +400,9 @@ export function runPipeline(
             { "transform.stage": plugin.name, "transform.stage_order": plugin.stage },
           );
         } catch (error) {
+          // The content compilers already log this failure. Their caller-facing
+          // errors can contain source excerpts and the full project path.
+          if (plugin === parsePlugin) throw error;
           logger.error(`[PIPELINE:${plugin.name}] Stage failed`, {
             file: filePath.slice(-60),
             stage: plugin.name,

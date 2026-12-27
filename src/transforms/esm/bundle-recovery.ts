@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createFileSystem, exists } from "#veryfront/platform/compat/fs.ts";
 import { join } from "#veryfront/compat/path/index.ts";
 import { rendererLogger } from "#veryfront/utils";
-import { httpBundleCache } from "./http-cache-wrapper.ts";
+import { BundleGraphReader, httpBundleCache } from "./http-cache-wrapper.ts";
 import { unbrand } from "./http-cache-types.ts";
 import { VeryfrontError } from "./http-cache-invariants.ts";
 import { extractSourceUrl } from "./source-url-embed.ts";
@@ -428,6 +428,7 @@ interface MissingBundle {
 }
 
 interface MissingBundleFetchContext {
+  reader: BundleGraphReader;
   fs: ReturnType<typeof createFileSystem>;
   absoluteCacheDir: string;
   cacheHttpModule: CacheHttpModuleFn;
@@ -464,8 +465,7 @@ async function fetchMissingBundles(
     return;
   }
 
-  const codes = await httpBundleCache.getBatchCodes(missing.map((m) => m.hash));
-  const identities = await httpBundleCache.getBatchRecoveryIdentities([...codes.keys()]);
+  const { codes, identities } = await context.reader.read(missing.map((m) => m.hash), true);
 
   const recoverFromMiss = async (hash: string, canonicalPath: string): Promise<void> => {
     const recovered = await recoverWhileClaimed(
@@ -583,6 +583,7 @@ export async function ensureHttpBundlesExist(
   const fs = createFileSystem();
   const absoluteCacheDir = ensureAbsoluteDir(cacheDir);
 
+  const reader = new BundleGraphReader(absoluteCacheDir);
   const pending: Array<{ hash: string }> = [];
   const seen = new Set<string>();
   const failed = new Set<string>();
@@ -636,6 +637,7 @@ export async function ensureHttpBundlesExist(
     if (missing.length === 0) continue;
 
     const fetchContext: MissingBundleFetchContext = {
+      reader,
       fs,
       absoluteCacheDir,
       cacheHttpModule,

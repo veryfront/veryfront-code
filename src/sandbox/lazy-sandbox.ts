@@ -22,6 +22,7 @@ import { isRetriableConnectFailure } from "#veryfront/platform/compat/http/pinne
 import {
   fetchSandboxRuntimeUrl,
   fetchSandboxUrl,
+  isBufferedSandboxUrl,
   resolveSandboxApiUrl,
   resolveSandboxAuthToken,
 } from "./config.ts";
@@ -1110,7 +1111,7 @@ export class LazySandbox {
   ): Promise<CommandFetchAttempt<Response>> {
     const fetchUrl = routeKind === "internal" ? fetchSandboxRuntimeUrl : fetchSandboxUrl;
     return await withSandboxRequestDeadline<CommandFetchAttempt<Response>>(
-      this.execStartTimeoutMs,
+      isBufferedSandboxUrl(url) ? 0 : this.execStartTimeoutMs,
       async (signal) => {
         try {
           const requestSignal = init.signal && signal

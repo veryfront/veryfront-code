@@ -1,8 +1,11 @@
 ---
 title: "veryfront/extensions"
 description: "Extension authoring types and runtime helpers."
-order: 11
+order: 12
+status: beta
 ---
+
+**Beta:** this import path can change in a minor release.
 
 ## Import
 
@@ -73,7 +76,7 @@ await loader.teardownAll();
 | `parseExtensionManifest`         | Parse strict JSON or the hardened JSONC subset used for Deno manifests.                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/manifest-reader.ts)                    |
 | `parsePackageMetadata`           | Parse veryfront extension metadata from a package.json-like object.                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/discovery.ts)                          |
 | `resolve`                        | Resolve path segments to an absolute path.                                                                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/contracts.ts)                          |
-| `runtimeInstallTarget`           | Return the client that ships with `runtime`.                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/install-command.ts)                    |
+| `runtimeInstallTarget`           | Return the client that ships with `runtime`.                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/install-target.ts)                     |
 | `tryResolve`                     | Try to resolve.                                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/contracts.ts)                          |
 | `validateExtension`              | Validate the shape of an extension object. Returns an array of issue descriptions (empty array = valid).                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/validation.ts)                         |
 
@@ -104,8 +107,9 @@ await loader.teardownAll();
 | `ImageOptimizationRequest`       | Immutable byte-oriented request supplied by core.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/image/image-optimization-engine.ts)    |
 | `ImageOptimizationResult`        | Portable result returned by an image optimization engine.                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/image/image-optimization-engine.ts)    |
 | `ImageOptimizationVariantResult` | One encoded output returned by an image optimization engine.                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/image/image-optimization-engine.ts)    |
-| `InstallTarget`                  | Package client that owns a project's dependencies.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/install-command.ts)                    |
+| `InstallTarget`                  | Package client that owns a project's dependencies.                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/install-target.ts)                     |
 | `OrchestrateOptions`             | Options for `orchestrateExtensions`.                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/orchestrate.ts)                        |
+| `PackageContractMetadata`        |                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts)                              |
 | `PackageMetadata`                | Metadata extracted from a package.json that declares itself as a veryfront extension.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/discovery.ts)                          |
 | `RedisRuntimeProvider`           | Optional Redis runtime implementation supplied by an extension.                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
 | `ResolvedExtension`              | Public API contract for resolved extension.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts)                              |
@@ -120,6 +124,8 @@ await loader.teardownAll();
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
 ### `veryfront/extensions/auth`
+
+**Beta:** this import path can change in a minor release.
 
 Auth contracts, including the required generation-owned, fail-closed React Server Action authorization provider.
 
@@ -170,6 +176,8 @@ import {
 | `VerifyOptions`                  | Options for verifying a token.                                                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/auth/auth-provider.ts)                     |
 
 ### `veryfront/extensions/bundler`
+
+**Beta:** this import path can change in a minor release.
 
 Bundler category barrel - Bundler contract, module lexer, and resolver helper.
 
@@ -227,6 +235,8 @@ import { build, context, getBundler } from "veryfront/extensions/bundler";
 
 ### `veryfront/extensions/cache`
 
+**Beta:** this import path can change in a minor release.
+
 Cache category barrel - generic cache and proxy-grade token cache.
 
 ```ts
@@ -242,32 +252,9 @@ import type { CacheStore, TokenCacheEntry, TokenCacheStats } from "veryfront/ext
 | `TokenCacheStats` | Aggregate usage statistics for a `TokenCacheStore`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/cache/token-cache-store.ts) |
 | `TokenCacheStore` | TokenCacheStore contract interface.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/cache/token-cache-store.ts) |
 
-### `veryfront/extensions/compat`
-
-Compat category barrel - optional native runtime services.
-
-```ts
-import type {
-  DocumentExtractionOptions,
-  DocumentExtractionProgress,
-  DocumentExtractionProgressEvent,
-} from "veryfront/extensions/compat";
-```
-
-#### Types
-
-| Name                              | Description                                                                                                                        | Source                                                                                                   |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `DocumentExtractionOptions`       |                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `DocumentExtractionProgress`      |                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `DocumentExtractionProgressEvent` |                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `DocumentExtractor`               | Document extraction contract.                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `KreuzbergExtractor`              | Shape returned by the kreuzberg document-extraction module.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `SqliteDatabase`                  | Minimal interface for a SQLite database connection, compatible with `better-sqlite3`'s `Database` shape as consumed by `SqliteKv`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `SqliteStatement`                 | Minimal interface for a prepared SQLite statement, compatible with `better-sqlite3`'s `Statement` shape.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-| `SqliteStore`                     | SQLite-backed storage contract.                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/compat/native-services.ts) |
-
 ### `veryfront/extensions/content`
+
+**Beta:** this import path can change in a minor release.
 
 Content category barrel for the MDX/Markdown content processor contract.
 
@@ -292,6 +279,8 @@ import type {
 
 ### `veryfront/extensions/contracts`
 
+**Beta:** this import path can change in a minor release.
+
 Contract registry - runtime resolution of extension-provided implementations.
 
 ```ts
@@ -309,6 +298,8 @@ import { register, reset, resolve } from "veryfront/extensions/contracts";
 | `unregister` | Unregister.                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/contracts.ts) |
 
 ### `veryfront/extensions/css`
+
+**Beta:** this import path can change in a minor release.
 
 CSS category barrel - CSS compilation and optimization contracts.
 
@@ -360,6 +351,8 @@ import {
 
 ### `veryfront/extensions/database`
 
+**Beta:** this import path can change in a minor release.
+
 Database category barrel - DatabaseClient contract.
 
 ```ts
@@ -373,274 +366,9 @@ import type { DatabaseClient, QueryResult } from "veryfront/extensions/database"
 | `DatabaseClient` | DatabaseClient contract interface.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/database/database-client.ts) |
 | `QueryResult`    | Result returned from `DatabaseClient.query`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/database/database-client.ts) |
 
-### `veryfront/extensions/dev-ui`
-
-Contracts and protocol constants for extension-owned local development UIs.
-
-```ts
-import {
-  createDevUiAssetProvider,
-  getDashboardSessionCookieName,
-  snapshotDevUiAssetProvider,
-} from "veryfront/extensions/dev-ui";
-```
-
-#### Components
-
-| Name                           | Description                                                              | Source                                                                                                         |
-| ------------------------------ | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `DASHBOARD_CSRF_COOKIE_NAME`   | Stable prefix for port-scoped privileged dashboard session cookies.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DASHBOARD_CSRF_HEADER_NAME`   | Shared request header carrying the shell's session-bound CSRF token.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DASHBOARD_CSRF_META_NAME`     | Shared metadata name used to pass the CSRF token into the extension UI.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DASHBOARD_CSRF_TOKEN_PATTERN` | A 32-byte token encoded as unpadded base64url.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DASHBOARD_SESSION_PATH`       | Asset-independent endpoint used by trusted headless development clients. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DEV_UI_KIND_ATTRIBUTE`        | Stable shell identity consumed by the extension-owned shared bundle.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `DevUiAssetProviderName`       |                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-| `MAX_DEV_UI_BUNDLE_BYTES`      |                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-
-#### Functions
-
-| Name                            | Description                                                               | Source                                                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `createDevUiAssetProvider`      |                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-| `getDashboardSessionCookieName` | Derive the host cookie name for one concrete development-server listener. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-| `snapshotDevUiAssetProvider`    |                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-| `validateDevUiBundle`           |                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-
-#### Types
-
-| Name                 | Description                                                                       | Source                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `DevUiAssetProvider` | One self-contained browser bundle mounts dashboard or projects by shell identity. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/dev-ui-asset-provider.ts) |
-| `DevUiKind`          |                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts)              |
-
-### `veryfront/extensions/dev-ui/protocol`
-
-Stable prefix for port-scoped privileged dashboard session cookies.
-
-```ts
-import {
-  DASHBOARD_CSRF_COOKIE_NAME,
-  DASHBOARD_CSRF_HEADER_NAME,
-  getDashboardSessionCookieName,
-} from "veryfront/extensions/dev-ui/protocol";
-```
-
-#### Components
-
-| Name                           | Description                                                              | Source                                                                                            |
-| ------------------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `DASHBOARD_CSRF_COOKIE_NAME`   | Stable prefix for port-scoped privileged dashboard session cookies.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-| `DASHBOARD_CSRF_HEADER_NAME`   | Shared request header carrying the shell's session-bound CSRF token.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-| `DASHBOARD_CSRF_META_NAME`     | Shared metadata name used to pass the CSRF token into the extension UI.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-| `DASHBOARD_CSRF_TOKEN_PATTERN` | A 32-byte token encoded as unpadded base64url.                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-| `DASHBOARD_SESSION_PATH`       | Asset-independent endpoint used by trusted headless development clients. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-| `DEV_UI_KIND_ATTRIBUTE`        | Stable shell identity consumed by the extension-owned shared bundle.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-
-#### Functions
-
-| Name                            | Description                                                               | Source                                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `getDashboardSessionCookieName` | Derive the host cookie name for one concrete development-server listener. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-
-#### Types
-
-| Name        | Description | Source                                                                                            |
-| ----------- | ----------- | ------------------------------------------------------------------------------------------------- |
-| `DevUiKind` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/dev-ui/protocol.ts) |
-
-### `veryfront/extensions/distributed`
-
-Provider-neutral contracts for optional distributed runtime infrastructure.
-
-```ts
-import {
-  captureRedisRuntimeProvider,
-  RedisRuntimeProviderName,
-} from "veryfront/extensions/distributed";
-```
-
-#### Components
-
-| Name                       | Description                                        | Source                                                                                                               |
-| -------------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `RedisRuntimeProviderName` | Registry name used by the Redis runtime extension. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-
-#### Functions
-
-| Name                          | Description                                                                                                                                           | Source                                                                                                               |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `captureRedisRuntimeProvider` | Validate and snapshot a provider before core invokes extension-owned code. Accessors are rejected so registration cannot execute code during capture. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-
-#### Types
-
-| Name                                | Description                                                         | Source                                                                                                               |
-| ----------------------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `NodeRedisClient`                   | Structural node-redis client surface used by the platform adapter.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `NodeRedisModule`                   | Structural module surface used by the platform Redis adapter.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisClient`                       | Structural client surface used by core cache features.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisClientHandle`                 | Independently owned Redis connection returned to a core feature.    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisClientOptions`                | Connection options accepted by the stable core Redis client facade. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisEventPublisherConfig`         | Redis Pub/Sub publisher configuration.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisEventPublisherImplementation` | Redis-backed event publisher/subscriber implementation.             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `RedisRuntimeProvider`              | Optional Redis runtime implementation supplied by an extension.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-
-### `veryfront/extensions/distributed/agent-memory-support`
-
-Provider-neutral agent-memory contracts shared with memory extensions.
-
-```ts
-import { estimateTokens } from "veryfront/extensions/distributed/agent-memory-support";
-```
-
-#### Functions
-
-| Name             | Description | Source                                                                                               |
-| ---------------- | ----------- | ---------------------------------------------------------------------------------------------------- |
-| `estimateTokens` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/memory/memory-interface.ts) |
-
-#### Types
-
-| Name               | Description                                                | Source                                                                                               |
-| ------------------ | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Memory`           | Public API contract for memory.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/memory/memory-interface.ts) |
-| `MemoryConfigBase` | Memory retention settings shared by agent memory backends. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/memory/memory-interface.ts) |
-| `MemoryStats`      | Public API contract for memory stats.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/memory/memory-interface.ts) |
-| `MinimalMessage`   |                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/agent/memory/memory-interface.ts) |
-
-### `veryfront/extensions/distributed/cache-support`
-
-Provider-neutral cache helpers shared with distributed store extensions.
-
-```ts
-import {
-  assertCacheBatchSize,
-  assertCacheReadMaximumBytes,
-  assertCacheValueWithinLimit,
-} from "veryfront/extensions/distributed/cache-support";
-```
-
-#### Components
-
-| Name                                     | Description                                                            | Source                                                                                    |
-| ---------------------------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `DEFAULT_CACHE_TTL_SECONDS`              | Shared default used when a CacheBackend caller omits a TTL.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/ttl.ts) |
-| `MAX_CACHE_REVISION_LENGTH`              | Maximum number of code units in a cache revision identifier.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)        |
-| `MAX_REVISIONED_CACHE_SOURCE_KEY_LENGTH` | Maximum source-key length before the reserved namespace is added.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts) |
-| `REVISIONED_CACHE_KEY_PREFIX`            | Reserved logical-key namespace for revisioned Veryfront cache entries. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts) |
-
-#### Functions
-
-| Name                                      | Description                                                                                                                                                                                                             | Source                                                                                                     |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `assertCacheBatchSize`                    | Enforce the cache subsystem's shared per-operation batch bound.                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/batch-policy.ts)                  |
-| `assertCacheReadMaximumBytes`             | Validate one caller-supplied cache payload byte ceiling.                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/bounded-read.ts)                  |
-| `assertCacheValueWithinLimit`             | Verify a string payload without allocating an encoded copy.                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/bounded-read.ts)                  |
-| `buildBatchResults`                       | Build a `Map` of batch results by resolving each key in order.                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/batch-results.ts)                 |
-| `buildRevisionedCacheKey`                 | Add the reserved versioned namespace to one valid source key.                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts)                  |
-| `escapeCacheGlobLiteral`                  | Escape the wildcard syntax shared by cache backend pattern operations.                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/distributed-keyspace.ts) |
-| `expiresImmediately`                      |                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/ttl.ts)                  |
-| `isRevisionedCacheBackend`                | Test whether a backend exposes the complete atomic revision capability.                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts)                  |
-| `isRevisionedCacheKey`                    | Test whether a key belongs to the valid revisioned-key builder image.                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts)                  |
-| `parseSerializedCachePayload`             | Reject oversized or malformed JSON before constructing an untrusted object graph.                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/rendering/cache/cache-payload.ts)       |
-| `registerOwnedDistributedCacheKeyPrefix`  | Register an opaque namespace without making it eligible for project invalidation.                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/distributed-keyspace.ts) |
-| `registerRenderDistributedCacheNamespace` | Register a namespace containing render-cache keys.                                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/distributed-keyspace.ts) |
-| `requireCacheExchangeResult`              | Validate a provider-returned compare-exchange result.                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts)                  |
-| `requirePositiveIntegerCacheTtlSeconds`   | Validate a constructor-level TTL for whole-second cache protocols.                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/ttl.ts)                  |
-| `resolveIntegerCacheTtlSeconds`           | Resolve a TTL for protocols that accept only whole seconds. Positive fractions round up so integer conversion never expires an entry earlier than requested; non-positive values retain their immediate-expiry meaning. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/ttl.ts)                  |
-| `serializeCachePayload`                   | Serialize using the origin-compatible payload shape.                                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/rendering/cache/cache-payload.ts)       |
-| `snapshotCacheRevisionResult`             | Validate and detach a provider-returned revision snapshot.                                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/capabilities.ts)                  |
-| `stripOwnedDistributedCacheKeyPrefix`     |                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/distributed-keyspace.ts) |
-| `validateDistributedCacheKeyPrefix`       |                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/backends/distributed-keyspace.ts) |
-
-#### Classes
-
-| Name                      | Description                                              | Source                                                                                    |
-| ------------------------- | -------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `CacheValueTooLargeError` | Deterministic overflow from an exact bounded cache read. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/bounded-read.ts) |
-
-#### Types
-
-| Name                             | Description                                                                                                                                   | Source                                                                                                      |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `CacheBackend`                   | Provides storage operations for memory, disk, API, and extension-backed distributed caches. All cache backends must implement this interface. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)                          |
-| `CachePayload`                   |                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/rendering/cache/types.ts)                |
-| `CacheReadOptions`               | Options for a single logical backend read.                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)                          |
-| `CacheRevisionMutation`          | Atomic mutation applied when an expected cache revision still matches.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)                          |
-| `CacheRevisionSnapshot`          | Serialized logical value and the revision that observed it.                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)                          |
-| `CacheStoreStats`                |                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/rendering/cache/types.ts)                |
-| `DistributedCacheAdministration` | Narrow administrative surface used by cache diagnostics and invalidation.                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/cache-support.ts) |
-| `DistributedCacheKeyListing`     | Immutable bounded cache listing with explicit completeness.                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/cache-support.ts) |
-| `DistributedCacheListOptions`    | Bounded provider-neutral cache listing request.                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/cache-support.ts) |
-| `RenderCacheStore`               |                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/rendering/cache/types.ts)                |
-| `ResolvedCacheAuthority`         | The credential and project reference a cache backend read is made under.                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/request-authority.ts)              |
-| `RevisionedCacheBackend`         | Cache backend with the complete atomic revision capability.                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/cache/types.ts)                          |
-
-### `veryfront/extensions/distributed/rate-limit-support`
-
-Provider-neutral rate-limit helpers shared with store extensions.
-
-```ts
-import {
-  requireRateLimitKey,
-  requireRateLimitWindowMs,
-  unrefTimer,
-} from "veryfront/extensions/distributed/rate-limit-support";
-```
-
-#### Components
-
-| Name                                         | Description                                                               | Source                                                                                                                     |
-| -------------------------------------------- | ------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `MAX_RATE_LIMIT_KEY_LENGTH`                  | Maximum UTF-16 code units accepted by a rate-limit key.                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/rate-limit-validation.ts)   |
-| `MAX_TIMER_DELAY_MS`                         | Largest delay supported consistently by JavaScript timer implementations. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/utils/constants/limits.ts)                              |
-| `REDIS_RATE_LIMIT_INCREMENT_WITH_TTL_SCRIPT` | Atomic Redis script that increments a counter and assigns its TTL.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/redis-rate-limit-script.ts) |
-
-#### Functions
-
-| Name                       | Description                                                      | Source                                                                                                                   |
-| -------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `requireRateLimitKey`      |                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/rate-limit-validation.ts) |
-| `requireRateLimitWindowMs` |                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/rate-limit-validation.ts) |
-| `unrefTimer`               | Unreference a timer to prevent it from keeping the process alive | [source](https://github.com/veryfront/veryfront-code/blob/main/src/platform/compat/process/lifecycle.ts)                 |
-
-#### Types
-
-| Name             | Description                               | Source                                                                                                   |
-| ---------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `RateLimitEntry` |                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/types.ts) |
-| `RateLimitStore` | Public API contract for rate limit store. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/middleware/builtin/security/types.ts) |
-
-### `veryfront/extensions/distributed/routing-invalidation-support`
-
-Provider-neutral routing-invalidation primitives shared with extensions.
-
-```ts
-import {
-  createRoutingRedisClient,
-  hasProjectIdentityControlCharacters,
-  isCanonicalOpaqueProjectIdentifier,
-} from "veryfront/extensions/distributed/routing-invalidation-support";
-```
-
-#### Functions
-
-| Name                                  | Description                                                       | Source                                                                                                             |
-| ------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `createRoutingRedisClient`            | Keep one bounded routing transport owner and refuse offline work. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/routing-redis-client.ts) |
-| `hasProjectIdentityControlCharacters` | Whether a string contains a Unicode Cc control code point.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/utils/project-identity.ts)                      |
-| `isCanonicalOpaqueProjectIdentifier`  | Whether a value is a bounded, exact opaque identifier.            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/utils/project-identity.ts)                      |
-| `parseProxyRoutingInvalidationEvent`  |                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/proxy/routing-invalidation.ts)                  |
-
-#### Types
-
-| Name                                    | Description | Source                                                                                            |
-| --------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
-| `ProxyRoutingInvalidationEvent`         |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/proxy/routing-invalidation.ts) |
-| `ProxyRoutingInvalidationPublisher`     |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/proxy/routing-invalidation.ts) |
-| `ProxyRoutingInvalidationPublishResult` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/proxy/routing-invalidation.ts) |
-
 ### `veryfront/extensions/eval`
+
+**Beta:** this import path can change in a minor release.
 
 Eval category barrel: eval report exporter contracts.
 
@@ -680,33 +408,43 @@ import {
 | `EvalReportExportSuccess`      | Successful exporter result.                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/eval/eval-report-exporter.ts) |
 | `EvalReportExportTraceContext` | Trace correlation fields that connect eval exports to runtime spans.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/eval/eval-report-exporter.ts) |
 
-### `veryfront/extensions/first-party-import`
+### `veryfront/extensions/ext-eval-report-mlflow`
 
-Resolve first-party extension implementations without making the root npm package statically depend on every extension dependency. Source and compiled-binary builds can load the workspace extension sources. npm builds should load the separate @veryfront/ext-* packages installed by the consuming service or app.
+**Beta:** this import path can change in a minor release.
+
+ext-eval-report-mlflow: MLflow Tracking transport for eval report exports. The extension resolves the core `EvalReportExporterRegistry` contract during setup and registers one `EvalReportExporter` that writes a completed Veryfront `EvalReport` to MLflow as a run.
 
 ```ts
 import {
-  firstPartyExtensionSourceSpecifiers,
-  importFirstPartyExtensionModule,
-  isMissingFirstPartyExtensionModule,
-} from "veryfront/extensions/first-party-import";
+  createEvalReportMlflowExporter,
+  default as defaultExport,
+  EvalReportMlflowExporter,
+} from "veryfront/extensions/ext-eval-report-mlflow";
 ```
 
 #### Functions
 
-| Name                                  | Description                                                                                                                                          | Source                                                                                               |
-| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `firstPartyExtensionSourceSpecifiers` |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
-| `importFirstPartyExtensionModule`     |                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
-| `isMissingFirstPartyExtensionModule`  | Classify a dynamic-import failure as "the extension module itself is not installed" as opposed to a real load failure inside an installed extension. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
+| Name                             | Description                                                            | Source                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `createEvalReportMlflowExporter` | Create a report exporter for an explicitly configured MLflow endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+| `default`                        | Register the MLflow report exporter in a Veryfront project config.     | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+
+#### Classes
+
+| Name                       | Description                                       | Source                                                                                                         |
+| -------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `EvalReportMlflowExporter` | Writes completed eval reports to MLflow Tracking. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
 
 #### Types
 
-| Name                               | Description                                                       | Source                                                                                               |
-| ---------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `FirstPartyExtensionImportOptions` | Optional non-root entry point for a first-party extension import. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/first-party-import.ts) |
+| Name                              | Description                                               | Source                                                                                                         |
+| --------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `EvalReportMlflowExtensionConfig` | Settings for registering the MLflow eval report exporter. | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
+| `MlflowArtifactUploadResult`      | Location returned by an MLflow artifact upload.           | [source](https://github.com/veryfront/veryfront-code/blob/main/extensions/ext-eval-report-mlflow/src/index.ts) |
 
 ### `veryfront/extensions/image`
+
+**Beta:** this import path can change in a minor release.
 
 Image extension contracts.
 
@@ -744,6 +482,8 @@ import {
 
 ### `veryfront/extensions/llm`
 
+**Beta:** this import path can change in a minor release.
+
 LLM category barrel - provider, embedding, and registry contracts. Interfaces re-exported with `export type { ... }` because Deno `--no-check` transpiles each file in isolation and would otherwise emit a runtime value re-export that fails ESM resolution. Reserve plain `export { ... }` for runtime values.
 
 ```ts
@@ -774,6 +514,8 @@ import { createLLMProviderRegistry, LLMProviderRegistryName } from "veryfront/ex
 | `LLMProviderRegistry` | Registry contract. Single impl created at bootstrap.                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/llm/llm-provider.ts)       |
 
 ### `veryfront/extensions/observability`
+
+**Beta:** this import path can change in a minor release.
 
 Observability category barrel: tracing and Node telemetry contracts.
 
@@ -814,6 +556,8 @@ import {
 | `TracingExporter`                               | TracingExporter contract interface.                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/observability/tracing-exporter.ts)           |
 
 ### `veryfront/extensions/parser`
+
+**Beta:** this import path can change in a minor release.
 
 Parser category barrel: CodeParser (AST traversal), SkillDocumentParser (Skill frontmatter decoding), and YamlParser (general YAML decoding) contracts.
 
@@ -858,43 +602,9 @@ import {
 | `YamlParseOptions`              | Decoding options, named after the `@std/yaml` options the framework's call sites already pass so that repointing a call site is a specifier change. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/parser/yaml-parser.ts)           |
 | `YamlParserProvider`            | Dependency-free contract implemented by YAML parser extensions.                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/parser/yaml-parser.ts)           |
 
-### `veryfront/extensions/rendering`
-
-Contracts for extension-owned rendering implementations.
-
-```ts
-import {
-  createIsolatedSsrRendererProvider,
-  snapshotIsolatedSsrRendererProvider,
-  validateIsolatedSsrRendererModuleUrl,
-} from "veryfront/extensions/rendering";
-```
-
-#### Components
-
-| Name                                       | Description | Source                                                                                                            |
-| ------------------------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `IsolatedSsrRendererProviderName`          |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `MAX_ISOLATED_SSR_RENDERER_READ_ROOTS`     |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `MAX_ISOLATED_SSR_RENDERER_URL_CHARACTERS` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-
-#### Functions
-
-| Name                                   | Description                                                                                             | Source                                                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `createIsolatedSsrRendererProvider`    | Create immutable registration metadata for an extension factory.                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `snapshotIsolatedSsrRendererProvider`  | Snapshot an extension-owned provider without invoking accessors or retaining mutable provider metadata. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `validateIsolatedSsrRendererModuleUrl` | Validate one worker renderer module URL without resolving or importing it.                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-
-#### Types
-
-| Name                          | Description | Source                                                                                                            |
-| ----------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------- |
-| `IsolatedSsrRenderer`         |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `IsolatedSsrRendererModule`   |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-| `IsolatedSsrRendererProvider` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/rendering/isolated-ssr-renderer.ts) |
-
 ### `veryfront/extensions/sandbox`
+
+**Beta:** this import path can change in a minor release.
 
 Sandbox category barrel.
 
@@ -920,6 +630,8 @@ import { SandboxShellToolsProviderName } from "veryfront/extensions/sandbox";
 | `SandboxShellToolsProvider`    | Public API contract for sandbox shell tools provider. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/sandbox/shell-tools.ts) |
 
 ### `veryfront/extensions/schema`
+
+**Beta:** this import path can change in a minor release.
 
 Schema category barrel - SchemaValidator contract and inference helpers.
 
@@ -950,64 +662,3 @@ import type { InferInput, InferSchema, InferShape } from "veryfront/extensions/s
 | `ValidationIssue`              | A single validation issue with location context.                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
 | `ValidationResult`             | Discriminated union of validation outcomes.                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
 | `ValidationSuccess`            | Successful validation outcome.                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/schema/schema-validator.ts) |
-
-### `veryfront/extensions/types`
-
-Core types for the veryfront extension system.
-
-```ts
-import type { Capability, Extension, ExtensionConfigEntry } from "veryfront/extensions/types";
-```
-
-#### Types
-
-| Name                        | Description                                                                                                        | Source                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| `Capability`                | Declares a system capability an extension requires. Object-based for extensibility -- scoping fields vary by type. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `Extension`                 | Public API contract for extension.                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionConfigEntry`      | Entry shape for extension config.                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionContext`          | Context for extension.                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionContractMetadata` | Public API contract for extension contract metadata.                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionFactory`          | Public API contract for extension factory.                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionLogger`           | Public API contract for extension logger.                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ExtensionSource`           | Public API contract for extension source.                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `PackageContractMetadata`   |                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-| `ResolvedExtension`         | Public API contract for resolved extension.                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/types.ts) |
-
-### `veryfront/extensions/websocket`
-
-Contracts for extension-owned Node.js WebSocket implementations.
-
-```ts
-import {
-  captureNodeWebSocketServer,
-  createNodeWebSocketServerProvider,
-  snapshotNodeWebSocketServerProvider,
-} from "veryfront/extensions/websocket";
-```
-
-#### Components
-
-| Name                                             | Description | Source                                                                                                                     |
-| ------------------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_WEBSOCKET_SERVER_PROVIDER_MISSING_MESSAGE` |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NODE_WEBSOCKET_SERVER_PROVIDER_PACKAGE`         |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NodeWebSocketServerProviderName`                |             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-
-#### Functions
-
-| Name                                  | Description                                                                                                                                                                                                    | Source                                                                                                                     |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `captureNodeWebSocketServer`          | Capture one server instance without retaining mutable method lookups. The underlying implementation remains the receiver because protocol engines legitimately keep mutable transport state on their instance. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `createNodeWebSocketServerProvider`   | Create immutable registration metadata from a standalone factory.                                                                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `snapshotNodeWebSocketServerProvider` | Capture a provider generation without retaining its mutable registration object or invoking extension-owned accessors.                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-
-#### Types
-
-| Name                          | Description                                                             | Source                                                                                                                     |
-| ----------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `NodeWebSocketConnection`     | Minimal connection surface consumed by core's runtime-neutral adapter.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NodeWebSocketMessageData`    |                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NodeWebSocketServer`         | Minimal server surface used by upgrade and shutdown ownership.          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NodeWebSocketServerOptions`  | Exact no-server options supplied by core for an existing HTTP listener. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |
-| `NodeWebSocketServerProvider` |                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/websocket/node-websocket-server-provider.ts) |

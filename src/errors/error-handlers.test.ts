@@ -572,6 +572,26 @@ describe("error-handlers", () => {
       assertEquals((thrown as Error).message, "wrapped:boom:1");
     });
 
+    it("should stop without resending when mayResend declines and still wrap", async () => {
+      let calls = 0;
+      const thrown = await assertRejects(() =>
+        retryWithBackoff(async () => {
+          calls += 1;
+          await Promise.resolve();
+          throw new Error("ambiguous");
+        }, {
+          maxAttempts: 3,
+          initialDelay: 0,
+          mayResend: () => false,
+          wrapFinalError: (lastError, lastAttempt) =>
+            new Error(`wrapped:${lastError.message}:${lastAttempt}`),
+        })
+      );
+
+      assertEquals((thrown as Error).message, "wrapped:ambiguous:0");
+      assertEquals(calls, 1);
+    });
+
     it("should give terminal wrappers an opaque snapshot of Error proxies", async () => {
       let nameReads = 0;
       const hostile = new Proxy(new Error("wrapped proxy"), {

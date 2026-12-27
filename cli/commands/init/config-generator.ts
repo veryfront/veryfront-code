@@ -1,6 +1,7 @@
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { cliLogger as logger, VERSION } from "#cli/utils";
-import { join } from "veryfront/platform/path";
-import { createFileSystem, type FileSystem } from "veryfront/platform";
+import { join } from "veryfront/internal/platform/path";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
 
 // Keep init scaffold aligned with current framework default React major/minor.
 const DEFAULT_INIT_REACT_VERSION = "19.2.4";
@@ -15,6 +16,8 @@ const DEFAULT_INIT_REACT_TYPES_VERSION = "19.2.0";
 const DEFAULT_INIT_TYPESCRIPT_VERSION = "5.9.0";
 
 export interface CreatePackageJsonOptions {
+  /** Use the exact framework React pair instead of resolving a range on first render. */
+  pinReact?: boolean;
   /** Template-owned dependencies that must be installed for generated apps. */
   dependencies?: Record<string, string>;
   /** Template-owned first-party extension packages aligned to the Veryfront version. */
@@ -66,7 +69,7 @@ export function buildPackageJson(
     }
   }
 
-  const firstPartyPackageVersion = VERSION;
+  const { starter: firstPartyPackageVersion } = firstPartyVersions(VERSION);
   const firstPartyExtensionPackages = options.firstPartyExtensions ?? [];
   const requiredExtensionDeps = Object.fromEntries(
     [...new Set(firstPartyExtensionPackages)].map((packageName) => [
@@ -74,6 +77,9 @@ export function buildPackageJson(
       firstPartyPackageVersion,
     ]),
   );
+  const reactVersion = options.pinReact
+    ? DEFAULT_INIT_REACT_VERSION
+    : `^${DEFAULT_INIT_REACT_VERSION}`;
   const packageJson = {
     name: projectName,
     version: "0.1.0",
@@ -93,8 +99,8 @@ export function buildPackageJson(
       ...templateDeps,
       ...integrationDeps,
       ...requiredExtensionDeps,
-      react: `^${DEFAULT_INIT_REACT_VERSION}`,
-      "react-dom": `^${DEFAULT_INIT_REACT_VERSION}`,
+      react: reactVersion,
+      "react-dom": reactVersion,
       veryfront: firstPartyPackageVersion,
     },
     devDependencies: {

@@ -2,7 +2,7 @@ import {
   MAX_PROVIDER_SSE_BUFFER_CODE_UNITS,
   parseFinalSseChunk,
   parseSseChunk,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 
 type InvalidStreamFactory = (issue: string) => Error;
 

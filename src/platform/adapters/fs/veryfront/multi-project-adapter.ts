@@ -4,7 +4,7 @@ import { observeCachedSource, registerCachedSourceObserver } from "../cached-sou
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors/error-registry.ts";
-import type { DirectoryEntry, FSAdapter, FSAdapterConfig } from "./types.ts";
+import type { DirectoryEntry, FSAdapter, FSAdapterConfig, ProjectContextOptions } from "./types.ts";
 import type {
   FileInfo,
   ResolveFileOptions,
@@ -272,12 +272,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
     token: string,
     fn: () => Promise<T>,
     projectId?: string,
-    options?: {
-      productionMode?: boolean;
-      releaseId?: string | null;
-      branch?: string | null;
-      environmentName?: string | null;
-    },
+    options?: ProjectContextOptions,
   ): Promise<T> {
     const startTime = performanceNow();
     const productionMode = options?.productionMode ?? false;
@@ -313,7 +308,7 @@ export class MultiProjectFSAdapter implements FSAdapter {
       // Release asset manifest fetchers are registered by the concrete adapter.
       // Materialize it before renderers can ask for the manifest on a first hit.
       if (productionMode && releaseId) {
-        await this.#getAdapter();
+        await this.#getAdapter(undefined, options?.initializationSignal);
       }
 
       const result = await runWithCacheBatching(fn);

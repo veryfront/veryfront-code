@@ -138,7 +138,7 @@ export default prompt({
 - Code style problems
 
 Code to review:
-{{code}}`,
+{code}`,
 });
 ```
 
@@ -153,7 +153,7 @@ import { defineSchema } from "veryfront/schemas";
 
 export default resource({
   description: "Project documentation",
-  pattern: "docs://project",
+  pattern: "/docs",
   paramsSchema: defineSchema((v) => v.object({}))(),
   load: async () => {
     const docs = await Deno.readTextFile("README.md");
@@ -161,6 +161,8 @@ export default resource({
   },
 });
 ```
+
+Auto-discovered resources use their file path as the pattern: `resources/docs.ts` is `/docs`, and `resources/users/[id].ts` is `/users/:id`. An authored `pattern` does not override discovery. Explicitly registered resources use the pattern you supply.
 
 Resource patterns use `:name` URI-template parameters. Common forms include:
 

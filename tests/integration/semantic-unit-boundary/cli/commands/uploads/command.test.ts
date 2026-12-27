@@ -17,7 +17,7 @@ import {
   writeTextFile,
 } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 import { writeStreamExclusive } from "#veryfront/platform/compat/fs.ts";
 import { VeryfrontError } from "veryfront/errors";
 import {
@@ -455,7 +455,7 @@ describe("downloadUploadToFile", () => {
         await Deno.writeTextFile(
           script,
           `import { assertEquals } from "#veryfront/testing/assert.ts";
-import { createFileSystem } from "veryfront/platform";
+import { createFileSystem } from "veryfront/internal/platform";
 
 const fs = createFileSystem();
 const prototype = Object.getPrototypeOf(fs);
@@ -574,7 +574,7 @@ try {
       try {
         await writeTextFile(
           script,
-          `import { createFileSystem } from "veryfront/platform";
+          `import { createFileSystem } from "veryfront/internal/platform";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

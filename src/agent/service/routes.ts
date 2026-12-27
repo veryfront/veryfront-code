@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { createHostedRunControlHandler } from "./run-control-handler.ts";
 import {
   revokeHostedPlatformDependencies,
@@ -71,10 +72,10 @@ const NativeObjectPrototype = Object.prototype;
 const NativeRequest = Request;
 const NativeResponse = Response;
 const RequestClone = Request.prototype.clone;
-const RequestHeadersGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "headers")?.get;
-const RequestMethodGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "method")?.get;
-const RequestSignalGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "signal")?.get;
-const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+const RequestHeadersGet = resolveInheritedGetter(NativeRequest.prototype, "headers");
+const RequestMethodGet = resolveInheritedGetter(NativeRequest.prototype, "method");
+const RequestSignalGet = resolveInheritedGetter(NativeRequest.prototype, "signal");
+const RequestUrlGet = resolveInheritedGetter(NativeRequest.prototype, "url");
 const HeadersDelete = NativeHeaders.prototype.delete;
 const HeadersForEach = NativeHeaders.prototype.forEach;
 const HeadersAppend = NativeHeaders.prototype.append;
@@ -103,7 +104,7 @@ function createVersionResponse(deploymentArtifact: string | null): Response {
   );
 }
 
-function readRequestValue<T>(request: Request | Response, getter: (() => T) | undefined): T {
+function readRequestValue<T>(request: Request | Response, getter: (() => unknown) | undefined): T {
   if (!getter) throw new TypeError("Request accessor is unavailable");
   return IntrinsicReflectApply(getter, request, []) as T;
 }

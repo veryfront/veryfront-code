@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertRejects, assertStrictEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { completeOnResponseBodyConsumption } from "./response-lifecycle.ts";
@@ -298,5 +299,60 @@ describe("response body lifecycle", () => {
 
     controller!.close();
     await completed.promise;
+  });
+
+  it("runs body callbacks, the abort listener and completion in the wrapping context", async () => {
+    const store = new AsyncLocalStorage<string>();
+    const seen: Array<[string, string | undefined]> = [];
+    const wrap = (name: string, signal?: AbortSignal) =>
+      store.run(name, () =>
+        completeOnResponseBodyConsumption(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                seen.push([`${name}:pull`, store.getStore()]);
+                controller.enqueue(new TextEncoder().encode(name));
+                controller.close();
+              },
+              cancel() {
+                seen.push([`${name}:cancel`, store.getStore()]);
+              },
+            }, { highWaterMark: 0 }),
+          ),
+          () => seen.push([`${name}:complete`, store.getStore()]),
+          signal,
+          { highWaterMark: 0 },
+          {
+            waitForConsumption: true,
+            onOutcome: (outcome) => {
+              seen.push([`${name}:${outcome}`, store.getStore()]);
+            },
+          },
+        ));
+
+    const read = wrap("read");
+    const canceled = wrap("canceled");
+    const abort = new AbortController();
+    wrap("aborted", abort.signal);
+
+    // The consumer stands in for a transport holding another request's stores.
+    await store.run("other", async () => {
+      assertEquals(await read.text(), "read");
+      await canceled.body!.cancel();
+      abort.abort();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    assertEquals(seen, [
+      ["read:pull", "read"],
+      ["read:completed", "read"],
+      ["read:complete", "read"],
+      ["canceled:cancel", "canceled"],
+      ["canceled:canceled", "canceled"],
+      ["canceled:complete", "canceled"],
+      ["aborted:cancel", "aborted"],
+      ["aborted:canceled", "aborted"],
+      ["aborted:complete", "aborted"],
+    ]);
   });
 });

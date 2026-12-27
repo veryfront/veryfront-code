@@ -1,5 +1,7 @@
 /**
  * React hooks for Claude Code streaming
+ *
+ * @beta
  */
 
 // SSE (one-way)

@@ -13,6 +13,7 @@ import {
   createVeryfrontApiOriginBoundOutboundFetch,
   guardedExactHttpLoopbackOutboundFetch,
 } from "#veryfront/security/http/outbound-fetch.ts";
+import { readUnverifiedTokenUse } from "#veryfront/security/unverified-token-claims.ts";
 import type { SandboxClientOptions } from "./types.ts";
 
 const NativeURL = URL;
@@ -20,45 +21,10 @@ const applyIntrinsic = Reflect.apply;
 const stringTrim = String.prototype.trim;
 const stringReplace = String.prototype.replace;
 const urlOriginGetter = Object.getOwnPropertyDescriptor(NativeURL.prototype, "origin")?.get;
-const stringSplit = String.prototype.split;
-const stringCharCodeAt = String.prototype.charCodeAt;
-const nativeAtob = globalThis.atob;
-const nativeJsonParse = JSON.parse;
-const NativeTextDecoder = TextDecoder;
-const NativeUint8Array = Uint8Array;
 
 /** The token use of the credential a sandbox command holds as `VERYFRONT_API_TOKEN`. */
 const SANDBOX_EXECUTION_TOKEN_USE = "sandbox_execution";
 
-/**
- * Reads `tokenUse` from a JWT without verifying it. It only decides that a
- * sandbox command's credential is not offered for sandbox calls; it grants
- * nothing.
- */
-function readUnverifiedTokenUse(token: string): unknown {
-  const parts = applyIntrinsic(stringSplit, token, ["."]) as string[];
-  const payload = parts[1];
-  if (parts.length !== 3 || !payload) return undefined;
-  try {
-    const normalized = applyIntrinsic(stringReplace, payload, [/-/g, "+"]) as string;
-    const base64 = applyIntrinsic(stringReplace, normalized, [/_/g, "/"]) as string;
-    const binary = applyIntrinsic(nativeAtob, globalThis, [
-      base64 + "=".repeat((4 - (base64.length % 4)) % 4),
-    ]) as string;
-    const bytes = new NativeUint8Array(binary.length);
-    for (let index = 0; index < binary.length; index++) {
-      bytes[index] = applyIntrinsic(stringCharCodeAt, binary, [index]) as number;
-    }
-    const claims: unknown = applyIntrinsic(nativeJsonParse, JSON, [
-      new NativeTextDecoder().decode(bytes),
-    ]);
-    return claims && typeof claims === "object"
-      ? (claims as { tokenUse?: unknown }).tokenUse
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 function trimString(value: string | undefined): string | undefined {
   return value === undefined ? undefined : applyIntrinsic(stringTrim, value, []) as string;
 }
@@ -77,8 +43,80 @@ function sameApiOrigin(left: string, right: string): boolean {
   }
 }
 
+/** One sandbox API request a project worker sends through its server. */
+export interface HostSandboxRequest {
+  method: string;
+  /** Path below the server's API URL, with its query. */
+  path: string;
+  body?: string;
+}
+
+export interface HostSandboxResponse {
+  status: number;
+  contentType: string | null;
+  body: string;
+}
+
+type SendHostSandboxRequest = (
+  request: HostSandboxRequest,
+  signal?: AbortSignal,
+) => Promise<HostSandboxResponse>;
+
+/** Stands for the server's API URL and credential, neither of which a project worker knows. */
+const HOST_SANDBOX_API_URL = "https://sandbox-api.invalid";
+const HOST_SANDBOX_AUTH = "host";
+let sendHostSandboxRequest: SendHostSandboxRequest | undefined;
+
+/** @internal Send the sandbox requests of this process through its server. A project worker calls this once. */
+export function enableHostSandboxApi(send: SendHostSandboxRequest): void {
+  sendHostSandboxRequest = send;
+}
+
+/** A client that names an API or a credential of its own does not use the server's. */
+function usesHostSandboxApi(options: SandboxClientOptions): boolean {
+  return sendHostSandboxRequest !== undefined && !options.apiUrl && !trimString(options.authToken);
+}
+
+async function fetchThroughHost(
+  send: SendHostSandboxRequest,
+  url: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const { method = "GET", body, signal } = init;
+  signal?.throwIfAborted();
+  if (body !== undefined && body !== null && typeof body !== "string") {
+    throw CONFIG_INVALID.create({ detail: "A sandbox request from a worker needs a text body" });
+  }
+  const answer = send({
+    method,
+    path: url.slice(HOST_SANDBOX_API_URL.length),
+    ...(typeof body === "string" ? { body } : {}),
+  }, signal ?? undefined);
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal?.reason);
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const { status, contentType, body: text } = await Promise.race([answer, aborted.promise]);
+    // These statuses never carry a body.
+    return new Response(status === 204 || status === 205 || status === 304 ? null : text, {
+      status,
+      headers: contentType ? { "Content-Type": contentType } : {},
+    });
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** @internal Whether a response starts only once it is complete, as one from the server does. */
+export function isBufferedSandboxUrl(url: string): boolean {
+  return sendHostSandboxRequest !== undefined && url.startsWith(`${HOST_SANDBOX_API_URL}/`);
+}
+
 /** @internal Send sandbox traffic through the host transport and reject cross-origin redirects. */
 export function fetchSandboxUrl(url: string, init?: RequestInit): Promise<Response> {
+  if (sendHostSandboxRequest && isBufferedSandboxUrl(url)) {
+    return fetchThroughHost(sendHostSandboxRequest, url, init);
+  }
   const origin = urlOriginGetter
     ? applyIntrinsic(urlOriginGetter, new NativeURL(url), []) as string
     : "";
@@ -93,16 +131,22 @@ export function fetchSandboxRuntimeUrl(url: string, init?: RequestInit): Promise
   return createHostInternalOriginBoundOutboundFetch(url)(url, init);
 }
 
+function sandboxApiUrlEnvironmentKey(): "VERYFRONT_API_URL" | "VERYFRONT_API_BASE_URL" {
+  return getHostEnv("VERYFRONT_API_URL") ? "VERYFRONT_API_URL" : "VERYFRONT_API_BASE_URL";
+}
+
 export function resolveSandboxApiUrl(options: SandboxClientOptions = {}): string {
+  if (usesHostSandboxApi(options)) return HOST_SANDBOX_API_URL;
   const url = options.apiUrl || getCurrentVeryfrontCloudContext()?.apiBaseUrl ||
-    getHostEnv("VERYFRONT_API_URL");
+    getHostEnv(sandboxApiUrlEnvironmentKey());
   if (url) return applyIntrinsic(stringReplace, url, [/(?<!\/)\/+$/, ""]) as string;
 
   // Fail closed: never silently default to the production API while attaching an
-  // ambient auth token — a missing VERYFRONT_API_URL in staging/CI would
+  // ambient auth token — missing API URL configuration in staging/CI would
   // otherwise send credentialed traffic to prod. Require an explicit value.
   throw CONFIG_INVALID.create({
-    detail: "Sandbox API URL not configured. Set VERYFRONT_API_URL or pass apiUrl explicitly.",
+    detail:
+      "Sandbox API URL not configured. Set VERYFRONT_API_URL or VERYFRONT_API_BASE_URL, or pass apiUrl explicitly.",
   });
 }
 
@@ -144,7 +188,7 @@ function resolveEnvironmentSandboxAuthToken(
         });
       }
       const tokenFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_TOKEN");
-      const urlFromEnvFile = hasEnvFileValueSource("VERYFRONT_API_URL");
+      const urlFromEnvFile = hasEnvFileValueSource(sandboxApiUrlEnvironmentKey());
       if (tokenFromEnvFile === urlFromEnvFile) return environmentToken;
       throw CONFIG_INVALID.create({
         detail: "Sandbox API URL and auth token must come from matching environment sources.",
@@ -161,6 +205,7 @@ function resolveEnvironmentSandboxAuthToken(
  * creates or controls sandboxes.
  */
 export function resolveSandboxAuthToken(options: SandboxClientOptions = {}): string {
+  if (usesHostSandboxApi(options)) return HOST_SANDBOX_AUTH;
   const token = resolveSandboxAuthTokenCandidate(options);
   if (readUnverifiedTokenUse(token) === SANDBOX_EXECUTION_TOKEN_USE) {
     throw CONFIG_INVALID.create({

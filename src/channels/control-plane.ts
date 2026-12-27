@@ -1,7 +1,10 @@
 import { snapshotRunSchemaPair } from "#veryfront/schemas/schema-identity.ts";
+import { resolveAgentAvatarUrlForDelivery } from "#veryfront/agent/runtime/agent-avatar-url.ts";
 import { SECURITY_VIOLATION } from "#veryfront/errors";
 import { createPrivateTextDecoder, encodePrivateText } from "#veryfront/security/private-text.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
+import { readAgentSharingSnapshot } from "#veryfront/agent/sharing-snapshot.ts";
+import { discoveredAgentSources } from "#veryfront/discovery/agent-sources.ts";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import type { HandlerContext } from "#veryfront/types/server.ts";
 import { skillRegistry } from "#veryfront/skill/registry.ts";
@@ -115,6 +118,7 @@ export function isControlPlaneSurfaceRoute(
 
   if (normalizedMethod === "POST") {
     return requestPath === CONTROL_PLANE_AGENTS_LIST_PATH ||
+      requestPath === "/api/control-plane/tools/run" ||
       isControlPlaneRuntimeCapabilitiesRequest(normalizedMethod, requestPath) ||
       CONTROL_PLANE_RUN_OPERATION_PATH.test(requestPath);
   }
@@ -372,7 +376,7 @@ export const getRuntimeAgentSchema = defineSchema((v) =>
     name: v.string().min(1),
     description: v.string().nullable().optional(),
     avatar_url: v.string().url().nullable().optional(),
-    /** Authored `visibility`; absent means the `"account"` default. */
+    /** @deprecated Ignored. The account publication controls availability. */
     visibility: v.union([v.literal("account"), v.literal("project")]).optional(),
     /** Authored `listed`; absent means `true`. `false` marks a sub-agent. */
     listed: v.boolean().optional(),
@@ -406,6 +410,18 @@ export const RuntimeAgentSchema = lazySchema(getRuntimeAgentSchema);
 export const getRuntimeAgentListResponseSchema = defineSchema((v) =>
   v.object({
     agents: v.array(getRuntimeAgentSchema()),
+    agent_sharing_manifest: v.object({
+      version: v.literal(1),
+      project_id: v.string().min(1),
+      release_id: v.string().min(1),
+      agents: v.array(v.object({
+        id: v.string().min(1),
+        source_path: v.string(),
+        // Null is an evaluated omission. A missing row has no sharing evidence.
+        visibility: v.union([v.literal("account"), v.literal("project")]).nullable(),
+        listed: v.boolean(),
+      })),
+    }).optional(),
   })
 );
 /** Zod schema for runtime agent list response. */
@@ -1096,13 +1112,15 @@ export async function getRuntimeAgentPublicMetadata(
     ? rawConfig.avatar_url
     : undefined;
 
+  const deliveredAvatarUrl = await resolveAgentAvatarUrlForDelivery(avatarUrl);
+
   return {
     id,
     name: typeof rawConfig.name === "string" && rawConfig.name.trim().length > 0
       ? rawConfig.name
       : id,
     description: typeof rawConfig.description === "string" ? rawConfig.description : null,
-    ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
+    ...(deliveredAvatarUrl ? { avatar_url: deliveredAvatarUrl } : {}),
     ...(suggestions === undefined ? {} : { suggestions }),
   };
 }
@@ -1135,22 +1153,68 @@ async function getRuntimeAgentMetadata(id: string, agent: Agent): Promise<Runtim
   });
 }
 
+// This is evaluated project metadata. The build consumer must match the
+// release and its own inventory before accepting any (path, id) pair.
+function buildAgentSharingManifest(
+  projectId: string,
+  releaseId: string,
+  discovery: DiscoveryResult,
+  entries: { id: string; agent: Agent }[],
+): RuntimeAgentListResponse["agent_sharing_manifest"] {
+  const sources = discoveredAgentSources(discovery);
+  if (
+    !sources || sources.size !== entries.length ||
+    new Set(entries.map(({ id }) => id)).size !== sources.size
+  ) return;
+  const agents = [];
+  for (const { id, agent } of entries) {
+    const source = sources.get(id);
+    if (!source || source.agent !== agent) return;
+    const sharing = readAgentSharingSnapshot(agent);
+    if (!sharing) return;
+    agents.push({
+      id,
+      source_path: source.path,
+      visibility: sharing.visibility ?? null,
+      listed: sharing.listed ?? true,
+    });
+  }
+  agents.sort((a, b) => {
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
+  });
+  return { version: 1, project_id: projectId, release_id: releaseId, agents };
+}
+
 /** List runtime agents. */
 export async function listRuntimeAgents(
   ctx: HandlerContext,
   deps: RuntimeAgentDiscoveryDeps,
 ): Promise<RuntimeAgentListResponse> {
-  await deps.ensureProjectDiscovery(ctx);
-
+  const { projectId, releaseId } = ctx;
+  const preview = ctx.resolvedEnvironment === "preview" || ctx.enriched?.environment === "preview";
+  const discovery = await deps.ensureProjectDiscovery(ctx);
+  const ids = deps.getAllAgentIds();
+  const entries = ids.map((id) => ({ id, agent: deps.getAgent(id) }))
+    .filter((entry): entry is { id: string; agent: Agent } => Boolean(entry.agent));
+  const manifest = projectId && releaseId && !preview && entries.length === ids.length
+    ? buildAgentSharingManifest(projectId, releaseId, discovery, entries)
+    : undefined;
+  if (projectId && releaseId && !preview && !manifest) {
+    agentLogger.component("agent-sharing").warn(
+      "Release agent sharing manifest withheld: incomplete discovery, unsupported source layout, registry mismatch or missing factory snapshot",
+    );
+  }
   const agents = (await Promise.all(
-    deps.getAllAgentIds()
-      .map((id) => ({ id, agent: deps.getAgent(id) }))
-      .filter((entry): entry is { id: string; agent: Agent } => Boolean(entry.agent))
-      .map(({ id, agent }) => getRuntimeAgentMetadata(id, agent)),
+    entries.map(({ id, agent }) => getRuntimeAgentMetadata(id, agent)),
   ))
     .sort((left, right) => left.name.localeCompare(right.name));
 
-  return RuntimeAgentListResponseSchema.parse({ agents });
+  return RuntimeAgentListResponseSchema.parse({
+    __proto__: null,
+    agents,
+    ...(manifest ? { agent_sharing_manifest: manifest } : {}),
+  });
 }
 
 /**

@@ -27,6 +27,7 @@ import {
 } from "./chat-request-parser.ts";
 import {
   buildHostedChatRequestInputFromRuntimeAgentInvocation,
+  getHostedChatRequestSchema,
   MAX_HOSTED_CHAT_REQUEST_MESSAGE_PARTS,
   MAX_HOSTED_CHAT_REQUEST_MESSAGES,
 } from "./chat-request.ts";
@@ -338,6 +339,38 @@ describe("agent/hosted-chat-request", () => {
       }).success,
       false,
     );
+  });
+
+  it("validates the workspace tabs a Studio chat request was sent from", () => {
+    const tabs = [
+      { href: "/projects/acme/runs/run_1", active: true },
+      { href: "/projects/acme/schedules", active: false },
+    ];
+    const parsed = getHostedChatRequestSchema().parse({
+      messages: [],
+      context: { projectId: null, branchId: null, tabs },
+    });
+    assertEquals(parsed.context.tabs, tabs);
+
+    const refused = [
+      // Studio sends the active tab and ten others.
+      Array.from({ length: 12 }, () => ({ href: "/projects/acme", active: false })),
+      [{ href: "/projects/acme", active: "yes" }],
+      [{ href: "", active: false }],
+      [{ href: "/projects/acme" }],
+      // A tab says where the user is and no more; an extra key would reach Studio unread.
+      [{ href: "/projects/acme", active: false, title: "Acme" }],
+    ];
+    for (const candidate of refused) {
+      assertEquals(
+        getHostedChatRequestSchema().safeParse({
+          messages: [],
+          context: { projectId: null, branchId: null, tabs: candidate },
+        }).success,
+        false,
+        `tabs ${JSON.stringify(candidate)} must not be admitted`,
+      );
+    }
   });
 
   it("accepts runtime context metadata on hosted chat request messages", () => {
@@ -1810,6 +1843,7 @@ describe("agent/hosted-chat-request", () => {
             {
               type: "file",
               upload_id: "upload-file-1",
+              estimatedTokens: 100_001,
               media_type: "application/pdf",
               url: "https://uploads.example.com/report.pdf",
               filename: "report.pdf",
@@ -1833,6 +1867,7 @@ describe("agent/hosted-chat-request", () => {
       {
         type: "file",
         uploadId: "upload-file-1",
+        estimatedTokens: 100_001,
         mediaType: "application/pdf",
         url: "https://uploads.example.com/report.pdf",
         filename: "report.pdf",
@@ -1952,6 +1987,7 @@ describe("agent/hosted-chat-request", () => {
             projectId,
             branchId,
             environmentContext: "<date_time>\nToday's date is 2026-06-03\n</date_time>",
+            tabs: [{ href: "/projects/demo-project/schedules", active: true }],
           },
         },
       ],
@@ -1963,6 +1999,9 @@ describe("agent/hosted-chat-request", () => {
       request.context.environmentContext,
       "<date_time>\nToday's date is 2026-06-03\n</date_time>",
     );
+    assertEquals(request.context.tabs, [
+      { href: "/projects/demo-project/schedules", active: true },
+    ]);
   });
 
   it("ignores non-Studio JSON context environment fields", () => {
@@ -1974,6 +2013,7 @@ describe("agent/hosted-chat-request", () => {
           title: "other_context",
           data: {
             environmentContext: "Unrelated context",
+            tabs: [{ href: "/projects/other", active: true }],
           },
         },
       ],
@@ -1982,6 +2022,7 @@ describe("agent/hosted-chat-request", () => {
     const request = buildHostedChatRequestFromRuntimeAgentInvocation(invocation);
 
     assertEquals(request.context.environmentContext, undefined);
+    assertEquals(request.context.tabs, undefined);
   });
 
   it("parses hosted chat requests with auth and project-access callbacks", async () => {
@@ -2878,6 +2919,96 @@ describe("agent/hosted-chat-request", () => {
       if (!(parsed instanceof Response)) throw new Error("Expected rejected resume call");
       assertEquals(parsed.status, 403);
       assertEquals(await parsed.json(), { errorCode: "INVALID_RESUME_TOOL_CALL" });
+    }
+  });
+
+  it("verifies an account chat writer token against the run's own project", async () => {
+    const runProjectId = "10000000-1000-4000-8000-100000000099";
+    const verified: Array<{ projectId: string; runId: string }> = [];
+    const parsed = await parseHostedChatRequestFromRequest(
+      new Request("https://agent.example.com/api/runs", {
+        method: "POST",
+        headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+        body: JSON.stringify({
+          messages: [],
+          context: { conversationId, projectId: null, branchId: null },
+          durableRootRun: { runId: "run_root_1", messageId, projectId: runProjectId },
+        }),
+      }),
+      {
+        authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunEventAppendToken: (input) => {
+          verified.push({ projectId: input.projectId, runId: input.runId });
+          return Promise.resolve(true);
+        },
+      },
+    );
+    if (parsed instanceof Response) throw new Error("Expected parsed request");
+    assertEquals(verified, [{ projectId: runProjectId, runId: "run_root_1" }]);
+    // The run's project only verifies the token; the chat still has no current project.
+    assertEquals(parsed.projectId, null);
+  });
+
+  it("refuses a writer token with no project to verify it against", async () => {
+    const parsed = await parseHostedChatRequestFromRequest(
+      new Request("https://agent.example.com/api/runs", {
+        method: "POST",
+        headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+        body: JSON.stringify({
+          messages: [],
+          context: { conversationId, projectId: null, branchId: null },
+          durableRootRun: { runId: "run_root_1", messageId },
+        }),
+      }),
+      {
+        authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+        verifyProjectAccess: () => Promise.resolve({ success: true }),
+        verifyRunEventAppendToken: () => Promise.resolve(true),
+      },
+    );
+    if (!(parsed instanceof Response)) throw new Error("Expected writer token rejection");
+    assertEquals(parsed.status, 403);
+    assertEquals(await parsed.json(), { errorCode: "INVALID_RUN_EVENT_APPEND_TOKEN" });
+  });
+
+  it("refuses a run project that differs from the current project", async () => {
+    for (
+      const [runProjectId, expectedStatus] of [
+        ["10000000-1000-4000-8000-100000000099", 403],
+        [projectId, 200],
+      ] as const
+    ) {
+      const verifiedProjects: string[] = [];
+      const parsed = await parseHostedChatRequestFromRequest(
+        new Request("https://agent.example.com/api/runs", {
+          method: "POST",
+          headers: { "X-Veryfront-Run-Event-Token": "verified-writer" },
+          body: JSON.stringify({
+            messages: [],
+            context: { conversationId, projectId, branchId },
+            durableRootRun: { runId: "run_root_1", messageId, projectId: runProjectId },
+          }),
+        }),
+        {
+          authenticate: () => Promise.resolve({ userId, authToken: "user-api-token" }),
+          verifyProjectAccess: () => Promise.resolve({ success: true }),
+          verifyRunEventAppendToken: (input) => {
+            verifiedProjects.push(input.projectId);
+            return Promise.resolve(true);
+          },
+        },
+      );
+      if (expectedStatus === 403) {
+        if (!(parsed instanceof Response)) throw new Error("Expected mismatch rejection");
+        assertEquals(parsed.status, 403);
+        assertEquals(await parsed.json(), { errorCode: "INVALID_RUN_EVENT_APPEND_TOKEN" });
+        assertEquals(verifiedProjects, []);
+      } else {
+        if (parsed instanceof Response) throw new Error("Expected parsed request");
+        assertEquals(verifiedProjects, [projectId]);
+        assertEquals(parsed.projectId, projectId);
+      }
     }
   });
 

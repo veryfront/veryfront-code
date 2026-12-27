@@ -1,5 +1,9 @@
 import type { Handler, HandlerContext, RouteRegistryConfig } from "./types.ts";
 import { serverLogger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { errorToRFC9457Response } from "#veryfront/errors";
 import { isSourceSnapshotChangedError } from "#veryfront/errors/source-snapshot-change.ts";
@@ -156,6 +160,13 @@ export class RouteRegistry {
             // that boundary. Other callers retain the HTTP error contract.
             if (options.propagateSourceSnapshotChanges && isSourceSnapshotChangedError(error)) {
               throw error;
+            }
+            if (isClientDisconnectedError(error)) {
+              serverLogger.info(
+                `[RouteRegistry] Handler ${handler.metadata.name} stopped: the client disconnected`,
+                { handler: handler.metadata.name, path: url.pathname, method: req.method },
+              );
+              return clientClosedRequestResponse();
             }
             // Always log handler errors - they should never be silently swallowed
             serverLogger.error(

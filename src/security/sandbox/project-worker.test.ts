@@ -10,6 +10,8 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { ProjectWorker } from "./project-worker.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import { runWithRequestContext } from "#veryfront/utils/logger/request-context.ts";
 import { buildWorkerPermissions } from "./worker-permissions.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
 import {
@@ -907,6 +909,160 @@ testSuite("ProjectWorker - clearModuleCache", () => {
     const worker = createTestWorker("test-clear-cache");
     worker.clearModuleCache();
     // Should not throw
+  });
+});
+
+testSuite("ProjectWorker - route console forwarding", () => {
+  it("rejects malformed, late and over-budget console events at the host", () => {
+    const worker = new ProjectWorker({
+      projectId: "console-host-validation",
+      requestTimeoutMs: 10_000,
+      permissions: TEST_PERMISSIONS,
+      allowInternalEgress: false,
+    });
+    const records: string[] = [];
+    const internals = worker as unknown as {
+      handleMessage(message: unknown): void;
+      pending: Map<string, { consoleLogger: Logger }>;
+    };
+    const consoleLogger: Logger = {
+      info: (message: string) => records.push(message),
+      warn: (message: string) => records.push(message),
+      error: (message: string) => records.push(message),
+      debug: () => {
+        throw new Error("disabled debug reached logger");
+      },
+      time: (_label, fn) => fn(),
+      child: () => consoleLogger,
+      component: () => consoleLogger,
+    };
+    internals.pending.set("active", { consoleLogger });
+    const message = { type: "route-console", id: "active", level: "info", message: "valid" };
+    for (
+      const invalid of [
+        { ...message, id: "settled" },
+        { ...message, level: "child" },
+        { ...message, message: {} },
+        { ...message, message: "x".repeat(9000) },
+        { ...message, id: 1 },
+      ]
+    ) internals.handleMessage(invalid);
+    assertEquals(records.length, 0);
+    for (let i = 0; i < 100; i++) internals.handleMessage({ ...message, level: "debug" });
+    internals.handleMessage({ ...message, level: "error", message: "IMPORTANT" });
+    assertEquals(records, ["IMPORTANT"]);
+    for (let i = 0; i < 110; i++) internals.handleMessage(message);
+    assertEquals(records.length, 101);
+    assertEquals(
+      records.at(-1),
+      "Route console output limit reached. Further messages are dropped for this window.",
+    );
+    internals.pending.delete("active");
+    internals.handleMessage(message);
+    assertEquals(records.length, 101);
+  });
+
+  it("forwards App and Pages console output with the host request and project context", async () => {
+    const projectDir = await makeTempDir();
+    const modulePath = join(projectDir, "console.mjs");
+    await Deno.writeTextFile(
+      modulePath,
+      `
+      const log = console.log;
+      export async function GET() {
+        await Promise.resolve();
+        log("worker console", { token: "secret-console-value", count: 3 });
+        return new Response("ok");
+      }
+    `,
+    );
+    const records: { message: string; fields: Record<string, unknown> }[] = [];
+    function recordingLogger(fields: Record<string, unknown>): Logger {
+      const write = (message: string) => records.push({ message, fields });
+      return {
+        debug: write,
+        info: write,
+        warn: write,
+        error: write,
+        time: (_label, fn) => fn(),
+        child: (context) => recordingLogger({ ...fields, ...context }),
+        component: () => recordingLogger(fields),
+      };
+    }
+    const workers = ["console-worker-a", "console-worker-b"].map((projectId) =>
+      new ProjectWorker({
+        projectId,
+        permissions: buildWorkerPermissions([projectDir]),
+        requestTimeoutMs: 10_000,
+        allowInternalEgress: false,
+      })
+    );
+    try {
+      const module = await prepareModulePath(modulePath);
+      for (const worker of workers) {
+        worker.start();
+        await assertWorkerReady(worker);
+      }
+      await Promise.all(
+        workers.flatMap((worker, index) =>
+          (["execute-app-route", "execute-pages-route"] as const).map((type) => {
+            const id = `console-${index}-${type}`;
+            const request = {
+              url: "http://localhost/api/console",
+              method: "GET",
+              headers: [] as [string, string][],
+              body: null,
+            };
+            return runWithRequestContext({
+              requestId: id,
+              projectId: `console-project-${index === 0 ? "a" : "b"}`,
+              logger: recordingLogger({
+                project_id: `console-project-${index === 0 ? "a" : "b"}`,
+                request_id: id,
+              }),
+            }, async () => {
+              const common = {
+                id,
+                module,
+                modulePath,
+                method: "GET",
+                projectDir,
+                sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+                applicationIdentity: null,
+              };
+              const response = await worker.execute(
+                type === "execute-app-route"
+                  ? { ...common, type, request, params: {} }
+                  : { ...common, type, context: { ...request, params: {}, cookies: {} } },
+              );
+              assertEquals(
+                response.type,
+                "result",
+                response.type === "error" ? response.error.message : undefined,
+              );
+            });
+          })
+        ),
+      );
+      assertEquals(records.length, 4);
+      for (let index = 0; index < 2; index++) {
+        for (const type of ["execute-app-route", "execute-pages-route"]) {
+          const record = records.find((entry) =>
+            entry.fields.request_id === `console-${index}-${type}`
+          );
+          assertExists(record);
+          assertEquals(record.fields.project_id, `console-project-${index === 0 ? "a" : "b"}`);
+          assertEquals(record.fields.event_kind, "route_console");
+          assertEquals(record.fields.user_visible, "true");
+          assert(record.message.includes("worker console"));
+          assert(record.message.includes("3"));
+          assert(!record.message.includes("secret-console-value"));
+        }
+      }
+    } finally {
+      for (const worker of workers) worker.terminate();
+      await Deno.remove(projectDir, { recursive: true });
+    }
   });
 });
 

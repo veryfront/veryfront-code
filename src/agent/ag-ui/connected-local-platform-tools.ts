@@ -32,9 +32,11 @@ import { hostedTerminalToolSourceFactory } from "../hosted/terminal-credential.t
 import { createConnectedLocalWriterVerifier } from "../service/auth.ts";
 import { createLivePlatformMcpSource } from "../platform-mcp-tool-source.ts";
 import {
-  createRemoteMCPToolSourceFactoryWithTransport,
-  type RemoteToolSource,
-} from "#veryfront/tool";
+  prepareRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
+import type { RemoteToolSource } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSourceFactoryWithTransport } from "#veryfront/tool/remote-mcp.ts";
 import { runWithExactRuntimeRemoteToolSources } from "../runtime/remote-tool-source-context.ts";
 import { runWithRecoveryToolExecutionPolicy } from "#veryfront/runtime/execution-ownership-guard.ts";
 import {
@@ -72,7 +74,7 @@ export function createConnectedLocalPlatformTools(
 ) {
   const verify = createConnectedLocalWriterVerifier(apiUrl);
   const endpoint = `${apply(replace, apiUrl, [/\/$/, ""])}/mcp`;
-  const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+  const createSource = createPlatformRemoteMCPToolSourceFactoryWithTransport({
     trustedEndpoints: [endpoint],
     requestFetch: transport,
   });
@@ -247,6 +249,14 @@ export function createConnectedLocalPlatformTools(
                     return await tool.execute(input, context);
                   },
                 });
+                // A sandbox tool runs on its input as called.
+                registerRemoteCallPreparation(
+                  source,
+                  async (name, input, context) =>
+                    native[name]
+                      ? undefined
+                      : await prepareRemoteToolCall(mcp, name, input, context),
+                );
               }
               sources.set(childOwner, source);
               return source;

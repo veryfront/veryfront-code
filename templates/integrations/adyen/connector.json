@@ -45,6 +45,7 @@
       "name": "Create Payment Session",
       "description": "Create payment session",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/sessions",
@@ -146,6 +147,7 @@
       "name": "Create Payment Link",
       "description": "Create payment link",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/paymentLinks",
@@ -201,6 +203,7 @@
       "name": "Capture Payment",
       "description": "Start payment capture",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/payments/{paymentPspReference}/captures",
@@ -235,6 +238,7 @@
       "name": "Create Refund",
       "description": "Start payment refund",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://{{env.ADYEN_CHECKOUT_HOST}}/v71/payments/{paymentPspReference}/refunds",

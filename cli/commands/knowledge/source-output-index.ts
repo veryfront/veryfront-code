@@ -1,6 +1,6 @@
 import { lstat } from "node:fs/promises";
-import { join } from "veryfront/platform/path";
-import { computeHash } from "veryfront/utils";
+import { join } from "veryfront/internal/platform/path";
+import { computeHash } from "veryfront/internal/utils";
 import { acquireKnowledgeOutputClaim } from "./output-claim.ts";
 import { KNOWLEDGE_OUTPUT_CLAIM_DIRECTORY } from "./source-policy.ts";
 
