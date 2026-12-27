@@ -230,5 +230,17 @@
     "digests": {
       "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
     }
+  },
+  {
+    "reason": "API key creation models metadata-only idempotent replay and self metadata lookup from the reviewed API contract.",
+    "migration": "Narrow createApiKey results with \"key\" in result before reading the first-issuance secret. Construct typed replay fixtures without key; send idempotency-key to retry creation safely.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "c6fe9bb62366",
+      "src/api/contract/api.generated#operations changed": "1f03e4097e9f"
+    }
   }
 ]
