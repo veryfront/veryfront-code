@@ -25,6 +25,7 @@ import { PROJECTS } from "../../_helpers/project-code-marker.ts";
 
 /** Longer than any request here takes, and shorter than the parent waits. */
 const REQUEST_TIMEOUT_MS = 40_000;
+const SETTLE_MS = 2_000;
 const PROJECT_ID = "10000000-1000-4000-8000-100000000005";
 const PROJECT_SLUG = "test-project";
 const RELEASE_ID = "10000000-1000-4000-8000-100000000007";
@@ -188,6 +189,12 @@ function execute(kind: string, runKind: string, target: string, config?: Record<
   );
 }
 
+/** Requests that need to know a project's routes, and do not run them. */
+async function requestRouteDescriptions(): Promise<void> {
+  await request("openapi", "/_openapi.json");
+  await request("options", "/api/marker", { method: "OPTIONS" });
+}
+
 console.log(`server ${Deno.pid}`);
 if (project === "app-router") {
   await request("agent-list", "/api/agents");
@@ -214,15 +221,19 @@ if (project === "app-router") {
       context: [],
     }),
   );
+  await requestRouteDescriptions();
 } else if (project === "pages-router") {
   await request("pages-api-route", "/api/marker");
   await request("pages-page", "/");
   await request("page-data", "/data");
+  await requestRouteDescriptions();
 } else {
   await request("middleware", "/api/marker");
   await request("middleware-options", "/api/marker", { method: "OPTIONS" });
 }
 
+// Work that continues after its answer reports here.
+await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
 await getWorkerPool().shutdown();
 // Runtime caches keep unrelated timers alive after the last request.
 Deno.exit(0);

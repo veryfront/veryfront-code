@@ -5,6 +5,7 @@
  * without host project execution must run a file in a process of its own or
  * answer without running it. `PROJECT_CODE` states which one applies to each
  * kind. Change the entry of a kind when its behavior changes.
+ * It covers the requests in the fixture, not every address that reads a file.
  *
  * Each case runs in its own server process, because the isolation settings are
  * read once per process.
@@ -34,21 +35,51 @@ interface ProjectCodeCase {
   /**
    * `own process`: the file runs in a process other than the server.
    * `refused`: the request is answered with an error and the file never runs.
-   * `not loaded`: discovery leaves the file out, so nothing evaluates it.
+   * `not loaded`: discovery leaves the file out, so nothing evaluates it. The
+   * agent and the tool of the same project show that discovery ran.
    */
   runs: "own process" | "refused" | "not loaded";
   /** Text the answer contains: the output of the file, or the reason it was refused. */
   answer?: string;
+  /** The same for a server without worker isolation, which runs none of these files. */
+  answerWithoutIsolation?: string;
 }
 
 const REFUSED_ROUTE = "Shared runtimes do not execute tenant API modules";
 
+const REFUSED_DISCOVERY = "Remote executable discovery requires an isolated project runtime";
+
 const PROJECT_CODE: Record<string, ProjectCodeCase> = {
-  agent: { project: "app-router", runs: "own process", answer: "agent output" },
-  tool: { project: "app-router", runs: "own process", answer: "tool output" },
-  task: { project: "app-router", runs: "refused", answer: "Tasks cannot run" },
-  workflow: { project: "app-router", runs: "refused", answer: "Workflows cannot run" },
-  eval: { project: "app-router", runs: "refused", answer: "Evals cannot run" },
+  agent: {
+    project: "app-router",
+    runs: "own process",
+    answer: "agent output",
+    answerWithoutIsolation: "error",
+  },
+  tool: {
+    project: "app-router",
+    runs: "own process",
+    answer: "tool output",
+    answerWithoutIsolation: REFUSED_DISCOVERY,
+  },
+  task: {
+    project: "app-router",
+    runs: "refused",
+    answer: "Tasks cannot run",
+    answerWithoutIsolation: REFUSED_DISCOVERY,
+  },
+  workflow: {
+    project: "app-router",
+    runs: "refused",
+    answer: "Workflows cannot run",
+    answerWithoutIsolation: REFUSED_DISCOVERY,
+  },
+  eval: {
+    project: "app-router",
+    runs: "refused",
+    answer: "Evals cannot run",
+    answerWithoutIsolation: REFUSED_DISCOVERY,
+  },
   prompt: { project: "app-router", runs: "not loaded" },
   resource: { project: "app-router", runs: "not loaded" },
   schedule: { project: "app-router", runs: "not loaded" },
@@ -69,6 +100,9 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
 const LOAD_ONLY = ["mdx-page", "prompt", "resource", "schedule", "webhook"];
 
 const HOST_EXECUTION = { VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1" };
+const NO_ISOLATION = {};
+/** Settings of the test run that would change where project code runs. */
+const CLEARED = ["VERYFRONT_HOST_DEDICATED_PROJECT_ID", "WORKER_ISOLATION_PROCESS_LAUNCHER"];
 const PROJECT_PROCESSES = {
   WORKER_ISOLATION_ENABLED: "1",
   WORKER_ISOLATION_API: "1",
@@ -110,7 +144,8 @@ async function runServer(project: Project, env: Record<string, string>): Promise
       project,
     ],
     env: {
-      // An empty value turns off a setting the test run itself may have.
+      // Turn off what the test run itself may have set.
+      ...Object.fromEntries(CLEARED.map((name) => [name, ""])),
       ...Object.fromEntries(
         Object.keys({ ...HOST_EXECUTION, ...PROJECT_PROCESSES }).map((name) => [name, "0"]),
       ),
@@ -147,16 +182,28 @@ function expectedPhases(kind: string): string[] {
   return LOAD_ONLY.includes(kind) ? ["load"] : ["call", "load"];
 }
 
+/** A refused run answers 200 with a failed result, and any other refusal has an error status. */
+function isRefusal({ status, body }: { status?: number; body: string }): boolean {
+  if (status === undefined) return false;
+  return status >= 400 || (status === 200 && JSON.parse(body).success === false);
+}
+
+function assertRefuses(run: ServerRun, kind: string, text: string): void {
+  const answered = run.answers.get(PROJECT_CODE[kind]!.request ?? kind);
+  assert(answered && isRefusal(answered), `${kind} was not refused\n${run.log}`);
+  assertStringIncludes(answered.body, text, `${kind}\n${run.log}`);
+}
+
 function assertRunsAsStated(run: ServerRun, kind: string): void {
   const { runs, answer, request = kind } = PROJECT_CODE[kind]!;
   const message = `${kind} should be: ${runs}\n${run.log}`;
   assertEquals(phasesOf(run, kind), runs === "own process" ? expectedPhases(kind) : [], message);
   if (answer === undefined) return;
+  if (runs === "refused") return assertRefuses(run, kind, answer);
 
   const answered = run.answers.get(request);
   assert(answered?.status !== undefined, `No answer to ${request}\n${run.log}`);
   assertStringIncludes(answered.body, answer, message);
-  assertEquals(answered.body.includes(`${kind} output`), runs === "own process", message);
 }
 
 describe("where project code runs", () => {
@@ -173,6 +220,10 @@ describe("where project code runs", () => {
       !["skill", "runtime-agent-markdown"].includes(kind)
     );
     assertEquals(evaluated.sort(), Object.keys(DISCOVERED_FILES).sort());
+    for (const [kind, files] of Object.entries(DISCOVERED_FILES)) {
+      assert(PROJECT_CODE[kind], `${kind} is not in PROJECT_CODE`);
+      assertStringIncludes(Object.values(files).join("\n"), ` ${kind} load `);
+    }
 
     for (const [project, files] of Object.entries(PROJECTS)) {
       const marked = parseMarks(
@@ -194,6 +245,17 @@ describe("where project code runs", () => {
         assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
       }
       for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+    });
+
+    it(`runs no file of the ${project} project in a shared server without isolation`, {
+      ignore: !isDeno,
+    }, async () => {
+      const run = await runServer(project, NO_ISOLATION);
+      assertEquals(run.marks, [], run.log);
+      for (const kind of kindsOf(project)) {
+        const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
+        if (answerWithoutIsolation !== undefined) assertRefuses(run, kind, answerWithoutIsolation);
+      }
     });
 
     // Without this, a file that cannot report anything would look refused.
