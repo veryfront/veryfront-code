@@ -11,6 +11,7 @@
 import { INVALID_ARGUMENT, PERMISSION_DENIED } from "#veryfront/errors";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { buildInputRequestLifecycleDataEvent } from "#veryfront/agent/input/request-lifecycle.ts";
+import { markLocalApprovalGate } from "./approval-start-gate.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import type {
   ApproverTarget,
@@ -196,7 +197,7 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
   const requester = normalizeApprovalIdentity(options.requester);
   const makers = [...(options.makers ?? [])];
 
-  return async (request, signal) => {
+  return markLocalApprovalGate(async (request, signal) => {
     if (requester === undefined) {
       return refuse("the run names no requester, so nobody can be checked against it.");
     }
@@ -309,7 +310,7 @@ export function createCallbackApprovalGate(options: CallbackApprovalGateOptions)
       signal?.removeEventListener("abort", onAbort);
       lifetime.abort();
     }
-  };
+  });
 }
 
 function judgeAnswer(

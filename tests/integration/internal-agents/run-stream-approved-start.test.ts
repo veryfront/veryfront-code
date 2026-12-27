@@ -109,6 +109,7 @@ describe("the start of a call that the run's checker approved", () => {
   afterEach(async () => {
     deleteEnv("WORKER_ISOLATION_ENABLED");
     deleteEnv("WORKER_ISOLATION_AGENTS");
+    deleteEnv("CONFIRM_APPROVED_TOOL_STARTS");
     await __resetPoolForTests();
   });
 
@@ -163,6 +164,14 @@ describe("the start of a call that the run's checker approved", () => {
       assertEquals(asked, [
         [`/runs/${RUN_ID}/approved-calls/start`, "Bearer run-token", [APPROVAL_ID]],
       ]);
+    });
+  }
+
+  for (const [setting, asks] of [["1", true], ["false", false]] as const) {
+    it(`${asks ? "is" : "is not"} confirmed with CONFIRM_APPROVED_TOOL_STARTS=${setting}`, async () => {
+      setEnv("CONFIRM_APPROVED_TOOL_STARTS", setting);
+      const { asked } = await runApprovedCall(undefined, (id) => Response.json({ attempt_id: id }));
+      assertEquals(asked.length, asks ? 1 : 0);
     });
   }
 });

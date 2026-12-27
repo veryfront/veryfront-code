@@ -12,10 +12,12 @@ import {
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import { inheritAccountApprovalRules } from "./account-approval-rules.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
+import type { ToolExecutionContext } from "./types.ts";
 
 /** One approved call that is about to run. */
 export interface ApprovedToolStart {
@@ -81,7 +83,11 @@ interface StartingCall {
   /** Whether the call had a gate, through which a rule may have had it approved too. */
   gated: boolean;
   /** The context the call runs with. An approval is recorded on it, too. */
-  context?: { toolCallId?: string; abortSignal?: AbortSignal };
+  context?: {
+    toolCallId?: string;
+    abortSignal?: AbortSignal;
+    requestToolApproval?: ToolApprovalGate;
+  };
 }
 
 interface StartScope {
@@ -100,6 +106,20 @@ interface ApprovedCall {
 const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
 /** Whether this process confirms starts. It holds where the context of a run is lost, too. */
 let confirmsStarts = false;
+
+/** Gates whose approvals this process keeps itself, so no start is confirmed for them. */
+const localGates = createPrivateWeakStore<ToolApprovalGate, true>();
+
+/** @internal `gate` answers from this process or the app's own store, which records no starts. */
+export function markLocalApprovalGate(gate: ToolApprovalGate): ToolApprovalGate {
+  localGates.set(gate, true);
+  return gate;
+}
+
+function hasLocalGate({ context }: StartingCall): boolean {
+  const gate = context?.requestToolApproval;
+  return typeof gate === "function" && localGates.get(gate) === true;
+}
 
 function refuseStart(toolName: string, cause?: unknown): never {
   throw PERMISSION_DENIED.create({
@@ -206,5 +226,21 @@ export function createApprovedToolStarts(
 export async function confirmApprovedToolStart(call: StartingCall): Promise<void> {
   const scope = currentStarts.getStore();
   if (scope) await scope.confirm(call);
-  else if (confirmsStarts && (call.approved || call.gated)) refuseUntracked(call.toolName);
+  else if (confirmsStarts && (call.approved || call.gated) && !hasLocalGate(call)) {
+    refuseUntracked(call.toolName);
+  }
+}
+
+/**
+ * @internal {@link confirmApprovedToolStart} for a call that runs with `context`. Undefined when nothing
+ * has to be confirmed, so such a call runs without an added asynchronous step.
+ */
+export function confirmToolStart(
+  toolName: string,
+  approved: boolean,
+  context: ToolExecutionContext | undefined,
+): Promise<void> | undefined {
+  if (!confirmsStarts) return undefined;
+  const gated = typeof context?.requestToolApproval === "function";
+  return confirmApprovedToolStart({ toolName, approved, gated, context });
 }
