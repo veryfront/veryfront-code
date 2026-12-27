@@ -159,6 +159,11 @@ function renderQuery(query: string, target: string): string {
   // The registry source always leaves these out, whether or not a URL says so.
   external.add("react").add("react-dom");
   params.set("external", Array.from(external).sort(byCodeUnit).join(","));
+  // So a version of either chosen for the package makes no difference.
+  const deps = (params.get("deps") ?? "").split(",")
+    .filter((dep) => dep && !/^react(?:-dom)?(?:@|$)/.test(dep));
+  if (deps.length > 0) params.set("deps", deps.join(","));
+  else params.delete("deps");
   params.set("target", target);
   params.sort();
   return params.toString();
@@ -206,21 +211,22 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   const budget = createBuildBudget(options.budget ?? DEFAULT_BUDGET);
   const selectSource = options.selectSource ?? (() => "store" as const);
 
-  async function load(request: DependencyRequest): Promise<DependencyEntry> {
-    if (!options.renderTargets) return await loadBuild(request);
+  /** The stored build to link: for a render, the one for the package's target. */
+  async function loadBuild(request: DependencyRequest): Promise<DependencyEntry> {
+    if (!options.renderTargets) return await store.load(request);
     const { react, other } = options.renderTargets;
-    const entry = await loadBuild({ ...request, query: renderQuery(request.query, other) });
+    const entry = await store.load({ ...request, query: renderQuery(request.query, other) });
     const imports = await parseImports(entry.code);
     return imports.some(({ n }) => n !== undefined && REACT_IMPORT.test(n))
-      ? await loadBuild({ ...request, query: renderQuery(request.query, react) })
+      ? await store.load({ ...request, query: renderQuery(request.query, react) })
       : entry;
   }
 
   /** Load within this build's budget. */
-  async function loadBuild(request: DependencyRequest): Promise<DependencyEntry> {
+  async function load(request: DependencyRequest): Promise<DependencyEntry> {
     const id = [request.name, request.version ?? "", request.subpath, request.query].join("\0");
     const { entry } = await budget.load(id, async () => {
-      const loaded = await store.load(request);
+      const loaded = await loadBuild(request);
       return { key: loaded.sha256, bytes: loaded.bytes, entry: loaded };
     });
     return entry;

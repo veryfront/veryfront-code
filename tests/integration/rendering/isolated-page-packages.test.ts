@@ -54,6 +54,7 @@ const PACKAGES: Record<string, string> = {
   "example-version@2.0.0": `export default "2.0.0";\n`,
   "example-target@1.0.0": `export default "$TARGET";\n`,
   "example-react-target@1.0.0": `import { useState } from "react";
+/* $PATH */
 export const useTarget = () => useState("$TARGET")[0];
 `,
   "example-context@1.0.0": `import { createContext, useContext } from "react";
@@ -83,10 +84,14 @@ const registry = ((input: string | URL | Request) => {
     return Promise.resolve(new Response("not found", { status: 404 }));
   }
   // Like a package whose Node build needs what the worker does not grant.
-  const code = PACKAGES[id]!.replace("$TARGET", url.searchParams.get("target") ?? "");
+  const code = PACKAGES[id]!
+    .replace("$TARGET", url.searchParams.get("target") ?? "")
+    .replace("$PATH", pathname);
   const headers = { "content-type": "application/javascript; charset=utf-8" };
   if (pathname.endsWith(".mjs")) return Promise.resolve(new Response(code, { headers }));
-  const bundle = `/${id}/node/bundle.mjs?target=${url.searchParams.get("target")}`;
+  const bundle = `/${id}/node${pathname.replaceAll("/", "-")}.mjs?target=${
+    url.searchParams.get("target")
+  }`;
   return Promise.resolve(
     new Response(
       `export * from "${bundle}";\n` +
@@ -357,6 +362,21 @@ export default function Page() { return <p id="target">{remote() + " " + named()
     assertStringIncludes(html, '<p id="target">node node</p>');
   });
 
+  it("counts a package that uses React once against the build's dependencies", async () => {
+    const parts = Array.from({ length: 70 }, (_, index) => index);
+    const html = await renderHome({
+      "pages/index.tsx": parts.map((part) =>
+        `import { useTarget as use${part} } from "example-react-target@1.0.0/part${part}";\n`
+      ).join("") +
+        `const hooks = [${
+          parts.map((part) => `use${part}`).join(", ")
+        }];
+export default function Page() { return <p id="count">{hooks.map((use) => use()).length}</p>; }
+`,
+    });
+    assertStringIncludes(html, '<p id="count">70</p>');
+  });
+
   it("links one copy of a package imported by URL, at a version and by name", async () => {
     const html = await renderHome({
       "package.json": JSON.stringify({ dependencies: { "example-context": "1.0.0" } }),
@@ -364,13 +384,14 @@ export default function Page() { return <p id="target">{remote() + " " + named()
 import { useValue as versioned } from "example-context@1.0.0";
 import { useValue as named } from "example-context";
 import { useValue as external } from "https://esm.sh/example-context@1.0.0?external=react";
+import { useValue as pinned } from "https://esm.sh/example-context@1.0.0?deps=react@19.2.4";
 function Value() {
-  return <p id="context">{[versioned(), named(), external()].join(" ")}</p>;
+  return <p id="context">{[versioned(), named(), external(), pinned()].join(" ")}</p>;
 }
 export default function Page() { return <Provider value="provided"><Value /></Provider>; }
 `,
     });
-    assertStringIncludes(html, '<p id="context">provided provided provided</p>');
+    assertStringIncludes(html, '<p id="context">provided provided provided provided</p>');
   });
 
   it("renders a project file the import map puts in place of an installed package", async () => {
