@@ -38,6 +38,54 @@ async function collectChunks(
 }
 
 describe("createChatUiMessageStreamFromDataStream", () => {
+  it("deduplicates admitted starts by occurrence and keeps each input separate", async () => {
+    const first = {
+      type: "tool-input-start",
+      toolCallId: "reused",
+      toolName: "reader",
+      privateToolCallOccurrenceId: crypto.randomUUID(),
+    };
+    const second = {
+      ...first,
+      toolName: "writer",
+      privateToolCallOccurrenceId: crypto.randomUUID(),
+    };
+    const events = [
+      first,
+      { type: "tool-input-available", toolCallId: "reused", toolName: "reader", input: { n: 1 } },
+      { type: "tool-output-available", toolCallId: "reused", output: "read" },
+      second,
+      { ...first, privateToolCallOccurrenceId: first.privateToolCallOccurrenceId.toUpperCase() },
+      { type: "tool-input-available", toolCallId: "reused", toolName: "writer", input: {} },
+    ];
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({ stream: createSseStream(events) }, {
+        privateToolCallAdmissions: true,
+        onFinish(value) {
+          finish = value;
+        },
+      }),
+    );
+    assertEquals(chunks.filter((chunk) => chunk.type === "tool-input-start"), [
+      { type: "tool-input-start", toolCallId: "reused", toolName: "reader" },
+      { type: "tool-input-start", toolCallId: "reused", toolName: "writer" },
+    ]);
+    assertEquals(chunks.filter((chunk) => chunk.type === "tool-input-available").at(-1)?.input, {});
+    assertEquals(finish?.responseMessage.parts, [{
+      type: "dynamic-tool",
+      toolCallId: "reused",
+      toolName: "writer",
+      input: {},
+      state: "input-available",
+    }]);
+
+    const shared = await collectChunks(
+      createChatUiMessageStreamFromDataStream({ stream: createSseStream(events) }),
+    );
+    assertEquals(shared.filter((chunk) => chunk.type === "tool-input-start").length, 1);
+  });
+
   it("keeps a denied terminal tool result in the finished response", async () => {
     let finish: ChatUiMessageStreamFinish | undefined;
     const chunks = await collectChunks(

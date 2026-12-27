@@ -1,3 +1,4 @@
+import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
   mergeToolInputDelta,
   parseToolInputObject,
@@ -299,6 +300,7 @@ export function createAgUiRuntimeChatStreamEncoder(
   const startedTextBlockIds = new Set<string>();
   const seenTextBlockIds = new Set<string>();
   const emittedToolInputStartIds = new Set<string>();
+  const emittedToolOccurrences = createPrivateSet<string>();
   const toolParts = new Map<string, ToolPart>();
   const pendingToolDeltas = new Map<string, PendingToolDelta>();
 
@@ -428,6 +430,14 @@ export function createAgUiRuntimeChatStreamEncoder(
           // declared label that is not copied here is lost for every hosted and
           // deployed client, whatever the runtime resolved.
           const display = normalizeToolDisplay(event.display);
+          // Dedicated runs need a persisted start for each occurrence, even when
+          // the provider reuses an id. A replay of that occurrence needs none.
+          const occurrenceId = getStringField(event, "privateToolCallOccurrenceId")?.toLowerCase();
+          if (occurrenceId !== undefined) {
+            if (emittedToolOccurrences.has(occurrenceId)) return events;
+            emittedToolOccurrences.add(occurrenceId);
+            toolParts.delete(toolCallId);
+          }
           const toolPart = toolParts.get(toolCallId);
           if (!toolPart) {
             toolParts.set(toolCallId, {
@@ -445,7 +455,7 @@ export function createAgUiRuntimeChatStreamEncoder(
               toolPart.display = display;
             }
           }
-          if (!emittedToolInputStartIds.has(toolCallId)) {
+          if (occurrenceId !== undefined || !emittedToolInputStartIds.has(toolCallId)) {
             emittedToolInputStartIds.add(toolCallId);
             events.push({
               type: "tool-input-start",

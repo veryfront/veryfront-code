@@ -218,6 +218,71 @@ describe("private tool-call admission", () => {
     assert(!JSON.stringify({ chunks, finished }).includes(getToolCallOccurrence(toolCall)!));
   });
 
+  it("admits each reuse of a provider call id only with its own start receipt", async () => {
+    const tool = { id: receipt.toolCallId, name: "lookup", arguments: "{}" };
+    const calls = [{ ...tool }, { ...tool }];
+    const stream = runWithToolCallOccurrences(() =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const tool of calls) {
+            announceStreamedToolCallInput(controller, encoder, tool);
+          }
+          controller.close();
+        },
+      })
+    );
+    const ids = calls.map((tool) => getToolCallOccurrence(tool)!);
+    assert(ids[0] && ids[1] && ids[0] !== ids[1]);
+    const persisted: string[] = [];
+    const persistence = managedPersistenceFixture(async (_url, init) => {
+      assert(init && "body" in init);
+      const body = JSON.parse(String(init.body));
+      const id = body.tool_call_starts[0].occurrence_id;
+      persisted.push(id);
+      const index = persisted.length;
+      return Response.json({
+        run_id: runId,
+        latest_event_id: index * 2,
+        latest_external_event_sequence: index,
+        appended_count: 1,
+        tool_call_admissions: [{
+          occurrence_id: id,
+          project_id: projectId,
+          run_id: runId,
+          tool_call_id: receipt.toolCallId,
+          public_tool_call_id: "canonical-" + index,
+          start_event_id: String(index * 2 - 1),
+          admission_event_id: String(index * 2),
+        }],
+      });
+    });
+    try {
+      const starts = [];
+      for await (
+        const chunk of createChatUiMessageStreamFromDataStream({ stream }, {
+          privateToolCallAdmissions: true,
+        })
+      ) {
+        if (chunk.type === "tool-input-start") starts.push(chunk);
+      }
+      assertEquals(starts.map((start) => getToolCallOccurrence(start)), ids);
+      const broker = toolFixture({ admitToolCall: persistence.admitToolCall });
+      for (const [index, id] of ids.entries()) {
+        const dispatch = broker.collect({ ...call, occurrenceId: id });
+        await Promise.resolve();
+        assertEquals(broker.executions(), index);
+        await persistence.output.write(starts[index]!);
+        assertEquals(await dispatch, [{ type: "result", result: { ok: true } }]);
+        assertEquals(broker.observed[index]?.occurrenceId, id);
+        assertEquals(broker.observed[index]?.publicToolCallId, "canonical-" + (index + 1));
+      }
+      assertEquals(persisted, ids);
+    } finally {
+      await persistence.cleanup();
+    }
+  });
+
   it("persists result-only lifecycle observations without minting dispatch admission", async () => {
     const getAppendBodySchema = defineSchema((v) =>
       v.object({
