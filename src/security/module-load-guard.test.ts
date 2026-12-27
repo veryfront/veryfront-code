@@ -63,18 +63,10 @@ describe("module load guard", () => {
       });
     }
 
-    it("applies only to a compiled shared runtime that does not run project code", () => {
-      const context = { sharedRuntime: true, hostExecutionAllowed: false };
-      assertEquals(moduleLoadGuardObstacle(context, true), undefined);
-      assertEquals(typeof moduleLoadGuardObstacle(context, false), "string");
-      assertEquals(
-        typeof moduleLoadGuardObstacle({ ...context, sharedRuntime: false }, true),
-        "string",
-      );
-      assertEquals(
-        typeof moduleLoadGuardObstacle({ ...context, hostExecutionAllowed: true }, true),
-        "string",
-      );
+    it("applies only to a compiled server that does not run project code", () => {
+      assertEquals(moduleLoadGuardObstacle(false, true), undefined);
+      assertEquals(typeof moduleLoadGuardObstacle(false, false), "string");
+      assertEquals(typeof moduleLoadGuardObstacle(true, true), "string");
     });
   });
 

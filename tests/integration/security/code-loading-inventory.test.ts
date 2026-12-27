@@ -288,7 +288,7 @@ const CODE_LOADERS: Record<string, CodeLoader> = {
   "src/security/guarded-worker-threads.ts": {
     code: "framework",
     loads: "Nothing: re-exports node:worker_threads with a guarded Worker",
-    count: 4,
+    count: 5,
   },
   "src/security/module-load-guard.ts": {
     code: "framework",

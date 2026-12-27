@@ -10,5 +10,5 @@
 import workerThreads from "node:worker_threads";
 
 export * from "node:worker_threads";
-export default workerThreads;
+export { default } from "node:worker_threads";
 export const Worker = workerThreads.Worker;

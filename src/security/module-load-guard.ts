@@ -21,10 +21,10 @@
 import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { WorkerOptions as NodeWorkerOptions } from "node:worker_threads";
 import { CONFIG_INVALID } from "#veryfront/errors";
 import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import { isCompiledBinary, serverLogger } from "#veryfront/utils";
-import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "./host-execution-policy.ts";
 
 export const MODULE_LOAD_GUARD_ENV = "VERYFRONT_MODULE_LOAD_GUARD";
 
@@ -236,13 +236,6 @@ export function createLoadReporter(
   };
 }
 
-export interface ModuleLoadGuardContext {
-  /** The runtime serves more than its own project. */
-  sharedRuntime: boolean;
-  /** The server process may run project code itself. */
-  hostExecutionAllowed: boolean;
-}
-
 /**
  * Why the guard cannot be installed here, or undefined when it can.
  *
@@ -250,22 +243,21 @@ export interface ModuleLoadGuardContext {
  * the release, and a server that runs from source has no embedded release.
  */
 export function moduleLoadGuardObstacle(
-  { sharedRuntime, hostExecutionAllowed }: ModuleLoadGuardContext,
+  serverRunsProjectCode: boolean,
   compiled: boolean = isCompiledBinary(),
 ): string | undefined {
-  if (!sharedRuntime) return "it needs a shared runtime";
-  if (hostExecutionAllowed) return `it needs ${HOST_PROJECT_EXECUTION_OVERRIDE_ENV} to be off`;
+  if (serverRunsProjectCode) return "this server runs project code itself";
   if (!compiled) return "it needs the compiled server";
   return undefined;
 }
 
-type WorkerConstructor = typeof globalThis.Worker;
-type NodeWorkerThreads = {
-  default: { Worker: new (script: string | URL, options?: { eval?: boolean }) => object };
-};
-type NodeModule = {
-  registerHooks?: (hooks: Pick<ModuleLoadGuard, "resolve" | "load">) => unknown;
-};
+type RegisterHooks = (hooks: Pick<ModuleLoadGuard, "resolve" | "load">) => unknown;
+
+/** `module.registerHooks`, which not every supported runtime has. */
+async function readRegisterHooks(): Promise<RegisterHooks | undefined> {
+  const registerHooks: unknown = Reflect.get(await import("node:module"), "registerHooks");
+  return typeof registerHooks === "function" ? registerHooks as RegisterHooks : undefined;
+}
 
 let installed = false;
 
@@ -275,16 +267,14 @@ let installed = false;
  * for `block` and is logged for `report`.
  */
 export async function installModuleLoadGuard(
-  context: ModuleLoadGuardContext,
+  serverRunsProjectCode: boolean,
   mode: ModuleLoadGuardMode = readModuleLoadGuardMode(),
 ): Promise<void> {
   if (mode === "off" || installed) return;
-  const nodeModule = await import("node:module") as unknown as NodeModule;
-  const obstacle = moduleLoadGuardObstacle(context) ??
-    (typeof nodeModule.registerHooks === "function"
-      ? undefined
-      : "this runtime has no module hooks");
-  if (obstacle !== undefined) {
+  const registerHooks = await readRegisterHooks();
+  const obstacle = moduleLoadGuardObstacle(serverRunsProjectCode) ??
+    (registerHooks === undefined ? "this runtime has no module hooks" : undefined);
+  if (obstacle !== undefined || registerHooks === undefined) {
     const detail = `${MODULE_LOAD_GUARD_ENV}=${mode} cannot apply: ${obstacle}`;
     if (mode === "block") throw CONFIG_INVALID.create({ detail });
     logger.warn(detail);
@@ -308,11 +298,10 @@ export async function installModuleLoadGuard(
     constructor(script: string | URL, options?: WorkerOptions) {
       super(guard.admitWorker(script), options);
     }
-  } as WorkerConstructor;
-  const threads = await import("node:worker_threads") as unknown as NodeWorkerThreads;
-  const NativeNodeWorker = threads.default.Worker;
-  threads.default.Worker = class Worker extends NativeNodeWorker {
-    constructor(script: string | URL, options?: { eval?: boolean }) {
+  };
+  const { default: threads } = await import("node:worker_threads");
+  threads.Worker = class Worker extends threads.Worker {
+    constructor(script: string | URL, options?: NodeWorkerOptions) {
       super(guard.admitNodeWorker(script, options), options);
     }
   };
@@ -325,7 +314,7 @@ export async function installModuleLoadGuard(
     enumerable: false,
     configurable: true,
   });
-  nodeModule.registerHooks!({ resolve: guard.resolve, load: guard.load });
+  registerHooks({ resolve: guard.resolve, load: guard.load });
   installed = true;
   logger.info("Module load guard installed", { mode });
 }

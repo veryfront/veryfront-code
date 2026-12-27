@@ -436,16 +436,15 @@ export function startProductionServerWithDependencies(
         );
         const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
 
-        const executionContext = {
-          sharedRuntime: !isolatedRuntimeGrant,
-          hostExecutionAllowed: allowHostProjectCodeExecution,
-        };
+        const serverRunsProjectCode = isolatedRuntimeGrant || operatorGrant;
+        // Resolving the isolation flags here also puts them in the startup log,
+        // including the warning for a master switch that enables no surface.
         requireProjectProcess({
-          ...executionContext,
+          serverRunsProjectCode,
           isolationInForce: getIsolationPosture().inForce,
         });
         // Config and extensions are loaded, so only release modules remain.
-        await installModuleLoadGuard(executionContext);
+        await installModuleLoadGuard(serverRunsProjectCode);
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {

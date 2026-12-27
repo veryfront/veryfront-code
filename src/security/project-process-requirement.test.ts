@@ -4,14 +4,13 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { requireProjectProcess } from "./project-process-requirement.ts";
 
 const UNSAFE = {
-  sharedRuntime: true,
-  hostExecutionAllowed: false,
+  serverRunsProjectCode: false,
   isolationInForce: true,
   projectProcess: false,
 };
 
 describe("project process requirement", () => {
-  it("stops a shared runtime that would run isolated project code in its own process", () => {
+  it("stops a server that would run isolated project code in its own process", () => {
     assertThrows(() => requireProjectProcess(UNSAFE), Error, "needs WORKER_ISOLATION_PROCESS=1");
   });
 
@@ -19,8 +18,7 @@ describe("project process requirement", () => {
     const change of [
       { projectProcess: true },
       { isolationInForce: false },
-      { hostExecutionAllowed: true },
-      { sharedRuntime: false },
+      { serverRunsProjectCode: true },
     ]
   ) {
     it(`accepts ${JSON.stringify(change)}`, () => {
