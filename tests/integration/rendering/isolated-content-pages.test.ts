@@ -1,0 +1,267 @@
+import "#veryfront/schemas/_test-setup.ts";
+import "#veryfront/transforms/mdx/compiler/__tests__/content-processor-setup.ts";
+/**
+ * Markdown and MDX pages and layouts rendered in the project worker
+ * (`WORKER_ISOLATION_SSR`), compared with the host.
+ *
+ * @module tests/integration/rendering/isolated-content-pages
+ */
+
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
+import { dirname, join } from "#veryfront/compat/path";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import {
+  __resetPoolForTests,
+  isSSRIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { createRenderer } from "../../../src/rendering/index.ts";
+import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
+import { withTestContext } from "../../_helpers/context.ts";
+
+const ISOLATION_FLAGS = [
+  "WORKER_ISOLATION_ENABLED",
+  "WORKER_ISOLATION_DATA",
+  "WORKER_ISOLATION_SSR",
+] as const;
+
+const EVALUATED = "__isolatedContentPagesEvaluated";
+/** Records, in the realm that evaluates it, that a module ran. */
+const mark = (name: string) => `(globalThis.${EVALUATED} ??= []).push("${name}");\n`;
+
+function takeEvaluatedOnHost(): string[] {
+  const evaluated = Reflect.get(globalThis, EVALUATED) as string[] | undefined;
+  Reflect.deleteProperty(globalThis, EVALUATED);
+  return [...new Set(evaluated)].sort();
+}
+
+const ROOT_LAYOUT = `${mark("layout")}export default function RootLayout({ children }) {
+  return <html lang="en"><body><main>{children}</main></body></html>;
+}
+`;
+
+const CARD = `${mark("card")}import * as React from "react";
+export function Card({ children }) { return <aside data-total={React.Children.count(children)}>{children}</aside>; }
+`;
+
+/** Shows what the page's frontmatter and headings are to the components around it. */
+const CONTEXT_LAYOUT = `${mark("context layout")}import { usePageContext } from "veryfront/context";
+export default function ContextLayout({ children }) {
+  const { frontmatter, headings } = usePageContext();
+  return <div><pre>{JSON.stringify({ frontmatter, headings })}</pre>{children}</div>;
+}
+`;
+
+async function setIsolation(on: boolean): Promise<void> {
+  for (const flag of ISOLATION_FLAGS) {
+    if (on) Deno.env.set(flag, "1");
+    else Deno.env.delete(flag);
+  }
+  // The flags are read once per pool.
+  await __resetPoolForTests();
+  assertEquals(isSSRIsolationEnabled(), on);
+}
+
+async function inProject(
+  files: Record<string, string>,
+  run: (projectDir: string) => Promise<void>,
+): Promise<void> {
+  await withTestContext("isolated-content-pages", async ({ projectDir }) => {
+    for (const [path, source] of Object.entries(files)) {
+      await mkdir(dirname(join(projectDir, path)), { recursive: true });
+      await writeTextFile(join(projectDir, path), source);
+    }
+    await run(projectDir);
+  });
+}
+
+async function withRenderer<T>(
+  projectDir: string,
+  slug: string,
+  isolated: boolean,
+  run: (
+    renderer: Awaited<ReturnType<typeof createRenderer>>,
+    options: { url: URL; request: Request },
+  ) => Promise<T>,
+): Promise<T> {
+  await setIsolation(isolated);
+  const url = new URL(`http://localhost/${slug}`);
+  const renderer = await createRenderer({ projectDir, mode: "production" });
+  return await runWithExactSourceIntegrationPolicy(
+    { schemaVersion: 1, mode: "unrestricted" },
+    () => run(renderer, { url, request: new Request(url) }),
+  );
+}
+
+function render(projectDir: string, slug: string, isolated: boolean): Promise<string> {
+  return withRenderer(projectDir, slug, isolated, async (renderer, options) => {
+    const { html } = await renderer.renderPage(slug, {
+      ...options,
+      skipCacheCheck: true,
+      skipCachePersist: true,
+    });
+    return html;
+  });
+}
+
+function pageData(projectDir: string, slug: string, isolated: boolean) {
+  return withRenderer(
+    projectDir,
+    slug,
+    isolated,
+    (renderer, options) => renderer.resolvePageData(slug, options),
+  );
+}
+
+describe("Markdown and MDX pages rendered in the project worker", () => {
+  afterEach(async () => {
+    takeEvaluatedOnHost();
+    await setIsolation(false);
+  });
+
+  const PAGES: Array<[string, string, Record<string, string>]> = [
+    ["a Markdown page", "guide", {
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/guide/page.md":
+        "---\ntitle: Guide\n---\n# First `$` step\n\n- one\n\n```ts\nconst a = 1;\n```\n",
+    }],
+    ["an MDX page with components, imports and expressions", "guide", {
+      "app/layout.tsx": ROOT_LAYOUT,
+      "components/card.tsx": CARD,
+      "app/guide/layout.tsx": CONTEXT_LAYOUT,
+      "app/guide/page.mdx": `---
+title: Guide
+---
+import { Card } from "../../components/card.tsx";
+
+# Hello {frontmatter.title}
+
+<Card>**{1 + 2}** items</Card>
+`,
+    }],
+    ["an MDX page with its own layout", "guide", {
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/guide/page.mdx": `export default function Shell({ children }) {
+  return <section>{children}</section>;
+}
+
+# Inside
+`,
+    }],
+    ["an MDX page in the pages directory", "guide", {
+      "pages/guide.mdx": "---\ntitle: Guide\n---\n# {frontmatter.title}\n",
+    }],
+    ["nested MDX layouts", "docs/guide", {
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/docs/layout.mdx": `---
+section: Docs
+---
+import { Card } from "../../components/card.tsx";
+
+<nav>{frontmatter.section}</nav>
+
+{props.children}
+
+<Card>end</Card>
+`,
+      "app/docs/guide/layout.mdx":
+        `export const MainLayout = ({ children }) => <article>{children}</article>;
+`,
+      "components/card.tsx": CARD,
+      "app/docs/guide/page.tsx": `export default function Page() { return <h1>Guide</h1>; }`,
+    }],
+    ["a layout named in the frontmatter", "guide", {
+      "components/layouts/Docs.mdx": "<nav>Docs</nav>\n\n{props.children}\n",
+      "layouts/Docs.mdx": "<nav>Docs</nav>\n\n{props.children}\n",
+      "pages/guide.mdx": "---\ntitle: Guide\nlayout: Docs\n---\n# Guide\n",
+    }],
+  ];
+
+  for (const [name, slug, files] of PAGES) {
+    it(`renders ${name} as the host does`, async () => {
+      await inProject(files, async (projectDir) => {
+        const host = await render(projectDir, slug, false);
+        takeEvaluatedOnHost();
+        assertEquals(await render(projectDir, slug, true), host);
+        assertEquals(takeEvaluatedOnHost(), []);
+        const hostData = await pageData(projectDir, slug, false);
+        takeEvaluatedOnHost();
+        assertEquals(await pageData(projectDir, slug, true), hostData);
+        assertEquals(takeEvaluatedOnHost(), []);
+      });
+    });
+  }
+
+  it("renders the functions, content modules, hooks and framework imports of an MDX page", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "components/title.tsx": `import { useState } from "react";
+import { usePageContext } from "veryfront/context";
+export function Title({ total }) {
+  const [count] = useState(total);
+  return <b>{usePageContext().frontmatter.title} {count}</b>;
+}
+`,
+      "content/note.mdx": "---\nkind: shared\n---\n## A {frontmatter.kind} note\n",
+      "app/guide/page.css": ".guide { color: red; }",
+      "app/guide/page.mdx": `---
+title: Guide
+---
+import "./page.css";
+import { Title } from "../../components/title.tsx";
+import Note from "../../content/note.mdx";
+
+export const double = (value) => value * 2;
+
+<Title total={double(2)} />
+
+<Note />
+`,
+    }, async (projectDir) => {
+      const html = await render(projectDir, "guide", true);
+      assertStringIncludes(html, "<b>Guide<!-- --> <!-- -->4</b>");
+      assertStringIncludes(html, "A <!-- -->shared<!-- --> note</h2>");
+    });
+  });
+
+  it("refuses an MDX page that exports metadata", async () => {
+    const page = "\n\n# Page\n";
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "lib/meta.ts": `export const metadata = { title: "Shared" };`,
+      "app/constant/page.mdx": `export const metadata = { title: "Own" };${page}`,
+      "app/generated/page.mdx": `export function generateMetadata() { return {}; }${page}`,
+      "app/shared/page.mdx": `export * from "../../lib/meta.ts";${page}`,
+    }, async (projectDir) => {
+      for (const slug of ["constant", "generated", "shared"]) {
+        const error = await assertRejects(() => render(projectDir, slug, true), Error);
+        const failure = resolveSSRFailure(error, { isLocalProject: false });
+        assert(failure.kind === "overloaded", `${slug}: ${error.message}`);
+        assertStringIncludes(failure.error.message, "metadata exported by an MDX page");
+      }
+    });
+  });
+
+  it("fails as the host does for a page that does not compile or misses a component", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/broken/page.mdx": "<Open>\n",
+      "app/missing/page.mdx": "<Missing />\n",
+    }, async (projectDir) => {
+      for (const slug of ["broken", "missing"]) {
+        const failures = [];
+        for (const isolated of [false, true]) {
+          const error = await assertRejects(() => render(projectDir, slug, isolated), Error);
+          failures.push(resolveSSRFailure(error, { isLocalProject: false }).kind);
+        }
+        assertEquals(failures[1], failures[0], slug);
+      }
+    });
+  });
+});

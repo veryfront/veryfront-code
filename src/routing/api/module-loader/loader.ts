@@ -102,6 +102,7 @@ import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
 } from "./project-source-snapshot.ts";
+import { type ContentCompileInput, withCompiledContent } from "./compiled-content-source.ts";
 import { tryGetRegistryScopeId } from "#veryfront/cache/cache-key-builder.ts";
 import { registerLRUCache } from "#veryfront/cache/registry.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -232,6 +233,8 @@ export function prepareRenderModule(
   options: RenderModuleOptions & {
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
+    /** How the page's Markdown and MDX modules compile. */
+    content?: ContentCompileInput;
   },
 ): Promise<PreparedRenderModule> {
   for (const layoutPath of options.layoutPaths ?? []) {
@@ -240,6 +243,7 @@ export function prepareRenderModule(
   const stylesheets: CSSImportReference[] = [];
   return prepareWorkerModule(options, "render", {
     renderLayoutPaths: options.layoutPaths ?? [],
+    renderContent: options.content,
     renderStylesheets: stylesheets,
     renderDependencies: options.dependencies,
   })
@@ -290,6 +294,7 @@ const PREPARED_MODULE_SPANS = {
 /** What only a build for a page render takes. */
 interface RenderBuildOptions {
   renderLayoutPaths?: readonly string[];
+  renderContent?: ContentCompileInput;
   renderStylesheets?: CSSImportReference[];
   renderDependencies?: Readonly<Record<string, string>>;
 }
@@ -2464,6 +2469,8 @@ function buildTranspiledModuleSourceUncached(options: {
    * module graph instead of the page alone (worker render modules only).
    */
   renderLayoutPaths?: readonly string[];
+  /** How a worker render module's Markdown and MDX files compile. */
+  renderContent?: ContentCompileInput;
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
   /** The package map to build with instead of the project's `package.json`. */
@@ -2495,7 +2502,10 @@ function buildTranspiledModuleSourceUncached(options: {
   return withSpan(
     "api.buildTranspiledModuleSource",
     async () => {
-      const sourceSnapshot = await createProjectSourceSnapshot(projectDir, adapter);
+      const projectSource = await createProjectSourceSnapshot(projectDir, adapter);
+      const sourceSnapshot = workerRender
+        ? withCompiledContent(projectSource, projectDir, options.renderContent)
+        : projectSource;
       const { filePath: resolvedPath, contents: moduleSource } = await readFileWithExtensions(
         sourceSnapshot,
         modulePath,

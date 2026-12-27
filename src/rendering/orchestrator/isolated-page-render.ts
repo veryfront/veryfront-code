@@ -7,8 +7,8 @@
  * layout modules and renders the React tree. No page or layout module is
  * imported in the host realm on this path.
  *
- * It supports TSX/JSX pages, client pages included, with TSX layouts, the App
- * Router's `loading` and `error` components, the framework's React components,
+ * It supports TSX/JSX pages, client pages included, Markdown and MDX pages, the
+ * layouts of either kind, the App Router's `loading` and `error` components, the framework's React components,
  * `react-dom` and npm packages that need no React of their own. Anything else
  * is refused with a typed 503 naming the missing feature: a page is never
  * rendered on the host instead.
@@ -18,6 +18,7 @@
 
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import * as pathHelper from "#veryfront/compat/path";
 import type { EntityInfo, LayoutItem, PageBundle } from "#veryfront/types";
 import { rendererLogger, throwIfAborted } from "#veryfront/utils";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -30,6 +31,7 @@ import {
   prepareRenderModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
 import {
+  isContentModulePath,
   ISOLATED_CLIENT_LAYOUTS_KEY,
   ISOLATED_ERROR_KEY,
   ISOLATED_LAYOUT_PROPS_KEY,
@@ -53,6 +55,7 @@ import { errorBoundaryRendered, isSSRControlOutcome } from "../ssr-outcome.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
 import { projectExecutionUnavailableDetail } from "../ssr-isolation-gate.ts";
 import type { PageRenderer } from "../page-renderer.ts";
+import { prepareMDXPageBundles } from "../page-rendering.ts";
 import type { RenderOptions } from "./types.ts";
 import { SSR_RENDER_TIMEOUT_MS } from "./module-collection.ts";
 
@@ -118,7 +121,10 @@ function pageProps(input: IsolatedPageRenderInput): Record<string, unknown> {
 }
 
 /** The values the host's RouterProvider and PageContextProvider would hold. */
-function pageRenderContext(input: IsolatedPageRenderInput): IsolatedPageRenderContext {
+function pageRenderContext(
+  input: IsolatedPageRenderInput,
+  pageBundle: PageBundle,
+): IsolatedPageRenderContext {
   const url = input.options.url;
   const params = flattenRouteParams(input.resolvedParams);
   const query = url ? Object.fromEntries(url.searchParams) : {};
@@ -137,13 +143,33 @@ function pageRenderContext(input: IsolatedPageRenderInput): IsolatedPageRenderCo
       path: pathname,
       params,
       query,
-      frontmatter: input.pageInfo.entity.frontmatter ?? {},
+      frontmatter: { ...input.pageInfo.entity.frontmatter, ...pageBundle.frontmatter },
       data: input.dataFetchingProps ?? {},
-      headings: [],
-      mdxHeadings: [],
+      headings: pageBundle.headings ?? [],
+      mdxHeadings: pageBundle.headings ?? [],
     },
     ...(input.options.nonce ? { nonce: input.options.nonce } : {}),
   };
+}
+
+function layoutFile(layout: LayoutItem): string {
+  return (layout.kind === "tsx" ? layout.componentPath : layout.path)!;
+}
+
+/**
+ * The frontmatter the host compiles the page and its layouts with: a content
+ * module can read it, and a render sees the values the host resolved.
+ */
+function contentFrontmatter(input: IsolatedPageRenderInput): Map<string, Record<string, unknown>> {
+  const { path, frontmatter } = input.pageInfo.entity;
+  const files = new Map<string, Record<string, unknown>>();
+  for (const layout of input.nestedLayouts) {
+    if (layout.kind === "mdx") {
+      files.set(pathHelper.resolve(layoutFile(layout)), layout.bundle?.frontmatter ?? {});
+    }
+  }
+  if (frontmatter) files.set(pathHelper.resolve(path), frontmatter);
+  return files;
 }
 
 /**
@@ -171,6 +197,10 @@ export function renderPageInProjectWorker(
         adapter: input.adapter,
         config: input.config,
         dependencies: input.options.dependencyPinningDependencies,
+        content: {
+          frontmatter: contentFrontmatter(input),
+          studioEmbed: input.options.studioEmbed,
+        },
       }));
     const pagePath = input.pageInfo.entity.path;
     const { loadingPath, errorPath } = await budget.within(findAppRouterComponents({
@@ -181,7 +211,7 @@ export function renderPageInProjectWorker(
     }));
     // The layouts arrive outermost first; they wrap the page innermost first.
     // The loading component is the fallback around all of them.
-    const layoutPaths = [...input.nestedLayouts].reverse().map((layout) => layout.componentPath!);
+    const layoutPaths = [...input.nestedLayouts].reverse().map(layoutFile);
     const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
     // Every layout of a client page that hydrates is inside those that do not.
     const clientPage = input.hydrationOptions?.clientPageIsland;
@@ -196,11 +226,20 @@ export function renderPageInProjectWorker(
         throw unsupportedImportRefusal(error) ?? error;
       }
     };
+    // Before the build, so a content page that does not compile fails with the
+    // compiler's own error.
+    const contentBundle = isContentModulePath(pagePath)
+      ? (await budget.within(prepareMDXPageBundles(input.pageInfo, input.projectDir, {
+        studioEmbed: input.options.studioEmbed,
+        abortSignal: signal,
+      }))).pageBundle
+      : undefined;
     const prepared = await build(pagePath);
     throwIfAborted(signal);
 
     const [pageBundle, admission] = await budget.within(Promise.all([
-      input.pageRenderer.prepareIsolatedComponentBundle(input.pageInfo, input.options),
+      contentBundle ??
+        input.pageRenderer.prepareIsolatedComponentBundle(input.pageInfo, input.options),
       resolveDataWorkerAdmission(
         {
           modulePath: pagePath,
@@ -232,7 +271,7 @@ export function renderPageInProjectWorker(
           [ISOLATED_LOADING_KEY]: loadingPath !== undefined,
           ...(clientPage ? { [ISOLATED_CLIENT_LAYOUTS_KEY]: clientLayoutCount } : {}),
         },
-        render: pageRenderContext(input),
+        render: pageRenderContext(input, pageBundle),
         signal,
       });
 
