@@ -16,7 +16,11 @@ import {
   hasProjectIdentityControlCharacters,
   isCanonicalOpaqueProjectIdentifier,
 } from "#veryfront/utils/project-identity.ts";
-import { readProxyResponseJson, settleProxyResponseBody } from "./response-body.ts";
+import {
+  ProxyResponseBodyError,
+  readProxyResponseJson,
+  settleProxyResponseBody,
+} from "./response-body.ts";
 import { proxyLogger } from "./logger.ts";
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
@@ -668,8 +672,13 @@ export class ServerResolver {
       return parseResponse(body, this.requireAssignment);
     } catch (error) {
       if (controller.signal.aborted) throw abortReason(controller.signal);
-      // The API answered, but not with an assignment this proxy can apply.
-      if (this.cacheAssignments || (this.requireAssignment && body !== undefined)) {
+      // The API answered in full, but not with an assignment this proxy can
+      // apply. An answer cut off by the connection is a failed lookup instead.
+      const unreadable = error instanceof SyntaxError || error instanceof ProxyResponseBodyError;
+      if (
+        this.requireAssignment &&
+        (body !== undefined || (this.cacheAssignments && unreadable))
+      ) {
         throw new DedicatedServerLookupUnavailable();
       }
       throw new ServerResolverError(

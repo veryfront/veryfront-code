@@ -1251,6 +1251,31 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     }
   });
 
+  await t.step("an answer cut off by the connection keeps the last confirmed server", async () => {
+    const { state, resolver } = createCached();
+    try {
+      state.answer = () => Response.json(running);
+      await resolver.resolve("env");
+      state.now = 30_000;
+      state.answer = () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+            pull(controller) {
+              controller.error(new TypeError("connection closed"));
+            },
+          }),
+          { headers: { "content-type": "application/json" } },
+        );
+      assertEquals(await resolver.resolve("env"), DEDICATED);
+      assertEquals(state.calls, 2);
+    } finally {
+      resolver.close();
+    }
+  });
+
   await t.step("refuses when lookups fail and nothing was confirmed", async () => {
     const { state, resolver } = createCached();
     try {

@@ -53,7 +53,7 @@ function answerControlPlane(request: Request): Response {
       },
     );
   }
-  const lookup = url.pathname.match(/^\/projects\/-\/proxy-(routing|access)\/([^/]+)$/);
+  const lookup = /^\/projects\/-\/proxy-(routing|access)\/([^/]+)$/.exec(url.pathname);
   if (!lookup) return new Response("Not found", { status: 404 });
   const domain = decodeURIComponent(lookup[2]!);
   return Response.json({
@@ -202,7 +202,7 @@ const webSocketHeaders = {
   connection: "Upgrade",
   upgrade: "websocket",
   "sec-websocket-version": "13",
-  "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+  "sec-websocket-key": btoa("the sample nonce"),
 };
 
 describe("proxy dedicated routing", () => {
