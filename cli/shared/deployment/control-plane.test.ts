@@ -325,6 +325,43 @@ describe("createHttpDeployControlPlane", () => {
 });
 
 describe("createHttpDeployControlPlane environments", () => {
+  for (
+    const active of [
+      { id: "serving-deployment", release_id: "serving-release", status: "deployed" },
+      { id: "new-deployment", release_id: "new-release", status: "completed" },
+      null,
+      undefined,
+    ]
+  ) {
+    it(`preserves active deployment metadata: ${JSON.stringify(active)}`, async () => {
+      const environment = { id: "env-1", name: "staging", protected: false };
+      const controlPlane = createHttpDeployControlPlane(
+        config,
+        mockClientReturning({
+          get: () =>
+            Promise.resolve({
+              data: [{
+                ...environment,
+                ...(active !== undefined ? { active_deployment: active } : {}),
+              }],
+            }),
+        }),
+      );
+      assertEquals(await controlPlane.getEnvironment("my-project", "staging"), {
+        ...environment,
+        ...(active !== undefined
+          ? {
+            activeDeployment: active === null ? null : {
+              id: active.id,
+              releaseId: active.release_id,
+              status: active.status,
+            },
+          }
+          : {}),
+      });
+    });
+  }
+
   it("matches case exactly when the API ignores the name filter", async () => {
     const controlPlane = createHttpDeployControlPlane(
       config,
