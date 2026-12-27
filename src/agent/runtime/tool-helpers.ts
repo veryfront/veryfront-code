@@ -9,8 +9,16 @@ import {
   assertExecutionOwnership,
 } from "#veryfront/runtime/execution-ownership-guard.ts";
 import { findSequential } from "./sequential.ts";
-import { dispatchWithTerminalRunControl, executeTerminalRunTool } from "./terminal-run-control.ts";
+import {
+  dispatchWithTerminalRunControl,
+  executeTerminalRunTool,
+  isTerminalRunToolName,
+} from "./terminal-run-control.ts";
 import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  type PreparedRemoteToolCall,
+  prepareRemoteToolCall,
+} from "#veryfront/tool/prepared-remote-call.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   currentPlatformToolName,
@@ -389,6 +397,8 @@ type RuleApproval = { refusal: unknown } | {
   catalogApproval: boolean;
   input: Record<string, unknown>;
   policy: ToolApprovalPolicy;
+  /** The call that sends `input`, when its source prepared it before the ask. */
+  prepared?: PreparedRemoteToolCall;
 };
 
 /** Run `run` with the context's gate covering the call `policy` approved, then restore the gate. */
@@ -994,7 +1004,10 @@ async function executeRemoteToolFromSources(
       // Discovery and terminal admission can both suspend. The owner may have
       // settled during either await, so check at the actual effect boundary.
       dispatch?.assertAuthority?.();
-      if (!approval || !context) return source.executeTool(toolName, args, context);
+      const { prepared } = approval ?? {};
+      const execute = () =>
+        prepared ? prepared.execute(context) : source.executeTool(toolName, args, context);
+      if (!approval || !context) return execute();
       // The source may run a tool that asks under its own policy, as a project tool in a sandbox does: the
       // approval just given covers that ask when it is at least as strict, so the call asks once.
       return withCoveredApproval(
@@ -1002,7 +1015,7 @@ async function executeRemoteToolFromSources(
         toolName,
         approval.policy,
         approval.input,
-        () => source.executeTool(toolName, args, context),
+        execute,
       );
     };
     const dispatchCall = () =>
@@ -1335,7 +1348,12 @@ async function executeConfiguredToolImplementation(
       const unnamed = refuseUnnamedAccountApproval(toolName, policy);
       if (unnamed) return { refusal: unnamed };
     }
-    const args = snapshotToolApprovalArguments(toolName, input);
+    const called = snapshotToolApprovalArguments(toolName, input);
+    // The approver sees what is sent. A tool that ends the run settles its arguments while it ends it.
+    const prepared = source === undefined || isTerminalRunToolName(toolName)
+      ? undefined
+      : await prepareRemoteToolCall(source, toolName, called, context);
+    const args = prepared ? snapshotToolApprovalArguments(toolName, prepared.input) : called;
     const refusal = await requireToolApproval(
       toolName,
       policy,
@@ -1350,7 +1368,7 @@ async function executeConfiguredToolImplementation(
     );
     if (refusal) return { refusal };
     throwIfRunCancelled(context);
-    return { input: args, policy, catalogApproval };
+    return { input: args, policy, catalogApproval, prepared };
   };
 
   if (shouldProbeFrameworkRemoteSource(options, toolName, toolsConfig, configuredEntry)) {
