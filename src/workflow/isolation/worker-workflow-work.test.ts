@@ -36,11 +36,12 @@ describe("the workflow handler of a project worker", () => {
 
   it("describes a workflow and calls its functions, also those of a list it built", async () => {
     let calls = 0;
+    let lists = 0;
     const module = {
       flow: workflow({
         id: "flow",
         steps: () => [
-          step("one", {
+          step(`list${++lists}`, {
             tool: {
               id: "count",
               type: "function",
@@ -63,7 +64,53 @@ describe("the workflow handler of a project worker", () => {
     await handle.settled();
     const run = await client.getRun(handle.runId);
     await client.destroy();
-    assertEquals([run?.status, run?.context.one, calls], ["completed", 1, 1]);
+    // Calling the tool did not build the list again.
+    assertEquals([run?.status, run?.context.list1, calls, lists], ["completed", 1, 1, 1]);
+  });
+
+  it("passes the end of a request on to the function it calls", async () => {
+    const reason = new Error("cancelled");
+    let received: unknown;
+    const module = {
+      flow: workflow({
+        id: "flow",
+        steps: [
+          step("one", {
+            tool: {
+              id: "waits",
+              type: "function",
+              description: "Waits",
+              inputSchema: getAnySchema(),
+              execute: (_input, context) =>
+                new Promise((resolve) => {
+                  const { abortSignal } = context!;
+                  abortSignal!.addEventListener("abort", () => {
+                    received = abortSignal!.reason;
+                    resolve("stopped");
+                  });
+                  controller.abort(reason);
+                }),
+            },
+          }),
+        ],
+      }),
+    };
+    const controller = new AbortController();
+    const built = await createHostWorkflowDefinition(
+      await work(module, { op: "describe", exportName: "flow" }),
+      (request) =>
+        runWorkerWorkflowWork({
+          module,
+          moduleId: "module",
+          input: { op: "call", exportName: "flow", request },
+          signal: controller.signal,
+        }),
+    );
+    const client = createWorkflowClient({ backend: new MemoryBackend() });
+    client.register(built);
+    await (await client.start("flow", {})).settled();
+    await client.destroy();
+    assertEquals(received, reason);
   });
 
   it("names a registered agent by the id it declares, whichever module imported it last", async () => {

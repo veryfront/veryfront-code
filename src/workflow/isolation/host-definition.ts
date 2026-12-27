@@ -23,7 +23,10 @@ import {
   type InvokeProjectFunction,
   type ProjectFunctionReply,
 } from "../executor/project-callback.ts";
-import { captureWorkflowDefinition } from "../executor/workflow-definition-snapshot.ts";
+import {
+  captureWorkflowDefinition,
+  captureWorkflowNodes,
+} from "../executor/workflow-definition-snapshot.ts";
 import { MAX_WORKFLOW_DEFINITION_DEPTH } from "../limits.ts";
 import type { WorkflowDefinition, WorkflowNode, WorkflowNodeConfig } from "../types.ts";
 import {
@@ -61,7 +64,7 @@ export type SendWorkflowCall = (
 ) => Promise<unknown>;
 
 type FieldValue = "function" | "data-or-function";
-type FieldSpec = readonly [call: WorkflowCallKind, value: FieldValue];
+type FieldSpec = readonly [call: WorkflowCallKind, value: FieldValue, returns?: "context-fields"];
 
 interface ConfigSpec {
   fields: Readonly<Record<string, FieldSpec>>;
@@ -72,6 +75,7 @@ interface ConfigSpec {
 const CONTEXT_FUNCTION: FieldSpec = ["context", "function"];
 const CONTEXT_VALUE: FieldSpec = ["context", "data-or-function"];
 const LOOP_FUNCTION: FieldSpec = ["loop", "function"];
+const LOOP_RESULT: FieldSpec = ["loop", "function", "context-fields"];
 
 /** The parts of a node configuration that can hold project code, by its type. */
 const CONFIG_SPECS: Readonly<Record<WorkflowNodeConfig["type"], ConfigSpec>> = {
@@ -92,8 +96,8 @@ const CONFIG_SPECS: Readonly<Record<WorkflowNodeConfig["type"], ConfigSpec>> = {
   loop: {
     fields: {
       while: LOOP_FUNCTION,
-      onMaxIterations: LOOP_FUNCTION,
-      onComplete: LOOP_FUNCTION,
+      onMaxIterations: LOOP_RESULT,
+      onComplete: LOOP_RESULT,
       steps: LOOP_FUNCTION,
     },
     lists: ["steps"],
@@ -174,6 +178,14 @@ function writableContext(
   return args[roles.indexOf("context")] as Record<string, unknown> | undefined;
 }
 
+/** The tenant belongs to the server, and the other name would replace the object's prototype. */
+function readContextKey(key: unknown): string {
+  if (typeof key !== "string" || key === "_tenant" || key === "__proto__") {
+    throw invalid("A workflow function changed a reserved context field");
+  }
+  return key;
+}
+
 /** Make the changes a function made to its copy of the context in the caller's own object. */
 function applyContextWrites(
   call: WorkflowCallKind,
@@ -185,21 +197,14 @@ function applyContextWrites(
   if (!context || !Array.isArray(writes.set) || !Array.isArray(writes.delete)) {
     throw invalid("A workflow function reported invalid context changes");
   }
-  const readKey = (key: unknown): string => {
-    // The tenant belongs to the server, and the other name would replace the object's prototype.
-    if (typeof key !== "string" || key === "_tenant" || key === "__proto__") {
-      throw invalid("A workflow function changed a reserved context field");
-    }
-    return key;
-  };
   // Read everything first, so an invalid change leaves the context as it was.
   const set = writes.set.map((entry: unknown): [string, unknown] => {
     if (!Array.isArray(entry) || entry.length !== 2) {
       throw invalid("A workflow function reported invalid context changes");
     }
-    return [readKey(entry[0]), entry[1]];
+    return [readContextKey(entry[0]), entry[1]];
   });
-  const deleted = writes.delete.map(readKey);
+  const deleted = writes.delete.map(readContextKey);
   for (const [key, value] of set) context[key] = value;
   for (const key of deleted) delete context[key];
 }
@@ -235,6 +240,12 @@ interface SentCall extends Omit<StepListRecipe, "sha256"> {
 }
 
 const asReturned: ReadValue = (value) => value;
+
+/** The run adds the fields of the returned value to its context. */
+const asContextFields: ReadValue = (value) => {
+  if (isRecord(value)) Object.keys(value).forEach(readContextKey);
+  return value;
+};
 
 /** Reads one definition or step list. `within` names the list that holds its references. */
 class DescriptionReader {
@@ -330,12 +341,12 @@ class DescriptionReader {
     throw invalid("A map processor has an unknown kind");
   }
 
-  #field(value: unknown, [call, accepts]: FieldSpec): unknown {
+  #field(value: unknown, [call, accepts, returns]: FieldSpec): unknown {
     if (value === undefined) return undefined;
     if (accepts === "data-or-function" && isRecord(value) && value.kind === "data") {
       return fieldsOf(value, ["kind", "value"], "Data of a step").value;
     }
-    return this.#function(value, call);
+    return this.#function(value, call, returns ? asContextFields : asReturned);
   }
 
   #optional(value: unknown, call: WorkflowCallKind) {
@@ -358,7 +369,9 @@ class DescriptionReader {
         throw invalid("A step list does not match its identity");
       }
       const recipe = { ...sent, sha256 };
-      return new DescriptionReader(this.definitionSha256, this.send, recipe).nodes(steps);
+      const nodes = new DescriptionReader(this.definitionSha256, this.send, recipe).nodes(steps);
+      // Not every caller checks a list it built, and this one comes from another process.
+      return captureWorkflowNodes(nodes, "Workflow steps", { allowEmpty: true });
     });
   }
 

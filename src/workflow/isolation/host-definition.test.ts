@@ -193,17 +193,6 @@ describe("a description that cannot be trusted", () => {
   const fn = (call: string, ref: unknown = "ref") => ({ kind: "function", ref, call });
   const tool = { kind: "tool", ref: "ref", id: "t" };
 
-  const deep = (levels: number): unknown =>
-    levels === 0 ? [] : [{
-      id: `n${levels}`,
-      config: {
-        type: "parallel",
-        settings: {},
-        fields: {},
-        lists: { nodes: deep(levels - 1) },
-      },
-    }];
-
   const refused: Record<string, unknown> = {
     "is not an object": [],
     "has an unknown field": { id: "w", steps: [], extra: 1 },
@@ -249,7 +238,6 @@ describe("a description that cannot be trusted", () => {
       lists: { steps: [] },
     }),
     "breaks a rule of every definition": node({ type: "step", tool, settings: { timeout: -1 } }),
-    "is nested too deeply": { id: "w", steps: deep(1_000) },
   };
   for (const [name, skeleton] of Object.entries(refused)) {
     it(`is refused when it ${name}`, async () => {
@@ -260,6 +248,20 @@ describe("a description that cannot be trusted", () => {
       assertEquals((error as Error & { slug?: string }).slug, INVALID_ARGUMENT.slug, String(error));
     });
   }
+
+  it("is refused by its depth before anything reads all of it", async () => {
+    const levels = 50_000;
+    const open =
+      '[{"id":"p","config":{"type":"parallel","settings":{},"fields":{},"lists":{"nodes":';
+    const text = `{"id":"w","steps":${open.repeat(levels)}[]${"}}}]".repeat(levels)}}`;
+    const message = { version: WORKFLOW_CALL_PROTOCOL_VERSION, skeleton: text };
+    await assertRejects(
+      async () =>
+        createHostWorkflowDefinition({ ...message, sha256: await computeHash(text) }, neverSent),
+      Error,
+      "nested too deeply",
+    );
+  });
 
   it("is refused when it is not the text its identity names", async () => {
     const message = await describedAs({ id: "w", steps: [] });
@@ -338,6 +340,51 @@ describe("an answer that cannot be trusted", () => {
         () => Promise.resolve({ status: "returned", value: list, stepListSha256 }),
       );
       await interrupted(call(built.steps, [{ input: 1, context: { input: 1 } }]));
+    }
+  });
+
+  it("is refused when a list it built breaks a rule of every definition", async () => {
+    const node = (id: string, config: Record<string, unknown>) => ({
+      id,
+      config: { settings: {}, fields: {}, lists: {}, ...config },
+    });
+    const tool = { type: "step", tool: "registered" };
+    const refused = {
+      'reserved workflow context namespace "_tenant"': [node("_tenant", tool)],
+      "checkpoint": [node("one", { ...tool, settings: { checkpoint: "no" } })],
+      "maxIterations": [node("loop", {
+        type: "loop",
+        settings: { maxIterations: 250 },
+        fields: { while: { kind: "function", ref: "r", call: "loop" } },
+        lists: { steps: [] },
+      })],
+    };
+    const nested = loop("outer", { while: () => true, maxIterations: 1, steps: () => [] });
+    for (const [reason, list] of Object.entries(refused)) {
+      const value = JSON.stringify(list);
+      const reply = { status: "returned", value, stepListSha256: await computeHash(value) };
+      const { built } = await host({ id: "lists", steps: [nested] }, () => Promise.resolve(reply));
+      const { steps } = stepOf(built) as unknown as { steps: unknown };
+      const message = await interrupted(call(steps, [{ input: 1 }, {}]));
+      assert(message.includes(reason), message);
+    }
+  });
+
+  it("never replaces the tenant with what a loop returns", async () => {
+    const ends = loop("loop", {
+      while: () => false,
+      maxIterations: 1,
+      steps: [step("one", { tool: "registered" })],
+      onComplete: () => ({}),
+      onMaxIterations: () => ({}),
+    });
+    for (const value of ['{"_tenant":{"projectId":"other"}}', '{"__proto__":{"a":1}}']) {
+      const reply = { status: "returned", value };
+      const { built } = await host({ id: "ends", steps: [ends] }, () => Promise.resolve(reply));
+      const config = stepOf(built) as unknown as Record<string, unknown>;
+      for (const name of ["onComplete", "onMaxIterations"]) {
+        await interrupted(call(config[name], [{ input: 1 }, {}]));
+      }
     }
   });
 
