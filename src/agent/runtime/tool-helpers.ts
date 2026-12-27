@@ -59,6 +59,7 @@ import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.
 import { withRemoteToolCatalogRefresh } from "#veryfront/tool/remote-tool-catalog-refresh.ts";
 import { isSkillInfrastructureToolId } from "#veryfront/skill/types.ts";
 import { serverLogger } from "#veryfront/utils";
+import { isLogLevelEnabled, LogLevel } from "#veryfront/utils/logger/logger.ts";
 import {
   combineToolApprovalPolicies,
   coverToolApprovalGate,
@@ -1341,6 +1342,7 @@ function assertIntegrationToolAllowed(
 }
 
 function logToolDefinition(name: string, def: ToolDefinition): void {
+  if (!isLogLevelEnabled(LogLevel.DEBUG)) return;
   logger.debug(
     `[AGENT] Tool definition for "${name}":`,
     privateJsonStringify(def, null, 2),
