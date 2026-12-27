@@ -57,5 +57,9 @@ export const MCPStatsSchema = lazySchema(getMCPStatsSchema);
 // Inferred types
 /** Configuration used by mcpserver. */
 export type MCPServerConfig = InferSchema<ReturnType<typeof getMCPServerConfigSchema>>;
-/** Public API contract for MCP stats. */
+/**
+ * Public API contract for MCP stats.
+ *
+ * @beta
+ */
 export type MCPStats = InferSchema<ReturnType<typeof getMCPStatsSchema>>;

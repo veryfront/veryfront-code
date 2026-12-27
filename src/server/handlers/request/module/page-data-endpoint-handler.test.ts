@@ -23,6 +23,7 @@ import {
 import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants.ts";
 import { getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { FILE_NOT_FOUND, RENDER_ERROR } from "#veryfront/errors";
+import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
@@ -1109,6 +1110,23 @@ describe("server/handlers/request/module/page-data-endpoint-handler", () => {
       error: "Project worker restarted after project code exceeded its execution limit",
       status: 503,
     });
+  });
+
+  it("answers a 503 naming why the page cannot be rendered", async () => {
+    setRendererInitializer(
+      createInitializer(() =>
+        Promise.reject(PROJECT_EXECUTION_UNAVAILABLE.create({ detail: "script pages" }))
+      ),
+    );
+
+    const response = await callPageDataEndpoint(
+      new Request("http://localhost/_veryfront/page-data/index.json"),
+      makeCtx(),
+    );
+
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("cache-control"), "no-store");
+    assertEquals((await response.json()).detail, "script pages");
   });
 
   it("keeps its generic answer for a worker pool admission refusal", async () => {

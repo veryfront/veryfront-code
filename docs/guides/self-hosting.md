@@ -105,8 +105,35 @@ off by default. Turn it on only with a platform that supports confirmed starts.
 Calls approved in the local chat of `veryfront dev` or through your own approval
 store need no confirmation.
 
+When an approved start cannot be confirmed, the agent receives a warning that
+the call may already have run. Check the outcome before requesting another
+approval.
+
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads.
+
+With `WORKER_ISOLATION_MIDDLEWARE=1`, a server that may not run project code
+itself runs the project's root `middleware.ts` in the project worker, in a
+process of its own. Without it, such a server answers `503` for a project that
+has middleware. The middleware behaves as it does elsewhere, with these limits:
+
+- It must start reading the request body before it calls `next()`.
+- It can read at most 10 MiB of a body, and return at most 10 MiB of its own. A
+  body it passes on has no limit.
+- A response body it transforms is sent when it is complete, not as a stream.
+- It may run for 30 seconds, without the time `next()` takes.
+- A response it clones is read in full, so the size and time limits apply to it.
+  Don't clone an event stream.
+- If a handler behind `next()` fails and the middleware catches the error, the
+  error has a general message. An error it does not catch stays the same.
+- Values in its memory, such as counters, are lost when its worker is replaced.
+- A request counts against the project's limit of active middleware requests
+  until `next()` answers.
+- If the worker stops or runs out of time, the server answers `503`.
+
+`WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
+apart from all others, so a server can hold up to twice as many processes. API
+routes behind the middleware also need `WORKER_ISOLATION_API=1`.
 
 The project worker also runs the project's tasks. A module's tasks are listed
 without the project's environment variables, so which tasks it exports cannot

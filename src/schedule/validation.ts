@@ -445,6 +445,8 @@ function legacyScheduleConversation(
  *
  * The value is already a serializable snapshot, so plain key enumeration and
  * property reads are safe.
+ *
+ * @beta
  */
 export function legacyScheduleTargetDiagnostic(
   input: Record<string, unknown> | undefined,

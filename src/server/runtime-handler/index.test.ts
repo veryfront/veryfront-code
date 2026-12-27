@@ -92,6 +92,7 @@ function createMockAdapter(
     capabilities: {},
     fs: {
       exists: () => Promise.resolve(false),
+      stat: createRouteMockAdapter().fs.stat,
       sourceSnapshotFreshnessOptionsVersion: 1,
       ensureSourceSnapshotFresh: () => Promise.resolve(),
       getSourceSnapshotIdentity: () => "branch:test-project:main",
@@ -387,6 +388,28 @@ describe("server/runtime-handler/index", () => {
     resetMetrics();
     resetOtelInstruments();
     _resetShimForTests();
+  });
+
+  it("retries API discovery after an unavailable startup lookup", async () => {
+    const projectDir = testProjectDir("api-discovery-retry");
+    const adapter = createRouteMockAdapter();
+    const stat = adapter.fs.stat;
+    let attempts = 0;
+    adapter.fs.stat = (path) => {
+      if (path === join(projectDir, "pages/api") && ++attempts === 1) {
+        return Promise.reject(new Error("source unavailable"));
+      }
+      return stat(path);
+    };
+    const handler = createVeryfrontHandler(projectDir, adapter, { projectDir, config: {} });
+    try {
+      await assertRejects(() => handler.ready!, Error, "API route source could not be read");
+      const response = await handler(new Request("http://localhost/healthz"));
+      assertEquals(response.status, 200);
+      assertEquals(attempts, 2);
+    } finally {
+      await handler.close();
+    }
   });
 
   it("mounts the authenticated agent broker before project resolution without an HTTP fallback", async () => {

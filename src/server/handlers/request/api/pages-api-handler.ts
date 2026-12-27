@@ -308,6 +308,7 @@ async function createApiHandler(
     await handler.initialize();
   } catch (error) {
     releaseSharedApiWorkerScope(handler);
+    handler.destroy();
     throw error;
   }
   return handler;
@@ -384,8 +385,13 @@ function getApiHandlerPromise(
 
   let promise = cache.get(key);
   if (!promise) {
-    promise = createApiHandler(ctx, options);
-    cache.set(key, promise);
+    const building = createApiHandler(ctx, options);
+    promise = building;
+    cache.set(key, building);
+    void building.catch(() => {
+      // A reset or replacement may have installed a newer build meanwhile.
+      if (cache.get(key) === building) cache.delete(key);
+    });
   }
 
   return { promise, cached: true };

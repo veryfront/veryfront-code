@@ -9,10 +9,18 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RunnableTask } from "./runner.ts";
 
-/** Project runtime discovery result used by task lookup and execution helpers. */
+/**
+ * Project runtime discovery result used by task lookup and execution helpers.
+ *
+ * @beta
+ */
 export type ProjectTaskRuntimeDiscovery = ProjectAgentRuntimeDiscovery;
 
-/** Options for discovering tasks through the unified project runtime. */
+/**
+ * Options for discovering tasks through the unified project runtime.
+ *
+ * @beta
+ */
 export interface ProjectTaskRuntimeOptions {
   /** Project root used to resolve local discovery paths and configuration. */
   projectDir: string;
@@ -36,14 +44,22 @@ function formatRuntimeDiscoveryError(error: DiscoveryResult["errors"][number]): 
   return `${error.file}: ${error.error.message}`;
 }
 
-/** Format project-runtime discovery failures for CLI and operator diagnostics. */
+/**
+ * Format project-runtime discovery failures for CLI and operator diagnostics.
+ *
+ * @beta
+ */
 export function formatProjectRuntimeDiscoveryErrors(
   errors: DiscoveryResult["errors"],
 ): string[] {
   return errors.map(formatRuntimeDiscoveryError);
 }
 
-/** Discover project tasks and the colocated runtime primitives they may use. */
+/**
+ * Discover project tasks and the colocated runtime primitives they may use.
+ *
+ * @beta
+ */
 export async function discoverProjectTaskRuntime(
   options: ProjectTaskRuntimeOptions,
 ): Promise<ProjectTaskRuntimeDiscovery> {
@@ -80,7 +96,11 @@ function compareTaskIds(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-/** Find one task by its stable project-runtime ID. */
+/**
+ * Find one task by its stable project-runtime ID.
+ *
+ * @beta
+ */
 export function findProjectRuntimeTask(
   discovery: DiscoveryResult,
   taskId: string,
@@ -95,7 +115,11 @@ export function findProjectRuntimeTask(
   };
 }
 
-/** List project-runtime tasks in deterministic ID order. */
+/**
+ * List project-runtime tasks in deterministic ID order.
+ *
+ * @beta
+ */
 export function listProjectRuntimeTasks(discovery: DiscoveryResult): RunnableTask[] {
   return [...discovery.tasks]
     .sort(([left], [right]) => compareTaskIds(left, right))
