@@ -28,6 +28,7 @@
  * @module transforms/esm/http-cache-batcher
  */
 
+import { isCacheCredentialRejection } from "#veryfront/cache/backends/api.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
 import { rendererLogger } from "#veryfront/utils";
 import type { CacheBackend, CacheSetBatchEntry } from "#veryfront/cache/types.ts";
@@ -500,7 +501,7 @@ async function readEach(
   backend: CacheBackend,
   keys: string[],
 ): Promise<Map<string, string | null>> {
-  const values = await Promise.allSettled(keys.map((key) => backend.get(key)));
+  const values = await Promise.allSettled(keys.map(async (key) => await backend.get(key)));
   return new Map(
     keys.map((key, index) => {
       const result = values[index]!;
@@ -539,7 +540,7 @@ function resolveReadChunk(
 }
 
 /** Read a chunk; if the batch fails, read its keys one by one, misses on failure. */
-async function readChunkAsMisses(
+export async function readCacheChunkWithFallback(
   backend: CacheBackend,
   keys: string[],
 ): Promise<Map<string, string | null>> {
@@ -547,9 +548,12 @@ async function readChunkAsMisses(
     return await readChunk(backend, keys);
   } catch (error) {
     logger.debug("Distributed cache batch read failed", { keyCount: keys.length, error });
-    // A timed-out request has already spent its cache budget. Do not turn
-    // it into another wave of requests to the same unavailable service.
-    if (keys.length === 1 || error instanceof Error && error.name === "AbortError") {
+    // A timeout spent the cache budget. A refused credential cannot serve
+    // the same keys individually either.
+    if (
+      keys.length === 1 || isCacheCredentialRejection(error) ||
+      error instanceof Error && error.name === "AbortError"
+    ) {
       return new Map();
     }
     // One oversized value must not turn its neighbours into misses.
@@ -563,7 +567,7 @@ async function drainReads(bucket: Bucket): Promise<void> {
       const chunk = takeReadChunk(bucket);
       // Never read under a different authority: report the keys as misses.
       const values = authorityKeyFor(bucket.backend) === bucket.authorityKey
-        ? await readChunkAsMisses(bucket.backend, [...chunk.keys()])
+        ? await readCacheChunkWithFallback(bucket.backend, [...chunk.keys()])
         : new Map<string, string | null>();
       resolveReadChunk(bucket, chunk, values);
     }

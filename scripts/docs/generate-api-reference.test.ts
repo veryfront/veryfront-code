@@ -409,7 +409,7 @@ describe("generate-api-reference", () => {
       );
       assertMatch(
         mcpReference,
-        /^\|\s*`formatSSEPrimingEvent`\s*\|\s*Format an SSE priming event\.\s*\|/m,
+        /^\|\s*`formatSSEPrimingEvent`\s*\|\s*\*\*Beta\.\*\* Format an SSE priming event\.\s*\|/m,
       );
       assertMatch(
         routerReference,

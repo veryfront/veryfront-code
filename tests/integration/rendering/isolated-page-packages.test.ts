@@ -278,6 +278,20 @@ export default function Page() {
     assertStringIncludes(html, '<p id="react">true2</p>');
   });
 
+  it("links every spelling of the renderer's react-dom to one instance", async () => {
+    const html = await renderHome({
+      "pages/index.tsx": `import { portal } from "example-portal@1.0.0";
+import { createPortal as named } from "react-dom";
+import { createPortal as npm } from "npm:react-dom@19";
+import { createPortal as remote } from "https://esm.sh/react-dom@${REACT_DEFAULT_VERSION}";
+export default function Page() {
+  return <p id="portal">{String([named, npm, remote].every((value) => value === portal))}</p>;
+}
+`,
+    });
+    assertStringIncludes(html, '<p id="portal">true</p>');
+  });
+
   it("renders a remote module at a range when the store takes exact versions only", async () => {
     __setDependencyStoreForTests(
       createDependencyStore({
@@ -594,14 +608,14 @@ export default function Page() { return <p>{gfm("hello")}</p>; }
         '"example-built/es2022/example-built.mjs"',
       ],
       [
-        "react-dom by npm:",
-        `import { createPortal as value } from "npm:react-dom";`,
-        '"react-dom"',
+        "another react-dom version",
+        `import { createPortal as value } from "react-dom@18.3.1";`,
+        '"react-dom@18.3.1"',
       ],
       [
-        "a package that imports react-dom",
-        `import { portal as value } from "example-portal@1.0.0";`,
-        '"react-dom"',
+        "react-dom/client by npm:",
+        `import { createRoot as value } from "npm:react-dom/client";`,
+        '"react-dom/client"',
       ],
     ] as const
   ) {

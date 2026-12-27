@@ -5,6 +5,8 @@ order: 39
 status: stable
 ---
 
+**Only these names are stable:** `getAllSkills`, `getSkill`, `registerSkill`, `Skill`, `SkillContent`, `SkillMetadata`, `skillRegistry`, `SkillSelector`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts
