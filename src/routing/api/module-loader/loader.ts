@@ -138,7 +138,6 @@ const trustedRequestContextAccessor = currentRequestContext;
  * one place and resolved as a project path in another.
  */
 const REMOTE_URL_SPECIFIER = /^https?:\/\//i;
-const URL_SCHEME_SPECIFIER = /^[a-z][a-z\d+.-]*:/i;
 const NPM_REACT_SPECIFIER = /^npm:react(?:-dom)?(?:[@/]|$)/;
 const INLINE_MODULE_URL_SPECIFIER = /^(?:data|blob):/i;
 const MAX_TYPESCRIPT_CONFIG_BYTES = 1024 * 1024;
@@ -2655,10 +2654,8 @@ function buildTranspiledModuleSourceUncached(options: {
       // functions are seen to use it (see createDataGraphPlugin).
       const resolvedDataImports = new Set<string>();
       // The import map plugin does not see a package loaded natively.
-      const isProjectFile = (args: OnResolveArgs, name: string): boolean => {
-        const target = commonJSDeps.has(name) ? null : importMapTarget(denoImports, config, args);
-        return !!target && !URL_SCHEME_SPECIFIER.test(target);
-      };
+      const mappedTarget = (args: OnResolveArgs, name: string): string | null =>
+        commonJSDeps.has(name) ? null : importMapTarget(denoImports, config, args) || null;
       const request: BundleOptions = {
         bundle: true,
         write: false,
@@ -2701,7 +2698,7 @@ function buildTranspiledModuleSourceUncached(options: {
                     projectDir,
                     sourceSnapshot,
                     userPackages: userDeps,
-                    isProjectFile,
+                    mappedTarget,
                   }),
                 ]
                 : []),
@@ -2715,7 +2712,7 @@ function buildTranspiledModuleSourceUncached(options: {
                 stylesheets: renderStylesheets,
                 userPackages: userDeps,
                 pinned: renderDependencies !== undefined,
-                isProjectFile,
+                mappedTarget,
               }),
             ]
             : []),

@@ -373,6 +373,34 @@ export default function Page() { return <p id="schema">{schema}</p>; }
     assertStringIncludes(html, '<p id="schema">string</p>');
   });
 
+  it("renders a remote package the import map puts in place of an installed one", async () => {
+    const files = {
+      "deno.json": JSON.stringify({
+        imports: { "example-version": "https://esm.sh/example-version@1.0.0" },
+      }),
+      "node_modules/example-version/package.json": JSON.stringify({
+        name: "example-version",
+        version: "2.0.0",
+        type: "module",
+        main: "index.js",
+        peerDependencies: { react: "*" },
+      }),
+      "node_modules/example-version/index.js": `export default "installed";\n`,
+      "package.json": JSON.stringify({ dependencies: { "example-version": "1.0.0" } }),
+      "pages/index.tsx": `import version from "example-version";
+export function getServerData() { return { props: { data: version } }; }
+export default function Page({ data }) { return <p id="mapped">{data + " " + version}</p>; }
+`,
+    };
+    const requests = [
+      {},
+      pinned({ react: REACT_DEFAULT_VERSION, "example-version": "1.0.0" }),
+    ];
+    for (const html of await renderHomeEach(files, requests)) {
+      assertStringIncludes(html, '<p id="mapped">1.0.0 1.0.0</p>');
+    }
+  });
+
   it("refuses data functions that use an installed package at another version", async () => {
     const files = {
       "node_modules/example-gfm/package.json": JSON.stringify({

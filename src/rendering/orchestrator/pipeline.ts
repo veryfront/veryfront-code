@@ -25,7 +25,7 @@ import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/
 import { contentSourceDiagnostic } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import { noteIsolatedRenderReadiness } from "./isolated-render-readiness.ts";
-import { preparedSourceGeneration } from "../isolated-worker-render.ts";
+import { preparedSourceGeneration, unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { getExtensionName } from "#veryfront/utils/path-utils.ts";
 import { awaitAbortable, throwIfAborted } from "#veryfront/utils/abort.ts";
 import { createBuildVersion } from "#veryfront/utils/version.ts";
@@ -70,7 +70,6 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
-import { unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
 import {
   assertIsolatedRenderSupported,

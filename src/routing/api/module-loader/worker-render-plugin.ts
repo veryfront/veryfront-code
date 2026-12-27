@@ -179,10 +179,12 @@ export interface WorkerRenderProjectOptions {
   userPackages?: ReadonlyMap<string, string>;
   /** Whether `userPackages` holds the versions the render must use. */
   pinned?: boolean;
-  /** Whether the import map puts a project file in place of a package's import. */
-  isProjectFile?: (args: OnResolveArgs, name: string) => boolean;
+  /** What the import map puts in place of a package's import, if anything. */
+  mappedTarget?: (args: OnResolveArgs, name: string) => string | null;
 }
 
+/** An import map target the build leaves for the worker to load. */
+const LEFT_EXTERNAL = /^(?!https?:|file:)[a-z][a-z\d+.-]*:/i;
 const PACKAGE_IMPORT = /^(?:@[^/]+\/)?[^./@#][^/]*/;
 
 /** React entry points a package can depend on. */
@@ -333,11 +335,11 @@ export function createPinnedDataPackagesPlugin(
   options: Required<
     Pick<
       WorkerRenderProjectOptions,
-      "projectDir" | "sourceSnapshot" | "userPackages" | "isProjectFile"
+      "projectDir" | "sourceSnapshot" | "userPackages" | "mappedTarget"
     >
   >,
 ): Plugin {
-  const { isProjectFile, projectDir, sourceSnapshot, userPackages } = options;
+  const { mappedTarget, projectDir, sourceSnapshot, userPackages } = options;
   return {
     name: "vf-pinned-data-packages",
     setup(build): void {
@@ -346,7 +348,7 @@ export function createPinnedDataPackagesPlugin(
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
           const name = packageNameOf(args.path);
           const declared = userPackages.get(name);
-          if (declared === undefined || isProjectFile(args, name)) return undefined;
+          if (declared === undefined || mappedTarget(args, name) !== null) return undefined;
           if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) return undefined;
           const what = await installedVersionRefusal(sourceSnapshot, projectDir, name, declared);
           return what === undefined ? undefined : unsupported(what);
@@ -511,7 +513,7 @@ export function createWorkerRenderPlugin(
       // modules import React by name and get the renderer's.
       const userPackages = stylesheetOptions?.userPackages;
       if (!stylesheetOptions || !userPackages || userPackages.size === 0) return;
-      const { isProjectFile, pinned = false, projectDir, sourceSnapshot } = stylesheetOptions;
+      const { mappedTarget, projectDir, sourceSnapshot } = stylesheetOptions;
       const refusals = new Map<string, Promise<string | undefined>>();
       build.onResolve(
         { filter: PACKAGE_IMPORT },
@@ -519,12 +521,17 @@ export function createWorkerRenderPlugin(
           if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
           const name = packageNameOf(args.path);
           if (!userPackages.has(name) || REACT_PACKAGES.has(name)) return undefined;
-          if (isProjectFile?.(args, name)) return undefined;
-          let refusal = refusals.get(name);
+          const target = mappedTarget?.(args, name) ?? null;
+          // The build links a mapped project file or remote module itself.
+          if (target !== null && !LEFT_EXTERNAL.test(target)) return undefined;
+          // A mapping names its own version, so the installed one is not used.
+          const pinned = stylesheetOptions.pinned === true && target === null;
+          const key = `${pinned}:${name}`;
+          let refusal = refusals.get(key);
           if (!refusal) {
             const declared = userPackages.get(name)!;
             refusal = userPackageRefusal(sourceSnapshot, projectDir, { name, declared, pinned });
-            refusals.set(name, refusal);
+            refusals.set(key, refusal);
           }
           const what = await refusal;
           return what === undefined ? undefined : unsupported(what);
