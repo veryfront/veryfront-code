@@ -1,3 +1,4 @@
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors/index.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -225,7 +226,7 @@ export function createLivePlatformMcpSource(
     });
     return catalog.definitions;
   };
-  return markAdaptedPlatformSource({
+  const live: RemoteToolSource = markAdaptedPlatformSource({
     id: source.id,
     ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
     listTools,
@@ -248,4 +249,5 @@ export function createLivePlatformMcpSource(
       );
     },
   });
+  return inheritConfirmingSource(source, live);
 }

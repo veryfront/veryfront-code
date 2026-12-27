@@ -15,6 +15,11 @@ import {
   withToolApprovalRefusal,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
+import {
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  markConfirmingExecute,
+} from "./approval-start-gate.ts";
 import type { Tool, ToolConfig, ToolDiscoveryMetadata, ToolExecutionContext } from "./types.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { snapshotActsForPerson } from "./acts-for-person.ts";
@@ -105,13 +110,16 @@ function takeHandedToolCall(receiver: unknown, input: unknown): HandedToolCall |
 /** Executes that parse their own input; module-private, so project code cannot mark one. */
 const selfParsingExecutes = createPrivateWeakStore<object, SelfParsingExecuteContract>();
 
-/** @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. */
+/**
+ * @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. Such an execute also
+ * confirms the start of its calls.
+ */
 export function markSelfParsingExecute<T extends object>(
   execute: T,
   contract: SelfParsingExecuteContract,
 ): T {
   selfParsingExecutes.set(execute, objectFreeze({ ...contract }));
-  return execute;
+  return markConfirmingExecute(execute);
 }
 
 /**
@@ -373,6 +381,7 @@ export function tool<TInput = unknown, TOutput = unknown>(
   const outputSchema = config.outputSchema;
   const parseInput = captureSchemaParser(inputSchema);
   const execute = config.execute;
+  const leavesStart = isConfirmingExecute(execute);
   if (typeof execute !== "function") {
     schemaError(id, "execute must be a function");
   }
@@ -457,7 +466,13 @@ export function tool<TInput = unknown, TOutput = unknown>(
       // A caller that validated this exact input with this parser (agent rules ask before the call) hands the result
       // over, so the schema runs once.
       const handed = takeHandedToolCall(this, input);
-      if (!approval) return await execute(handed ? handed.parsed as TInput : parse(input), context);
+      if (!approval) {
+        const parsed = handed ? handed.parsed as TInput : parse(input);
+        // An agent or account rule may have had this call approved.
+        const starting = leavesStart ? undefined : confirmRunningToolStart(id, false, context);
+        if (starting) await starting;
+        return await execute(parsed, context);
+      }
 
       // One JSON snapshot of the arguments as called is what the checker approves, so a caller still
       // holding them cannot change them while the approval is pending. It is parsed once, before
@@ -485,6 +500,10 @@ export function tool<TInput = unknown, TOutput = unknown>(
         if (refusal) return refusal;
       }
       throwIfRunCancelled(context);
+      const starting = leavesStart
+        ? undefined
+        : confirmRunningToolStart(toolName, resolved.kind === "ask", context);
+      if (starting) await starting;
       return await execute(validated, context);
     },
     mcp,
@@ -543,6 +562,7 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
   const inputSchema = config.inputSchema;
   const parseInput = captureSchemaParser(inputSchema);
   const execute = config.execute;
+  const leavesStart = isConfirmingExecute(execute);
   const toModelOutput = config.toModelOutput;
   if (typeof execute !== "function") {
     schemaError(id, "execute must be a function");
@@ -600,22 +620,23 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
       ? resolveToolApproval(decide, toolName, id, args, context, inputSchemaJson)
       : Promise.resolve({ kind: "ask" as const, policy: approval! });
 
-  /** Asks for one gated call: the refusal to return in its place, or undefined when it may run. */
+  /** Asks for one gated call: the refusal to return in its place, or whether its run was approved. */
   const approveDynamicCall = async (
     self: { id?: unknown } | undefined,
     toolName: string,
     args: Record<string, unknown>,
     handed: ReturnType<typeof takeHandedToolCall>,
     context?: ToolExecutionContext,
-  ) => {
+  ): Promise<{ refusal?: ToolApprovalRefusal; approved: boolean }> => {
     const resolved = handed?.resolved ?? await resolveDynamicApproval(toolName, args, context);
-    if (resolved.kind === "refuse") return resolved.refusal;
-    if (resolved.kind !== "ask") return undefined;
-    return await askToolCallApproval(self, toolName, resolved.policy, args, context, {
+    if (resolved.kind === "refuse") return { refusal: resolved.refusal, approved: false };
+    if (resolved.kind !== "ask") return { approved: false };
+    const refusal = await askToolCallApproval(self, toolName, resolved.policy, args, context, {
       title: ownToolTitle(mcp),
       inputSchema: inputSchemaJson,
       sensitiveArguments,
     });
+    return { refusal, approved: refusal === undefined };
   };
 
   const createdTool: Tool<unknown, unknown> = {
@@ -641,7 +662,10 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
       // result and the approval function's decision over, so neither runs twice.
       const handed = takeHandedToolCall(this, input);
       if (!approval) {
-        const result = await execute(handed ? handed.parsed : parseDynamicInput(input), context);
+        const parsed = handed ? handed.parsed : parseDynamicInput(input);
+        const starting = leavesStart ? undefined : confirmRunningToolStart(id, false, context);
+        if (starting) await starting;
+        const result = await execute(parsed, context);
         return toModelOutput ? toModelOutput(result) : result;
       }
       // The checker approves one JSON snapshot of the arguments, and that snapshot is what runs.
@@ -651,9 +675,19 @@ export function dynamicTool(config: DynamicToolConfig): Tool<unknown, unknown> {
         : snapshotToolApprovalArguments(id, snapshotInput);
       const validated = handed ? handed.parsed : parseDynamicInput(args);
       const toolName = typeof this?.id === "string" && this.id.length > 0 ? this.id : id;
-      const refusal = await approveDynamicCall(this, toolName, args, handed, context);
+      const { refusal, approved } = await approveDynamicCall(
+        this,
+        toolName,
+        args,
+        handed,
+        context,
+      );
       if (refusal) return refusal;
       throwIfRunCancelled(context);
+      const starting = leavesStart
+        ? undefined
+        : confirmRunningToolStart(toolName, approved, context);
+      if (starting) await starting;
       const result = await execute(validated, context);
       return toModelOutput ? toModelOutput(result) : result;
     },

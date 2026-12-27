@@ -669,7 +669,8 @@ function canonicalizePath(path: string): string {
  */
 export const WORKER_ISOLATION_PROCESS_ENV = "WORKER_ISOLATION_PROCESS";
 
-function getHostEnvBoolean(key: string, fallback = false): boolean {
+/** @internal A host-owned switch. Read with captured intrinsics, so project code cannot change it. */
+export function getHostEnvBoolean(key: string, fallback = false): boolean {
   const value = getHostEnv(key);
   if (value === undefined) return fallback;
 
