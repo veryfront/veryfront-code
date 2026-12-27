@@ -1033,6 +1033,38 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
     );
   }
 
+  await runChecked("root MLflow public import", "node", [
+    "--input-type=module",
+    "-e",
+    `import factory from "veryfront/extensions/ext-eval-report-mlflow";
+if (factory({ trackingUri: "https://mlflow.example.test" }).name !== "ext-eval-report-mlflow") {
+  throw new Error("Bundled MLflow factory is unavailable");
+}`,
+  ], { cwd: workDir, timeoutMs: 120_000 });
+
+  const mlflowProject = `${workDir}/mlflow-config-smoke`;
+  await Deno.mkdir(mlflowProject);
+  await Deno.writeTextFile(
+    `${mlflowProject}/veryfront.config.ts`,
+    `
+import extEvalReportMlflow from "veryfront/extensions/ext-eval-report-mlflow";
+import { defineConfig } from "veryfront";
+export default defineConfig({
+  extensions: [extEvalReportMlflow({ trackingUri: "https://mlflow.example.test" })],
+});
+`,
+  );
+  const mlflowConfig = await runChecked("root MLflow config", "node", [
+    "../node_modules/veryfront/bin/veryfront.js",
+    "eval",
+    "--list",
+  ], { cwd: mlflowProject, timeoutMs: 120_000 });
+  if (!mlflowConfig.combined.includes("No evals found.")) {
+    fail(
+      `MLflow config did not reach eval discovery\n${mlflowConfig.combined}`,
+    );
+  }
+
   console.log(
     "== 1b. root install: workspace-source fallback loads under Deno",
   );

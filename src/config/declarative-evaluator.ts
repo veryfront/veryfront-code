@@ -12,7 +12,10 @@ import { DeclarativeConfigEvaluationError } from "./declarative-config-error.ts"
 export { DeclarativeConfigEvaluationError } from "./declarative-config-error.ts";
 import type { ASTNode, CodeParser } from "#veryfront/extensions/parser/index.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
-import { FIRST_PARTY_EXTENSION_POLICIES } from "#veryfront/extensions/first-party-defaults.ts";
+import {
+  FIRST_PARTY_EXTENSION_POLICIES,
+  MLFLOW_EXTENSION_IMPORT,
+} from "#veryfront/extensions/first-party-defaults.ts";
 import {
   canonicalizeConfigSnapshot,
   CONFIG_SNAPSHOT_LIMITS,
@@ -89,10 +92,9 @@ const FINGERPRINT_NAMESPACE = "veryfront-declarative-context-v1";
 const FINGERPRINT_PREFIX = "ctx1:";
 const HEX_DIGITS = "0123456789abcdef";
 const MAX_HOSTED_EXTENSION_NAME_LENGTH = 256;
-// v3: first-party extension declaration imports, factory-call markers, and
-// the { name } result shape changed the accepted
-// language, so cached verdicts and worker handshakes must not mix evaluators.
-const POLICY_VERSION = "hosted-declarative-config-v3";
+// v4 accepts the public MLflow factory import. Keep cached verdicts and
+// worker handshakes separate from evaluators that reject the same config.
+const POLICY_VERSION = "hosted-declarative-config-v4";
 
 type TrustedCodeParser = Pick<CodeParser, "parse">;
 
@@ -361,6 +363,7 @@ const HOSTED_EXTENSION_NAME_BY_PACKAGE: Readonly<Record<string, string>> = (() =
     const policy = FIRST_PARTY_EXTENSION_POLICIES[index]!;
     byPackage[`@veryfront/${policy.sourceDirectory}`] = policy.name;
   }
+  byPackage[MLFLOW_EXTENSION_IMPORT] = "ext-eval-report-mlflow";
   return ObjectFreeze(byPackage);
 })();
 

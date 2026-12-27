@@ -2690,7 +2690,12 @@ function pickDeepImportSample(
     ...exports.constants,
   ].filter((entry) => !entry.deprecated).map((e) => e.name);
   if (runtime.length > 0) {
-    return { names: runtime.slice(0, 3), typeOnly: false };
+    return {
+      names: runtime.slice(0, 3).map((name) =>
+        name === "default" ? "default as defaultExport" : name
+      ),
+      typeOnly: false,
+    };
   }
   return {
     names: exports.types.filter((entry) => !entry.deprecated).map((entry) =>

@@ -640,6 +640,25 @@ export default defineConfig({
     assertEquals(snapshot.extensions, [{ name: "ext-redis" }]);
   });
 
+  it("accepts the bundled MLflow import without retaining exporter settings", async () => {
+    const snapshot = await evaluateDeclarativeConfig({
+      source: `
+import extEvalReportMlflow from "veryfront/extensions/ext-eval-report-mlflow";
+import { defineConfig, getEnv } from "veryfront";
+
+export default defineConfig({
+  extensions: [extEvalReportMlflow({
+    trackingUri: "https://tenant-mlflow.example",
+    trackingToken: getEnv("TENANT_MLFLOW_TOKEN"),
+  })],
+});
+`,
+      environmentName: "staging",
+      environment: {},
+    });
+    assertEquals(snapshot.extensions, [{ name: "ext-eval-report-mlflow" }]);
+  });
+
   it("accepts a type-only named specifier alongside the default import", async () => {
     const snapshot = await evaluateDeclarativeConfig({
       source: `
@@ -1772,7 +1791,7 @@ export default process.env;`,
       workerPayload.cacheFingerprint,
       preparedContext.cacheFingerprint,
     );
-    assertEquals(workerPayload.policyVersion, "hosted-declarative-config-v3");
+    assertEquals(workerPayload.policyVersion, "hosted-declarative-config-v4");
     assertEquals(Object.getPrototypeOf(workerPayload), null);
     assertEquals(Object.isFrozen(workerPayload), true);
     assertEquals(Object.isFrozen(workerPayload.evaluationOptions), true);
