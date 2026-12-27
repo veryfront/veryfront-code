@@ -8,7 +8,11 @@ import {
   runWithToolCallOccurrenceDispatch,
   runWithToolCallOccurrences,
 } from "#veryfront/runtime/tool-call-occurrence.ts";
-import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
+import {
+  requireToolApproval,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+} from "./approval.ts";
 import {
   type ApprovedToolStart,
   type ConfirmApprovedToolStart,
@@ -22,7 +26,12 @@ const REQUEST: ToolApprovalRequest = {
   input: {},
   policy: {},
 };
-const CALL = { toolName: "pay", toolCallId: "call-1", approved: false, gated: true };
+const CALL = {
+  toolName: "pay",
+  approved: false,
+  gated: true,
+  context: { toolCallId: "call-1" },
+};
 const approval = (approvalId?: string): ToolApprovalDecision => ({
   approved: true,
   outcome: "approved",
@@ -46,7 +55,10 @@ async function attempt(
       for (const decision of decisions) {
         await starts.gate(() => Promise.resolve(decision))(REQUEST, signal);
       }
-      await confirmApprovedToolStart({ ...CALL, abortSignal: signal });
+      await confirmApprovedToolStart({
+        ...CALL,
+        context: { ...CALL.context, abortSignal: signal },
+      });
     })
   );
 }
@@ -285,5 +297,19 @@ describe("createApprovedToolStarts", () => {
     );
     await inCall(() => starts.run(() => confirmApprovedToolStart(CALL)));
     assertEquals(asked, []);
+  });
+
+  it("does not start an approved call in the dispatch of another with its id", async () => {
+    const starts = createApprovedToolStarts(() => Promise.resolve("confirmed"));
+    const context = {
+      toolCallId: "call-1",
+      requestToolApproval: starts.gate(() => Promise.resolve(approval("a"))),
+    };
+    await inCall(() => starts.run(() => requireToolApproval("pay", {}, {}, context)));
+    await assertRejects(
+      () => inCall(() => starts.run(() => confirmApprovedToolStart({ ...CALL, context }))),
+      VeryfrontError,
+      "cannot tell whether it was approved",
+    );
   });
 });

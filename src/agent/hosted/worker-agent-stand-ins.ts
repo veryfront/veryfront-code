@@ -182,8 +182,7 @@ function createToolStandIn(
         toolName: description.id ?? source.exportName,
         approved,
         gated: typeof context?.requestToolApproval === "function",
-        toolCallId: context?.toolCallId,
-        abortSignal: context?.abortSignal,
+        context,
       });
       const output = await run({
         op: "call-tool",

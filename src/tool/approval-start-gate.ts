@@ -5,7 +5,10 @@
  */
 
 import { PERMISSION_DENIED } from "#veryfront/errors";
-import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
+import {
+  getCurrentToolCallInvocation,
+  wasApprovedInAnotherDispatch,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -77,8 +80,8 @@ interface StartingCall {
   approved: boolean;
   /** Whether the call had a gate, through which a rule may have had it approved too. */
   gated: boolean;
-  toolCallId?: string;
-  abortSignal?: AbortSignal;
+  /** The context the call runs with. An approval is recorded on it, too. */
+  context?: { toolCallId?: string; abortSignal?: AbortSignal };
 }
 
 interface StartScope {
@@ -141,7 +144,9 @@ export function createApprovedToolStarts(
   };
 
   const scope: StartScope = {
-    confirm: async ({ toolName, approved, gated, toolCallId, abortSignal }) => {
+    confirm: async ({ toolName, approved, gated, context }) => {
+      const { toolCallId, abortSignal } = context ?? {};
+      if (context && wasApprovedInAnotherDispatch(context)) refuseUntracked(toolName);
       const key = getCurrentToolCallInvocation(toolCallId);
       const call = key === undefined ? undefined : calls.get(key);
       if (call) {

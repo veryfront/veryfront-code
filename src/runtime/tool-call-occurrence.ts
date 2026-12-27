@@ -1,3 +1,4 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import {
   bindToolCallStartOccurrence,
@@ -64,6 +65,22 @@ export function runWithToolCallOccurrenceDispatch<T>(
 export function getCurrentToolCallInvocation(toolCallId: string | undefined): string | undefined {
   const current = invocation.getStore();
   return toolCallId === undefined || current?.toolCallId === toolCallId ? current?.id : undefined;
+}
+
+type ToolCallContext = { toolCallId?: string };
+const approvedInvocations = createPrivateWeakStore<ToolCallContext, string | null>();
+
+/** Record on the explicit context of an approved call which dispatch it was approved in. */
+export function recordApprovedToolCall(context: ToolCallContext): void {
+  if (!enabled.getStore()) return;
+  approvedInvocations.set(context, getCurrentToolCallInvocation(context.toolCallId) ?? null);
+}
+
+/** Whether the call of `context` was approved in another dispatch than the running one. */
+export function wasApprovedInAnotherDispatch(context: ToolCallContext): boolean {
+  const approvedIn = approvedInvocations.get(context);
+  return approvedIn !== undefined &&
+    approvedIn !== getCurrentToolCallInvocation(context.toolCallId);
 }
 
 const resumedDispatch = createPrivateAsyncLocalStorage<

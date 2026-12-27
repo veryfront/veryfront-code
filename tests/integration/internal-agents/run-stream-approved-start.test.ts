@@ -69,7 +69,7 @@ it("asks the host to confirm the start of a call that the run's checker approved
                         toolName: "pay",
                         approved: true,
                         gated: true,
-                        toolCallId: "call-1",
+                        context: call,
                       }).then(() => "ran", () => "refused"),
                     );
                     controller.close();
