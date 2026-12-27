@@ -150,8 +150,8 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
-  /** The build target of packages imported by URL, over the URL's own. */
-  urlTarget?: string;
+  /** The registry build target of every package, over a URL's own. */
+  target?: string;
   /** Decides where each package comes from; the store without one. */
   selectSource?: PackageSourceSelector;
 }
@@ -247,7 +247,11 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       // React has no inline version here, and resolves to the framework's.
       version: parsed.version ?? declared ?? null,
       subpath: parsed.subpath,
-      query: queryWithLinkedPackages("", name, declaredDependencies),
+      query: queryWithLinkedPackages(
+        canonicalQuery("", options.target),
+        name,
+        declaredDependencies,
+      ),
     };
   }
 
@@ -275,7 +279,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       version,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages(
-        canonicalQuery(parsed.search, options.urlTarget),
+        canonicalQuery(parsed.search, options.target),
         parsed.packageName,
         declaredDependencies,
       ),

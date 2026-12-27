@@ -27,6 +27,7 @@ import {
   parseEsmShUrl,
 } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
 import { scopedCssModuleProxyExpression } from "#veryfront/transforms/pipeline/stages/ssr-css-strip.ts";
 import { resolveCssModuleKey } from "#veryfront/transforms/css-modules/naming.ts";
@@ -254,6 +255,36 @@ async function packageUsesReact(
   return false;
 }
 
+/** Whether a declaration names a source other than the package's own registry versions. */
+function isOtherSource(declared: string): boolean {
+  // The registry pattern leaves out build metadata, as in `1.0.0+build`.
+  return !isRegistryVersion(declared) && versionAdmission("0.0.0", declared) === null;
+}
+
+function otherSourceRefusal(name: string, declared: string): string {
+  return `the package "${name}" at "${declared}", which is not a registry version,`;
+}
+
+/**
+ * Refuse a built module that still imports a declared package from another
+ * source (`npm:other@1`, `workspace:*`). The import is about to become a
+ * registry specifier of the package's own name, which is a different package.
+ */
+export async function assertRegistryPackages(
+  code: string,
+  userPackages: ReadonlyMap<string, string>,
+): Promise<void> {
+  if (![...userPackages.values()].some(isOtherSource)) return;
+  for (const { n: specifier } of await parseImports(code)) {
+    if (typeof specifier !== "string") continue;
+    const name = packageNameOf(specifier);
+    const declared = userPackages.get(name);
+    if (declared !== undefined && isOtherSource(declared)) {
+      throw new Error(unsupportedMessage(otherSourceRefusal(name, declared)));
+    }
+  }
+}
+
 /** Names why a package the project declares cannot be rendered, if it cannot. */
 async function userPackageRefusal(
   sourceSnapshot: WorkerRenderProjectOptions["sourceSnapshot"],
@@ -261,18 +292,17 @@ async function userPackageRefusal(
   { name, declared, pinned }: { name: string; declared: string; pinned: boolean },
 ): Promise<string | undefined> {
   // Both an installed and a linked package load from the registry by name.
-  const linkable = isRegistryVersion(declared);
-  // A version with build metadata (`1.0.0+build`) loads only when installed.
-  if (!linkable && versionAdmission("0.0.0", declared) === null) {
-    return `the package "${name}" at "${declared}", which is not a registry version,`;
-  }
   if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) {
-    return linkable ? undefined : `the package "${name}" at "${declared}", which is not installed,`;
+    return isRegistryVersion(declared)
+      ? undefined
+      : `the package "${name}" at "${declared}", which is not installed,`;
   }
   if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
     return `the package "${name}", which uses React,`;
   }
   if (!pinned) return undefined;
+  // Nothing says which version of another source is installed.
+  if (isOtherSource(declared)) return otherSourceRefusal(name, declared);
   const directory = pathHelper.join(projectDir, "node_modules", name);
   const installed = (await readPackageManifest(sourceSnapshot, directory))?.version;
   return typeof installed === "string" && versionAdmission(installed, declared) !== false

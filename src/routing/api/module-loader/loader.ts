@@ -30,6 +30,7 @@ import {
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
+  assertRegistryPackages,
   BUNDLED_FRAMEWORK_SPECIFIERS,
   createWorkerRenderPlugin,
   selectRenderPackageSource,
@@ -2731,7 +2732,7 @@ function buildTranspiledModuleSourceUncached(options: {
                 allowedHosts,
                 lockfile: createLockfileManager(projectDir),
                 ...(workerRender
-                  ? { selectSource: selectRenderPackageSource, urlTarget: ESM_SH_REMOTE_TARGET }
+                  ? { selectSource: selectRenderPackageSource, target: ESM_SH_REMOTE_TARGET }
                   : {}),
               }),
             ]
@@ -2788,6 +2789,8 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`built handler ${projectModuleLabel(resolvedPath, projectDir)}`);
       const js = result.outputFiles?.[0]?.text ?? "export {}";
       logger.debug(`transpiled size ${js.length} bytes`);
+      // A compiled binary loads the installed files of a package instead.
+      if (workerRender && !compiledBinary) await assertRegistryPackages(js, userDeps);
 
       return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
         frameworkLinkage: frameworkLinkage === "host" ? "defer" : frameworkLinkage,

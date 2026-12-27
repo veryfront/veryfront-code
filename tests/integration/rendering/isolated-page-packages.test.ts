@@ -53,6 +53,11 @@ const PACKAGES: Record<string, string> = {
   "example-version@1.0.0": `export default "1.0.0";\n`,
   "example-version@2.0.0": `export default "2.0.0";\n`,
   "example-target@1.0.0": "",
+  "example-context@1.0.0": `import { createContext, useContext } from "react";
+const Context = createContext("missing");
+export const Provider = Context.Provider;
+export const useValue = () => useContext(Context);
+`,
   "example-portal@1.0.0":
     `import { createPortal } from "react-dom";\nexport const portal = createPortal;\n`,
   // A module the registry has already built names its React by path.
@@ -340,6 +345,38 @@ export default function Page() { return <p>{gfm("hello")}</p>; }
     });
   });
 
+  it("links one copy of a package imported by URL, at a version and by name", async () => {
+    const html = await renderHome({
+      "package.json": JSON.stringify({ dependencies: { "example-context": "1.0.0" } }),
+      "pages/index.tsx": `import { Provider } from "https://esm.sh/example-context@1.0.0";
+import { useValue as versioned } from "example-context@1.0.0";
+import { useValue as named } from "example-context";
+function Value() { return <p id="context">{versioned() + " " + named()}</p>; }
+export default function Page() { return <Provider value="provided"><Value /></Provider>; }
+`,
+    });
+    assertStringIncludes(html, '<p id="context">provided provided</p>');
+  });
+
+  it("renders a project file the import map puts in place of an installed package", async () => {
+    const html = await renderHome({
+      "deno.json": JSON.stringify({ imports: { "example-local": "./lib/local.ts" } }),
+      "lib/local.ts": `export default "local";\n`,
+      "node_modules/example-local/package.json": JSON.stringify({
+        name: "example-local",
+        version: "1.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/example-local/index.js": `export default "installed";\n`,
+      "package.json": JSON.stringify({ dependencies: { "example-local": "workspace:*" } }),
+      "pages/index.tsx": `import value from "example-local";
+export default function Page() { return <p id="local">{value}</p>; }
+`,
+    });
+    assertStringIncludes(html, '<p id="local">local</p>');
+  });
+
   it("refuses an installed alias of another package, naming it", async () => {
     const files = {
       "node_modules/example-gfm/package.json": JSON.stringify({
@@ -401,7 +438,7 @@ export default function Page() { return <p>{gfm("hello")}</p>; }
     );
     assertStringIncludes(
       String((error as Error).message),
-      'the package "example-gfm" at "workspace:*", which is not a registry version,',
+      'the package "example-gfm" at "workspace:*", which is not installed,',
     );
   });
 
