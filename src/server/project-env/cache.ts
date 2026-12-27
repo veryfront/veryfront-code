@@ -388,8 +388,8 @@ export class EnvironmentVariableCache {
     this.assertAdmission(normalizedScope.projectSlug);
 
     const controller = new AbortController();
-    const start = Promise.withResolvers<InflightEntry>();
-    const promise = start.promise.then((entry) => this.fetch(entry));
+    // Start after registration without resolving a promise with the scoped entry.
+    const promise = Promise.resolve().then(() => this.fetch(entry));
     const entry: InflightEntry = {
       controller,
       environmentId: normalizedScope.environmentId,
@@ -402,7 +402,6 @@ export class EnvironmentVariableCache {
     };
 
     this.addInflight(entry);
-    start.resolve(entry);
     return promise;
   }
 

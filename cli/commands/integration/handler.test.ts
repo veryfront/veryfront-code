@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VeryfrontError } from "veryfront/errors";
 import type { IntegrationClient } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
@@ -214,4 +215,68 @@ describe("integration CLI envelopes", () => {
     );
     assertEquals([clients, disposed], [0, 1]);
   });
+});
+
+describe("integration subcommand usage", () => {
+  for (
+    const [subcommand, suggestion] of [
+      [undefined, undefined],
+      ["lst", "list"],
+      ["tool", "tools"],
+      ["unrecognizable", undefined],
+    ] as const
+  ) {
+    it(`explains invalid subcommand ${subcommand ?? "(missing)"} before configuration`, async () => {
+      let resolutions = 0;
+      const error = await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: subcommand === undefined ? ["integration"] : ["integration", subcommand],
+          }, {
+            resolveConfig: () => {
+              resolutions++;
+              throw new Error("unexpected configuration resolution");
+            },
+          }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.message.includes("list, get, connections, tools, status, connect, call"),
+        true,
+      );
+      assertEquals(error.message.includes("veryfront integration --help"), true);
+      assertEquals(error.message.includes("Did you mean"), suggestion !== undefined);
+      if (suggestion) assertEquals(error.message.includes(`Did you mean ${suggestion}?`), true);
+      assertEquals(resolutions, 0);
+    });
+  }
+  for (const subcommand of ["list", "get", "connections", "tools", "status", "connect", "call"]) {
+    it(`continues to configuration for valid subcommand ${subcommand}`, async () => {
+      let resolutions = 0;
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: [
+              "integration",
+              subcommand,
+              ...(subcommand === "list"
+                ? []
+                : [subcommand === "call" ? "github__get_current_user" : "github"]),
+            ],
+          }, {
+            resolveConfig: () => {
+              resolutions++;
+              throw new Error("configuration reached");
+            },
+            registerSignals: () => () => {},
+          }),
+        Error,
+        "configuration reached",
+      );
+      assertEquals(resolutions, 1);
+    });
+  }
 });

@@ -71,6 +71,20 @@ export function getCompiledFrameworkReadPaths(): string[] {
 }
 
 /**
+ * Framework files a runner process started from source reads: the source a
+ * compiled worker may read too, and the extension the framework loads by
+ * computed name. A server run from source holds these in its module graph
+ * already, and a compiled binary embeds the extension.
+ */
+export function getSourceRunnerReadPaths(): string[] {
+  if (_isCompiledBinary) return [];
+  return normalizeReadPaths([
+    ...getCompiledFrameworkReadPaths(),
+    join(getFrameworkRootFromMeta(import.meta.url), "extensions", "ext-yaml"),
+  ]);
+}
+
+/**
  * Build scoped permissions for a project worker.
  *
  * - read: restricted to exact project roots and immutable framework source dirs

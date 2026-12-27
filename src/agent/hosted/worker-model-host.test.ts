@@ -34,6 +34,7 @@ import {
   enableHostModelProvider,
   type HostManagedModel,
 } from "../runtime/host-model-resolver.ts";
+import { runWithProjectRunInferenceCredential } from "../runtime/project-run-inference-credential.ts";
 import { scriptedModel } from "../runtime/model-runtime.test-helpers.ts";
 import { revokeModelRuntimeResolver } from "../runtime/model-transport.ts";
 import {
@@ -230,6 +231,25 @@ describe("host-managed models for a project worker", () => {
         managed.modelId,
         `veryfront-cloud/${SERVED_DEFAULT_MODEL_ID}`,
         "the host picks the served default",
+      );
+    });
+
+    it("uses a project run's inference credential and drops it with the request", async () => {
+      const host = await runWithProjectRunInferenceCredential(
+        "synthetic-run-token",
+        async () => {
+          const inRun = connect(stubModel(), { cloud: false });
+          const managed = await routed(inRun, { model: ROUTED_MODEL });
+          assertEquals(managed.modelId, ROUTED_MODEL, "the run's credential manages the model");
+          assertEquals(inRun.resolved, [], "the run's own resolver builds the model");
+          return inRun;
+        },
+      );
+      host.request.abort();
+      assertEquals(
+        JSON.stringify(host.answers).includes("synthetic-run-token"),
+        false,
+        "no answer may carry the run's credential",
       );
     });
 

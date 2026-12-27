@@ -10819,6 +10819,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api-keys/self": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get current API key
+     * @description Return the metadata and effective scopes of the API key used for this request, without its secret.
+     */
+    get: operations["getApiKeySelf"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/agent-runtimes/push-services": {
     parameters: {
       query?: never;
@@ -91451,7 +91471,9 @@ export interface operations {
   createApiKey: {
     parameters: {
       query?: never;
-      header?: never;
+      header?: {
+        "idempotency-key"?: string;
+      };
       path?: never;
       cookie?: never;
     };
@@ -91468,6 +91490,42 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Original creation metadata on replay. The secret is unavailable. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string | null;
+            /** Format: uuid */
+            user_id: string;
+            /** Format: uuid */
+            account_id?: string | null;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          };
+        };
+      };
       /** @description API key created successfully */
       201: {
         headers: {
@@ -91526,6 +91584,15 @@ export interface operations {
       };
       /** @description Not found */
       404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description The same Idempotency-Key is in progress or was used with different input */
+      409: {
         headers: {
           [name: string]: unknown;
         };
@@ -99735,6 +99802,166 @@ export interface operations {
       429: components["responses"]["RateLimited"];
       /** @description Server error */
       500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+    };
+  };
+  getApiKeySelf: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Calling API key metadata and effective scopes */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            project_id: string | null;
+            /** Format: uuid */
+            user_id: string;
+            /** Format: uuid */
+            account_id?: string | null;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            last_used_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at: string;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            revoked_at: string | null;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          } | {
+            /** Format: uuid */
+            id: string;
+            project_id: null;
+            user_id: null;
+            /** Format: uuid */
+            account_id: string;
+            name: string;
+            key_prefix: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            last_used_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            updated_at: string;
+            /** @enum {string} */
+            status: "active" | "expired" | "revoked";
+            /**
+             * Format: date-time
+             * @example 2026-01-01T00:00:00.123Z
+             */
+            revoked_at: string | null;
+            scopes: string[];
+            /**
+             * @description Personal keys act as their user across permitted accounts. Account-owned keys are restricted to account_id. Project keys are restricted to project_id.
+             * @enum {string}
+             */
+            scope: "account" | "project";
+          };
+        };
+      };
+      /** @description Bad request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Unauthorized */
+      401: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Forbidden */
+      403: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description API key not found */
+      404: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description Server error */
+      500: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/problem+json": components["schemas"]["Problem"];
+        };
+      };
+      /** @description internal: authentication state is temporarily unavailable and the request was not processed; retry shortly. */
+      503: {
         headers: {
           [name: string]: unknown;
         };

@@ -13,6 +13,7 @@ import {
 } from "./sandbox/project-runner-process.ts";
 import {
   getHostEnvBoolean,
+  isAgentIsolationEnabled,
   isWorkerIsolationEnabled,
   WORKER_ISOLATION_PROCESS_ENV,
 } from "./sandbox/worker-pool.ts";
@@ -27,11 +28,13 @@ import {
 export type ProjectExecution = "host" | "runner" | "refuse";
 
 /** A kind of project code that a runner process can serve. */
-export type RunnerSurface = "api-route";
+export type RunnerSurface = "api-route" | "project-run";
 
 /** Whether the isolation settings and this build send a surface to a worker. */
 const SURFACE_ISOLATED: Readonly<Record<RunnerSurface, () => boolean>> = {
   "api-route": () => isWorkerIsolationEnabled() && isIsolatedApiPreparationSupported(),
+  // Runs of the project's tasks and evals.
+  "project-run": () => isAgentIsolationEnabled() && isIsolatedApiPreparationSupported(),
 };
 
 /**

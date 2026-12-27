@@ -10,6 +10,7 @@
  * @module agent/hosted/worker-model-bridge
  */
 
+import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
 import {
   forgetReceivedVeryfrontCloudCatalog,
   registerReceivedCatalogScopeForModel,
@@ -108,6 +109,13 @@ function readString(record: Record<string, unknown>, key: string): string {
   return value;
 }
 
+/** Read the answer to a model operation, or throw the failure the host explained. */
+function readOperationAnswer(value: unknown): Record<string, unknown> {
+  const answer = readRecord(value);
+  if (Object.hasOwn(answer, "error")) throw deserializeWorkerError(answer.error);
+  return answer;
+}
+
 /** Reject as soon as `signal` aborts; the host is told separately. */
 function settleUnlessAborted<T>(pending: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return pending;
@@ -146,7 +154,7 @@ function createHostCallChannel(
     const cancel = () => void callHost({ op: "cancel", ref }).catch(() => {});
     signal?.addEventListener("abort", cancel, { once: true });
     try {
-      const answer = readRecord(
+      const answer = readOperationAnswer(
         await settleUnlessAborted(
           callHost({ op: "request", ref, modelId, operation, input, ...admitted }),
           signal,
@@ -181,7 +189,7 @@ function createHostCallChannel(
     try {
       while (true) {
         signal.throwIfAborted();
-        const frame = readRecord(
+        const frame = readOperationAnswer(
           await settleUnlessAborted(callHost({ op: "stream-read", streamId }), signal),
         );
         if (frame.done === true) {

@@ -182,6 +182,10 @@ const GUARDED_SURFACES: Record<
     surface: "Project run execution capability",
     guards: 5,
   },
+  "src/server/handlers/request/project-run/project-process.ts": {
+    surface: "Task and eval runs in a project worker",
+    guards: 1,
+  },
   "src/server/handlers/request/account-agent-protocol.ts": {
     surface:
       "Account-agent protocol version and dispatch admission on tenant-pinned or opted-in shared runtimes",

@@ -19,7 +19,7 @@ import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 const logger = rendererLogger.component("router-detection");
 
 // Re-export from app-route-resolver for backward compatibility
-export { getAppRouteEntity } from "./app-route-resolver.ts";
+export { appRouteExists, getAppRouteEntity } from "./app-route-resolver.ts";
 
 const ROUTER_DETECTION_CACHE_MAX_ENTRIES = 200;
 const ROUTER_DETECTION_CACHE_TTL_MS = 60_000;
