@@ -52,6 +52,7 @@ const PACKAGES: Record<string, string> = {
   "example-gfm@4.0.1": `export default function gfm(text) { return text.replaceAll("~", ""); }\n`,
   "example-version@1.0.0": `export default "1.0.0";\n`,
   "example-version@2.0.0": `export default "2.0.0";\n`,
+  "example-schema@1.0.0": `$ZOD\nexport default typeof z;\n`,
   "example-target@1.0.0": `export default "$TARGET";\n`,
   "example-react-target@1.0.0": `import { useState } from "react";
 /* $PATH */
@@ -84,14 +85,15 @@ const registry = ((input: string | URL | Request) => {
     return Promise.resolve(new Response("not found", { status: 404 }));
   }
   // Like a package whose Node build needs what the worker does not grant.
+  // The registry leaves a dependency out of the bundle when the query says so.
+  const external = (url.searchParams.get("external") ?? "").split(",");
   const code = PACKAGES[id]!
+    .replace("$ZOD", external.includes("zod") ? `import { z } from "zod";` : `const z = "zod";`)
     .replace("$TARGET", url.searchParams.get("target") ?? "")
     .replace("$PATH", pathname);
   const headers = { "content-type": "application/javascript; charset=utf-8" };
   if (pathname.endsWith(".mjs")) return Promise.resolve(new Response(code, { headers }));
-  const bundle = `/${id}/node${pathname.replaceAll("/", "-")}.mjs?target=${
-    url.searchParams.get("target")
-  }`;
+  const bundle = `/${id}/node${pathname.replaceAll("/", "-")}.mjs?${url.searchParams}`;
   return Promise.resolve(
     new Response(
       `export * from "${bundle}";\n` +
@@ -360,6 +362,39 @@ export default function Page() { return <p id="target">{remote() + " " + named()
 `,
     });
     assertStringIncludes(html, '<p id="target">node node</p>');
+  });
+
+  it("renders a package that depends on zod when the project does not declare it", async () => {
+    const html = await renderHome({
+      "pages/index.tsx": `import schema from "https://esm.sh/example-schema@1.0.0";
+export default function Page() { return <p id="schema">{schema}</p>; }
+`,
+    });
+    assertStringIncludes(html, '<p id="schema">string</p>');
+  });
+
+  it("refuses data functions that use an installed package at another version", async () => {
+    const files = {
+      "node_modules/example-gfm/package.json": JSON.stringify({
+        name: "example-gfm",
+        version: "4.0.2",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/example-gfm/index.js": `export default (text) => text;\n`,
+      "pages/index.tsx": `import gfm from "example-gfm";
+export function getServerData() { return { props: { text: gfm("hello") } }; }
+export default function Page({ text }) { return <p>{text}</p>; }
+`,
+    };
+    const error = await assertRejects(() =>
+      renderHome(files, pinned({ react: REACT_DEFAULT_VERSION, "example-gfm": "4.0.1" }))
+    ) as Error & { slug?: string };
+    assertStringIncludes(
+      error.message,
+      'the package "example-gfm" at "4.0.1" with "4.0.2" installed',
+    );
+    assertStringIncludes(error.message, "the page fails closed");
   });
 
   it("counts a package that uses React once against the build's dependencies", async () => {

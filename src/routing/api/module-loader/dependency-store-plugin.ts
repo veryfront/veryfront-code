@@ -152,10 +152,15 @@ export interface RenderTargets {
 
 const REACT_IMPORT = /^react(?:-dom)?(?:\/|$)/;
 
-/** The one spelling of a render build's query for a target. */
-function renderQuery(query: string, target: string): string {
+/**
+ * The one spelling of a render build's query for a target. A page's module can
+ * import `zod` only when the project declares it, so without that a package
+ * that depends on it keeps its own copy.
+ */
+function renderQuery(query: string, target: string, declaresZod: boolean): string {
   const params = new URLSearchParams(query);
   const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
+  if (!declaresZod) external.delete("zod");
   // The registry source always leaves these out, whether or not a URL says so.
   external.add("react").add("react-dom");
   params.set("external", Array.from(external).sort(byCodeUnit).join(","));
@@ -215,10 +220,12 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   async function loadBuild(request: DependencyRequest): Promise<DependencyEntry> {
     if (!options.renderTargets) return await store.load(request);
     const { react, other } = options.renderTargets;
-    const entry = await store.load({ ...request, query: renderQuery(request.query, other) });
+    const queryFor = (target: string) =>
+      renderQuery(request.query, target, declaredDependencies.has("zod"));
+    const entry = await store.load({ ...request, query: queryFor(other) });
     const imports = await parseImports(entry.code);
     return imports.some(({ n }) => n !== undefined && REACT_IMPORT.test(n))
-      ? await store.load({ ...request, query: renderQuery(request.query, react) })
+      ? await store.load({ ...request, query: queryFor(react) })
       : entry;
   }
 

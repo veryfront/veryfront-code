@@ -34,6 +34,7 @@ import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
 import {
   assertRegistryPackages,
   BUNDLED_FRAMEWORK_SPECIFIERS,
+  createPinnedDataPackagesPlugin,
   createWorkerRenderPlugin,
   selectRenderPackageSource,
 } from "./worker-render-plugin.ts";
@@ -2653,6 +2654,11 @@ function buildTranspiledModuleSourceUncached(options: {
       // A data build resolves a non-relative import only once its data
       // functions are seen to use it (see createDataGraphPlugin).
       const resolvedDataImports = new Set<string>();
+      // The import map plugin does not see a package loaded natively.
+      const isProjectFile = (args: OnResolveArgs, name: string): boolean => {
+        const target = commonJSDeps.has(name) ? null : importMapTarget(denoImports, config, args);
+        return !!target && !URL_SCHEME_SPECIFIER.test(target);
+      };
       const request: BundleOptions = {
         bundle: true,
         write: false,
@@ -2689,6 +2695,16 @@ function buildTranspiledModuleSourceUncached(options: {
                 resolvedDataImports,
                 createEffectImportReader(sourceSnapshot, projectDir),
               ),
+              ...(renderDependencies
+                ? [
+                  createPinnedDataPackagesPlugin({
+                    projectDir,
+                    sourceSnapshot,
+                    userPackages: userDeps,
+                    isProjectFile,
+                  }),
+                ]
+                : []),
             ]
             : []),
           ...(workerRender
@@ -2699,13 +2715,7 @@ function buildTranspiledModuleSourceUncached(options: {
                 stylesheets: renderStylesheets,
                 userPackages: userDeps,
                 pinned: renderDependencies !== undefined,
-                // The import map plugin does not see a package loaded natively.
-                isProjectFile: (args, name) => {
-                  const target = commonJSDeps.has(name)
-                    ? null
-                    : importMapTarget(denoImports, config, args);
-                  return !!target && !URL_SCHEME_SPECIFIER.test(target);
-                },
+                isProjectFile,
               }),
             ]
             : []),

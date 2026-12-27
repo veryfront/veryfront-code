@@ -70,6 +70,7 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
+import { unsupportedImportRefusal } from "../isolated-worker-render.ts";
 import { assertHostPageRenderingAllowed } from "../ssr-isolation-gate.ts";
 import {
   assertIsolatedRenderSupported,
@@ -585,6 +586,8 @@ export class RenderPipeline {
         adapter: this.config.adapter,
         config: this.config.config,
         dependencies,
+      }).catch((error: unknown) => {
+        throw unsupportedImportRefusal(error) ?? error;
       });
     if (this.config.mode === "development") return prepare();
 

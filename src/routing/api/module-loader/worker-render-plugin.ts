@@ -183,6 +183,8 @@ export interface WorkerRenderProjectOptions {
   isProjectFile?: (args: OnResolveArgs, name: string) => boolean;
 }
 
+const PACKAGE_IMPORT = /^(?:@[^/]+\/)?[^./@#][^/]*/;
+
 /** React entry points a package can depend on. */
 const REACT_PACKAGES: ReadonlySet<string> = new Set(["react", "react-dom", "preact"]);
 /** Packages walked per question before the answer is "assume it does". */
@@ -302,7 +304,18 @@ async function userPackageRefusal(
   if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
     return `the package "${name}", which uses React,`;
   }
-  if (!pinned) return undefined;
+  return pinned
+    ? await installedVersionRefusal(sourceSnapshot, projectDir, name, declared)
+    : undefined;
+}
+
+/** Names an installed package whose version is not the pinned one. */
+async function installedVersionRefusal(
+  sourceSnapshot: WorkerRenderProjectOptions["sourceSnapshot"],
+  projectDir: string,
+  name: string,
+  declared: string,
+): Promise<string | undefined> {
   // Nothing says which version of another source is installed.
   if (isOtherSource(declared)) return otherSourceRefusal(name, declared);
   const directory = pathHelper.join(projectDir, "node_modules", name);
@@ -310,6 +323,37 @@ async function userPackageRefusal(
   return typeof installed === "string" && versionAdmission(installed, declared) !== false
     ? undefined
     : `the package "${name}" at "${declared}" with "${installed}" installed`;
+}
+
+/**
+ * Refuses a pinned page's data build when its data functions use an installed
+ * package at another version, as the page's own build does.
+ */
+export function createPinnedDataPackagesPlugin(
+  options: Required<
+    Pick<
+      WorkerRenderProjectOptions,
+      "projectDir" | "sourceSnapshot" | "userPackages" | "isProjectFile"
+    >
+  >,
+): Plugin {
+  const { isProjectFile, projectDir, sourceSnapshot, userPackages } = options;
+  return {
+    name: "vf-pinned-data-packages",
+    setup(build): void {
+      build.onResolve(
+        { filter: PACKAGE_IMPORT },
+        wrapWithCurrentContext(async (args: OnResolveArgs) => {
+          const name = packageNameOf(args.path);
+          const declared = userPackages.get(name);
+          if (declared === undefined || isProjectFile(args, name)) return undefined;
+          if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) return undefined;
+          const what = await installedVersionRefusal(sourceSnapshot, projectDir, name, declared);
+          return what === undefined ? undefined : unsupported(what);
+        }),
+      );
+    },
+  };
 }
 
 interface PendingPackage {
@@ -470,7 +514,7 @@ export function createWorkerRenderPlugin(
       const { isProjectFile, pinned = false, projectDir, sourceSnapshot } = stylesheetOptions;
       const refusals = new Map<string, Promise<string | undefined>>();
       build.onResolve(
-        { filter: /^(?:@[^/]+\/)?[^./@#][^/]*/ },
+        { filter: PACKAGE_IMPORT },
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
           if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
           const name = packageNameOf(args.path);
