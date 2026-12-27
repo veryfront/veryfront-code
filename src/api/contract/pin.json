@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "c319ac70cb304bfc18964080489c11e36a3badd1b59ab50e1d6397ebc9cbfb57",
+  "sha256": "fd533bfff0e5752510ca430963b8daac75bd069c51b102a1794ed8fbca1d184a",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -43,13 +43,5 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
     "change": "Apply only the optional exact name query parameter on listEnvironments."
-  },
-  "runsAccountFilter": {
-    "repository": "veryfront/veryfront-api",
-    "pullRequest": 10457,
-    "commit": "6eb570e9de17e6b1c147b8cc4127969c0c9bd1d7",
-    "path": "src/api/contracts/generated/openapi.sdk.json",
-    "sourceSha256": "deb6ac245725452f8b7a03c95adabffad4b14242926dea42e7a00e007da8d3b6",
-    "change": "Apply only the optional account_id query parameter on listing runs across projects."
   }
 }

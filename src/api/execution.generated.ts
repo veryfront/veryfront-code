@@ -1672,7 +1672,6 @@ export function createExecutionApi(config: ApiConfig) {
             { "name": "trigger_id", "in": "query", "required": false },
             { "name": "project_id", "in": "query", "required": false },
             { "name": "conversation_id", "in": "query", "required": false },
-            { "name": "account_id", "in": "query", "required": false },
           ],
           "bodyRequired": false,
           "media": [],

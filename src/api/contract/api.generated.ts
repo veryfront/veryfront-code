@@ -51765,8 +51765,6 @@ export interface operations {
         project_id?: string;
         /** @description Restrict accessible runs to this conversation; filters intersect and never grant access. */
         conversation_id?: string;
-        /** @description Restrict accessible runs to this account's projects; filters intersect and never grant access. */
-        account_id?: string;
       };
       header?: never;
       path?: never;
