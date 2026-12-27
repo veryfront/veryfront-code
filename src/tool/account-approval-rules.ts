@@ -4,6 +4,8 @@
  * names who approves: only the tool's code does.
  */
 import { AGENT_ERROR, PERMISSION_DENIED } from "#veryfront/errors";
+import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
+import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   createToolApprovalRefusal,
@@ -28,6 +30,9 @@ const MAX_ACCOUNT_RULES = 100;
 const RULES_FRESH_MS = 30_000;
 
 const objectFreeze = Object.freeze;
+const objectCreate = Object.create;
+const objectAssign = Object.assign;
+const NativePromise = Promise;
 const objectHasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
@@ -79,10 +84,30 @@ export function accountRulesOnlyGate(owner: AccountRulesCarrier): ToolApprovalGa
  */
 export function readAccountApprovalRules(
   gate: unknown,
+  signal?: AbortSignal,
 ): Promise<readonly AccountApprovalRule[] | undefined> | undefined {
   if (typeof gate !== "function") return undefined;
   const read = readers.get(gate);
-  return read ? readRules(read) : undefined;
+  if (!read) return undefined;
+  return signal ? untilAborted(readRules(read), signal) : readRules(read);
+}
+
+/** `reading`, or the signal's reason as soon as the run ends. The read itself is shared, so it goes on for others. */
+function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new NativePromise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    void (async () => {
+      try {
+        resolve(await reading);
+      } catch (error) {
+        reject(error);
+      } finally {
+        signal.removeEventListener("abort", onAbort);
+      }
+    })();
+  });
 }
 
 /** `await`, never `.then()`: project code in this process can replace `Promise.prototype.then`. */
@@ -101,7 +126,7 @@ export function refuseUnnamedAccountApproval(
   toolName: string,
   policy: ToolApprovalPolicy,
 ): ToolApprovalRefusal | undefined {
-  if (policy.approvers !== undefined) return undefined;
+  if (objectHasOwn(policy, "approvers") && policy.approvers !== undefined) return undefined;
   return createToolApprovalRefusal(
     toolName,
     "denied",
@@ -141,12 +166,23 @@ function ownRecord(value: unknown, key: string): Record<string, unknown> {
   return field as Record<string, unknown>;
 }
 
+/** A frozen record that reads nothing from `Object.prototype`, which project code in this process can change. */
+function record<T extends object>(fields: T): T {
+  return objectFreeze(objectAssign(objectCreate(null), fields));
+}
+
+/** `values`, frozen, and never taken for a promise when it is awaited. */
+function plainList<T>(values: T[]): readonly T[] {
+  defineOwnDataProperty(values, "then", undefined, { enumerable: false });
+  return objectFreeze(values);
+}
+
 function readTools(value: unknown): readonly string[] {
   if (!isArray(value) || value.length === 0) unreadable();
   const tools: string[] = [];
   for (let index = 0; index < value.length; index++) {
     if (typeof value[index] !== "string") unreadable();
-    tools[index] = value[index];
+    pushPrivateArray(tools, value[index]);
   }
   return objectFreeze(tools);
 }
@@ -157,11 +193,11 @@ function readTools(value: unknown): readonly string[] {
  */
 function readRequirement(requires: Record<string, unknown>): ToolApprovalPolicy {
   const quorum = objectHasOwn(requires, "quorum") ? requires.quorum : undefined;
-  if (quorum === undefined || quorum === null) return objectFreeze({});
+  if (quorum === undefined || quorum === null) return record({});
   if (
     typeof quorum !== "number" || !isInteger(quorum) || quorum < 1 || quorum > MAX_RULE_QUORUM
   ) unreadable();
-  return objectFreeze(quorum === 1 ? {} : { quorum });
+  return record(quorum === 1 ? {} : { quorum });
 }
 
 /** @internal The rules in the platform's answer. An answer that cannot be read throws; it never means "no rules". */
@@ -172,13 +208,16 @@ export function parseAccountApprovalRules(body: unknown): readonly AccountApprov
   for (let index = 0; index < data.length; index++) {
     // A matcher this version does not know is left out, so the rule covers more calls, never fewer.
     const match = ownRecord(data[index], "match");
-    rules[index] = objectFreeze({
-      ...(objectHasOwn(match, "tools") ? { tools: readTools(match.tools) } : {}),
-      ...(objectHasOwn(match, "destructive") && match.destructive === true
-        ? { destructive: true as const }
-        : {}),
-      policy: readRequirement(ownRecord(data[index], "requires")),
-    });
+    pushPrivateArray<AccountApprovalRule>(
+      rules,
+      record({
+        ...(objectHasOwn(match, "tools") ? { tools: readTools(match.tools) } : {}),
+        ...(objectHasOwn(match, "destructive") && match.destructive === true
+          ? { destructive: true as const }
+          : {}),
+        policy: readRequirement(ownRecord(data[index], "requires")),
+      }),
+    );
   }
-  return objectFreeze(rules);
+  return plainList(rules);
 }

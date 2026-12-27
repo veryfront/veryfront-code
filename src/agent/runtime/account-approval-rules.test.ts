@@ -371,6 +371,66 @@ describe("account approval rules on a call", () => {
     assertEquals(ran, ["delete_file"]);
   });
 
+  it("keeps the project's approvers of a catalog approval apart from an MCP policy's", async () => {
+    const name = "persona__label_transaction";
+    for (const projectApproves of [true, false]) {
+      const ran: string[] = [];
+      const asked: Parameters<ToolApprovalGate>[0][] = [];
+      const requestToolApproval: ToolApprovalGate = (request) => {
+        asked.push(request);
+        const approved = request.policy.approvers !== undefined || projectApproves;
+        return Promise.resolve({ approved, outcome: approved ? "approved" : "denied" });
+      };
+      const source = markTrustedPlatformSource(
+        wrapRemoteToolSourceWithMcpPolicy(remoteSource(name, ran), {
+          approval: "always",
+          approvalPolicy: admins,
+        }),
+      );
+      await executeConfiguredTool(
+        name,
+        {},
+        { [name]: true },
+        { toolCallId: "call-1", requestToolApproval },
+        [name],
+        [source],
+      );
+      assertEquals(
+        asked.map(({ policy }) => policy.approvers !== undefined),
+        projectApproves ? [false, true] : [false],
+      );
+      assertEquals(ran, projectApproves ? [name] : []);
+    }
+  });
+
+  it("stops waiting for the rules when the run is cancelled", async () => {
+    let answer = () => {};
+    const run = new AbortController();
+    const requestToolApproval = createInputRequestApprovalGate({
+      apiUrl: "http://api.test",
+      authToken: "run-token",
+      runId: RUN_ID,
+      fetch: () =>
+        new Promise((resolve) => {
+          answer = () => resolve(rules()());
+        }),
+    });
+    const { tools, ran } = payTool();
+    const call = executeConfiguredTool("pay_invoice", { amount: 5 }, tools, {
+      toolCallId: "call-1",
+      requestToolApproval,
+      abortSignal: run.signal,
+    });
+    run.abort(new Error("run cancelled"));
+    // The platform has not answered yet, so only the cancellation can end the call.
+    let ended: unknown;
+    call.catch((error) => ended = error);
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+    answer();
+    assertEquals(ended instanceof Error && ended.message, "run cancelled");
+    assertEquals(ran, []);
+  });
+
   it("asks for the quorum of a rule that matched a renamed tool by its own name", async () => {
     const run = platformRun(rules(PAY_RULE));
     const { tools } = payTool({ approval: admins });

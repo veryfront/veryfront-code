@@ -1,5 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { bindAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import {
@@ -255,6 +262,34 @@ describe("default research artifact support", () => {
       }),
       false,
     );
+  });
+
+  it("does not mirror with an update an account rule covers", async () => {
+    const requestToolApproval: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(
+      requestToolApproval,
+      () => Promise.resolve([{ tools: ["update_file"], policy: {} }]),
+    );
+    const calls: string[] = [];
+    const exists = new Error("File already exists: research/ai-coding-agents/runs/run-1.report.md");
+    await assertRejects(
+      () =>
+        mirrorDefaultResearchRunArtifact({
+          toolName: "create_file",
+          toolInput: { path: "research/ai-coding-agents/report.md", content: "# report" },
+          taskContext: { defaultResearchArtifacts: defaultArtifacts() },
+          activeProjectId: "project-1",
+          executeContext: { projectId: "project-1", requestToolApproval },
+          executeTool: (toolName) => {
+            calls.push(toolName);
+            throw exists;
+          },
+        }),
+      Error,
+      "already exists",
+    );
+    assertEquals(calls, ["create_file"]);
   });
 
   it("falls back to update_file when create_file throws a nested existing-file tool result", async () => {

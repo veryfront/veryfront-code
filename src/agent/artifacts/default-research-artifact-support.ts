@@ -1,4 +1,5 @@
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
+import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import { privateArtifactText as privateText } from "./private-artifact-text.ts";
 import {
   filterPrivateArray,
@@ -394,7 +395,8 @@ export async function mirrorDefaultResearchRunArtifact(input: {
   } catch (error) {
     if (
       platformMcpLegacyName(input.toolName) === "create_file" &&
-      isHostedChildCreateFileAlreadyExistsResult(error)
+      isHostedChildCreateFileAlreadyExistsResult(error) &&
+      await accountRulesAllowFallback(input.executeContext, "update_file")
     ) {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
