@@ -287,7 +287,7 @@ async function loadResolvedErrorPage<T>(
     const page = await load(fullPath);
     if (page) await setCachedPath(cacheKey, fullPath);
     return page;
-  } catch (_) {
+  } catch {
     // A resolution or load failure does not establish that the page is absent.
     return null;
   }
