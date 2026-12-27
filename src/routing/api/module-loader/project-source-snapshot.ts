@@ -149,12 +149,20 @@ export async function createProjectSourceSnapshot(
   const snapshots = new Map<string, Promise<string>>();
   let failedRead = false;
 
-  /** A build may go on without a file, for example with the next candidate path. */
-  async function recordFailure<T>(read: () => Promise<T>): Promise<T> {
+  /**
+   * Notes a failed read. A build may go on without a file, for example with the
+   * next candidate path.
+   */
+  async function recordFailure<T>(
+    read: () => Promise<T>,
+    isContentError: (error: unknown) => boolean = () => false,
+  ): Promise<T> {
     try {
       return await read();
     } catch (error) {
-      if (!isNotFoundError(error) && !isDirectoryError(error)) failedRead = true;
+      if (!isNotFoundError(error) && !isDirectoryError(error) && !isContentError(error)) {
+        failedRead = true;
+      }
       throw error;
     }
   }
@@ -201,16 +209,12 @@ export async function createProjectSourceSnapshot(
         adapter.fs,
         "Project source snapshot",
       );
-      const contents = boundedReader.readUtf8(
-        readPath,
-        maximumBytes,
-        label,
-      ).then((result) => result.content, (error) => {
+      const contents = recordFailure(
+        async () => (await boundedReader.readUtf8(readPath, maximumBytes, label)).content,
         // The reader names the label when it does not accept the contents. A
         // network failure can be a TypeError too.
-        if (error instanceof TypeError && error.message.startsWith(label)) throw error;
-        return recordFailure(() => Promise.reject(error));
-      });
+        (error) => error instanceof TypeError && error.message.startsWith(label),
+      );
       snapshots.set(readPath, contents);
       try {
         return await contents;
