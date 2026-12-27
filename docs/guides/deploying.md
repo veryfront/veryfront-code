@@ -130,6 +130,10 @@ be ready. A timeout does not establish build failure. Check the existing
 release's build state before you run Deploy again, because another Deploy
 creates a new release.
 
+Use the exact environment name, including case. If multiple environments share
+that name, `veryfront deploy` and connected `veryfront dev` report the number of
+matches and stop. Rename duplicates before you retry.
+
 For a named nonproduction environment:
 
 ```bash

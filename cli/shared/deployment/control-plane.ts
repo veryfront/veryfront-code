@@ -335,9 +335,11 @@ export function createHttpDeployControlPlane(
 
     async getEnvironment(reference, name) {
       let cursor: string | undefined;
+      let match: WireEnvironment | undefined;
+      let count = 0;
 
       do {
-        const params: Record<string, string> = { limit: "100" };
+        const params: Record<string, string> = { limit: "100", name };
         if (cursor) params.cursor = cursor;
 
         const response = await client.get<ListEnvironmentsResponse>(
@@ -345,13 +347,23 @@ export function createHttpDeployControlPlane(
           params,
         );
 
-        const found = response.data.find((environment) => environment.name === name);
-        if (found) return normalizeEnvironment(found);
+        // Older APIs can ignore the filter. Check every page before choosing a target.
+        for (const environment of response.data) {
+          if (environment.name !== name) continue;
+          match = environment;
+          count++;
+        }
 
         cursor = response.page_info?.next;
       } while (cursor);
 
-      return null;
+      if (count > 1) {
+        const quotedName = JSON.stringify(name);
+        throw new Error(
+          `Found ${count} environments named ${quotedName}. Choose a unique environment name.`,
+        );
+      }
+      return match ? normalizeEnvironment(match) : null;
     },
 
     async createRelease(reference, input) {
