@@ -64,11 +64,15 @@ export async function replaceProjectSkills(
  *
  * Only the skill registry changes, as one atomic generation for the current
  * project scope. Agents are neither registered nor returned. Agents defined in
- * code are not read, so they take no part in the duplicate id check.
+ * code are not read, so they take no part in the duplicate id check: the skills
+ * of a markdown agent that shares its id with one of them are registered.
+ * Agents of different directories whose skills would take the same ids are
+ * reported, and the first one keeps them.
  *
  * A file that cannot be parsed is reported in `errors` and does not hide the
  * others. A file or directory that cannot be read ends the discovery with a
- * `DiscoveryUnavailableError`, and the previous generation stays.
+ * `DiscoveryUnavailableError`, and the previous generation stays. Inside a
+ * caller's own registry transaction, the caller must let that error end it.
  */
 export async function discoverProjectSkills(
   config: ProjectSkillDiscoveryConfig,

@@ -13,7 +13,7 @@ import { ensureError } from "#veryfront/errors";
 import { parseSkillFrontmatter, validateSkillFileMetadata } from "#veryfront/skill/parser.ts";
 import { SKILL_MD_FILENAME } from "#veryfront/skill/types.ts";
 import type { Skill } from "#veryfront/skill";
-import { readProjectSource } from "../file-discovery.ts";
+import { projectPathExists, readProjectSource } from "../file-discovery.ts";
 import { DiscoveryUnavailableError, type FileDiscoveryContext } from "../types.ts";
 
 const logger = agentLogger.component("skill-discovery");
@@ -26,6 +26,12 @@ interface SkillDiscoveryError {
 interface SkillDiscoveryResult {
   skills: Map<string, Skill>;
   errors: SkillDiscoveryError[];
+}
+
+/** Without an adapter, a lenient lookup uses the runtime's own filesystem layer. */
+async function skillPathExists(path: string, context: FileDiscoveryContext): Promise<boolean> {
+  if (context.fsAdapter || context.abortOnReadError) return await projectPathExists(path, context);
+  return await exists(path);
 }
 
 /**
@@ -45,10 +51,7 @@ export async function discoverSkills(
   const { fsAdapter } = context;
 
   // Check if directory exists
-  const dirExists = await readProjectSource(
-    context,
-    () => fsAdapter ? fsAdapter.exists(dir) : exists(dir),
-  );
+  const dirExists = await skillPathExists(dir, context);
 
   if (!dirExists) {
     if (verbose) {
@@ -71,10 +74,7 @@ export async function discoverSkills(
 
     try {
       // Check if SKILL.md exists
-      const mdExists = await readProjectSource(
-        context,
-        () => fsAdapter ? fsAdapter.exists(skillMdPath) : exists(skillMdPath),
-      );
+      const mdExists = await skillPathExists(skillMdPath, context);
 
       if (!mdExists) {
         if (verbose) {

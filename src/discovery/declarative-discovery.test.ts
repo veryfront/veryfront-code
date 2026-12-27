@@ -125,16 +125,19 @@ describe("discovery/declarative-discovery", () => {
   });
 
   describe("when the source cannot be read", () => {
-    const failing = (operation: "exists" | "readFile" | "readDir", path: string) => {
+    // As in an adapter for remote source, `exists` hides the failed lookup.
+    const failing = (operation: "stat" | "readFile" | "readDir", path: string) => {
       const adapter = createSkillTestAdapter(PROJECT_FILES);
       const refuse = (current: string) => {
         if (current === path) throw new Error("source unavailable");
       };
       return {
         ...adapter,
-        exists: async (current: string) => {
-          if (operation === "exists") refuse(current);
-          return await adapter.exists(current);
+        exists: async (current: string) =>
+          !(operation === "stat" && current === path) && await adapter.exists(current),
+        stat: async (current: string) => {
+          if (operation === "stat") refuse(current);
+          return await adapter.stat(current);
         },
         readFile: async (current: string) => {
           if (operation === "readFile") refuse(current);
@@ -149,15 +152,15 @@ describe("discovery/declarative-discovery", () => {
 
     for (
       const [operation, path] of [
-        ["exists", "/project/skills"],
+        ["stat", "/project/skills"],
         ["readDir", "/project/skills"],
-        ["exists", "/project/skills/triage/SKILL.md"],
+        ["stat", "/project/skills/triage/SKILL.md"],
         ["readFile", "/project/skills/triage/SKILL.md"],
-        ["exists", "/project/agents"],
+        ["stat", "/project/agents"],
         ["readDir", "/project/agents"],
-        ["exists", "/project/agents/researcher/AGENT.md"],
+        ["stat", "/project/agents/researcher/AGENT.md"],
         ["readFile", "/project/agents/researcher/AGENT.md"],
-        ["exists", "/project/agents/researcher/SKILL.md"],
+        ["stat", "/project/agents/researcher/SKILL.md"],
         ["readDir", "/project/agents/researcher/skills"],
         ["readFile", "/project/agents/researcher/skills/cite/SKILL.md"],
       ] as const
