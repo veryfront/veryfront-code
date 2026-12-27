@@ -13,7 +13,10 @@ import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { isErroredToolExecutionResult, type RemoteToolSource } from "#veryfront/tool";
 import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
-import { isHostedChildCreateFileAlreadyExistsResult } from "../hosted/child-artifact-support.ts";
+import {
+  isApprovalRefusal,
+  isHostedChildCreateFileAlreadyExistsResult,
+} from "../hosted/child-artifact-support.ts";
 import {
   buildDefaultResearchArtifactPathReminder,
   buildDefaultResearchArtifactPaths,
@@ -381,6 +384,9 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     return;
   }
 
+  // The copy is a write of its own that nobody was asked about, so an account rule on the tool leaves it out.
+  if (!await accountRulesAllowFallback(input.executeContext, input.toolName)) return;
+
   const mirroredInput: Record<string, unknown> = {
     ...input.toolInput,
     [pathFieldOf(input.toolInput)]: canonicalRunPath,
@@ -436,7 +442,10 @@ export function createDefaultResearchRunArtifactMirrorHandler(input: {
     context?: Record<string, unknown>;
   }): Promise<void> => {
     const remoteToolSource = input.remoteToolSource;
-    if (!remoteToolSource || isErroredToolExecutionResult(request.result)) {
+    if (
+      !remoteToolSource || isErroredToolExecutionResult(request.result) ||
+      isApprovalRefusal(request.result)
+    ) {
       return;
     }
 

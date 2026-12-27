@@ -106,6 +106,7 @@ import {
 import {
   accountRulesPolicy,
   HARMLESS,
+  ownAnnotations,
   type ToolHints,
   uncoveredByWrapperApproval,
 } from "./account-rules-policy.ts";
@@ -289,7 +290,7 @@ async function executeLocalWrapper(
                   uncoveredByWrapperApproval(
                     accountRules,
                     names,
-                    definition?.annotations,
+                    ownAnnotations(definition),
                     covering,
                   )
                 ) {
@@ -1220,7 +1221,7 @@ async function executeConfiguredToolImplementation(
     const trusted = hasTrustedHostToolProvenance(tool);
     const provenance = getRemoteToolProvenance(tool);
     const ruled = policyUnderRules(
-      tool.mcp?.annotations,
+      ownAnnotations(tool.mcp),
       trusted,
       [tool.id, provenance],
       isFrameworkChildRunTool(tool),
@@ -1277,7 +1278,7 @@ async function executeConfiguredToolImplementation(
       await findDefinition();
     }
     const trusted = source !== undefined && hasTrustedPlatformSource(source);
-    const { policy: rulePolicy, byAccount } = policyUnderRules(definition?.annotations, trusted);
+    const { policy: rulePolicy, byAccount } = policyUnderRules(ownAnnotations(definition), trusted);
     const registration = definition?.registeredMcpServer;
     const catalogApproval = checkCatalog &&
       catalogApprovalRequired(toolName, definition?.parameters);

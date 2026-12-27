@@ -264,6 +264,41 @@ describe("default research artifact support", () => {
     );
   });
 
+  it("mirrors neither a refused write nor one an account rule covers", async () => {
+    const requestToolApproval: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(
+      requestToolApproval,
+      () => Promise.resolve([{ tools: ["create_file"], policy: {} }]),
+    );
+    const refused = { status: "not_approved", outcome: "denied", message: "No." };
+    const written = { path: "research/ai-coding-agents/report.md" };
+    for (
+      const [result, context, copies] of [
+        [written, {}, 1],
+        [refused, {}, 0],
+        [written, { requestToolApproval }, 0],
+      ] as const
+    ) {
+      const calls: string[] = [];
+      await createDefaultResearchRunArtifactMirrorHandler({
+        taskContext: { defaultResearchArtifacts: defaultArtifacts() },
+        remoteToolSource: {
+          executeTool: (toolName) => {
+            calls.push(toolName);
+            return Promise.resolve({});
+          },
+        },
+      })({
+        toolName: "create_file",
+        input: { path: "research/ai-coding-agents/report.md", content: "# report" },
+        result,
+        context: { projectId: "project-1", ...context },
+      });
+      assertEquals(calls.length, copies);
+    }
+  });
+
   it("does not mirror with an update an account rule covers", async () => {
     const requestToolApproval: ToolApprovalGate = () =>
       Promise.resolve({ approved: true, outcome: "approved" });

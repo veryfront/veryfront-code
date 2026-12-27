@@ -14,6 +14,7 @@ import { combineToolApprovalPolicies, type ToolApprovalPolicy } from "#veryfront
 import { agentToolApprovalPolicy } from "../tool-approval-rules.ts";
 
 const objectFreeze = Object.freeze;
+const objectHasOwn = Object.hasOwn;
 
 export type ToolHints = { readOnlyHint?: unknown; destructiveHint?: unknown };
 
@@ -37,6 +38,19 @@ const HARMLESS_PLATFORM_TOOLS = createPrivateSet([
   "invoke_agent",
   "veryfront__invoke_agent",
 ]);
+/** A tool's own annotations, never ones project code put on every object. */
+export function ownAnnotations(
+  definition: { annotations?: ToolHints } | undefined,
+): ToolHints | undefined {
+  return definition !== undefined && objectHasOwn(definition, "annotations")
+    ? definition.annotations
+    : undefined;
+}
+
+function ownQuorum(policy: ToolApprovalPolicy): number {
+  return objectHasOwn(policy, "quorum") ? policy.quorum ?? 1 : 1;
+}
+
 /** The hints of a call that changes nothing itself. */
 export const HARMLESS: ToolHints = objectFreeze({ readOnlyHint: true });
 /** The tools of an agent's `delegates`, which start a child agent as `invoke_agent` does. */
@@ -97,12 +111,12 @@ export function uncoveredByWrapperApproval(
   if (accountRulesPolicy(rules, names, HARMLESS, true)) return true;
   const required = accountRulesPolicy(rules, names, annotations, true);
   return required !== undefined &&
-    (approved === undefined || (approved.quorum ?? 1) < (required.quorum ?? 1));
+    (approved === undefined || ownQuorum(approved) < ownQuorum(required));
 }
 
 /**
- * Whether the host may finish a call with `toolName` instead of the tool that was called. Not when an account rule
- * covers that tool: the approval, if any, was given for the other one.
+ * Whether the host may itself call `toolName` to finish or copy what another call did. Not when an account rule covers
+ * it: the approval, if any, was given for that other call.
  */
 export async function accountRulesAllowFallback(
   context: { requestToolApproval?: unknown; abortSignal?: AbortSignal } | undefined,

@@ -6,6 +6,10 @@
 import { AGENT_ERROR, PERMISSION_DENIED } from "#veryfront/errors";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
+import {
+  createPrivateDeferred,
+  observePrivatePromise,
+} from "#veryfront/security/private-promise.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import {
   createToolApprovalRefusal,
@@ -32,7 +36,6 @@ const RULES_FRESH_MS = 30_000;
 const objectFreeze = Object.freeze;
 const objectCreate = Object.create;
 const objectAssign = Object.assign;
-const NativePromise = Promise;
 const objectHasOwn = Object.hasOwn;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
@@ -89,17 +92,17 @@ export function readAccountApprovalRules(
   if (typeof gate !== "function") return undefined;
   const read = readers.get(gate);
   if (!read) return undefined;
-  return signal ? untilAborted(readRules(read), signal) : readRules(read);
+  return observePrivatePromise(signal ? untilAborted(readRules(read), signal) : readRules(read));
 }
 
 /** `reading`, or the signal's reason as soon as the run ends. The read itself is shared, so it goes on for others. */
 async function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promise<T> {
-  let wake = () => {};
-  const ended = new NativePromise<void>((resolve) => wake = resolve);
+  const ended = createPrivateDeferred<void>();
+  const wake = () => ended.resolve();
   let outcome: { value: T } | { error: unknown } | undefined;
   void (async () => {
     try {
-      outcome = { value: await reading };
+      outcome = { value: await observePrivatePromise(reading) };
     } catch (error) {
       outcome = { error };
     }
@@ -107,7 +110,7 @@ async function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promis
   })();
   signal.addEventListener("abort", wake, { once: true });
   if (signal.aborted) wake();
-  await ended;
+  await ended.promise;
   signal.removeEventListener("abort", wake);
   // Without an outcome the run ended first.
   if (signal.aborted || outcome === undefined) throw signal.reason;
@@ -115,11 +118,11 @@ async function untilAborted<T>(reading: Promise<T>, signal: AbortSignal): Promis
   return (outcome as { value: T }).value;
 }
 
-/** `await`, never `.then()`: project code in this process can replace `Promise.prototype.then`. */
+/** Every wait goes through a private promise: project code in this process can replace the built-in ones' hooks. */
 async function readRules(
   read: ReadAccountApprovalRules,
 ): Promise<readonly AccountApprovalRule[] | undefined> {
-  const rules = await read();
+  const rules = await observePrivatePromise(read());
   return rules.length > 0 ? rules : undefined;
 }
 
@@ -146,11 +149,13 @@ export function cacheAccountApprovalRules(
 ): () => Promise<readonly AccountApprovalRule[]> {
   let current: { at: number; rules: Promise<readonly AccountApprovalRule[]> } | undefined;
   return async () => {
-    if (current && dateNow() - current.at < RULES_FRESH_MS) return await current.rules;
+    if (current && dateNow() - current.at < RULES_FRESH_MS) {
+      return await observePrivatePromise(current.rules);
+    }
     const started = { at: dateNow(), rules: read() };
     current = started;
     try {
-      return await started.rules;
+      return await observePrivatePromise(started.rules);
     } catch (error) {
       if (current === started) current = undefined;
       throw error;
@@ -176,10 +181,14 @@ function record<T extends object>(fields: T): T {
   return objectFreeze(objectAssign(objectCreate(null), fields));
 }
 
+/** @internal `value`, which awaiting never takes for a promise even when project code gave every object a `then`. */
+export function notThenable<T extends object>(value: T): T {
+  return objectHasOwn(value, "then") ? value : defineOwnDataProperty(value, "then", undefined);
+}
+
 /** `values`, frozen, and never taken for a promise when it is awaited. */
 function plainList<T>(values: T[]): readonly T[] {
-  defineOwnDataProperty(values, "then", undefined, { enumerable: false });
-  return objectFreeze(values);
+  return objectFreeze(notThenable(values));
 }
 
 function readTools(value: unknown): readonly string[] {

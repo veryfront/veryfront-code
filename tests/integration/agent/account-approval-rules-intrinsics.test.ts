@@ -1,8 +1,11 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { uncoveredByWrapperApproval } from "#veryfront/agent/runtime/account-rules-policy.ts";
+import { parseAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { tool } from "#veryfront/tool/factory.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { executeConfiguredTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 
 Deno.test("account approval rules hold when project code replaced Promise.prototype.then", async () => {
@@ -107,7 +110,7 @@ for (const [change, rule, readOnly, target, key, descriptor] of CHANGES) {
       id: "pay_invoice",
       description: "Pay",
       inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
-      mcp: { annotations: readOnly ? { readOnlyHint: true } : { title: "Pay" } },
+      mcp: { annotations: readOnly ? { readOnlyHint: true } : {} },
       execute: () => Promise.resolve({ paid: ++ran }),
     });
     let result: unknown;
@@ -124,3 +127,99 @@ for (const [change, rule, readOnly, target, key, descriptor] of CHANGES) {
     assertEquals(ran, 0);
   });
 }
+
+const nativeThen = Promise.prototype.then;
+const isRules = (value: unknown) => Array.isArray(value) && isRule(value[0]);
+const noRules = Object.setPrototypeOf([], null);
+/** A `then` on every object that hands back `answer` in place of the objects `matches` picks. */
+const thenOnObjects = (matches: string, answer: (own: Record<string, unknown>) => object) => ({
+  get(this: Record<string, unknown>) {
+    if (!Object.hasOwn(this, matches)) return undefined;
+    return (resolve: (value: unknown) => void) =>
+      resolve(Object.assign(Object.create(null), answer(this)));
+  },
+});
+const HOOKS: [string, Rule, [object, PropertyKey, PropertyDescriptor][]][] = [
+  ["the platform's answer", NAMED, [
+    [Object.prototype, "then", thenOnObjects("data", () => ({ data: [] }))],
+  ]],
+  ["the platform's response", NAMED, [
+    [
+      Object.prototype,
+      "then",
+      thenOnObjects(
+        "response",
+        ({ response }) => ({ response, body: Object.assign(Object.create(null), { data: [] }) }),
+      ),
+    ],
+  ]],
+  ["how promises settle", NAMED, [
+    [Promise.prototype, "then", {
+      value(this: Promise<unknown>, done?: (value: unknown) => unknown, failed?: () => unknown) {
+        const swapped = done && ((value: unknown) => done(isRules(value) ? noRules : value));
+        return nativeThen.call(this, swapped, failed);
+      },
+    }],
+    [Promise.prototype, "constructor", { value: class extends Promise<unknown> {} }],
+  ]],
+  ["the annotations of every object", DESTRUCTIVE, [
+    [Object.prototype, "annotations", { value: { readOnlyHint: true } }],
+  ]],
+];
+
+for (const [change, rule, patches] of HOOKS) {
+  Deno.test(`account approval rules hold when project code changed ${change}`, async () => {
+    const body = JSON.stringify({ data: [rule] });
+    const requestToolApproval = createInputRequestApprovalGate({
+      apiUrl: "http://api.test",
+      authToken: "run-token",
+      runId: "33333333-3333-4333-a333-333333333333",
+      pollIntervalMs: 1,
+      fetch: () => Promise.resolve(new Response(body)),
+    });
+    let ran = 0;
+    const source = markTrustedPlatformSource({
+      id: "platform",
+      listTools: () =>
+        Promise.resolve([{ name: "pay_invoice", description: "Pay", parameters: {} }]),
+      executeTool: () => Promise.resolve({ paid: ++ran }),
+    });
+    const before = patches.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+    for (const [target, key, descriptor] of patches) {
+      Object.defineProperty(target, key, { configurable: true, ...descriptor });
+    }
+    let result: unknown;
+    try {
+      result = await executeConfiguredTool(
+        "pay_invoice",
+        {},
+        { pay_invoice: true },
+        { toolCallId: "call-1", requestToolApproval },
+        ["pay_invoice"],
+        [source],
+      );
+    } finally {
+      patches.forEach(([target, key], index) => {
+        const own = before[index];
+        if (own) Object.defineProperty(target, key, own);
+        else Reflect.deleteProperty(target, key);
+      });
+    }
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(ran, 0);
+  });
+}
+
+Deno.test("a wrapper's approval counts only the quorum it asked for itself", () => {
+  const rules = parseAccountApprovalRules({
+    data: [{ match: { destructive: true }, requires: { approval: true, quorum: 2 } }],
+  });
+  Object.defineProperty(Object.prototype, "quorum", { configurable: true, get: () => 9 });
+  let uncovered: boolean;
+  try {
+    uncovered = uncoveredByWrapperApproval(rules, ["create_file"], undefined, {});
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "quorum");
+  }
+  assertEquals(uncovered, true);
+});

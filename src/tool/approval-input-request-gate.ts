@@ -5,6 +5,11 @@
 import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import {
+  chainPrivatePromise,
+  observePrivatePromise,
+  resolvePrivatePromise,
+} from "#veryfront/security/private-promise.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import {
@@ -26,6 +31,7 @@ import {
 import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
+  notThenable,
   parseAccountApprovalRules,
   type ReadAccountApprovalRules,
 } from "./account-approval-rules.ts";
@@ -262,27 +268,32 @@ function createGate(
   const send = async (path: string, init: RequestInit = {}) => {
     // A response that never completes fails after the timeout instead of holding the call forever.
     const timeout = apply(signalTimeout, AbortSignal, [requestTimeoutMs]) as AbortSignal;
-    const response = await doFetch(`${base}${path}`, {
-      ...init,
-      signal: init.signal
-        ? apply(signalAny, AbortSignal, [[init.signal, timeout]]) as AbortSignal
-        : timeout,
-      headers: {
-        Authorization: `Bearer ${options.authToken}`,
-        "Content-Type": "application/json",
-        ...init.headers,
-      },
-    });
+    const response = await chainPrivatePromise(
+      resolvePrivatePromise(),
+      () =>
+        doFetch(`${base}${path}`, {
+          ...init,
+          signal: init.signal
+            ? apply(signalAny, AbortSignal, [[init.signal, timeout]]) as AbortSignal
+            : timeout,
+          headers: {
+            Authorization: `Bearer ${options.authToken}`,
+            "Content-Type": "application/json",
+            ...init.headers,
+          },
+        }),
+    );
     // A body that fails to arrive is a transport failure, never an empty answer.
-    const text = await (apply(responseText, response, []) as Promise<string>);
+    const text = await observePrivatePromise(apply(responseText, response, []) as Promise<string>);
     let body: unknown = {};
     try {
-      body = privateJsonParse(text);
+      const parsed = privateJsonParse(text);
+      body = typeof parsed === "object" && parsed !== null ? notThenable(parsed) : parsed;
     } catch (error) {
       // Only an error response may carry a body that is not JSON.
       if (response.ok) throw error;
     }
-    return { response, body };
+    return notThenable({ response, body });
   };
   const failure = (response: Response, body: unknown) =>
     INVALID_ARGUMENT.create({
@@ -291,7 +302,7 @@ function createGate(
       }`.trim(),
     });
   const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
-    const { response, body } = await send(path, init);
+    const { response, body } = await observePrivatePromise(send(path, init));
     if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
     if (!response.ok) throw failure(response, body);
     return body;
@@ -315,10 +326,10 @@ function createGate(
     waitSeconds: number,
   ): Promise<{ latest: InputRequestResource | undefined; held: boolean }> => {
     try {
-      const { response, body } = await send(
+      const { response, body } = await observePrivatePromise(send(
         path,
         waitSeconds > 0 ? { signal, headers: { Prefer: `wait=${waitSeconds}` } } : { signal },
-      );
+      ));
       if (response.ok) {
         const applied = apply(headersGet, apply(responseHeaders, response, []), [
           "Preference-Applied",
@@ -499,7 +510,9 @@ function createGate(
     for (let attempt = 1;; attempt++) {
       try {
         return parseAccountApprovalRules(
-          await call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+          await observePrivatePromise(
+            call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+          ),
         );
       } catch (error) {
         if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
