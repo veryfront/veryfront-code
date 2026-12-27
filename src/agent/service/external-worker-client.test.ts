@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { createExternalAgentWorkerClient } from "./external-worker-client.ts";
+import {
+  createExternalAgentWorkerClient,
+  type ExternalAgentWorker,
+} from "./external-worker-client.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const runId = "worker-run";
@@ -58,8 +61,11 @@ for (const connection_status of ["online", "offline", "disabled", undefined] as 
       implementationDisplayName: "External",
       workerKey: worker.worker_key,
     };
+    const deployed: {
+      registerWorker(input: typeof registration): Promise<ExternalAgentWorker>;
+    } = client;
     assertEquals(await client.createWorker(registration), expected);
-    assertEquals(await client.registerWorker(registration), expected);
+    assertEquals(await deployed.registerWorker(registration), expected);
   });
 
   it(`heartbeat and heartbeatWorker preserve ${label}`, async () => {
@@ -68,8 +74,11 @@ for (const connection_status of ["online", "offline", "disabled", undefined] as 
       authToken: "owner",
       fetch: () => Promise.resolve(Response.json({ worker: expected })),
     });
+    const deployed: {
+      heartbeatWorker(workerId: string): Promise<ExternalAgentWorker>;
+    } = client;
     assertEquals(await client.heartbeat(id), expected);
-    assertEquals(await client.heartbeatWorker(id), expected);
+    assertEquals(await deployed.heartbeatWorker(id), expected);
   });
 }
 
