@@ -6,12 +6,7 @@ import {
   toSchemaValidationErrors,
 } from "#veryfront/schemas/validation-errors.ts";
 
-import {
-  mapProjectCall,
-  type PendingProjectCall,
-  type ProjectCallOptions,
-  startProjectCall,
-} from "./project-callback.ts";
+import { mapProjectCall, type ProjectCallOptions, startProjectCall } from "./project-callback.ts";
 
 /** Typed failures a DAG can return while retaining registry slugs where present. */
 export type WorkflowExecutionError = (VeryfrontError | OutputSchemaValidationError) & {
@@ -23,12 +18,15 @@ export function isWorkflowExecutionError(error: Error): error is WorkflowExecuti
   return error instanceof VeryfrontError || error instanceof OutputSchemaValidationError;
 }
 
-/** Parse one workflow output or raise the typed validation failure persisted on its run. */
+/**
+ * Parse one workflow output or raise the typed validation failure persisted on its run. Returns the
+ * parsed output, or a `PendingProjectCall` for it when the schema validates in another process.
+ */
 export function parseWorkflowOutput(
   workflow: WorkflowDefinition,
   output: unknown,
   options?: ProjectCallOptions,
-): unknown | PendingProjectCall<unknown> {
+): unknown {
   const { outputSchema } = workflow;
   if (!outputSchema) return output;
   const call = startProjectCall(outputSchema.safeParse, outputSchema, [output], options);

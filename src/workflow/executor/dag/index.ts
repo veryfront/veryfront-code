@@ -2916,12 +2916,11 @@ export class DAGExecutor {
     const payload = typeof config.payload === "function"
       ? await callProjectFunction(config.payload, config, [context], { signal: abortSignal })
       : config.payload;
-    const resolvedRunIds = config.waitType === "child_run"
-      ? (typeof config.runIds === "function"
-        ? await callProjectFunction(config.runIds, config, [context], { signal: abortSignal })
-        : config.runIds)
-      : undefined;
+    let resolvedRunIds: string[] | undefined;
     if (config.waitType === "child_run") {
+      resolvedRunIds = typeof config.runIds === "function"
+        ? await callProjectFunction(config.runIds, config, [context], { signal: abortSignal })
+        : config.runIds;
       if (
         node.id.length > MAX_WORKFLOW_CHILD_RUN_NODE_ID_CODE_UNITS ||
         !Array.isArray(resolvedRunIds) || resolvedRunIds.length === 0 ||
