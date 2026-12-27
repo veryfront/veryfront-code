@@ -1023,7 +1023,7 @@ describe("npm supply-chain policy", () => {
   });
 
   it("exports the bundled MLflow configuration factory from the root package", async () => {
-    const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
+    const denoConfig = JSON.parse(await Deno.readTextFile(new URL("deno.json", repoRoot)));
     assertEquals(
       denoConfig.exports["./extensions/ext-eval-report-mlflow"],
       "./extensions/ext-eval-report-mlflow/src/index.ts",
