@@ -3,8 +3,10 @@ import "#veryfront/schemas/_test-setup.ts";
  * Tests for command help display
  */
 
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { parseIntegrationArgs } from "../commands/integration/command.ts";
+import { parseCliArgs } from "../shared/args.ts";
 import { showCommandHelp } from "./command-help.ts";
 
 function captureConsoleLog(run: () => void): string {
@@ -41,6 +43,30 @@ describe("command-help", () => {
       assertStringIncludes(output, "veryfront uploads <command>");
       assertStringIncludes(output, "list");
       assertStringIncludes(output, "pull");
+    });
+
+    it("renders parseable integration discovery and selected-tool readiness examples", () => {
+      const output = captureConsoleLog(() => showCommandHelp("integration"));
+      const examples = [
+        ["veryfront integration get github --project my-app --json", "get", undefined],
+        [
+          "veryfront integration status github --project my-app --tool github__get_current_user --json",
+          "status",
+          "github__get_current_user",
+        ],
+      ] as const;
+
+      for (const [example, subcommand, toolName] of examples) {
+        assertStringIncludes(output, example);
+        const args = parseCliArgs(example.split(" ").slice(1));
+        const parsed = parseIntegrationArgs(args);
+        assert(parsed.success);
+        assertEquals(parsed.data.subcommand, subcommand);
+        assertEquals(parsed.data.target, "github");
+        assertEquals(parsed.data.projectReference, "my-app");
+        assertEquals(parsed.data.toolName, toolName);
+        assertEquals(args.json, true);
+      }
     });
 
     it("renders knowledge help", () => {
