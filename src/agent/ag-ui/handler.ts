@@ -25,9 +25,10 @@ import {
   type PrivateApplicationInferenceRuntime,
   runWithRetainedApplicationInferenceAdmission,
 } from "../runtime/application-inference-admission.ts";
+import { checkAgentCanStart, isWorkerAgentRefusal } from "../hosted/worker-agent-refusal.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
-import { fromError } from "#veryfront/errors";
+import { fromError, getErrorMessage } from "#veryfront/errors";
 import {
   AgentRuntime,
   RunAlreadyExistsError,
@@ -59,6 +60,7 @@ import {
   extractLastUserText,
 } from "../service/before-stream.ts";
 import type { ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
+import { agentLogger } from "#veryfront/utils";
 import {
   type AgUiRequest,
   normalizeAgUiMessages,
@@ -297,6 +299,15 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
   }
   const validationError = createAgUiSchemaValidationErrorResponse(error, "Invalid AG-UI request");
   if (validationError) return validationError;
+
+  if (isWorkerAgentRefusal(error)) {
+    // The settings can name agents and tools that are not public.
+    agentLogger.warn("An agent was refused", { reason: getErrorMessage(error) });
+    return Response.json(
+      { error: "This agent uses settings that cannot run in a project worker" },
+      { status: 501 },
+    );
+  }
 
   const vfError = fromError(error);
   if (isModelCredentialError(vfError)) {
@@ -1412,6 +1423,7 @@ export function createAgUiHandler(
     }
 
     try {
+      checkAgentCanStart(agent);
       const parsed = await parseAgUiRequestOrError(applicationRequest);
       if (isResponseLike(parsed)) {
         return parsed;

@@ -1,0 +1,357 @@
+/**
+ * An API route that hands its request to one of the project's agents, on a
+ * server that loads no project code.
+ *
+ * The route and the agent's tool run in processes of the project's own. The
+ * server runs the agent loop from what those processes describe.
+ */
+import "#veryfront/schemas/_test-setup.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
+import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
+import {
+  type ApplicationInferenceAdmissionCallback,
+  runWithApplicationInferenceAdmission,
+} from "#veryfront/agent/runtime/application-inference-admission.ts";
+import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
+import { fromFileUrl } from "#veryfront/compat/path";
+import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { exists } from "#veryfront/platform/compat/fs.ts";
+import { isDeno } from "#veryfront/platform/compat/runtime.ts";
+import { registerModelProvider } from "#veryfront/provider";
+import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
+import {
+  __resetPoolForTests,
+  __setWorkerPoolForTests,
+  WorkerPool,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { ApiHandlerWrapper } from "#veryfront/server/handlers/request/api/api-handler-wrapper.ts";
+import { resetApiHandler } from "#veryfront/server/handlers/request/api/pages-api-handler.ts";
+import { clearProjectDiscoveryCacheForProject } from "#veryfront/server/handlers/request/api/project-discovery.ts";
+import { prepareProjectWork } from "#veryfront/server/handlers/request/api/project-work-runner.ts";
+import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
+import { runMiddlewareInWorker } from "#veryfront/server/runtime-handler/worker-middleware.ts";
+import type { HandlerContext } from "#veryfront/types";
+
+const PROJECT_ID = "isolated-route-agent-handoff";
+const PROJECT_DIR = "/test/isolated-route-agent-handoff";
+const REPOSITORY_ROOT = fromFileUrl(new URL("../../../", import.meta.url)).replace(/\/$/, "");
+const LOADED = "globalThis.__vfHandoffProjectRan = true;";
+
+const RUNNER_SETTINGS = {
+  WORKER_ISOLATION_ENABLED: "1",
+  WORKER_ISOLATION_API: "1",
+  WORKER_ISOLATION_AGENTS: "1",
+  WORKER_ISOLATION_PROCESS: "1",
+  // Any program that runs its arguments is a launcher.
+  WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
+};
+
+function agentSource(id: string, settings = ""): string {
+  return `
+    import { agent } from "veryfront/agent";
+    ${LOADED}
+    export default agent({
+      id: "${id}",
+      model: "route-handoff/scripted",
+      system: "Test agent.",
+      skills: false,
+      tools: { where: true },
+      ${settings}
+    });
+  `;
+}
+
+function routeSource(args: string): string {
+  return `
+    import { createAgUiHandler } from "veryfront/agent";
+    ${LOADED}
+    export const POST = createAgUiHandler(${args});
+  `;
+}
+
+const PROJECT_FILES: Record<string, string> = {
+  "agents/assistant.ts": agentSource("assistant"),
+  "agents/hooked.ts": agentSource("hooked", `listed: false, onToolResult: () => undefined,`),
+  "app/api/named/route.ts": routeSource(`"assistant", { context: { team: "north" } }`),
+  "app/api/unnamed/route.ts": routeSource(""),
+  "app/api/hooked/route.ts": routeSource(`"hooked"`),
+  "agents/chooser.ts": agentSource("chooser", `listed: false,`).replace("where", "decides"),
+  "app/api/chooser/route.ts": routeSource(`"chooser"`),
+  "middleware.ts": `
+    ${LOADED}
+    export default async (_ctx, next) => {
+      const response = await next();
+      response?.headers.set("x-middleware-pid", String(Deno.pid));
+      return response;
+    };
+  `,
+  "tools/decides.ts": `
+    import { tool } from "veryfront/tool";
+    import { defineSchema } from "veryfront/schemas";
+    ${LOADED}
+    export default tool({
+      id: "decides",
+      description: "Needs a decision",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      approval: () => "not-required",
+      execute: () => "decided",
+    });
+  `,
+  "app/api/absent/route.ts": routeSource(`"absent"`),
+  "app/api/plain/route.ts": `${LOADED} export const POST = () => Response.json({ pid: Deno.pid });`,
+  "tools/where.ts": `
+    import { tool } from "veryfront/tool";
+    import { getEnv } from "veryfront/platform/env";
+    import { defineSchema } from "veryfront/schemas";
+    ${LOADED}
+    export default tool({
+      id: "where",
+      description: "Report the process",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: () => "tool process " + Deno.pid + " in " + getEnv("REGION"),
+    });
+  `,
+};
+
+function createSharedContext(files: Record<string, string>): HandlerContext {
+  const adapter = createMockAdapter();
+  for (const [path, source] of Object.entries(files)) {
+    adapter.fs.files.set(`${PROJECT_DIR}/${path}`, source);
+  }
+  return {
+    projectDir: PROJECT_DIR,
+    projectId: PROJECT_ID,
+    projectSlug: PROJECT_ID,
+    resolvedEnvironment: "preview",
+    requestContext: { slug: PROJECT_ID, branch: "main", mode: "preview", token: "" },
+    config: {},
+    adapter,
+    securityConfig: null,
+    isLocalProject: false,
+    // Marks a server that many projects share.
+    prepareHostedConfigContext: () => Promise.reject(new Error("must not be called")),
+  } as unknown as HandlerContext;
+}
+
+/** Workers as the server starts them. A source run also reads the framework from disk. */
+async function useWorkers(overloadedFor?: string): Promise<void> {
+  const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
+    .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
+  const present = await Promise.all(candidates.map((root) => exists(root)));
+  const frameworkRoots = candidates.filter((_, index) => present[index]);
+  const pool = new WorkerPool({}, {
+    createWorker: (options) => {
+      const { read } = options.permissions;
+      return new ProjectWorker({
+        ...options,
+        permissions: {
+          ...options.permissions,
+          read: [...(Array.isArray(read) ? read : []), ...frameworkRoots],
+        },
+      });
+    },
+  });
+  const execute = pool.execute.bind(pool) as (...args: unknown[]) => Promise<never>;
+  pool.execute =
+    ((...args: unknown[]) =>
+      overloadedFor && JSON.stringify(args).includes(overloadedFor)
+        ? Promise.reject(new WorkerPoolLimitError("project_queue_full", "Too many requests"))
+        : execute(...args)) as typeof pool.execute;
+  __setWorkerPoolForTests(pool);
+}
+
+interface PostOptions {
+  files?: Record<string, string>;
+  agentId?: string;
+  /** A file whose source cannot be read. */
+  unreadable?: string;
+  /** Puts the project's middleware in front of the route. */
+  middleware?: boolean;
+  /** Admits the model calls of the request. */
+  admit?: ApplicationInferenceAdmissionCallback;
+}
+
+async function post(
+  route: string,
+  { files = PROJECT_FILES, agentId, unreadable, middleware, admit }: PostOptions = {},
+): Promise<{ status: number; body: string; headers: Headers }> {
+  const ctx = createSharedContext(files);
+  const { fs } = ctx.adapter;
+  const readFile = fs.readFile.bind(fs);
+  fs.readFile = (path) =>
+    unreadable && path.endsWith(unreadable)
+      ? Promise.reject(new Error("The source is not available"))
+      : readFile(path);
+  const request = new Request(`https://example.com/api/${route}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      threadId: crypto.randomUUID(),
+      runId: crypto.randomUUID(),
+      messages: [{ id: crypto.randomUUID(), role: "user", content: "Where do you run?" }],
+      ...(agentId ? { agentId } : {}),
+    }),
+  });
+  const response = await runWithCacheKeyContext(
+    { projectId: PROJECT_ID, mode: "preview", versionId: "main" },
+    () =>
+      runWithExactSourceIntegrationPolicy(
+        normalizeSourceIntegrationPolicy({ allow: {} }),
+        () =>
+          runWithTrustedProjectEnv(
+            { REGION: "north" },
+            { projectId: PROJECT_ID, projectSlug: PROJECT_ID },
+            async () => {
+              const callRoute = async () =>
+                (await new ApiHandlerWrapper(PROJECT_DIR, ctx.adapter).handle(request, ctx))
+                  .response;
+              const handle = async () =>
+                middleware
+                  ? await runMiddlewareInWorker({
+                    run: await prepareProjectWork(ctx, {
+                      kind: "middleware",
+                      scopeId: `middleware:${PROJECT_ID}`,
+                      file: "middleware.ts",
+                    }),
+                    sourceFile: "middleware.ts",
+                    request,
+                    identity: null,
+                    next: callRoute,
+                  })
+                  : await callRoute();
+              return admit
+                ? await runWithApplicationInferenceAdmission(admit, handle)
+                : await handle();
+            },
+          ),
+      ),
+  );
+  assert(response, `No answer to ${route}`);
+  // The agent streams after the handler has returned, outside its context.
+  return {
+    status: response.status,
+    body: await response.text(),
+    headers: response.headers,
+  };
+}
+
+function scriptModel(): ReturnType<typeof scriptedModel> {
+  const model = scriptedModel([
+    { toolCalls: [{ id: "call-1", name: "where", input: {} }] },
+    { text: "done" },
+  ], { modelId: "route-handoff/scripted" });
+  registerModelProvider("route-handoff", () => model);
+  return model;
+}
+
+describe("a route that hands its request to an agent", { ignore: !isDeno }, () => {
+  function it(name: string, fn: () => Promise<void>): void {
+    bddIt(name, async () => {
+      await fn();
+      assertEquals((globalThis as Record<string, unknown>).__vfHandoffProjectRan, undefined);
+    });
+  }
+
+  beforeEach(async () => {
+    for (const [name, value] of Object.entries(RUNNER_SETTINGS)) setEnv(name, value);
+    await __resetPoolForTests();
+    await useWorkers();
+  });
+
+  afterEach(async () => {
+    for (const name of Object.keys(RUNNER_SETTINGS)) deleteEnv(name);
+    clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    await resetApiHandler();
+    await __resetPoolForTests();
+    delete (globalThis as Record<string, unknown>).__vfHandoffProjectRan;
+  });
+
+  for (const route of ["named", "unnamed"]) {
+    it(`answers from the agent of a ${route} route, with its tool in another process`, async () => {
+      scriptModel();
+      const { status, body } = await post(route);
+      assertEquals(status, 200, body);
+      const pid = Number(/tool process (\d+)/.exec(body)?.[1]);
+      assert(pid > 0 && pid !== Deno.pid, body);
+      assertStringIncludes(body, `${pid} in north`);
+      assertStringIncludes(body, "done");
+    });
+  }
+
+  it("answers from an agent, or refuses it, behind the project's middleware", async () => {
+    scriptModel();
+    const { status, body, headers } = await post("named", { middleware: true });
+    assertEquals(status, 200, body);
+    const middlewarePid = Number(headers.get("x-middleware-pid"));
+    assert(middlewarePid > 0 && middlewarePid !== Deno.pid);
+    assertStringIncludes(body, "tool process ");
+    assertStringIncludes(body, "done");
+    assertEquals((await post("hooked", { middleware: true })).status, 501);
+  });
+
+  it("refuses an agent that a project worker cannot run", async () => {
+    const model = scriptModel();
+    let admissions = 0;
+    const admit = () => {
+      admissions++;
+      return Promise.reject(new Error("must not be admitted"));
+    };
+    for (const options of [{}, { admit }]) {
+      for (const [route, setting] of [["hooked", "onToolResult"], ["chooser", "decides"]]) {
+        const { status, body } = await post(route!, options);
+        assertEquals(status, 501, body);
+        assertStringIncludes(body, "cannot run in a project worker");
+        // Anyone can call the route, so only the server's log names the setting.
+        assertEquals(body.includes(setting!), false);
+      }
+    }
+    assertEquals(admissions, 0);
+    assertEquals(model.systemPrompts(), []);
+  });
+
+  it("does not run an agent when one of the project's tools is missing", async () => {
+    const model = scriptModel();
+    const { status, body } = await post("named", { unreadable: "/tools/decides.ts" });
+    assertEquals(status, 503, body);
+    assertEquals(model.systemPrompts(), []);
+  });
+
+  it("says when to try again while the project uses all of its workers", async () => {
+    await __resetPoolForTests();
+    await useWorkers("describe-module");
+    const { status, body, headers } = await post("named");
+    assertEquals(status, 503, body);
+    assertStringIncludes(body, "service-overloaded");
+    assert(headers.get("retry-after"), "No Retry-After");
+  });
+
+  it("does not offer an agent the project does not", async () => {
+    scriptModel();
+    assertEquals((await post("absent")).status, 404);
+    assertEquals((await post("unnamed", { agentId: "hooked" })).status, 404);
+  });
+
+  it("answers 503 when agents run in no process of their own", async () => {
+    deleteEnv("WORKER_ISOLATION_AGENTS");
+    await __resetPoolForTests();
+    await useWorkers();
+    const { status, body } = await post("named");
+    assertEquals(status, 503, body);
+    assertStringIncludes(body, "does not run a project's agents");
+  });
+
+  it("describes the agents only for a route that needs one", async () => {
+    const broken = { ...PROJECT_FILES, "agents/assistant.ts": `throw new Error("broken");` };
+    for (const id of ["hooked", "chooser"]) {
+      delete (broken as Record<string, string>)[`agents/${id}.ts`];
+    }
+    assertEquals((await post("plain", { files: broken })).status, 200);
+    const { status, body } = await post("named", { files: broken });
+    assertEquals(status, 503, body);
+  });
+});

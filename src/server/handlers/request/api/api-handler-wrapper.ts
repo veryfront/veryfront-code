@@ -13,6 +13,7 @@ import {
 } from "../source-snapshot-freshness.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { prepareAgentHandoff } from "./project-agents.ts";
 import { ensureProjectDiscovery, ensureProjectSkills } from "./project-discovery.ts";
 import { PageResolver } from "#veryfront/rendering/page-resolution/page-resolver.ts";
 import {
@@ -359,7 +360,11 @@ export class ApiHandlerWrapper extends BaseHandler {
           api.handle(
             req,
             ctx,
-            isOptionsRequest ? { beforeOptionsDispatch: discover } : undefined,
+            {
+              ...(isOptionsRequest ? { beforeOptionsDispatch: discover } : {}),
+              // Only a route that hands its request to an agent needs the agents.
+              prepareAgentHandoff: () => prepareAgentHandoff(ctx),
+            },
           ),
         { sourceSnapshotReady: true },
       );

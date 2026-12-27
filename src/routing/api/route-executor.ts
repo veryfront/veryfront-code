@@ -1058,16 +1058,28 @@ async function runAgentHandoffOnHost(
   return await handler(snapshot.request);
 }
 
+/**
+ * Registers the project's agents before the server runs one that a route handed
+ * back. Returns the reason when it cannot.
+ */
+export type PrepareAgentHandoff = () => Promise<string | undefined>;
+
+/** For a server that discovered the project before it dispatched the route. */
+export const agentsAlreadyRegistered: PrepareAgentHandoff = () => resolvePromise(undefined);
+
 /** Run a handed-back agent request on the host, or refuse it before reading it. */
 async function answerAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   clientRequest: Request,
   pathname: string,
-  allowHostAgentHandoff: boolean,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
 ): Promise<Response> {
-  if (allowHostAgentHandoff) return await runAgentHandoffOnHost(handoff, clientRequest);
+  const refusal = prepareAgentHandoff
+    ? await prepareAgentHandoff()
+    : "This runtime does not run a project's agents for an API route";
+  if (refusal === undefined) return await runAgentHandoffOnHost(handoff, clientRequest);
   const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
-    detail: "This runtime does not run a project's agents for an API route",
+    detail: refusal,
     instance: pathname,
   });
   refused.headers.set("cache-control", "no-store");
@@ -1288,7 +1300,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
-  allowHostAgentHandoff: boolean,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1356,7 +1368,7 @@ function executeAppRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
+            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1387,7 +1399,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
-  allowHostAgentHandoff: boolean,
+  prepareAgentHandoff: PrepareAgentHandoff | undefined,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1463,7 +1475,7 @@ function executePagesRouteIsolated(
         const response = workerResponse.type === "agent-handoff"
           ? await runInProjectDir(
             handoffProjectDir,
-            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
+            () => answerAgentHandoff(workerResponse, request, pathname, prepareAgentHandoff),
           )
           : workerResponseToResponse(
             workerResponse,
@@ -1519,11 +1531,11 @@ export interface PreparedRouteExecutionOptions {
   /** Host-owned project identity for the worker pool's per-project limits. */
   readonly projectKey?: string;
   /**
-   * Whether the server may run an agent the route hands back to it. Where the
-   * server loads no project code it registers no agents, so the route answers
-   * `project-execution-unavailable` instead.
+   * Prepares the server to run an agent the route hands back to it. Without it
+   * the server registers no agents for the route, which then answers
+   * `project-execution-unavailable`.
    */
-  readonly allowHostAgentHandoff: boolean;
+  readonly prepareAgentHandoff?: PrepareAgentHandoff;
 }
 
 export function executePreparedAppRoute(
@@ -1542,7 +1554,7 @@ export function executePreparedAppRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
-    options.allowHostAgentHandoff,
+    options.prepareAgentHandoff,
     options.projectKey,
   );
 }
@@ -1563,14 +1575,14 @@ export function executePreparedPagesRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
-    options.allowHostAgentHandoff,
+    options.prepareAgentHandoff,
     options.projectKey,
   );
 }
 
 export async function resolvePreparedRouteMethods(
   requestedMethod: string | undefined,
-  options: Omit<PreparedRouteExecutionOptions, "isLocalProject" | "allowHostAgentHandoff">,
+  options: Omit<PreparedRouteExecutionOptions, "isLocalProject" | "prepareAgentHandoff">,
   methodOptions: { includeFrameworkOptions?: boolean } = {},
 ): Promise<readonly string[]> {
   const semanticContext = await snapshotWorkerSemanticContext();
@@ -1671,7 +1683,7 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
-        routeOptions.allowHostProjectCodeExecution,
+        routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1756,7 +1768,7 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
-        routeOptions.allowHostProjectCodeExecution,
+        routeOptions.allowHostProjectCodeExecution ? agentsAlreadyRegistered : undefined,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
