@@ -22,13 +22,15 @@
     }
   },
   {
-    "reason": "Numeric and exact worker claim and lease renewal snapshots add optional snake_case aliases alongside their existing camelCase fields.",
-    "migration": "None. Existing leases and fixtures remain valid.",
+    "reason": "Numeric and exact worker claim and lease renewal snapshots add optional snake_case aliases alongside their existing camelCase fields. The identity client also references the shared operations type.",
+    "migration": "No additional changes. Existing leases and fixtures remain valid. The API key replay migration still applies.",
     "compatible": true,
     "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed",
       "src/api/contract/api.generated#operations changed"
     ],
     "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "6a92dd070b58",
       "src/api/contract/api.generated#operations changed": "0116c69e76cf"
     }
   },

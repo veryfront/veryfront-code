@@ -121,6 +121,19 @@ describe("pinned SDK worker snapshots", () => {
         assert(Object.hasOwn(snapshot.properties, alias), `${route} is missing ${alias}`);
         // openapi-typescript treats a defaulted response property as required.
         assert(!Object.hasOwn(snapshot.properties[alias], "default"), `${route} defaults ${alias}`);
+        const expected = structuredClone(snapshot.properties[key]);
+        if (key === "integrationConnectionBindings") {
+          assertEquals(expected.default, []);
+          delete expected.default;
+        }
+        if (key === "agentConfig") {
+          // The alias comes from a newer API schema than the pinned camelCase field.
+          const approval = snapshot.properties[alias].properties.toolApproval;
+          assertEquals(approval.type, "array");
+          assertEquals(approval.items.required, ["approvers"]);
+          expected.properties.toolApproval = approval;
+        }
+        assertEquals(snapshot.properties[alias], expected, `${route} schema for ${alias}`);
       }
     }
   });

@@ -151,9 +151,15 @@ Numeric and exact worker claims and lease renewals now type the optional
 snake_case fields in `request_snapshot`. Existing code can keep using camelCase.
 When reading older leases, use `snapshot.agent_source ?? snapshot.agentSource`.
 Keys inside messages, tools and context keep their original spelling.
+Read approval rules from `snapshot.agent_config?.toolApproval`. The older
+`agentConfig` type does not declare this field.
+
+The identity client references the same operations type. The API key replay
+guidance above still applies. No additional migration is needed.
 
 Affected exports
 
+- `./api/identity-access#createIdentityAccessApi changed`
 - `src/api/contract/api.generated#operations changed`
 
 ### Breaking: Worker claim and lease renewal timestamps

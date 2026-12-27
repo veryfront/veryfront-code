@@ -488,8 +488,17 @@ describe("contract response decoding", () => {
       forwardedProps: { exampleKey: true },
       traceContext: { traceId: "trace", spanId: "span", traceFlags: 1 },
     } satisfies NonNullable<WorkerRun["request_snapshot"]>;
+    const config = {
+      id: "researcher",
+      name: "Researcher",
+      description: "",
+      instructions: "Research the topic.",
+      toolApproval: [{ approvers: [{ kind: "role", role: "owner" }], expiresInSeconds: 60 }],
+    } satisfies NonNullable<WorkerRun["request_snapshot"]>["agent_config"];
     const dual = {
       ...legacy,
+      agentConfig: config,
+      agent_config: config,
       agent_source: legacy.agentSource,
       integration_connection_bindings: legacy.integrationConnectionBindings,
       forwarded_props: legacy.forwardedProps,
@@ -502,6 +511,10 @@ describe("contract response decoding", () => {
         assertEquals(decoded, snapshot);
         assertEquals(decoded.agent_source, snapshot === dual ? legacy.agentSource : undefined);
         assertEquals(decoded.trace_context?.traceId, snapshot === dual ? "trace" : undefined);
+        assertEquals(
+          decoded.agent_config?.toolApproval?.[0]?.expiresInSeconds,
+          snapshot === dual ? 60 : undefined,
+        );
       }
     }
   });
