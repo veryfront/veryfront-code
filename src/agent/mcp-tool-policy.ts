@@ -7,6 +7,7 @@ import {
   markConfirmingSource,
 } from "#veryfront/tool/approval-start-gate.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { recordToolDispatchNotStarted } from "#veryfront/tool/dispatch-attempt.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { withProjectNameReader } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import { inheritTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
@@ -194,10 +195,19 @@ async function runApprovedMcpToolCall(
   leavesStart: boolean,
   run: (input: Record<string, unknown>) => unknown,
 ): Promise<unknown> {
-  const input = snapshotToolApprovalArguments(toolName, args ?? {});
-  const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
-  if (refusal) return refusal;
-  throwIfRunCancelled(context);
+  let input: Record<string, unknown>;
+  try {
+    input = snapshotToolApprovalArguments(toolName, args ?? {});
+    const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
+    if (refusal) {
+      recordToolDispatchNotStarted(refusal, context);
+      return refusal;
+    }
+    throwIfRunCancelled(context);
+  } catch (error) {
+    recordToolDispatchNotStarted(error, context);
+    throw error;
+  }
   // A tool that confirms its own calls does so after an approval it may still ask for.
   const starting = leavesStart ? undefined : confirmRunningToolStart(toolName, true, context);
   if (starting) await starting;

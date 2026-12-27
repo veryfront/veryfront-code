@@ -10,11 +10,11 @@ import {
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   isPlatformApprovalGate,
-  markApprovedStartRefusal,
   markPlatformApproval,
   markPlatformApprovalGate,
 } from "./platform-approvals.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors";
+import { recordToolDispatchNotStarted } from "./dispatch-attempt.ts";
 import {
   getCurrentToolCallInvocation,
   wasApprovedInAnotherDispatch,
@@ -117,8 +117,7 @@ const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
 let confirmsStarts = false;
 
 function refuse(options: { detail: string; cause?: unknown }): never {
-  const error = PERMISSION_DENIED.create(options);
-  throw markApprovedStartRefusal(error);
+  throw PERMISSION_DENIED.create(options);
 }
 
 function refuseStart(toolName: string, cause?: unknown): never {
@@ -230,11 +229,16 @@ export function createApprovedToolStarts(
  * when the call used no approval or its start is confirmed, and rejects otherwise.
  */
 export async function confirmApprovedToolStart(call: StartingCall): Promise<void> {
-  const scope = currentStarts.getStore();
-  if (scope) return await scope.confirm(call);
-  if (!confirmsStarts) return;
-  const approvedElsewhere = call.context && wasApprovedInAnotherDispatch(call.context);
-  if (call.approved || call.gated || approvedElsewhere) refuseUntracked(call.toolName);
+  try {
+    const scope = currentStarts.getStore();
+    if (scope) return await scope.confirm(call);
+    if (!confirmsStarts) return;
+    const approvedElsewhere = call.context && wasApprovedInAnotherDispatch(call.context);
+    if (call.approved || call.gated || approvedElsewhere) refuseUntracked(call.toolName);
+  } catch (error) {
+    recordToolDispatchNotStarted(error, call.context);
+    throw error;
+  }
 }
 
 /**

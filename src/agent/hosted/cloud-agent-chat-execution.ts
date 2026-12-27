@@ -1,3 +1,4 @@
+import { preloadHostedCatalog } from "./hosted-catalog-preload.ts";
 import { VERYFRONT_CLOUD_MODEL_PREFIX } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { inheritHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { fetchHostedProjectAgentDefinition } from "./project-agent-definition-resolver.ts";
@@ -281,6 +282,7 @@ export async function createAgentRuntime(
   options: DefaultHostedChatRuntimeCreationOptions,
   runtimeOptions?: AgentRuntimeInternalOptions,
   terminalRequest?: ParsedHostedChatRequest,
+  preload?: ReturnType<typeof preloadHostedCatalog>,
 ): Promise<HostedChatRuntimeCreationResult> {
   const config = context.infrastructure.getConfig();
   // Validate host model budgets before any cleanup-owning resource is created.
@@ -459,6 +461,14 @@ export async function createAgentRuntime(
               terminalRequest
                 ? () => hostedPlatformDependencyCredential(terminalRequest)
                 : undefined,
+              preload && ((actual, server) =>
+                preload.take(
+                  options,
+                  config.VERYFRONT_MCP_URL,
+                  getRemoteToolSourceFactory(context),
+                  actual,
+                  server,
+                )),
             ),
             traceRemoteTools: context.trace,
             traceLocalTools: {
@@ -629,6 +639,7 @@ export async function prepareChatExecutionWithinProjectRuntime(
   // veryfront-api is the trusted caller for request-scoped project-agent config.
   const agentConfig = req.agentConfig ?? await resolveAgentConfig(context, requestedAgentId);
   const preparationSignal = resolveHostedRequestPreparationSignal();
+  let preload: ReturnType<typeof preloadHostedCatalog>;
   const {
     effectiveMessages,
     rootRunContext,
@@ -665,7 +676,20 @@ export async function prepareChatExecutionWithinProjectRuntime(
         error: (message, metadata) => context.infrastructure.logger.error(message, metadata),
       },
     },
-    fetchSteering: (steeringInput) => fetchProjectSteering(context, steeringInput),
+    fetchSteering: (steeringInput) => {
+      if (req.durableRootRun && req.projectId) {
+        preload = preloadHostedCatalog({
+          request: req,
+          branchId: steeringInput.branchId,
+          server: resolveMcpServers(context.options, agentConfig)[0],
+          apiMcpUrl: config.VERYFRONT_MCP_URL,
+          factory: getRemoteToolSourceFactory(context),
+          signal: preparationSignal,
+          trace: context.trace,
+        });
+      }
+      return fetchProjectSteering(context, steeringInput);
+    },
     buildInstructions: buildInteractiveVeryfrontCloudRuntimeInstructions,
     contextBudget: createHostedChatContextBudgetOptions(
       context,
@@ -683,9 +707,20 @@ export async function prepareChatExecutionWithinProjectRuntime(
           options,
           resolveModelRuntime ? { resolveModelRuntime } : undefined,
           req,
+          preload,
         );
       }),
+  }).then(async (result) => {
+    await preload?.finish().catch(logReleaseFailure);
+    return result;
+  }, async (error) => {
+    await preload?.abandon().catch(logReleaseFailure);
+    throw error;
   });
+
+  function logReleaseFailure() {
+    context.infrastructure.logger.warn("Failed to release unused API catalog source");
+  }
 
   recordPreparedChatExecution(context, {
     conversationId,

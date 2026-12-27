@@ -240,6 +240,37 @@ export function hostedTerminalRunFinalizer(
   };
 }
 
+/** Build the ordinary discovery transport and the protocol state shared by its variants. */
+export function createHostedApiDiscovery(
+  config: RemoteMCPToolSourceConfig,
+  server: AgentServiceMcpServerConfig,
+  fallback: (
+    config: RemoteMCPToolSourceConfig,
+    server?: AgentServiceMcpServerConfig,
+  ) => RemoteToolSource,
+  getAuthToken?: () => string | undefined,
+) {
+  const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
+    const original = typeof config.headers === "function"
+      ? await config.headers(context)
+      : config.headers;
+    const headers = new NativeHeaders(original);
+    // Run event authority comes only from the private run credential, never configured headers.
+    apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
+    if (getAuthToken) {
+      const token = getAuthToken();
+      if (!token) throw new Error("Hosted MCP credential authority is unavailable");
+      apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
+    }
+    return headers;
+  };
+  // Only the ordinary source runs discovery; the credential-specialized
+  // sources reuse the protocol and header annotations it records.
+  const shared = createSharedPlatformMCPConfig(config);
+  const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+  return { shared, liveHeaders, ordinary };
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -249,6 +280,10 @@ export function hostedTerminalToolSourceFactory(
     server?: AgentServiceMcpServerConfig,
   ) => RemoteToolSource,
   getAuthToken?: () => string | undefined,
+  takeDiscovery?: (
+    config: RemoteMCPToolSourceConfig,
+    server: AgentServiceMcpServerConfig,
+  ) => ReturnType<typeof createHostedApiDiscovery> | undefined,
 ): (config: RemoteMCPToolSourceConfig, server?: AgentServiceMcpServerConfig) => RemoteToolSource {
   const authority = request ? credentials.get(request) : undefined;
   if (!authority) return fallback;
@@ -256,24 +291,8 @@ export function hostedTerminalToolSourceFactory(
   const parentEventWriter = getActiveHostedRunEventWriterCapability();
   return (config, server) => {
     if (server?.kind !== "veryfront-api") return fallback(config, server);
-    const liveHeaders: NonNullable<RemoteMCPToolSourceConfig["headers"]> = async (context) => {
-      const original = typeof config.headers === "function"
-        ? await config.headers(context)
-        : config.headers;
-      const headers = new NativeHeaders(original);
-      // Run event authority comes only from the private run credential, never configured headers.
-      apply(headersDelete, headers, [INGRESS_RUN_EVENT_TOKEN_HEADER]);
-      if (getAuthToken) {
-        const token = getAuthToken();
-        if (!token) throw new Error("Hosted MCP credential authority is unavailable");
-        apply(headersSet, headers, ["Authorization", `Bearer ${token}`]);
-      }
-      return headers;
-    };
-    // Only the ordinary source runs discovery; the credential-specialized
-    // sources reuse the protocol and header annotations it records.
-    const shared = createSharedPlatformMCPConfig(config);
-    const ordinary = fallback({ ...shared, headers: liveHeaders }, server);
+    const { shared, liveHeaders, ordinary } = takeDiscovery?.(config, server) ??
+      createHostedApiDiscovery(config, server, fallback, getAuthToken);
     // Project calls by the verified current run, reads included, carry its exact-run
     // event authority so that project mutations are accepted. Run event log tools
     // stay runtime-only.

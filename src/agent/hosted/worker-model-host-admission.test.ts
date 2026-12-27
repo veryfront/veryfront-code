@@ -222,9 +222,13 @@ async function withHost(options: HostOptions, body: (host: Host) => Promise<void
     pinnedFetch: (url, _addresses, init) => fetch(url, init),
     resolveHost: () => Promise.resolve([STUB_PINNED_ADDRESS]),
   };
-  await __runWithOutboundFetchTransportForTests(transport, inCloud, {
-    allowedResolvedAddresses: [STUB_PINNED_ADDRESS],
-  });
+  try {
+    await __runWithOutboundFetchTransportForTests(transport, inCloud, {
+      allowedResolvedAddresses: [STUB_PINNED_ADDRESS],
+    });
+  } finally {
+    request.abort();
+  }
 }
 
 /** Admit a run from the worker side and return its runtime. */
@@ -388,10 +392,13 @@ describe("application inference admission for a project worker", () => {
     it("does not ask the host once the caller's signal aborted", async () => {
       await withHost({}, async (host) => {
         const caller = new AbortController();
+        // Bun can collect an abort reason before the signal wrapper is first read.
+        const signal = caller.signal;
         caller.abort(new Error("caller stopped"));
+        (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun?.gc?.(true);
 
         await assertRejects(
-          () => host.admitter(AGENT_ID, CONFIGURED_MODEL, caller.signal),
+          () => host.admitter(AGENT_ID, CONFIGURED_MODEL, signal),
           Error,
           "caller stopped",
         );
