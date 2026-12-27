@@ -4181,37 +4181,31 @@ async function handleRunWork(
   signal: AbortSignal,
 ): Promise<string> {
   const handler = await loadWorkHandler(request.kind);
-  return await runWithTrustedProjectEnv(
-    request.projectEnv ?? {},
-    request.environment ?? {},
-    async () => {
-      applyWorkerSkillCatalog(request.skills);
-      const module = await loadPreparedModule(request.module, {
-        logicalModuleId: `work:${request.kind}`,
-        sourceIntegrationPolicy: request.sourceIntegrationPolicy,
-        projectEnv: request.projectEnv,
-        kind: "page",
-      });
-      if (running.cancelled) throw new NativeError("The request was cancelled");
-      let output: unknown;
-      try {
-        output = await handler({
-          module,
-          moduleId: request.module.sha256,
-          input: jsonParse(request.input),
-          signal,
-        });
-      } finally {
-        // Host calls the work started without waiting for them still belong to it.
-        await settleWorkerRequestHolds();
-      }
-      const text = jsonStringify(output) ?? "null";
-      if (byteLengthOf(encodeUtf8(text)) > MAX_PROJECT_WORK_JSON_BYTES) {
-        throw new NativeError("Project work returned more than the worker limit");
-      }
-      return text;
-    },
-  );
+  applyWorkerSkillCatalog(request.skills);
+  const module = await loadPreparedModule(request.module, {
+    logicalModuleId: `work:${request.kind}`,
+    sourceIntegrationPolicy: request.sourceIntegrationPolicy,
+    projectEnv: request.projectEnv,
+    kind: "page",
+  });
+  if (running.cancelled) throw new NativeError("The request was cancelled");
+  let output: unknown;
+  try {
+    output = await handler({
+      module,
+      moduleId: request.module.sha256,
+      input: jsonParse(request.input),
+      signal,
+    });
+  } finally {
+    // Host calls the work started without waiting for them still belong to it.
+    await settleWorkerRequestHolds();
+  }
+  const text = jsonStringify(output) ?? "null";
+  if (byteLengthOf(encodeUtf8(text)) > MAX_PROJECT_WORK_JSON_BYTES) {
+    throw new NativeError("Project work returned more than the worker limit");
+  }
+  return text;
 }
 
 /**
@@ -4239,6 +4233,7 @@ async function processRunWorkRequest(
     if (reportEnd) sendControlMessage(reportEnd);
   };
   const start = (): Promise<string | undefined> => {
+    // Here, so that the project's abort listeners run in the request's environment too.
     stopRouteRequestInThisContext(running);
     const work = handleRunWork(request, running, signal);
     apply(promiseThen, work, [onEnd, onEnd]);
@@ -4249,7 +4244,12 @@ async function processRunWorkRequest(
     () =>
       runWithWorkerConsole(
         request.id,
-        () => runWithWorkerSourceIntegrationPolicy(request.sourceIntegrationPolicy, start),
+        () =>
+          runWithWorkerSourceIntegrationPolicy(
+            request.sourceIntegrationPolicy,
+            () =>
+              runWithTrustedProjectEnv(request.projectEnv ?? {}, request.environment ?? {}, start),
+          ),
         request.consoleLevelMask,
       ),
   );

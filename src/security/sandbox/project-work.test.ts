@@ -37,6 +37,15 @@ const PROJECT_SOURCE = `
     await context.publishDataEvent({ type: "started" });
     await new Promise((resolve) => setTimeout(resolve, 60_000));
   });
+  let regionAtCancel = "not cancelled";
+  export const cleansUp = tool(async (_input, context) => {
+    context.abortSignal.addEventListener("abort", () => {
+      regionAtCancel = globalThis.__vfProjectEnvGetter("REGION");
+    });
+    await context.publishDataEvent({ type: "started" });
+    await new Promise((resolve) => setTimeout(resolve, 60_000));
+  });
+  export const reportsCleanUp = tool(async () => regionAtCancel);
   export const waits = tool(async (_input, context) => {
     await context.publishDataEvent({ type: "wait" });
     return "finished";
@@ -214,6 +223,15 @@ workerSuite("project work in a project worker", () => {
     assertEquals(running.status, "idle");
   });
 
+  it("runs a tool's abort listener in the project's environment", async () => {
+    const running = startWorker();
+    const controller = new AbortController();
+    const { outcome } = await startEndless(running, callRequest("cleansUp"), controller.signal);
+    controller.abort(new Error("the user stopped the run"));
+    await assertRejects(() => outcome, Error, "the user stopped the run");
+    assertEquals(await resultOf(running, callRequest("reportsCleanUp")), "north");
+  });
+
   it("delivers the events a tool published without waiting for them", async () => {
     const running = startWorker();
     let delivered = 0;
@@ -244,7 +262,7 @@ workerSuite("project work in a project worker", () => {
     assertEquals(await other, "finished");
   });
 
-  it("loads a failed module afresh once the worker's other calls are done", async () => {
+  it("loads a failed module afresh while the worker's other calls go on", async () => {
     const { pool, workers } = startPool();
     const run = (request: RunWorkRequest, options?: ProjectWorkerExecuteOptions) =>
       pool.execute("scope-a", ["/tmp"], request, options);
@@ -252,11 +270,11 @@ workerSuite("project work in a project worker", () => {
     const other = run(callRequest("waits"), held.options);
     const broken = await run(callRequest("echo", { module: BROKEN_MODULE }));
     assertEquals([broken.type, workers[0]!.status], ["error", "busy"]);
+    assertEquals((await run(callRequest("echo"))).type, "work-result");
+    assertEquals([workers.length, workers[0]!.status], [2, "busy"]);
     held.release();
     assertEquals((await other).type, "work-result");
     assertEquals(workers[0]!.status, "terminated");
-    assertEquals((await run(callRequest("echo"))).type, "work-result");
-    assertEquals(workers.length, 2);
   });
 
   it("replaces a worker whose cancelled code goes on, once its other calls are done", async () => {
