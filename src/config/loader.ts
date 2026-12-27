@@ -7223,6 +7223,14 @@ export async function bundleProjectConfigSourceForImport(
               ? bindExternalCommonJsRequire(args.path, args.importer)
               : { path: fileUrl.specifier, external: true };
           }
+          // The compiled CLI already contains this exporter. Resolve the public
+          // subpath from the embedded framework before looking in the project.
+          if (
+            isDenoCompiled && !commonJsRequire &&
+            args.path === "veryfront/extensions/ext-eval-report-mlflow"
+          ) {
+            return { path: import.meta.resolve(args.path), external: true };
+          }
           if (args.path === "veryfront" || keepsConfigImportSpecifier(args.path)) {
             return commonJsRequire
               ? bindExternalCommonJsRequire(args.path, args.importer)

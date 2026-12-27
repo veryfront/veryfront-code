@@ -145,10 +145,8 @@ OpenTelemetry export.
 
 The MLflow exporter is bundled with `veryfront`; no separate package installation is required.
 
-Use `veryfront/extensions/ext-eval-report-mlflow` when completed reports should become
-MLflow Tracking runs. The CLI path can be environment-only: set
-`MLFLOW_TRACKING_URI` to activate the extension and select the default `mlflow`
-exporter for the run.
+Set `MLFLOW_TRACKING_URI` to activate the bundled extension and select the
+default `mlflow` exporter for the run. No config import is required.
 
 ```bash
 MLFLOW_TRACKING_URI=http://localhost:5001 \
@@ -162,6 +160,8 @@ OAuth client credentials are also supported through
 `MLFLOW_OAUTH_TOKEN_URL`, `MLFLOW_OAUTH_CLIENT_ID`,
 `MLFLOW_OAUTH_CLIENT_SECRET`, and an optional `MLFLOW_OAUTH_SCOPE`.
 
+For explicit settings, import the beta factory from
+`veryfront/extensions/ext-eval-report-mlflow` in `veryfront.config.ts`.
 Programmatic transport overrides do not inherit host credentials. When an
 extension config sets `trackingUri`, `fetch`, or `oauthTokenUrl`, provide its
 `trackingToken`, basic-auth fields, or complete OAuth client-credentials fields

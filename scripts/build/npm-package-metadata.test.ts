@@ -1022,6 +1022,18 @@ describe("npm supply-chain policy", () => {
     assertEquals(imports["veryfront/agent/testing"], undefined);
   });
 
+  it("exports the bundled MLflow configuration factory from the root package", async () => {
+    const denoConfig = JSON.parse(await Deno.readTextFile("deno.json"));
+    assertEquals(
+      denoConfig.exports["./extensions/ext-eval-report-mlflow"],
+      "./extensions/ext-eval-report-mlflow/src/index.ts",
+    );
+    assertEquals(
+      denoConfig.imports["veryfront/extensions/ext-eval-report-mlflow"],
+      "./extensions/ext-eval-report-mlflow/src/index.ts",
+    );
+  });
+
   it("keeps the browser async-context replacement scoped to browser resolution", () => {
     assertEquals(normalizeNpmPackageMetadata({}).browser, {
       "./esm/src/platform/compat/async-context.js":

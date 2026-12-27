@@ -7,11 +7,10 @@ select it automatically for CLI evals. Use this extension when completed
 Veryfront `EvalReport` payloads should be written to MLflow Tracking as one run
 per eval execution.
 
-> **npm packaging note:** CLI usage is bundled into the root `veryfront`
-> package, so `veryfront eval` works without installing a
-> separate package. The standalone `@veryfront/ext-eval-report-mlflow` package
-> is intentionally not published until npm trusted publishing is configured for
-> that new package.
+> **npm packaging note:** The exporter ships in the root `veryfront` package.
+> Use `MLFLOW_TRACKING_URI` for environment-only CLI usage or import the beta
+> factory from `veryfront/extensions/ext-eval-report-mlflow` for explicit
+> configuration. No separate package installation is required.
 
 The exporter is generic. It logs Veryfront report data such as pass/fail counts,
 metric pass rates, duration summaries, usage/tokens/cost fields, and redacted
