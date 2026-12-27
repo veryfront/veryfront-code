@@ -95,6 +95,10 @@ off by default. Turn it on only with a platform that supports confirmed starts.
 Calls approved in the local chat of `veryfront dev` or through your own approval
 store need no confirmation.
 
+When an approved start cannot be confirmed, the agent receives a warning that
+the call may already have run. Check the outcome before requesting another
+approval.
+
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads. The host evaluates no other project primitive
 while the setting is on: runs of tasks, workflows and evals fail with an error,

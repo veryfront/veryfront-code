@@ -4,6 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { CURATED_PROVIDER_FAILURE_CODES } from "#veryfront/chat/provider-error-registry.ts";
 import { createExecutorModelFailure } from "#veryfront/agent/hosted/executor-model-errors.ts";
 import {
+  ExecutorAgentError,
   executorAgentFailureCode,
   getExecutorAgentFailureCodeSchema,
 } from "#veryfront/agent/hosted/executor-agent-schema.ts";
@@ -11,15 +12,39 @@ import type { JsonValue } from "#veryfront/schemas/index.ts";
 import {
   executorToolBytes,
   executorToolDefinition,
+  executorToolFailure,
   executorToolJson,
   executorToolLimits,
   executorToolProgress,
   getExecutorToolCallSchema,
+  getExecutorToolFrameSchema,
   getExecutorToolListSchema,
   parseExecutorToolData,
+  throwExecutorToolFailure,
 } from "./executor-tool-schema.ts";
 
 describe("executor tool schema", () => {
+  it("reconstructs an unconfirmed start from a fixed code without forwarding diagnostic text", () => {
+    const frame = executorToolFailure({
+      code: "APPROVED_TOOL_START_UNCONFIRMED",
+      message: "synthetic private diagnostic",
+    });
+    assertEquals(frame, { type: "failure", code: "APPROVED_TOOL_START_UNCONFIRMED" });
+    const error = assertThrows(
+      () => throwExecutorToolFailure(getExecutorToolFrameSchema().parse(frame)),
+      ExecutorAgentError,
+      "It may already have run.",
+    );
+    assert(!error.message.includes("synthetic private diagnostic"));
+    assertEquals(
+      executorToolFailure({
+        code: "PERMISSION_DENIED",
+        message: "It may already have run.",
+      }),
+      { type: "failure", code: "PERMISSION_DENIED" },
+    );
+  });
+
   it("accepts every curated model failure at hosted agent and tool boundaries", () => {
     for (const code of CURATED_PROVIDER_FAILURE_CODES) {
       assertEquals(getExecutorAgentFailureCodeSchema().safeParse(code).success, true, code);

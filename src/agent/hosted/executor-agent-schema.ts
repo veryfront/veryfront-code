@@ -54,6 +54,7 @@ const failureStatus = {
   INFERENCE_POLICY_DENIED: 403,
   EXTERNAL_SERVICE_ERROR: 502,
   PERMISSION_DENIED: 403,
+  APPROVED_TOOL_START_UNCONFIRMED: 403,
   DURABLE_RUN_EVENT_PERSISTENCE_FAILED: 500,
   ABORTED: 499,
 } as const;
@@ -93,6 +94,7 @@ export const EXECUTOR_AGENT_FAILURE_CODES = Object.freeze(
     "INFERENCE_POLICY_DENIED",
     "EXTERNAL_SERVICE_ERROR",
     "PERMISSION_DENIED",
+    "APPROVED_TOOL_START_UNCONFIRMED",
     "DURABLE_RUN_EVENT_PERSISTENCE_FAILED",
     "ABORTED",
   ] as const,
@@ -112,6 +114,8 @@ export class ExecutorAgentError extends VeryfrontError {
       ? PROVIDER_STREAM_PROTOCOL_ERROR.message
       : code === "AGENT_CONTEXT_WINDOW_EXCEEDED"
       ? AGENT_CONTEXT_WINDOW_EXCEEDED.title
+      : code === "APPROVED_TOOL_START_UNCONFIRMED"
+      ? "The approved tool call was not started, because its start was not confirmed. It may already have run."
       : code;
     const definition = defineError({
       slug: code.toLowerCase().replaceAll("_", "-"),

@@ -1,3 +1,4 @@
+import { isUnconfirmedApprovedToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { snapshotSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import {
   describeToolApproval,
@@ -146,6 +147,7 @@ const failureCodes = [
   ...CURATED_PROVIDER_FAILURE_CODES,
   "EXTERNAL_SERVICE_ERROR",
   "PERMISSION_DENIED",
+  "APPROVED_TOOL_START_UNCONFIRMED",
   "DURABLE_RUN_EVENT_PERSISTENCE_FAILED",
   "ABORTED",
 ] as const;
@@ -295,10 +297,11 @@ export function executorToolFailure(error: unknown): ExecutorToolFrame {
   const explicit = error !== null && typeof error === "object"
     ? getOwnPropertyDescriptor(error, "code")?.value
     : undefined;
-  const classified =
-    snapshotVeryfrontError(error) || somePrivateArray(failureCodes, (code) => code === explicit)
-      ? executorAgentFailureCode(error, "EXECUTOR_AGENT_STREAM_FAILED")
-      : executorModelFailure(error)?.code;
+  const classified = isUnconfirmedApprovedToolStart(error)
+    ? "APPROVED_TOOL_START_UNCONFIRMED"
+    : snapshotVeryfrontError(error) || somePrivateArray(failureCodes, (code) => code === explicit)
+    ? executorAgentFailureCode(error, "EXECUTOR_AGENT_STREAM_FAILED")
+    : executorModelFailure(error)?.code;
   const index = findLastPrivateArrayIndex(failureCodes, (code) => code === classified);
   const code = index < 0 ? undefined : failureCodes[index];
   return { type: "failure", ...(code ? { code } : {}) };
