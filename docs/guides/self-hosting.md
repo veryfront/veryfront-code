@@ -84,8 +84,8 @@ streams the AG-UI response. The `context` value must be plain data. The
 tools with a `sessionManager`, run route code during the stream, so an isolated
 route that uses them answers `501`.
 
-With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent and tool
-modules. The host still runs the agent loop, model calls and tool approvals,
+With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent, tool and
+prompt modules. The host still runs the agent loop, model calls and tool approvals,
 and sends each tool call to the worker. An agent run fails with an error that
 names the setting when the agent, one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
@@ -111,6 +111,19 @@ approval.
 
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads.
+
+The host lists agents, and shows the metadata of one, from what the worker
+describes. When the worker cannot describe an agent or prompt module, these
+requests answer `503` instead of leaving it out. A module whose own code fails
+to load is left out, as it is without the setting. A prompt's content cannot be
+read while the setting is on; the `suggestion` of a prompt is still shown.
+
+A direct run of one tool checks its visibility, its required environment
+variables and its approval in the host before the worker runs it. It is not
+repeated when the worker stops before it answers, because the tool may already
+have acted. A tool with an `approval` function is refused with an error that
+names it. A channel message to an agent that the worker cannot run is refused in
+the same way.
 
 With `WORKER_ISOLATION_MIDDLEWARE=1`, a server that may not run project code
 itself runs the project's root `middleware.ts` in the project worker, in a
@@ -157,14 +170,14 @@ environment variables, as tasks are. An eval whose own code calls a Veryfront Cl
 agent fails with an error that names the reason. Use an eval of that agent.
 A tool that calls such an agent fails the same way.
 
-A server that many projects share runs tasks and evals only in a process of
-their own: also set `WORKER_ISOLATION_PROCESS=1` and
-`WORKER_ISOLATION_PROCESS_LAUNCHER`. Without them, these runs fail with an error
-that names the settings.
+A server that many projects share lists agents, runs single tools, and runs tasks
+and evals only in a process of the project's own: also set
+`WORKER_ISOLATION_PROCESS=1` and `WORKER_ISOLATION_PROCESS_LAUNCHER`. Without
+them, these requests fail with an error that names the settings.
 
 The host evaluates no other project primitive while the setting is on: runs of
-workflows fail with an error, and prompts, resources, schedules and webhooks are
-not found.
+workflows fail with an error, and resources, schedules and webhooks are not
+found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:
