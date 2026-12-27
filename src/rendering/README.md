@@ -148,6 +148,18 @@ export function UserCard({ user }) {
 
 ### Streaming with Suspense
 
+Suspense boundaries, including user-authored boundaries and `loading.tsx`, do not
+turn server render failures into successful responses. Throwing an error inside
+Suspense to request client-only rendering is not supported: use a component that
+returns its server fallback without throwing instead.
+Before a response is sent, a thrown `redirect()` or `notFound()` keeps its redirect
+or 404 status. An ordinary error renders the nearest App Router error component
+as an uncached 500. Failed renders do not enter the page cache.
+
+If a consumer has already received a streamed shell, its HTTP status cannot change.
+A later render failure errors the body stream and rejects its readiness promise.
+The partial response is not a successful, cacheable loading page.
+
 ```typescript
 import { Suspense } from "react";
 
