@@ -24,6 +24,8 @@ import { createHandlerDependencyPinningSource } from "#veryfront/server/handlers
 import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
 import { addNonceToHtmlTags } from "#veryfront/html/nonce-injection.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
+import { isHostPageRenderingRefused } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import { createIsolatedFallbackRender } from "./isolated-fallback-render.ts";
 import { extractComponent } from "#veryfront/modules/react-loader/extract-component.ts";
 
 const logger = serverLogger.component("error-page-fallback");
@@ -91,6 +93,36 @@ export async function tryErrorPageFallback(
       return null;
     }
 
+    const specificPage: ErrorPageType | null = statusCode === 404
+      ? "404"
+      : statusCode === 500
+      ? "500"
+      : null;
+
+    if (isHostPageRenderingRefused()) {
+      const render = createIsolatedFallbackRender(ctx, {
+        dependencyPinningCacheKey: dependencySnapshot.cacheKey,
+        nonce: builder.nonce,
+        signal: req.signal,
+      });
+      // The worker accepts no undefined values.
+      const props = { statusCode, ...(pathname === undefined ? {} : { pathname }) };
+      // A page that is missing or fails to render leaves the generic page.
+      for (
+        const pageType of specificPage ? [specificPage, "_error" as const] : ["_error" as const]
+      ) {
+        const file = await resolveErrorPage(
+          pagesDir,
+          pageType,
+          ctx,
+          async (path) => (await ctx.adapter.fs.stat(path)).isFile ? path : null,
+        );
+        const inner = file && await render(file, props, error);
+        if (inner !== null) return errorPageResponse(req, ctx, builder, statusCode, inner);
+      }
+      return null;
+    }
+
     const reactVersion = await resolveProjectReactVersion({
       adapter: ctx.adapter,
       reactPeers,
@@ -101,12 +133,6 @@ export async function tryErrorPageFallback(
       dependencyPinningConfiguredVersions: dependencySnapshot.configuredVersions,
       dependencyPinningSource,
     });
-
-    const specificPage: ErrorPageType | null = statusCode === 404
-      ? "404"
-      : statusCode === 500
-      ? "500"
-      : null;
 
     if (specificPage) {
       const ErrorComponent = await tryLoadErrorPage(
@@ -219,7 +245,7 @@ async function deleteCachedPath(cacheKey: string): Promise<void> {
   errorPagePathCache.delete(cacheKey);
 }
 
-async function tryLoadErrorPage(
+function tryLoadErrorPage(
   pagesDir: string,
   pageType: ErrorPageType,
   ctx: HandlerContext,
@@ -229,6 +255,25 @@ async function tryLoadErrorPage(
   moduleServerOrigin?: string,
   reactPeers?: LocalReactPeerSnapshot,
 ): Promise<React.ComponentType<unknown> | null> {
+  return resolveErrorPage(pagesDir, pageType, ctx, (path) =>
+    loadErrorComponent(
+      path,
+      ctx,
+      reactVersion,
+      dependencySnapshot,
+      dependencyPinningSource,
+      moduleServerOrigin,
+      reactPeers,
+    ));
+}
+
+/** Find the project's page of this type and load it; remembers where it is. */
+async function resolveErrorPage<T>(
+  pagesDir: string,
+  pageType: ErrorPageType,
+  ctx: HandlerContext,
+  load: (path: string) => Promise<T | null>,
+): Promise<T | null> {
   const cacheKey = buildErrorPageCacheKey(ctx.projectId, ctx.projectDir, pageType);
 
   const cachedPath = await getCachedPath(cacheKey);
@@ -236,15 +281,7 @@ async function tryLoadErrorPage(
     if (!cachedPath) return null;
 
     try {
-      return await loadErrorComponent(
-        cachedPath,
-        ctx,
-        reactVersion,
-        dependencySnapshot,
-        dependencyPinningSource,
-        moduleServerOrigin,
-        reactPeers,
-      );
+      return await load(cachedPath);
     } catch (_) {
       // expected: cached path no longer valid, clear and re-resolve
       await deleteCachedPath(cacheKey);
@@ -262,15 +299,7 @@ async function tryLoadErrorPage(
       }
 
       const fullPath = joinPath(ctx.projectDir, resolvedPath);
-      const component = await loadErrorComponent(
-        fullPath,
-        ctx,
-        reactVersion,
-        dependencySnapshot,
-        dependencyPinningSource,
-        moduleServerOrigin,
-        reactPeers,
-      );
+      const component = await load(fullPath);
       if (component) {
         await setCachedPath(cacheKey, fullPath);
         return component;
@@ -291,15 +320,7 @@ async function tryLoadErrorPage(
       // Keep an existing page retryable even if reading or importing it fails.
       confirmedMissing = false;
 
-      const component = await loadErrorComponent(
-        filePath,
-        ctx,
-        reactVersion,
-        dependencySnapshot,
-        dependencyPinningSource,
-        moduleServerOrigin,
-        reactPeers,
-      );
+      const component = await load(filePath);
       if (component) {
         await setCachedPath(cacheKey, filePath);
         return component;
@@ -370,6 +391,30 @@ async function loadErrorComponent(
   return typeof Component === "function" ? (Component as React.ComponentType<unknown>) : null;
 }
 
+function errorPageResponse(
+  req: Request,
+  ctx: HandlerContext,
+  builder: ResponseBuilder,
+  statusCode: number,
+  inner: string,
+): Response {
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>${statusCode} Error</title>
+</head>
+<body>${inner}</body>
+</html>`;
+
+  return builder
+    .withCORS(req, ctx.securityConfig?.cors)
+    .withSecurity(ctx.securityConfig ?? undefined, req)
+    .withCache("no-cache")
+    .html(html, statusCode);
+}
+
 async function renderErrorPage(
   req: Request,
   ctx: HandlerContext,
@@ -405,21 +450,7 @@ async function renderErrorPage(
       { nonce: builder.nonce },
     );
 
-    const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8"/>
-  <meta name="viewport" content="width=device-width, initial-scale=1"/>
-  <title>${statusCode} Error</title>
-</head>
-<body>${inner}</body>
-</html>`;
-
-    return builder
-      .withCORS(req, ctx.securityConfig?.cors)
-      .withSecurity(ctx.securityConfig ?? undefined, req)
-      .withCache("no-cache")
-      .html(html, statusCode);
+    return errorPageResponse(req, ctx, builder, statusCode, inner);
   } catch (renderError) {
     logger.debug("Failed to render error component", {
       error: renderError,
