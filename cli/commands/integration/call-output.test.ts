@@ -54,6 +54,18 @@ const cases: Array<{ name: string; result: IntegrationCallOutcome["result"]; exp
     expected: "login: octocat\nid: 1\nactive: false\nnote: null",
   },
   {
+    name: "structured fields once alongside distinct text and JSON blocks",
+    result: {
+      structuredContent: { login: "octocat", id: 1 },
+      content: [
+        { type: "text", text: '{ "id": 1, "login": "octocat" }' },
+        { type: "text", text: '{"id":2}' },
+        { type: "text", text: "{more details}" },
+      ],
+    },
+    expected: 'login: octocat\nid: 1\n{"id":2}\n{more details}',
+  },
+  {
     name: "a list of records with surrounding fields",
     result: {
       content: [],
@@ -75,6 +87,22 @@ const cases: Array<{ name: string; result: IntegrationCallOutcome["result"]; exp
     expected: "Hello\nworld",
   },
   {
+    name: "API-wrapped text with an ignored arguments notice",
+    result: {
+      content: [],
+      structuredContent: {
+        data: "Hello\nworld",
+        veryfront_ignored_arguments: {
+          names: ["filter"],
+          accepted: ["query"],
+          message: "Ignored filter.",
+        },
+      },
+    },
+    expected:
+      'Hello\nworld\nveryfront_ignored_arguments: {"names":["filter"],"accepted":["query"],"message":"Ignored filter."}',
+  },
+  {
     name: "API-wrapped record list",
     result: { content: [], structuredContent: { data: [{ id: 1 }, { id: 2 }] } },
     expected: "data:\n  id: 1\n  id: 2",
@@ -85,12 +113,23 @@ const cases: Array<{ name: string; result: IntegrationCallOutcome["result"]; exp
     expected: "repositories: []",
   },
   {
+    name: "paragraphs in fields and single-line record rows",
+    result: {
+      content: [],
+      structuredContent: {
+        body: "First\n\n  Second\n- item",
+        records: [{ id: 1, body: "First\nSecond" }],
+      },
+    },
+    expected: "body:\n  First\n\n    Second\n  - item\nrecords:\n  id: 1, body: First Second",
+  },
+  {
     name: "terminal controls in provider fields and text",
     result: {
       content: [{ type: "text", text: "\x1b[31mHello\x1b[0m\nworld" }],
       structuredContent: { "na\x1b[2Jme": "value\r\nnext" },
     },
-    expected: "name: value next\nHello\nworld",
+    expected: "name:\n  value\n  next\nHello\nworld",
   },
   {
     name: "non-text content and nested fields",
