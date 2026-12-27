@@ -189,8 +189,10 @@ export function createHostAgentModelService(
   // The request may be part of a project run, which pays with its own inference
   // credential. The resolver is drawn once and revoked with the request.
   let projectRun: { resolver: AgentModelRuntimeResolver | undefined } | undefined;
-  const projectRunResolver = (): AgentModelRuntimeResolver | undefined =>
-    (projectRun ??= { resolver: createProjectRunInferenceModelResolver() }).resolver;
+  const projectRunResolver = (): AgentModelRuntimeResolver | undefined => {
+    projectRun ??= { resolver: createProjectRunInferenceModelResolver() };
+    return projectRun.resolver;
+  };
 
   const admissionOf = (admissionId: string): PrivateApplicationInferenceRuntime => {
     const admission = admissions.get(admissionId);
