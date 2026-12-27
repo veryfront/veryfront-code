@@ -57,16 +57,14 @@ for (
 ) {
   for (const exact of [false, true]) {
     it(`${exact ? "exact" : "numeric"} claims and renewals preserve ${timestampCase} timestamps`, async () => {
-      const expected = {
-        ...run,
-        ...timestamps,
-        ...(exact
-          ? {
-            event_id_encoding: "postgres-bigint-decimal-v1",
-            latest_event_id: "9007199254740993",
-          }
-          : {}),
-      };
+      const numericExpected = { ...run, ...timestamps };
+      const expected = exact
+        ? {
+          ...numericExpected,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "9007199254740993",
+        }
+        : numericExpected;
       const responses = [
         { outcome: "claimed", run: expected, credentials },
         { outcome: "renewed", run: expected, credentials },
@@ -85,7 +83,7 @@ for (
       if (!exact) {
         assertEquals(await client.renewRunLeaseWithOutcome(input), {
           outcome: "renewed",
-          run: expected,
+          run: numericExpected,
         });
       }
     });
