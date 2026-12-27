@@ -197,7 +197,7 @@ export default function Failed() { return <p>{typeof createPortal}</p>; }`,
 export default function Failed() { while (true) { /* never returns */ } }`,
     }, async (ctx) => {
       const req = request();
-      const options = { dependencyPinningCacheKey: "off", timeoutMs: 1_500 };
+      const options = { dependencySnapshot: { cacheKey: "off" }, timeoutMs: 1_500 };
       const page = join(ctx.projectDir, "pages/500.tsx");
       const startedAt = performance.now();
       assertEquals(await createIsolatedFallbackRender(req, ctx, options)(page, {}), null);

@@ -71,6 +71,11 @@ const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const NPM_PACKAGE_NAME = /^(?:@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/i;
 /** A declared version the registry can resolve: not a path, URL or workspace link. */
 const REGISTRY_VERSION = /^[0-9A-Za-z^~<>=*.|\s-]+$/;
+
+/** Whether the registry can resolve a declared version. */
+export function isRegistryVersion(declared: string): boolean {
+  return REGISTRY_VERSION.test(declared);
+}
 const EMPTY_IMPORT_MAP = { imports: {} };
 const BUILTIN_MODULES: ReadonlySet<string> = new Set(NODE_BUILTINS);
 
@@ -121,7 +126,7 @@ function canonicalQuery(search: string): string {
 
 /** Whether the project's own `node_modules` holds a package. */
 export function isPackageInstalled(
-  sourceSnapshot: ProjectSourceSnapshot,
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "readTextFile">,
   projectDir: string,
   name: string,
 ): Promise<boolean> {
@@ -144,7 +149,18 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
+  /** Decides where each package comes from; the store without one. */
+  selectSource?: PackageSourceSelector;
 }
+
+/**
+ * Where a package comes from: the store, the remote import plugin (for a URL
+ * only), or the named import. Throws to refuse the package.
+ */
+export type PackageSourceSelector = (
+  request: DependencyRequest,
+  from: { url: boolean; store: Pick<DependencyStore, "acceptsVersion"> },
+) => "store" | "remote" | { readonly specifier: string };
 
 /**
  * A build's output is limited to one chunk, so stored modules of several
@@ -160,6 +176,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     options;
   const entries = new Map<string, DependencyEntry>();
   const budget = createBuildBudget(options.budget ?? DEFAULT_BUDGET);
+  const selectSource = options.selectSource ?? (() => "store" as const);
 
   /** Load within this build's budget. */
   async function load(request: DependencyRequest): Promise<DependencyEntry> {
@@ -221,7 +238,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
     }
 
     const declared = declaredDependencies.get(name);
-    if (!inlineVersion && declared !== undefined && !REGISTRY_VERSION.test(declared)) return null;
+    if (!inlineVersion && declared !== undefined && !isRegistryVersion(declared)) return null;
     return {
       name,
       // React has no inline version here, and resolves to the framework's.
@@ -299,7 +316,8 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
           }
           // Any other remote module's imports belong to the remote import plugin.
           if (args.namespace === HTTP_URL_NAMESPACE && !fromStore) return undefined;
-          const request = ESM_SH_URL.test(args.path)
+          const url = ESM_SH_URL.test(args.path);
+          const request = url
             ? await requestForUrl(args.path)
             : await requestForSpecifier(args.path, async () => {
               // Without the question, fall back to what the project installed.
@@ -314,7 +332,12 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
               if ((resolved.errors?.length ?? 0) > 0 || !resolved.path) return "unresolved";
               return resolved.external ? "external" : "resolved";
             });
-          return request === null ? undefined : await link(request);
+          if (request === null) return undefined;
+          const source = selectSource(request, { url, store });
+          if (source === "remote") return undefined;
+          if (source === "store") return await link(request);
+          if (!build.resolve) throw new Error(`Cannot link ${request.name} in this build`);
+          return await build.resolve(source.specifier, { resolveDir: projectDir, kind: args.kind });
         } catch (error) {
           return failure(error);
         }
@@ -327,6 +350,15 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
         try {
           const request = await requestForUrl(args.path);
           if (request === null) return undefined;
+          const source = selectSource(request, { url: true, store });
+          if (source === "remote") return undefined;
+          if (source !== "store") {
+            return {
+              contents: `module.exports = require(${JSON.stringify(source.specifier)});\n`,
+              loader: "js",
+              resolveDir: projectDir,
+            };
+          }
           const entry = await load(request);
           storedUrls.add(args.path);
           const target = JSON.stringify(args.path);

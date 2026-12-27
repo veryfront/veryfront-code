@@ -9,9 +9,11 @@
  * The framework's React runtime (`veryfront/head`, `veryfront/router`,
  * `veryfront/context`) is bundled from framework source against that same
  * React. Its contexts are keyed by `Symbol.for`, so every bundled copy shares
- * one provider identity. Any other framework or `react-dom` import is refused
- * at build time with a clear reason, so an unsupported page fails closed on
- * the host before the worker is asked to run it.
+ * one provider identity. npm packages the project does not install link from
+ * the dependency store against that same React. Any other framework import, a
+ * `react-dom` import and any other React version are refused at build time
+ * with a clear reason, so an unsupported page fails closed on the host before
+ * the worker is asked to run it.
  *
  * @module routing/api/module-loader/worker-render-plugin
  */
@@ -20,8 +22,19 @@ import type { OnLoadArgs, OnResolveArgs, Plugin } from "veryfront/extensions/bun
 import * as pathHelper from "#veryfront/compat/path";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import {
+  parseConfiguredExternalEsmShUrl,
+  parseEsmShUrl,
+} from "#veryfront/transforms/shared/esm-sh-specifier.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
+import { versionAdmission } from "#veryfront/platform/compat/semver.ts";
 import { scopedCssModuleProxyExpression } from "#veryfront/transforms/pipeline/stages/ssr-css-strip.ts";
 import { resolveCssModuleKey } from "#veryfront/transforms/css-modules/naming.ts";
+import {
+  isPackageInstalled,
+  isRegistryVersion,
+  type PackageSourceSelector,
+} from "./dependency-store-plugin.ts";
 import {
   type ProjectSourceSnapshot,
   rethrowProjectBoundaryViolation,
@@ -71,8 +84,63 @@ function jsx(type, props, key) {
 module.exports = { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
 `;
 
+function unsupportedMessage(what: string): string {
+  return `${UNSUPPORTED_RENDER_IMPORT_PREFIX} ${what} yet`;
+}
+
 function unsupported(what: string): { errors: Array<{ text: string }> } {
-  return { errors: [{ text: `${UNSUPPORTED_RENDER_IMPORT_PREFIX} ${what} yet` }] };
+  return { errors: [{ text: unsupportedMessage(what) }] };
+}
+
+/** The React entry points the renderer's React provides. */
+const RENDERER_REACT_SUBPATHS: ReadonlySet<string> = new Set([
+  "",
+  "/jsx-runtime",
+  "/jsx-dev-runtime",
+]);
+
+/**
+ * A module esm.sh has already built, such as `/es2022/swr.mjs`. It imports a
+ * fixed copy of React by path, so the store cannot link it to the renderer's.
+ */
+const ESM_SH_BUILD_PATH = /^\/(?:X-[^/]+\/|(?:es\d{4}|esnext|deno|denonext|node)\/.*\.mjs$)/;
+
+function decodedVersion(version: string): string {
+  try {
+    return decodeURIComponent(version);
+  } catch {
+    return version;
+  }
+}
+
+/**
+ * Where a package of a render build comes from. Every spelling of React with
+ * a version (`react@19`, `npm:react`, an esm.sh URL) links to the renderer's
+ * React, so a module never gets a second copy. A version the renderer does
+ * not satisfy is refused, as is `react-dom`.
+ */
+export const selectRenderPackageSource: PackageSourceSelector = (request, { url, store }) => {
+  const { name, version } = request;
+  if (isReactPackage(name)) {
+    const subpath = request.subpath.replace(/\.js$/, "");
+    if (name === "react-dom" || !RENDERER_REACT_SUBPATHS.has(subpath)) {
+      throw new Error(unsupportedMessage(`"${name}${subpath}"`));
+    }
+    const range = version === null ? "*" : decodedVersion(version);
+    if (versionAdmission(REACT_DEFAULT_VERSION, range) !== true) {
+      throw new Error(unsupportedMessage(`"react@${range}"`));
+    }
+    return { specifier: `react${subpath}` };
+  }
+  const built = ESM_SH_BUILD_PATH.test(request.subpath);
+  // The remote import plugin loads what the store cannot link by URL.
+  if (url) return built || !store.acceptsVersion(version) ? "remote" : "store";
+  if (built) throw new Error(unsupportedMessage(`"${name}${request.subpath}"`));
+  return "store";
+};
+
+function isReactPackage(name: string | undefined): boolean {
+  return name === "react" || name === "react-dom";
 }
 
 function stripSourceExtension(key: string): string {
@@ -97,11 +165,13 @@ function resolveFrameworkImport(specifier: string, importerKey: string): string 
 export interface WorkerRenderProjectOptions {
   projectDir: string;
   /** The build's project view; it refuses any file outside the project. */
-  sourceSnapshot: Pick<ProjectSourceSnapshot, "read">;
+  sourceSnapshot: Pick<ProjectSourceSnapshot, "read" | "readTextFile">;
   /** Receives each stylesheet the module graph imports, for the document. */
   stylesheets: CSSImportReference[];
-  /** The project's own npm packages, which the build leaves external. */
-  userPackages?: ReadonlySet<string>;
+  /** The npm packages the project declares; the build leaves an installed one external. */
+  userPackages?: ReadonlyMap<string, string>;
+  /** Whether `userPackages` holds the versions the render must use. */
+  pinned?: boolean;
 }
 
 /** React entry points a package can depend on. */
@@ -116,6 +186,7 @@ function packageNameOf(specifier: string): string {
 }
 
 interface PackageManifest {
+  version?: unknown;
   dependencies?: Record<string, unknown>;
   peerDependencies?: Record<string, unknown>;
   optionalDependencies?: Record<string, unknown>;
@@ -175,6 +246,28 @@ async function packageUsesReact(
     }
   }
   return false;
+}
+
+/** Names why a package the project declares cannot be rendered, if it cannot. */
+async function userPackageRefusal(
+  sourceSnapshot: WorkerRenderProjectOptions["sourceSnapshot"],
+  projectDir: string,
+  { name, declared, pinned }: { name: string; declared: string; pinned: boolean },
+): Promise<string | undefined> {
+  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) {
+    return isRegistryVersion(declared)
+      ? undefined
+      : `the package "${name}" at "${declared}", which is not installed,`;
+  }
+  if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
+    return `the package "${name}", which uses React,`;
+  }
+  if (!pinned) return undefined;
+  const directory = pathHelper.join(projectDir, "node_modules", name);
+  const installed = (await readPackageManifest(sourceSnapshot, directory))?.version;
+  return typeof installed === "string" && versionAdmission(installed, declared) !== false
+    ? undefined
+    : `the package "${name}" at "${declared}" with "${installed}" installed`;
 }
 
 interface PendingPackage {
@@ -291,6 +384,16 @@ export function createWorkerRenderPlugin(
       }));
       build.onResolve({ filter: /^react(?:-dom)?\// }, (args) => unsupported(`"${args.path}"`));
       build.onResolve({ filter: /^react-dom$/ }, () => unsupported(`"react-dom"`));
+      // React behind an esm.sh prefix (`/stable/react@19`) is a copy the
+      // dependency store does not link, wherever it is imported from.
+      build.onLoad({ filter: /^https?:\/\/esm\.sh\//i, namespace: "http-url" }, (args) => {
+        const parsed = parseConfiguredExternalEsmShUrl(args.path);
+        const name = parsed?.packageName;
+        if (!isReactPackage(name) || parseEsmShUrl(args.path)?.packageName === name) {
+          return undefined;
+        }
+        return unsupported(`"${name}@${parsed?.version ?? "latest"}" at that esm.sh path`);
+      });
       build.onLoad({ filter: /.*/, namespace: REACT_NAMESPACE }, (args) => ({
         contents: args.path === "react" ? REACT_SOURCE : JSX_RUNTIME_SOURCE,
         loader: "js",
@@ -316,26 +419,28 @@ export function createWorkerRenderPlugin(
         return { contents, loader: /\.tsx(?:\.src)?$/.test(found.path) ? "tsx" : "ts" };
       });
 
-      // A project package stays external, so React inside it would not be the
-      // renderer's. One that reaches React is refused before the render.
+      // An installed package stays external, so React inside it would not be
+      // the renderer's. One that reaches React is refused before the render.
+      // One that is not installed links from the dependency store, whose
+      // modules import React by name and get the renderer's.
       const userPackages = stylesheetOptions?.userPackages;
       if (!stylesheetOptions || !userPackages || userPackages.size === 0) return;
-      const { projectDir, sourceSnapshot } = stylesheetOptions;
-      const verdicts = new Map<string, Promise<boolean>>();
+      const { pinned = false, projectDir, sourceSnapshot } = stylesheetOptions;
+      const refusals = new Map<string, Promise<string | undefined>>();
       build.onResolve(
         { filter: /^(?:@[^/]+\/)?[^./@#][^/]*/ },
         wrapWithCurrentContext(async (args: OnResolveArgs) => {
           if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
           const name = packageNameOf(args.path);
           if (!userPackages.has(name) || REACT_PACKAGES.has(name)) return undefined;
-          let verdict = verdicts.get(name);
-          if (!verdict) {
-            verdict = packageUsesReact(sourceSnapshot, projectDir, name);
-            verdicts.set(name, verdict);
+          let refusal = refusals.get(name);
+          if (!refusal) {
+            const declared = userPackages.get(name)!;
+            refusal = userPackageRefusal(sourceSnapshot, projectDir, { name, declared, pinned });
+            refusals.set(name, refusal);
           }
-          return await verdict
-            ? unsupported(`the package "${name}", which uses React,`)
-            : undefined;
+          const what = await refusal;
+          return what === undefined ? undefined : unsupported(what);
         }),
       );
     },

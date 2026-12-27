@@ -16,7 +16,9 @@ import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loa
 import { ISOLATED_ERROR_KEY } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import type { IsolatedPageRenderContext } from "#veryfront/security/sandbox/worker-types.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import type { DependencyPinningSnapshot } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import { unsupportedDependencySnapshot } from "./isolated-dependencies.ts";
 import {
   ensureIsolatedSsrRendererProvider,
   isolatedRenderUnsupported,
@@ -37,7 +39,7 @@ export interface IsolatedComponentRenderInput {
   /** Names the project in the worker pool. */
   workerScope: string;
   sourceGeneration: string;
-  dependencyPinningCacheKey: string | undefined;
+  dependencySnapshot: DependencyPinningSnapshot;
   budget: RenderBudget;
   nonce?: string;
   signal?: AbortSignal;
@@ -64,10 +66,8 @@ function contextWithoutProviders(nonce: string | undefined): IsolatedPageRenderC
 export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Promise<string> {
   return withSpan("render.isolated_component", async () => {
     const { budget, error, modulePath, projectDir, signal, workerScope } = input;
-    const pinning = input.dependencyPinningCacheKey;
-    if (pinning !== undefined && pinning !== "off") {
-      throw isolatedRenderUnsupported("dependency-pinned React versions");
-    }
+    const unsupported = await unsupportedDependencySnapshot(input.dependencySnapshot);
+    if (unsupported !== undefined) throw isolatedRenderUnsupported(unsupported);
     throwIfAborted(signal);
     await budget.within(ensureIsolatedSsrRendererProvider());
 
@@ -79,6 +79,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
           modulePath,
           adapter: input.adapter,
           config: input.config,
+          dependencies: input.dependencySnapshot.dependencies,
         }),
       );
     } catch (buildError) {

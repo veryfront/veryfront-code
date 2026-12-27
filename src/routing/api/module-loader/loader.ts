@@ -29,7 +29,11 @@ import {
 } from "./dependency-store-plugin.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
 import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
-import { BUNDLED_FRAMEWORK_SPECIFIERS, createWorkerRenderPlugin } from "./worker-render-plugin.ts";
+import {
+  BUNDLED_FRAMEWORK_SPECIFIERS,
+  createWorkerRenderPlugin,
+  selectRenderPackageSource,
+} from "./worker-render-plugin.ts";
 import {
   isSeparator,
   redactedErrorMessage,
@@ -130,6 +134,7 @@ const trustedRequestContextAccessor = currentRequestContext;
  * one place and resolved as a project path in another.
  */
 const REMOTE_URL_SPECIFIER = /^https?:\/\//i;
+const NPM_REACT_SPECIFIER = /^npm:react(?:-dom)?(?:[@/]|$)/;
 const INLINE_MODULE_URL_SPECIFIER = /^(?:data|blob):/i;
 const MAX_TYPESCRIPT_CONFIG_BYTES = 1024 * 1024;
 const ROUTE_RUNTIME_SHIM_SPECIFIER = "veryfront:route-runtime-shim";
@@ -205,6 +210,11 @@ export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedW
   return prepareWorkerModule(options, "data");
 }
 
+export interface RenderModuleOptions extends LoadModuleOptions {
+  /** The render's captured package map; `package.json` as it is now without one. */
+  dependencies?: Readonly<Record<string, string>>;
+}
+
 /**
  * Build a page or layout module for rendering in its project worker, without
  * importing or evaluating it in the host realm.
@@ -214,7 +224,7 @@ export function prepareDataModule(options: LoadModuleOptions): Promise<PreparedW
  * isolated rendering cannot link yet fail the build with a clear reason.
  */
 export function prepareRenderModule(
-  options: LoadModuleOptions & {
+  options: RenderModuleOptions & {
     /** The page's layouts, innermost first, bundled into the same graph. */
     layoutPaths?: readonly string[];
   },
@@ -223,7 +233,11 @@ export function prepareRenderModule(
     validateModulePath(layoutPath, options.projectDir);
   }
   const stylesheets: CSSImportReference[] = [];
-  return prepareWorkerModule(options, "render", options.layoutPaths ?? [], stylesheets)
+  return prepareWorkerModule(options, "render", {
+    renderLayoutPaths: options.layoutPaths ?? [],
+    renderStylesheets: stylesheets,
+    renderDependencies: options.dependencies,
+  })
     .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
 }
 
@@ -232,8 +246,13 @@ export function prepareRenderModule(
  * rendering in its project worker. Its stylesheets are not reported, so an
  * unchanged component is built once per source snapshot.
  */
-export function prepareComponentModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
-  return prepareWorkerModule(options, "component");
+export function prepareComponentModule(
+  options: RenderModuleOptions,
+): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "component", {
+    renderLayoutPaths: [],
+    renderDependencies: options.dependencies,
+  });
 }
 
 /** A page render module and the stylesheets its module graph imports. */
@@ -263,11 +282,17 @@ const PREPARED_MODULE_SPANS = {
   component: "api.prepareComponentModule",
 } as const;
 
+/** What only a render build takes. */
+interface RenderBuildOptions {
+  renderLayoutPaths?: readonly string[];
+  renderStylesheets?: CSSImportReference[];
+  renderDependencies?: Readonly<Record<string, string>>;
+}
+
 function prepareWorkerModule(
   options: LoadModuleOptions,
   kind: keyof typeof PREPARED_MODULE_LABELS,
-  renderLayoutPaths: readonly string[] = [],
-  renderStylesheets?: CSSImportReference[],
+  render: RenderBuildOptions = {},
 ): Promise<PreparedWorkerModule> {
   return withSpan(
     PREPARED_MODULE_SPANS[kind],
@@ -300,8 +325,7 @@ function prepareWorkerModule(
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
               workerRender: kind === "render" || kind === "component",
-              ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
-              ...(kind === "component" ? { renderLayoutPaths } : {}),
+              ...render,
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -1378,6 +1402,8 @@ function createImportMapPlugin(options: {
   workerImportMap: DenoImportMap | null;
   analyze: SourceAnalyzer;
   config?: VeryfrontConfig;
+  /** Resolve a mapping onto React as an import of its own, for the renderer's React. */
+  linksReact?: boolean;
 }): Plugin {
   const {
     projectDir,
@@ -1388,6 +1414,7 @@ function createImportMapPlugin(options: {
     workerImportMap,
     analyze,
     config,
+    linksReact = false,
   } = options;
   // A project's own veryfront config wins over its Deno config for the same
   // specifier, matching how the rest of the build reads resolve options.
@@ -1406,6 +1433,7 @@ function createImportMapPlugin(options: {
     name: "import-map",
     setup(build) {
       build.onResolve({ filter: /.*/ }, (args) => {
+        if (NPM_REACT_SPECIFIER.test(args.path) && linksReact) return undefined;
         if (args.path.startsWith("node:")) {
           // The dependency store plugin decides which built-ins its modules may import.
           if (args.namespace === DEPENDENCY_NAMESPACE) return undefined;
@@ -1446,6 +1474,10 @@ function createImportMapPlugin(options: {
         }
 
         if (!resolvedPath) return undefined;
+
+        if (linksReact && build.resolve && NPM_REACT_SPECIFIER.test(resolvedPath)) {
+          return build.resolve(resolvedPath, { resolveDir: projectDir, kind: args.kind });
+        }
 
         if (/^(?:npm|jsr|node):/.test(resolvedPath)) {
           // The bundled route resolves an externalized target at runtime, so
@@ -2421,6 +2453,8 @@ function buildTranspiledModuleSourceUncached(options: {
   renderLayoutPaths?: readonly string[];
   /** Receives the stylesheets a worker render module imports. */
   renderStylesheets?: CSSImportReference[];
+  /** The package map to build with instead of the project's `package.json`. */
+  renderDependencies?: Readonly<Record<string, string>>;
 }): Promise<string> {
   const {
     projectDir,
@@ -2433,6 +2467,7 @@ function buildTranspiledModuleSourceUncached(options: {
     inertComponentImports = false,
     workerRender = false,
     renderStylesheets = [],
+    renderDependencies,
   } = options;
   // The bundler resolves a relative entry `sourcefile` against the entry's
   // `resolveDir`, so a relative module path ("app/page.tsx") would claim to
@@ -2507,7 +2542,9 @@ function buildTranspiledModuleSourceUncached(options: {
         scopes: {},
       };
 
-      const allDeps = await readProjectDependencies(projectDir, sourceSnapshot);
+      const allDeps = renderDependencies
+        ? new Map(Object.entries(renderDependencies))
+        : await readProjectDependencies(projectDir, sourceSnapshot);
       const typeScriptBundler = selectedTypeScriptBundler();
       const typescriptDecoratorOptions = resolvedDecoratorOptions ??
         (typeScriptBundler
@@ -2552,8 +2589,7 @@ function buildTranspiledModuleSourceUncached(options: {
         : new Set<string>();
       // A worker can load nothing the host did not link into its module, so
       // npm imports no project file satisfies come from the dependency store.
-      // Render modules keep reporting the imports they cannot link yet.
-      const linkStoredDependencies = frameworkLinkage === "worker" && !workerRender;
+      const linkStoredDependencies = frameworkLinkage === "worker";
 
       if (linkStoredDependencies) {
         // A declared package that is not installed has nothing for the
@@ -2649,7 +2685,8 @@ function buildTranspiledModuleSourceUncached(options: {
                 projectDir,
                 sourceSnapshot,
                 stylesheets: renderStylesheets,
-                userPackages: new Set(userDeps.keys()),
+                userPackages: userDeps,
+                pinned: renderDependencies !== undefined,
               }),
             ]
             : []),
@@ -2664,6 +2701,7 @@ function buildTranspiledModuleSourceUncached(options: {
             workerImportMap,
             analyze,
             config,
+            linksReact: workerRender,
           }),
           createProjectAliasPlugin(
             sourceSnapshot,
@@ -2692,6 +2730,7 @@ function buildTranspiledModuleSourceUncached(options: {
                 declaredDependencies: allDeps,
                 allowedHosts,
                 lockfile: createLockfileManager(projectDir),
+                ...(workerRender ? { selectSource: selectRenderPackageSource } : {}),
               }),
             ]
             : []),
@@ -2988,6 +3027,16 @@ function reusedBuildKind(
   return options.inertComponentImports ? "data" : "route";
 }
 
+/** The package map a build was given instead of the project's `package.json`. */
+function suppliedDependenciesKey(
+  dependencies: Readonly<Record<string, string>> | undefined,
+): string {
+  if (dependencies === undefined) return "dependencies:source";
+  return frameKeyParts(
+    Object.keys(dependencies).sort().flatMap((name) => [name, dependencies[name]!]),
+  );
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  */
@@ -3009,6 +3058,7 @@ function buildTranspiledModuleSource(
       reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
+      suppliedDependenciesKey(options.renderDependencies),
     ]
     : undefined;
   return reuseTranspiledModuleSource(

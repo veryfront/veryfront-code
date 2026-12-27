@@ -319,6 +319,11 @@ export class DependencyStore {
     return await this.#entryOf(backend, stored, request);
   }
 
+  /** Whether this store settles the request's version, rather than refusing it as inexact. */
+  acceptsVersion(version: string | null): boolean {
+    return !this.#options.exactVersionsOnly || isExactVersion(version);
+  }
+
   async #resolveVersion(request: DependencyRequest): Promise<string> {
     if (isExactVersion(request.version)) return request.version;
 
