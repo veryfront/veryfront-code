@@ -451,6 +451,11 @@ places that result at a different path:
 | TypeScript | `outcome.result`, with `outcome.status` set to `success` or `tool_error`                                                               |
 | CLI        | `data.result` with `success: true`; a tool failure exits 1 with `error.code` set to `INTEGRATION_TOOL_ERROR` and the outcome in `data` |
 
+A CLI tool failure with condition slug `provider-not-connected` also includes a
+top-level `next_step` with the connect command for the resolved project, such as
+`veryfront integration connect github --project <PROJECT_SLUG>`. The command exits
+1 and keeps the outcome in `data` without replaying the tool call.
+
 A tool failure keeps the native result and sets `isError: true`, with a code in
 `structuredContent.error`:
 
