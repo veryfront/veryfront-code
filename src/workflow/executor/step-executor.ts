@@ -30,8 +30,11 @@ import {
   mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "./retry-policy.ts";
-import { type WorkflowExecutionError } from "./output-validation.ts";
-import { callProjectFunction, isInterruptedProjectCall } from "./project-callback.ts";
+import {
+  callProjectFunction,
+  isInterruptedProjectCall,
+  markInterruptedResult,
+} from "./project-callback.ts";
 import type {
   CapturedTenantContext,
   NodeState,
@@ -199,8 +202,6 @@ export interface StepResult {
   success: boolean;
   output?: unknown;
   error?: string;
-  /** Set when project code stopped without an answer, so an enclosing node does not repeat it. */
-  errorCause?: WorkflowExecutionError;
   executionTime: number;
 }
 
@@ -420,14 +421,13 @@ export class StepExecutor {
           attempt,
         });
 
-        return {
+        const failure: StepResult = {
           success: false,
           error: lastError.message,
-          ...(isInterruptedProjectCall(lastError)
-            ? { errorCause: lastError as WorkflowExecutionError }
-            : {}),
           executionTime: Date.now() - startTime,
         };
+        if (isInterruptedProjectCall(lastError)) markInterruptedResult(failure, lastError);
+        return failure;
       }
     }
 

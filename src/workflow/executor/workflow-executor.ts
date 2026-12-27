@@ -794,6 +794,21 @@ export class WorkflowExecutor {
 
     await withSpan("workflow.run", async () => {
       const lifecycle = Promise.withResolvers<void>();
+      // The workflow timeout covers the nodes. A call that answers later counts too: it uses up
+      // the time the nodes or a later call have left.
+      const executionStart = performance.now();
+      let executionController: AbortController | undefined;
+      const timeLeft = () =>
+        workflow.timeout === undefined ? undefined : Math.max(
+          1,
+          Math.ceil(parseDuration(workflow.timeout) - (performance.now() - executionStart)),
+        );
+      const limitCall = <T>(call: T | PendingProjectCall<Awaited<T>>) =>
+        call instanceof PendingProjectCall && executionController
+          ? new PendingProjectCall(
+            this.executeWithTimeout(run.id, () => call.answer, timeLeft(), executionController),
+          )
+          : call;
       await executeWorkflowRunControl({
         backend: this.config.backend,
         run,
@@ -816,10 +831,10 @@ export class WorkflowExecutor {
           // Admission establishes local ownership before any dynamic steps run.
           // Retain it through terminal hooks as well as the raw DAG operations.
           this.trackExecutionOperation(run.id, lifecycle.promise);
-          const nodesCall = this.resolveNodes(workflow, run.context, { signal });
-          const nodes = nodesCall instanceof PendingProjectCall
-            ? await nodesCall.answer
-            : nodesCall;
+          executionController = controller;
+          const nodesCall = limitCall(this.resolveNodes(workflow, run.context, { signal }));
+          const waited = nodesCall instanceof PendingProjectCall;
+          const nodes = waited ? await nodesCall.answer : nodesCall;
           const tenant = executionTenant(run._tenant);
           const runWithTenantContext: WorkflowRun = tenant
             ? {
@@ -839,7 +854,7 @@ export class WorkflowExecutor {
                   signal,
                   ownership,
                 ),
-              workflow.timeout,
+              waited ? timeLeft() : workflow.timeout,
               controller,
             ));
         },
@@ -851,16 +866,16 @@ export class WorkflowExecutor {
         ...(selectOutput
           ? {
             selectOutput: (context: WorkflowContext, signal?: AbortSignal) =>
-              startProjectCall(selectOutput, undefined, [context], { signal }),
+              limitCall(startProjectCall(selectOutput, undefined, [context], { signal })),
           }
           : {}),
         ...(outputSchema
           ? {
             parseOutput: (output: unknown, signal?: AbortSignal) =>
-              mapProjectCall(
+              limitCall(mapProjectCall(
                 parseWorkflowOutput(workflow, output, { signal }),
                 (parsed) => selectOutput ? parsed : output,
-              ),
+              )),
           }
           : {}),
         onComplete: async (finalRun) => {
