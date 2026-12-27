@@ -607,6 +607,44 @@ describe("StatOperations", () => {
       assertEquals(searches > 0, true, "branch listings are not published absence authority");
     });
 
+    it("answers a branch path its own index holds without a persistent cache read", async () => {
+      let cacheReads = 0;
+      let invalidated = false;
+      class CountingFileCache extends FileCache {
+        override getAsync<T>(key: string): Promise<T | undefined> {
+          cacheReads++;
+          return super.getAsync<T>(key);
+        }
+      }
+      const files = [makeFile("app/page.tsx")];
+      const statOps = new StatOperations(
+        createMockClient({ listAllFiles: () => Promise.resolve([...files]) }),
+        new CountingFileCache({ enabled: true, ttl: 60_000, maxSize: 100 }),
+        new PathNormalizer(),
+        {
+          ...createBranchContextWithFiles(files),
+          isPersistentCacheInvalidated: () => invalidated,
+        },
+      );
+      // The first request's file checks build the index for this branch.
+      await statOps.stat("app/page.tsx");
+      cacheReads = 0;
+
+      assertEquals(await statOps.resolveFile("app/page"), "app/page.tsx");
+      assertEquals(cacheReads, 0, "the index already holds the answer");
+
+      assertEquals(await statOps.resolveFile("app/missing"), null);
+      assertEquals(cacheReads > 0, true, "a branch index is not proof that a path is absent");
+
+      files.splice(0, 1, makeFile("app/page.mdx"));
+      invalidated = true;
+      assertEquals(
+        await statOps.resolveFile("app/page"),
+        "app/page.mdx",
+        "an index being invalidated must not answer",
+      );
+    });
+
     it("drops cached not-found resolutions when a refresh finds new files", async () => {
       const originalNow = Date.now;
       let now = originalNow();

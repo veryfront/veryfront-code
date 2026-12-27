@@ -1174,6 +1174,26 @@ export class StatOperations extends VeryfrontOperationsBase {
     return null;
   }
 
+  private resolveFromCurrentBranchIndex(
+    contentContext: ResolvedContentContext | null | undefined,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null {
+    if (contentContext?.sourceType !== "branch" || this.resolveDropsInFlight > 0) return null;
+    if (!this.fileIndex || !this.isIndexAuthoritative()) return null;
+    return this.resolveFromIndex(
+      this.fileIndex,
+      this.pathMapping,
+      scopeKey,
+      normalizedPath,
+      options,
+      0,
+      resolveStart,
+    );
+  }
+
   private resolveFromIndex(
     fileIdx: Map<string, ProjectFile>,
     pathMapping: Map<string, string>,
@@ -1319,6 +1339,13 @@ export class StatOperations extends VeryfrontOperationsBase {
         resolveStart,
       );
     if (earlyAnswer !== undefined) return earlyAnswer;
+
+    // A branch listing cannot prove a path absent, but a path it holds is what
+    // a persistent cache miss would resolve to below, without the round trip.
+    const indexed = pathInvalidatedAtStart || isScopeInvalidated()
+      ? null
+      : this.resolveFromCurrentBranchIndex(ctx, scopeKey, normalizedPath, options, resolveStart);
+    if (indexed !== null) return indexed;
 
     const cachedCandidate = isScopeInvalidated()
       ? undefined
