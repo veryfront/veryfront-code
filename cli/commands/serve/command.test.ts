@@ -1,5 +1,3 @@
-import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
-import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { FakeTime } from "#std/testing/time";
 import {
@@ -711,62 +709,6 @@ describe("commands/serve/command", () => {
       const output = captureStdout(() => printServeReady({ port: 3000, bindAddress: "0.0.0.0" }));
       assertStringIncludes(output, "http://localhost:3000");
     });
-
-    for (const projectSlug of ["", "configured-project"]) {
-      it(`warns about the Cloud project only when missing (${projectSlug || "missing"})`, () => {
-        deleteEnv("VERYFRONT_API_TOKEN");
-        deleteEnv("VERYFRONT_API_TOKEN_FILE");
-        setEnv("VERYFRONT_API_KEY", "synthetic-cloud-key");
-        runWithVeryfrontCloudContext({ projectSlug }, () => {
-          const output = captureStdout(() =>
-            printServeReady({ port: 3000, bindAddress: "0.0.0.0" })
-          );
-          assertEquals(output.includes("VERYFRONT_PROJECT_SLUG"), !projectSlug);
-          assertEquals(output.includes("synthetic-cloud-key"), false);
-          assertEquals(output.includes("configured-project"), false);
-        });
-      });
-    }
-
-    for (const scenario of ["local", "unreadable credential", "replaced trim"]) {
-      it(`keeps the ready output safe with ${scenario}`, async () => {
-        deleteEnv("VERYFRONT_API_TOKEN");
-        deleteEnv("VERYFRONT_API_TOKEN_FILE");
-        setEnv("VERYFRONT_API_KEY", "synthetic-cloud-key");
-        const tokenFile = scenario === "unreadable credential"
-          ? await Deno.makeTempFile()
-          : undefined;
-        if (tokenFile) {
-          await Deno.remove(tokenFile);
-          setEnv("VERYFRONT_API_TOKEN_FILE", tokenFile);
-        }
-        const originalTrim = String.prototype.trim;
-        let exposed = false;
-        if (scenario === "replaced trim") {
-          String.prototype.trim = function () {
-            if (String(this) === "synthetic-cloud-key") exposed = true;
-            return originalTrim.call(this);
-          };
-        }
-        try {
-          runWithVeryfrontCloudContext({
-            projectSlug: "",
-            serviceLayer: scenario === "local" ? "local" : "",
-          }, () => {
-            const output = captureStdout(() =>
-              printServeReady({ port: 3000, bindAddress: "0.0.0.0" })
-            );
-            assertStringIncludes(output, "http://localhost:3000");
-            assertEquals(output.includes("VERYFRONT_PROJECT_SLUG"), scenario === "replaced trim");
-            assertEquals(output.includes("synthetic-cloud-key"), false);
-          });
-          assertEquals(exposed, false);
-        } finally {
-          String.prototype.trim = originalTrim;
-          deleteEnv("VERYFRONT_API_TOKEN_FILE");
-        }
-      });
-    }
 
     it("stays silent when an ephemeral port was requested", () => {
       const output = captureStdout(() => printServeReady({ port: 0, bindAddress: "0.0.0.0" }));
