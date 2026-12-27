@@ -4,7 +4,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { loadTemplateFromDirectory } from "#veryfront/templates/loader.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
+import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { transformToESM } from "#veryfront/transforms/pipeline/index.ts";
 import { frameworkFileCache } from "#veryfront/transforms/pipeline/stages/ssr-vf-modules/constants.ts";
@@ -16,6 +16,10 @@ import {
 } from "#veryfront/server/starter-module-preparation.ts";
 
 const config = {} as VeryfrontConfig;
+
+/** Empty, so a package another test downloaded cannot answer instead. */
+const withStarterCacheDir = (fn: (cacheDir: string) => Promise<void>) =>
+  withTempDir(fn, { prefix: "veryfront-starter-modules-" });
 
 describe("server/starter-module-preparation", () => {
   it("covers every page import of the ai-agent starter", async () => {
@@ -40,23 +44,33 @@ describe("server/starter-module-preparation", () => {
     const adapter = {
       fs: { readFile: () => Promise.reject(new Error("No such file")) },
     } as unknown as RuntimeAdapter;
-    // The packages come after the framework step and cannot download here. The
-    // framework modules are compiled by then.
-    const offline = () => Promise.reject(new TypeError("offline"));
-    await withMockFetch(offline, () => prepareStarterModules({ projectDir, config }));
-    const compiled = frameworkFileCache.size;
-    assert(compiled > 0);
-
     const page = (await loadTemplateFromDirectory("ai-agent"))
       .find(({ path }) => path === "app/page.tsx")!;
-    await transformToESM(page.content, `${projectDir}/app/page.tsx`, projectDir, adapter, {
-      projectId: "new-project",
-      ssr: true,
-      dev: false,
-      moduleServerOrigin: "https://new-project.example.com",
-      dependencyPinningCacheKey: "off",
-    });
-    assertEquals(frameworkFileCache.size, compiled);
+    // Framework modules import React, so every package download gets an answer.
+    const emptyPackage = () =>
+      Promise.resolve(
+        new Response("export default {};", {
+          headers: { "content-type": "application/javascript" },
+        }),
+      );
+
+    await withStarterCacheDir((cacheDir) =>
+      withMockFetch(emptyPackage, () =>
+        runWithCacheDir(cacheDir, async () => {
+          assertEquals(await prepareStarterModules({ projectDir, config }), true);
+          const compiled = frameworkFileCache.size;
+          assert(compiled > 0);
+
+          await transformToESM(page.content, `${projectDir}/app/page.tsx`, projectDir, adapter, {
+            projectId: "new-project",
+            ssr: true,
+            dev: false,
+            moduleServerOrigin: "https://new-project.example.com",
+            dependencyPinningCacheKey: "off",
+          });
+          assertEquals(frameworkFileCache.size, compiled);
+        }))
+    );
   });
 
   it("gives up at the time limit when package downloads never answer", async () => {
@@ -66,11 +80,8 @@ describe("server/starter-module-preparation", () => {
       requests++;
       return new Promise<Response>(() => {});
     };
-    // Empty, so a package another test downloaded cannot answer instead.
-    const cacheDir = await makeTempDir({ prefix: "veryfront-starter-modules-" });
-    await withMockFetch(
-      hang,
-      async () => {
+    await withStarterCacheDir((cacheDir) =>
+      withMockFetch(hang, async () => {
         const startedAt = performance.now();
         assertEquals(
           await runWithCacheDir(
@@ -81,7 +92,7 @@ describe("server/starter-module-preparation", () => {
         );
         assert(requests > 0, "preparation must have reached the downloads");
         assert(performance.now() - startedAt < 5_000);
-      },
-    ).finally(() => remove(cacheDir, { recursive: true }));
+      })
+    );
   });
 });
