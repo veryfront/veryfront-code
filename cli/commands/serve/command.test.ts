@@ -728,6 +728,46 @@ describe("commands/serve/command", () => {
       });
     }
 
+    for (const scenario of ["local", "unreadable credential", "replaced trim"]) {
+      it(`keeps the ready output safe with ${scenario}`, async () => {
+        deleteEnv("VERYFRONT_API_TOKEN");
+        deleteEnv("VERYFRONT_API_TOKEN_FILE");
+        setEnv("VERYFRONT_API_KEY", "synthetic-cloud-key");
+        const tokenFile = scenario === "unreadable credential"
+          ? await Deno.makeTempFile()
+          : undefined;
+        if (tokenFile) {
+          await Deno.remove(tokenFile);
+          setEnv("VERYFRONT_API_TOKEN_FILE", tokenFile);
+        }
+        const originalTrim = String.prototype.trim;
+        let exposed = false;
+        if (scenario === "replaced trim") {
+          String.prototype.trim = function () {
+            if (String(this) === "synthetic-cloud-key") exposed = true;
+            return originalTrim.call(this);
+          };
+        }
+        try {
+          runWithVeryfrontCloudContext({
+            projectSlug: "",
+            serviceLayer: scenario === "local" ? "local" : "",
+          }, () => {
+            const output = captureStdout(() =>
+              printServeReady({ port: 3000, bindAddress: "0.0.0.0" })
+            );
+            assertStringIncludes(output, "http://localhost:3000");
+            assertEquals(output.includes("VERYFRONT_PROJECT_SLUG"), scenario === "replaced trim");
+            assertEquals(output.includes("synthetic-cloud-key"), false);
+          });
+          assertEquals(exposed, false);
+        } finally {
+          String.prototype.trim = originalTrim;
+          deleteEnv("VERYFRONT_API_TOKEN_FILE");
+        }
+      });
+    }
+
     it("stays silent when an ephemeral port was requested", () => {
       const output = captureStdout(() => printServeReady({ port: 0, bindAddress: "0.0.0.0" }));
       assertEquals(output.trim(), "");

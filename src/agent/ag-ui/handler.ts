@@ -7,8 +7,8 @@ import {
   type ConnectedLocalRun,
   getConnectedLocalRuntime,
 } from "./connected-local-runtime.ts";
-import { MISSING_CLOUD_PROJECT_MESSAGE, NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
-import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
+import { NO_MODEL_CREDENTIALS_CODE } from "../inference-setup.ts";
+import { missingCloudProjectHint } from "../inference-diagnostics.ts";
 import { resolveAgentAvatarUrlForRunEvent } from "../runtime/agent-avatar-url.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { getAgentExecutionConfig } from "../runtime/execution-config.ts";
@@ -300,13 +300,13 @@ function createAgUiRequestErrorResponse(error: unknown): Response {
 
   const vfError = fromError(error);
   if (isModelCredentialError(vfError)) {
-    const cloud = getVeryfrontCloudBootstrap();
+    const projectHint = vfError?.type === "no_ai_available" ? undefined : missingCloudProjectHint();
     return Response.json(
       {
         code: vfError?.type === "no_ai_available" ? "NO_AI_AVAILABLE" : NO_MODEL_CREDENTIALS_CODE,
-        error: cloud.apiToken?.trim() && !cloud.projectSlug?.trim()
-          ? MISSING_CLOUD_PROJECT_MESSAGE
-          : "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
+        error: projectHint ??
+          "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
+        ...(projectHint ? { guidance: [projectHint] } : {}),
       },
       { status: 503 },
     );

@@ -26,7 +26,7 @@ export const NO_MODEL_CREDENTIALS_CODE = "NO_MODEL_CREDENTIALS";
 
 /** Setup guidance when a Cloud credential has no project scope. */
 export const MISSING_CLOUD_PROJECT_MESSAGE =
-  "Veryfront Cloud credentials are configured, but no project is set. Set VERYFRONT_PROJECT_SLUG to your project slug to use the AI Gateway with veryfront serve.";
+  "Veryfront Cloud credentials are configured, but no project is set. Set VERYFRONT_PROJECT_SLUG to your project slug to use the AI Gateway.";
 
 /** Provider keys the runtime reads from the environment for direct inference. */
 export const PROVIDER_KEY_ENV_NAMES = [

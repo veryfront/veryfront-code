@@ -1,5 +1,4 @@
-import { getVeryfrontCloudBootstrap } from "#veryfront/platform/cloud/resolver.ts";
-import { MISSING_CLOUD_PROJECT_MESSAGE } from "#veryfront/agent/inference-setup.ts";
+import { missingCloudProjectHint } from "../../shared/inference-setup.ts";
 import { cwd, getEnv } from "veryfront/internal/platform";
 import {
   gracefullyShutdownProductionServer,
@@ -246,10 +245,8 @@ export function printServeReady(options: { port: number; bindAddress: string }):
   console.log();
   console.log(`  ${success("✓")} Ready`);
   console.log(`  ${brand(serveReadyUrl(options.bindAddress, options.port))}`);
-  const cloud = getVeryfrontCloudBootstrap();
-  if (cloud.apiToken?.trim() && !cloud.projectSlug?.trim()) {
-    console.log(`  ${MISSING_CLOUD_PROJECT_MESSAGE}`);
-  }
+  const projectHint = missingCloudProjectHint();
+  if (projectHint) console.log(`  ${projectHint}`);
   console.log();
 }
 
