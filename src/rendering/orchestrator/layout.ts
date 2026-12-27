@@ -7,6 +7,7 @@ import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { ImportMapConfig } from "#veryfront/modules/import-map/types.ts";
 import { LayoutApplicator } from "../layouts/index.ts";
+import type { FrameworkProviders } from "../layouts/layout-applicator.ts";
 import { createDefaultMDXComponents } from "../utils/index.ts";
 import type { LayoutCollector, LayoutCompiler } from "../layouts/index.ts";
 import type { LayoutComponentCache } from "../layouts/utils/component-loader.ts";
@@ -382,9 +383,8 @@ export class LayoutOrchestrator {
   }
 
   /**
-   * Compile the framework providers that wrap every page before the wrappers
-   * are applied. The load must match the one in `applyLayoutsAndWrappers`, or
-   * the compiled modules are not reused.
+   * Load the framework providers that wrap every page before the wrappers are
+   * applied. Pass the result to `applyLayoutsAndWrappers`.
    */
   async preloadFrameworkProviders(options: {
     projectSlug?: string;
@@ -396,7 +396,7 @@ export class LayoutOrchestrator {
     reactPeers?: LocalReactPeerSnapshot;
     environment?: RenderEnvironment;
     signal?: AbortSignal;
-  }): Promise<void> {
+  }): Promise<FrameworkProviders> {
     throwIfAborted(options.signal);
     const reactVersion = await awaitAbortable(
       this.getReactVersion(
@@ -407,7 +407,7 @@ export class LayoutOrchestrator {
       ),
       options.signal,
     );
-    await new LayoutApplicator({
+    return await new LayoutApplicator({
       ...options,
       projectDir: this.config.projectDir,
       projectId: this.config.projectId,
@@ -422,7 +422,7 @@ export class LayoutOrchestrator {
       moduleServerUrl: this.config.moduleServerUrl,
       reactVersion,
       isLocalProject: this.config.isLocalProject === true,
-    }).preloadFrameworkProviders();
+    }).loadFrameworkProviders();
   }
 
   applyLayoutsAndWrappers(
@@ -450,6 +450,7 @@ export class LayoutOrchestrator {
     environment?: RenderEnvironment,
     dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration,
     reactPeers?: LocalReactPeerSnapshot,
+    frameworkProviders?: FrameworkProviders,
   ): Promise<React.ReactElement> {
     return withSpan(
       "layout.applyLayoutsAndWrappers",
@@ -515,6 +516,7 @@ export class LayoutOrchestrator {
           dependencyPinningSource,
           isLocalProject: this.config.isLocalProject === true,
           signal,
+          frameworkProviders,
         });
 
         const pageType = pageElement.type;

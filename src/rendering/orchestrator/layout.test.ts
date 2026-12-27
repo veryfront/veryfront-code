@@ -656,13 +656,12 @@ describe("rendering/orchestrator/layout", () => {
       componentRegistry: {},
     });
     const requestUrl = new URL("https://site.test/");
-    const compiledModules = () => [...globalModuleCache.keys()].sort();
     clearSSRModuleCache();
 
     try {
-      await orchestrator.preloadFrameworkProviders({ requestUrl, environment: "preview" });
-      const preloaded = compiledModules();
-      assertEquals(preloaded.length > 0, true, "expected the preload to compile the providers");
+      const providers = await orchestrator.preloadFrameworkProviders({ requestUrl });
+      assertEquals(globalModuleCache.size > 0, true, "expected the preload to load the providers");
+      clearSSRModuleCache();
 
       await orchestrator.applyLayoutsAndWrappers(
         React.createElement("div") as React.ReactElement,
@@ -681,10 +680,13 @@ describe("rendering/orchestrator/layout", () => {
         undefined, // dependencyPinningDependencies
         undefined, // dependencyPinningSource
         undefined, // signal
-        "preview",
+        undefined, // environment
+        undefined, // dependencyPinningConfiguredVersions
+        undefined, // reactPeers
+        providers,
       );
 
-      assertEquals(compiledModules(), preloaded, "wrapping the page must compile nothing new");
+      assertEquals(globalModuleCache.size, 0, "wrapping the page must not load them again");
     } finally {
       clearSSRModuleCache();
       const esbuild = await import("veryfront/extensions/bundler");

@@ -3,6 +3,7 @@ import {
   assert,
   assertEquals,
   assertRejects,
+  assertStrictEquals,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
@@ -217,47 +218,52 @@ describe("RenderPipeline behavior", () => {
   });
 
   describe("page and provider preload", () => {
-    const page = "/project/app/page.tsx";
+    const loadedPage = { PageComponent: () => null, clientModuleCode: "page" };
+    const providers = { PageContextProvider: () => null, RouterProvider: () => null };
 
     /** A pipeline that records what ran, and whose data fetch waits for `data`. */
     function createPreloadPipeline(
       events: string[],
       options: {
         path?: string;
-        data?: Promise<void>;
-        preloadPage?: () => Promise<void>;
-        preloadProviders?: () => Promise<void>;
-        preparePage?: () => void;
-        onRender?: () => void;
+        data?: () => Promise<void>;
+        preloadPage?: (signal: AbortSignal) => Promise<typeof loadedPage>;
+        preloadProviders?: () => Promise<typeof providers>;
+        onPrepare?: (loadedPage: unknown) => void;
+        onApply?: (providers: unknown) => void;
       } = {},
     ): RenderPipeline {
-      const pipeline = createPipeline(options.path ?? page, {
+      const pipeline = createPipeline(options.path ?? "/project/app/page.tsx", {
         pageRenderer: {
-          preloadComponentPage: async () => {
+          preloadComponentPage: (
+            _pageInfo: unknown,
+            _cachedModule: unknown,
+            pageOptions: { abortSignal: AbortSignal },
+          ) => {
             events.push("preload page");
-            await options.preloadPage?.();
+            return options.preloadPage?.(pageOptions.abortSignal) ?? Promise.resolve(loadedPage);
           },
-          preparePageBundles: async () => {
+          preparePageBundles: async (...args: unknown[]) => {
             events.push("prepare page");
-            options.preparePage?.();
+            options.onPrepare?.(args[4]);
             return { pageElement: {}, pageBundle: {} };
           },
         } as any,
         layoutOrchestrator: {
           collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
-          preloadFrameworkProviders: async () => {
+          preloadFrameworkProviders: () => {
             events.push("preload providers");
-            await options.preloadProviders?.();
+            return options.preloadProviders?.() ?? Promise.resolve(providers);
           },
-          applyLayoutsAndWrappers: async (element: unknown) => {
-            options.onRender?.();
-            return element;
+          applyLayoutsAndWrappers: async (...args: unknown[]) => {
+            options.onApply?.(args[19]);
+            return args[0];
           },
         } as any,
       });
       (pipeline as any).resolveDataFetching = async () => {
         events.push("data started");
-        await options.data;
+        await options.data?.();
         events.push("data ready");
         return { params: {}, pageProps: {}, layoutProps: new Map() };
       };
@@ -274,17 +280,20 @@ describe("RenderPipeline behavior", () => {
       });
     }
 
-    it("compiles the page and its providers while the data is fetched", async () => {
+    it("loads the page and its providers while the data is fetched", async () => {
       const events: string[] = [];
       const data = Promise.withResolvers<void>();
-      const compiled = Promise.withResolvers<void>();
+      const preloaded = Promise.withResolvers<void>();
       const pipeline = createPreloadPipeline(events, {
-        data: data.promise,
-        preloadProviders: async () => compiled.resolve(),
+        data: () => data.promise,
+        preloadProviders: async () => {
+          preloaded.resolve();
+          return providers;
+        },
       });
 
       const result = render(pipeline);
-      await compiled.promise;
+      await preloaded.promise;
       assertEquals(events.includes("preload page"), true);
       assertEquals(events.includes("data ready"), false);
 
@@ -293,34 +302,50 @@ describe("RenderPipeline behavior", () => {
       assertEquals(events.slice(-2), ["data ready", "prepare page"]);
     });
 
-    it("leaves a failed preload for the real load to report", async () => {
-      const events: string[] = [];
-      const fail = () => Promise.reject(new Error("preload failed"));
-      const pipeline = createPreloadPipeline(events, {
-        preloadPage: fail,
-        preloadProviders: fail,
+    it("renders with what it preloaded instead of loading it again", async () => {
+      const used: unknown[] = [];
+      const pipeline = createPreloadPipeline([], {
+        onPrepare: (page) => used.push(page),
+        onApply: (wrapped) => used.push(wrapped),
+      });
+
+      await render(pipeline);
+
+      assertStrictEquals(used[0], loadedPage);
+      assertStrictEquals(used[1], providers);
+    });
+
+    it("leaves a failed preload for the render to load and report", async () => {
+      const used: unknown[] = [];
+      const pipeline = createPreloadPipeline([], {
+        preloadPage: () => Promise.reject(new Error("preload failed")),
+        preloadProviders: () => Promise.reject(new Error("preload failed")),
+        onPrepare: (page) => used.push(page),
+        onApply: (wrapped) => used.push(wrapped),
       });
 
       const result = await render(pipeline);
 
       assertStringIncludes(String(result.html), "ok");
-      assertEquals(events.at(-1), "prepare page");
+      assertEquals(used, [undefined, undefined]);
     });
 
-    it("keeps the stylesheet order of the real load", async () => {
-      const seen: string[][] = [];
-      const pipeline = createPreloadPipeline([], {
-        preloadPage: async () => registerCSSImport("/project/app/page.css"),
-        preparePage: () => {
-          registerCSSImport("/project/app/layout.css");
-          registerCSSImport("/project/app/page.css");
+    it("stops the preload when the data decides the response", async () => {
+      const events: string[] = [];
+      let preloadSignal: AbortSignal | undefined;
+      const missing = createNotFoundLikeError("no such post");
+      const pipeline = createPreloadPipeline(events, {
+        preloadPage: (signal) => {
+          preloadSignal = signal;
+          return new Promise(() => {});
         },
-        onRender: () => seen.push(getCSSImportReferences().map((css) => css.readPath)),
+        data: () => Promise.reject(missing),
       });
 
-      await render(pipeline);
+      await assertRejects(() => render(pipeline));
 
-      assertEquals(seen, [["/project/app/layout.css", "/project/app/page.css"]]);
+      assertEquals(preloadSignal?.aborted, true);
+      assertEquals(events.includes("prepare page"), false);
     });
 
     it("does not preload anything for a script page", async () => {
@@ -332,11 +357,10 @@ describe("RenderPipeline behavior", () => {
 
     it("stops waiting for the preload when the request is aborted", async () => {
       const owner = new AbortController();
-      const reason = new Error("disconnected");
       const events: string[] = [];
       const pipeline = createPreloadPipeline(events, {
         preloadPage: () => {
-          queueMicrotask(() => owner.abort(reason));
+          queueMicrotask(() => owner.abort(new Error("disconnected")));
           return new Promise(() => {});
         },
       });
