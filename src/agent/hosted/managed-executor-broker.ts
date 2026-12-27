@@ -7,7 +7,7 @@ import { createExecutorConfigurationOperation } from "./executor-configuration-t
 import { holdToolApprovalWaits } from "./tool-approval-wait.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
-  getHostedToolApprovalCapability,
+  getHostedProjectToolApprovalCapability,
   inheritHostedToolApprovalCapability,
 } from "./tool-approval-capability.ts";
 import {
@@ -574,7 +574,7 @@ export function createManagedExecutorBroker(
           ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
             const grantedApprovalGate = installation.grant.execution.kind === "canonical"
-              ? getHostedToolApprovalCapability(input, installation.grant.execution.runId)
+              ? getHostedProjectToolApprovalCapability(input, installation.grant.execution.runId)
               : undefined;
             // A project tool's own approval wait pauses the run budget as a person's card does,
             // and ends before the session stops.

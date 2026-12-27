@@ -22,6 +22,14 @@ import {
 } from "#veryfront/tool/approval-input-request-gate.ts";
 import { recordApprovedToolCallArguments } from "#veryfront/runtime/tool-call-approval-hash.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import {
+  confirmApprovedToolStart,
+  createApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
+import {
+  confirmsApprovedStarts,
+  confirmStartWithPlatform,
+} from "#veryfront/tool/platform-start-confirmation.ts";
 import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import { requireHostPrivateApiHttps } from "#veryfront/config/host-api-base.ts";
@@ -34,10 +42,17 @@ type ToolApprovalCarrier =
   | RuntimePreparationSource
   | TrustedRuntimePreparationOptions;
 
-const capabilities = createPrivateWeakStore<
-  ToolApprovalCarrier,
-  Readonly<{ runId: string; gate: ToolApprovalGate }>
->();
+type ToolApprovalCapability = Readonly<{
+  runId: string;
+  /** Asks for a call whose tool runs in this process, which confirms its start itself. */
+  gate: ToolApprovalGate;
+  /** Asks for a tool that runs in the project's executor, and confirms the start before it says yes. */
+  projectToolGate: ToolApprovalGate;
+  /** Runs an attempt of the run, so that its approved calls can confirm their start. */
+  runAttempt: <T>(operation: () => T) => T;
+}>;
+
+const capabilities = createPrivateWeakStore<ToolApprovalCarrier, ToolApprovalCapability>();
 const freeze = Object.freeze;
 
 /** Host-only construction after canonical admission. Nothing is added to the carrier's public fields. */
@@ -55,13 +70,34 @@ export function registerHostedToolApprovalCapability(
 ): void {
   const apiUrl = requireHostPrivateApiHttps(input.apiUrl);
   const lifetime = input.signal;
-  const gate = createInputRequestApprovalGate(freeze({
+  const approvalApi = freeze({
     apiUrl,
     runId: input.approvalRunId ?? input.runId,
     authToken: input.authToken,
     fetch: input.fetch ?? createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
-  }));
-  const bound: ToolApprovalGate = (request, signal) => {
+  });
+  const gate = createInputRequestApprovalGate(approvalApi);
+  // An approved call's platform requests name the hash of the exact request that was approved.
+  const recorded: ToolApprovalGate = async (request, signal) => {
+    const decision = await gate(request, signal);
+    const approvedOccurrence = getCurrentToolCallOccurrenceIdentity();
+    if (
+      decision.approved && decision.outcome === "approved" && approvedOccurrence &&
+      approvedOccurrence.toolCallId === request.toolCallId
+    ) {
+      recordApprovedToolCallArguments(
+        approvedOccurrence.occurrenceId,
+        await toolCallRequestSha256(request.toolName, request.input),
+      );
+    }
+    return decision;
+  };
+  const starts = confirmsApprovedStarts()
+    ? createApprovedToolStarts(confirmStartWithPlatform(approvalApi))
+    : undefined;
+  const runAttempt = <T>(operation: () => T): T => starts ? starts.run(operation) : operation();
+  const tracked = starts ? starts.gate(inheritAccountApprovalRules(recorded, gate)) : recorded;
+  const bind = (runsInExecutor: boolean): ToolApprovalGate => (request, signal) => {
     const combined = lifetime && signal
       ? joinPrivateAbortSignals(lifetime, signal)
       : lifetime ?? signal;
@@ -70,21 +106,24 @@ export function registerHostedToolApprovalCapability(
     // the session's idle timeout is not cut short.
     const release = holdRun(input.runId);
     const occurrence = getCurrentToolCallOccurrenceIdentity();
-    // An approved call's platform requests name the hash of the exact request that was approved.
-    const ask = async () => {
-      const decision = await gate(request, combined);
-      const approvedOccurrence = getCurrentToolCallOccurrenceIdentity();
-      if (
-        decision.approved && decision.outcome === "approved" && approvedOccurrence &&
-        approvedOccurrence.toolCallId === request.toolCallId
-      ) {
-        recordApprovedToolCallArguments(
-          approvedOccurrence.occurrenceId,
-          await toolCallRequestSha256(request.toolName, request.input),
-        );
-      }
-      return decision;
-    };
+    // An executor may ask over a channel, outside the scope of the attempt it belongs to.
+    const ask = () =>
+      runAttempt(async () => {
+        const decision = await tracked(request, combined);
+        // The tool runs as soon as the executor has this answer, so its start is confirmed first.
+        if (starts && runsInExecutor && decision.approved) {
+          await confirmApprovedToolStart({
+            toolName: request.toolName,
+            approved: true,
+            gated: true,
+            context: {
+              ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+              ...(combined === undefined ? {} : { abortSignal: combined }),
+            },
+          });
+        }
+        return decision;
+      });
     if (!request.toolCallId || occurrence?.toolCallId === request.toolCallId) {
       return ask().finally(release);
     }
@@ -104,7 +143,12 @@ export function registerHostedToolApprovalCapability(
   };
   capabilities.set(
     target,
-    freeze({ runId: input.runId, gate: inheritAccountApprovalRules(bound, gate) }),
+    freeze({
+      runId: input.runId,
+      gate: inheritAccountApprovalRules(bind(false), gate),
+      projectToolGate: inheritAccountApprovalRules(bind(true), gate),
+      runAttempt,
+    }),
   );
 }
 
@@ -121,7 +165,13 @@ export function inheritHostedToolApprovalCapability(
   if (!capability) return;
   capabilities.set(
     target,
-    wrap ? freeze({ runId: capability.runId, gate: wrap(capability.gate) }) : capability,
+    wrap
+      ? freeze({
+        ...capability,
+        gate: wrap(capability.gate),
+        projectToolGate: wrap(capability.projectToolGate),
+      })
+      : capability,
   );
 }
 
@@ -132,4 +182,23 @@ export function getHostedToolApprovalCapability(
 ): ToolApprovalGate | undefined {
   const capability = capabilities.get(target);
   return capability?.runId === runId ? capability?.gate : undefined;
+}
+
+/** As {@link getHostedToolApprovalCapability}, for tools that run in the project's executor. */
+export function getHostedProjectToolApprovalCapability(
+  target: ToolApprovalCarrier,
+  runId: string | undefined,
+): ToolApprovalGate | undefined {
+  const capability = capabilities.get(target);
+  return capability?.runId === runId ? capability?.projectToolGate : undefined;
+}
+
+/** Run one attempt of the run `target` may ask approvals for. Without that capability, only `operation` runs. */
+export function runHostedToolApprovalAttempt<T>(
+  target: ToolApprovalCarrier,
+  runId: string | undefined,
+  operation: () => T,
+): T {
+  const capability = capabilities.get(target);
+  return capability?.runId === runId && capability ? capability.runAttempt(operation) : operation();
 }

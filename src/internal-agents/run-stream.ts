@@ -71,13 +71,9 @@ import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-too
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
-  type ApprovedCallStartOptions,
-  createApprovedCallStart,
-} from "#veryfront/tool/approved-call-start.ts";
-import {
-  getHostEnvBoolean,
-  isAgentIsolationEnabled,
-} from "#veryfront/security/sandbox/worker-pool.ts";
+  confirmsApprovedStarts,
+  confirmStartWithPlatform,
+} from "#veryfront/tool/platform-start-confirmation.ts";
 import {
   type ConfirmApprovedToolStart,
   createApprovedToolStarts,
@@ -1544,33 +1540,6 @@ function createProviderReplayCheckpointRelay(): {
         buffered,
         (frame) => frame.event === PROVIDER_REPLAY_TURN_COMPLETE_SSE_EVENT_NAME,
       ),
-  };
-}
-
-/**
- * Whether approved calls run only once the platform confirmed their start. Host-owned: a project cannot switch it.
- * Tools in the project worker always need it.
- */
-function confirmsApprovedStarts(): boolean {
-  if (isAgentIsolationEnabled()) return true;
-  return getHostEnvBoolean("CONFIRM_APPROVED_TOOL_STARTS");
-}
-
-/** Shorter than the limit for the whole start, so that a request without an answer is sent again. */
-const START_REQUEST_TIMEOUT_MS = 8_000;
-
-/** Lets an approved call start only on the platform's yes. A platform that cannot say so refuses it. */
-function confirmStartWithPlatform(options: ApprovedCallStartOptions): ConfirmApprovedToolStart {
-  const ask = createApprovedCallStart({
-    ...options,
-    requestTimeoutMs: START_REQUEST_TIMEOUT_MS,
-  });
-  return async ({ approvalIds, attemptId, toolName }, signal) => {
-    const answer = await ask({ approvalIds, attemptId }, signal);
-    if (answer === "unsupported") {
-      logger.warn("The platform cannot confirm the start of approved tool calls", { toolName });
-    }
-    return answer === "confirmed" ? "confirmed" : "refused";
   };
 }
 
