@@ -18,7 +18,11 @@ import {
   describeWorkerToolRefusal,
   getWorkerToolInputCheck,
 } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
-import { assertModulesDescribed, discoverProjectAgents } from "./api/project-agents.ts";
+import {
+  assertModulesDescribed,
+  checkToolInputInWorker,
+  discoverProjectAgents,
+} from "./api/project-agents.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import { missingToolEnvironmentVariable } from "./tool-environment.ts";
 import type { Tool } from "#veryfront/tool/types.ts";
@@ -48,11 +52,6 @@ const requestSchema = defineSchema((v) =>
 async function validateToolArguments(selected: Tool, args: Record<string, unknown>): Promise<void> {
   // Contract schemas are parsed by execute(), once, including any transforms.
   if (isCallableContractSchema(selected.inputSchema)) return;
-  const checkInWorker = getWorkerToolInputCheck(selected);
-  if (checkInWorker) {
-    if (!await checkInWorker(args)) throw new TypeError("Invalid tool arguments");
-    return;
-  }
   const schema = snapshotJsonSchemaObject(selected.inputSchema);
   if (!schema) throw new TypeError("Invalid tool input schema");
   const validation = await compileJsonSchemaValidator(schema)(args);
@@ -120,6 +119,15 @@ export class ProjectToolRunHandler extends BaseHandler {
         if (!selected || !isToolVisibleTo(selected)) {
           return this.respond(builder.json({ error: "Tool not found" }, 404));
         }
+        const checkInWorker = getWorkerToolInputCheck(selected);
+        if (checkInWorker) {
+          const valid = await checkToolInputInWorker(checkInWorker, payload.arguments, signal)
+            .catch((error) => {
+              if (stopped()) return false;
+              throw error;
+            });
+          if (!valid) return failed();
+        }
         try {
           const sendResult = (result: Record<string, unknown>) => {
             // Count the entire response, including structuredContent. Send the measured
@@ -137,7 +145,7 @@ export class ProjectToolRunHandler extends BaseHandler {
               builder.withContentType("application/json; charset=utf-8", json, 200),
             );
           };
-          await validateToolArguments(selected, payload.arguments);
+          if (!checkInWorker) await validateToolArguments(selected, payload.arguments);
           const refusal = describeWorkerToolRefusal(selected);
           if (refusal) {
             return sendResult({ content: [{ type: "text", text: refusal }], isError: true });

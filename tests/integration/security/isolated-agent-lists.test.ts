@@ -30,10 +30,12 @@ import {
   __resetPoolForTests,
   __setWorkerPoolForTests,
   WorkerPool,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   __setProjectDiscoveryClockForTests,
   clearProjectDiscoveryCacheForProject,
+  PRODUCTION_DISCOVERY_ERROR_RETRY_MS,
   UNDESCRIBED_MODULE_RETRY_MS,
 } from "#veryfront/server/handlers/request/api/project-discovery.ts";
 import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
@@ -294,14 +296,18 @@ async function useWorkers(wrap: (execute: Execute) => Execute = (execute) => exe
 }
 
 /** Lose the worker for every request that `matches`. Returns how many there were. */
-async function loseWorkerFor(matches: (request: string) => boolean): Promise<() => number> {
+async function loseWorkerFor(
+  matches: (request: string) => boolean,
+  createError: () => Error = () =>
+    PROJECT_WORKER_RESTARTED.create({ detail: "The worker stopped" }),
+): Promise<() => number> {
   let lost = 0;
   await __resetPoolForTests();
   await useWorkers((execute) =>
     ((...args: Parameters<Execute>) => {
       if (!matches(JSON.stringify(args))) return execute(...args);
       lost++;
-      return Promise.reject(PROJECT_WORKER_RESTARTED.create({ detail: "The worker stopped" }));
+      return Promise.reject(createError());
     }) as Execute
   );
   return () => lost;
@@ -393,6 +399,32 @@ describe("a project described by its own worker", () => {
     assertEquals((await get(LIST, "/api/agents")).status, 200);
   });
 
+  it("says when to try again while the project uses all of its workers", async () => {
+    const overload = () => new WorkerPoolLimitError("project_queue_full", "Too many requests");
+    await loseWorkerFor((request) => request.includes("agents/support"), overload);
+    for (
+      const [handler, path] of [
+        [LIST, "/api/agents"],
+        [METADATA, "/api/agents/support"],
+      ] as const
+    ) {
+      const request = new Request(`https://example.com${path}`);
+      const { response } = await inRequest<{ response?: Response }>(() =>
+        handler.handle(request, createContext())
+      );
+      assert(response, `No answer to ${path}`);
+      assertEquals(response.status, 503, path);
+      assertEquals(response.headers.get("retry-after"), String(overload().retryAfterSeconds));
+      assertStringIncludes(await response.text(), "service-overloaded");
+    }
+    const refused = await listForControlPlane().catch((error) => error);
+    assertEquals(refused.slug, "service-overloaded");
+
+    clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    await loseWorkerFor((request) => request.includes("check-tool-input"), overload);
+    assertEquals((await runTool("raw").catch((error) => error)).slug, "service-overloaded");
+  });
+
   it("asks again soon for a module that could not be described", async () => {
     let time = 0;
     __setProjectDiscoveryClockForTests(() => time);
@@ -403,6 +435,23 @@ describe("a project described by its own worker", () => {
       await useWorkers();
       time = UNDESCRIBED_MODULE_RETRY_MS;
       assertEquals((await get(LIST, "/api/agents")).status, 200);
+
+      // A module that fails every time must not cost a discovery every few seconds.
+      clearProjectDiscoveryCacheForProject(PROJECT_ID);
+      const tries = await loseWorkerFor((request) => request.includes("agents/support"));
+      const list = async () => {
+        assertEquals((await get(LIST, "/api/agents")).status, 503);
+        return tries();
+      };
+      const perDiscovery = await list();
+      time += UNDESCRIBED_MODULE_RETRY_MS;
+      assertEquals(await list(), 2 * perDiscovery);
+      time += UNDESCRIBED_MODULE_RETRY_MS;
+      assertEquals(await list(), 2 * perDiscovery);
+      time += PRODUCTION_DISCOVERY_ERROR_RETRY_MS;
+      assertEquals(await list(), 3 * perDiscovery);
+      time += UNDESCRIBED_MODULE_RETRY_MS;
+      assertEquals(await list(), 3 * perDiscovery);
     } finally {
       __setProjectDiscoveryClockForTests(undefined);
     }
@@ -443,7 +492,9 @@ describe("a project described by its own worker", () => {
 
   it("does not evaluate a tool's input schema itself", async () => {
     const checks = await loseWorkerFor((request) => request.includes("check-tool-input"));
-    assertEquals((await runTool("raw", { query: 1 })).body.isError, true);
+    // The tool has not run, so the caller may try again.
+    const unavailable = await runTool("raw", { query: 1 }).catch((error) => error);
+    assertEquals(unavailable.status, 503);
     assertEquals((await runTool("echo")).body.isError, false);
     assertEquals(checks(), 1);
   });

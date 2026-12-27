@@ -9,9 +9,9 @@ import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../utils/project-execution-unavailable.ts";
 import {
+  answerProjectUnavailable,
   assertModulesDescribed,
   discoverProjectAgents,
-  readProjectExecutionUnavailable,
 } from "./api/project-agents.ts";
 
 const PUBLIC_AGENT_METADATA_PATH = /^\/api\/agents\/([^/]+)$/;
@@ -79,14 +79,9 @@ export class PublicAgentMetadataHandler extends BaseHandler {
         agent = this.deps.getAgent(agentId);
         assertModulesDescribed(discovery, agent ? ["prompt"] : ["agent"]);
       } catch (error) {
-        const detail = readProjectExecutionUnavailable(error);
-        if (detail === undefined) throw error;
-        return this.respond(
-          buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
-            detail,
-            instance: pathname,
-          }),
-        );
+        const answer = answerProjectUnavailable(this.helpers, req, ctx, error, pathname);
+        if (!answer) throw error;
+        return this.respond(answer);
       }
       if (!agent) {
         return this.respond(builder.json({ error: "Agent not found" }, 404));

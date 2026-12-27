@@ -8,15 +8,22 @@
 
 import type { DiscoveryResult } from "#veryfront/discovery";
 import {
+  createErrorResponse,
   getErrorMessage,
   isVeryfrontError,
   PROJECT_EXECUTION_UNAVAILABLE,
 } from "#veryfront/errors";
 import { resolveProjectExecution } from "#veryfront/security/project-execution.ts";
-import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { HandlerHelpers } from "#veryfront/security";
+import {
+  isAgentIsolationEnabled,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { serverLogger } from "#veryfront/utils";
 import type { HandlerContext } from "../../types.ts";
-import { isUndescribedModule } from "./project-worker-discovery.ts";
+import { buildProjectExecutionUnavailableResponse } from "../../utils/project-execution-unavailable.ts";
+import { isProjectWorkOverload, isUndescribedModule } from "./project-worker-discovery.ts";
+import { isProjectCodeError } from "./project-work-runner.ts";
 
 const logger = serverLogger.component("project-agents");
 
@@ -29,8 +36,9 @@ function unavailable(detail: string, cause?: unknown): Error {
 
 /**
  * Discover the project's agents and tools for a request that lists or calls
- * them. While the project's process loads them, every failure to do so is
- * `project-execution-unavailable`. Otherwise this is `discover` itself.
+ * them. While the project's process loads them, a failure to do so is
+ * `project-execution-unavailable`, or the overload that says when to try again.
+ * Otherwise this is `discover` itself.
  */
 export async function discoverProjectAgents(
   ctx: HandlerContext,
@@ -46,6 +54,7 @@ export async function discoverProjectAgents(
   try {
     return await discover(ctx);
   } catch (error) {
+    if (isProjectWorkOverload(error)) throw error;
     logger.warn("The project's agents and tools could not be described", {
       projectSlug: ctx.projectSlug,
       projectId: ctx.projectId,
@@ -79,6 +88,50 @@ export function assertAgentsListable(discovery: DiscoveryResult): void {
   ) {
     throw unavailable("None of the project's agents could be loaded");
   }
+}
+
+/**
+ * Check a tool's input in the project's process, before the tool runs. The tool
+ * has done nothing yet, so a process that was lost here leaves a call to repeat.
+ */
+export async function checkToolInputInWorker(
+  check: (input: unknown, signal?: AbortSignal) => Promise<boolean>,
+  input: unknown,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    return await check(input, signal);
+  } catch (error) {
+    if (isProjectCodeError(error)) return false;
+    if (isProjectWorkOverload(error)) throw error;
+    throw unavailable("The project's process could not check the tool's input. Try again", error);
+  }
+}
+
+/** The answer to a public request that project code could not run for, else undefined. */
+export function answerProjectUnavailable(
+  helpers: Pick<HandlerHelpers, "createResponseBuilder">,
+  req: Request,
+  ctx: HandlerContext,
+  error: unknown,
+  instance: string,
+): Response | undefined {
+  const detail = readProjectExecutionUnavailable(error);
+  if (detail !== undefined) {
+    return buildProjectExecutionUnavailableResponse(helpers, req, ctx, { detail, instance });
+  }
+  if (!isProjectWorkOverload(error) || !isVeryfrontError(error)) return undefined;
+  const problem = createErrorResponse(error);
+  if (error instanceof WorkerPoolLimitError && error.retryAfterSeconds !== undefined) {
+    problem.headers.set("retry-after", String(error.retryAfterSeconds));
+  }
+  return helpers
+    .createResponseBuilder(ctx)
+    .withCORS(req, ctx.securityConfig?.cors)
+    .withSecurity(ctx.securityConfig ?? undefined, req)
+    .withCache("no-store")
+    .withHeaders(problem.headers)
+    .build(problem.body, problem.status);
 }
 
 /** The reason to answer a request with when project code could not run for it, else undefined. */

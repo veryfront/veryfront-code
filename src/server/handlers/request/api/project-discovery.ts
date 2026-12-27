@@ -46,6 +46,8 @@ interface DiscoveryRecord {
   discardedAfterCompletion?: boolean;
   /** Set when the result has errors: rediscover once the clock reaches it. */
   retryAt?: number;
+  /** A module could not be described, here or in the results this one replaced. */
+  undescribed?: boolean;
 }
 
 const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
@@ -59,7 +61,10 @@ const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
  */
 export const PRODUCTION_DISCOVERY_ERROR_RETRY_MS = 60_000;
 
-/** The same for a module that its worker could not describe, which often passes at once. */
+/**
+ * The same for the first try with a module that its worker could not describe,
+ * which often passes at once. A module that fails again gets the longer window.
+ */
 export const UNDESCRIBED_MODULE_RETRY_MS = 5_000;
 
 let now: () => number = Date.now;
@@ -495,8 +500,9 @@ export async function ensureProjectDiscovery(
     const result = await discovery.promise;
     if (result.errors.length > 0) {
       if (shouldCacheCompletedDiscovery(ctx)) {
+        discovery.undescribed = await hasUndescribedModule(result);
         discovery.retryAt = now() +
-          (await hasUndescribedModule(result)
+          (discovery.undescribed && !existing?.undescribed
             ? UNDESCRIBED_MODULE_RETRY_MS
             : PRODUCTION_DISCOVERY_ERROR_RETRY_MS);
       } else {

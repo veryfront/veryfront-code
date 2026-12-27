@@ -188,10 +188,13 @@ function createToolStandIn(
     {
       ...(description.env ? { env: description.env } : {}),
       [UNSUPPORTED]: unsupported,
-      [CHECK_INPUT]: async (input: unknown): Promise<boolean> => {
+      [CHECK_INPUT]: async (input: unknown, signal?: AbortSignal): Promise<boolean> => {
         // A call checks it, once, including any transforms.
         if (description.parsesInput) return true;
-        const output = await run({ op: "check-tool-input", ...source, input: input as never });
+        const output = await run(
+          { op: "check-tool-input", ...source, input: input as never },
+          { signal },
+        );
         return (output as { valid?: unknown }).valid === true;
       },
     },
@@ -199,14 +202,14 @@ function createToolStandIn(
   return standIn;
 }
 
+type WorkerToolInputCheck = (input: unknown, signal?: AbortSignal) => Promise<boolean>;
+
 /**
  * How to check an input against the schema of a tool that a project worker
  * runs. The schema is the project's, so the server does not evaluate it.
  */
-export function getWorkerToolInputCheck(
-  tool: Tool,
-): ((input: unknown) => Promise<boolean>) | undefined {
-  return (tool as { [CHECK_INPUT]?: (input: unknown) => Promise<boolean> })[CHECK_INPUT];
+export function getWorkerToolInputCheck(tool: Tool): WorkerToolInputCheck | undefined {
+  return (tool as { [CHECK_INPUT]?: WorkerToolInputCheck })[CHECK_INPUT];
 }
 
 /** Why the project worker cannot run this tool, if it cannot. */

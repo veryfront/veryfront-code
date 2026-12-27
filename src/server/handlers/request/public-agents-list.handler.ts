@@ -11,9 +11,9 @@ import { BaseHandler } from "../response/base.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
 import { buildProjectExecutionUnavailableResponse } from "../utils/project-execution-unavailable.ts";
 import {
+  answerProjectUnavailable,
   assertAgentsListable,
   discoverProjectAgents,
-  readProjectExecutionUnavailable,
 } from "./api/project-agents.ts";
 
 const PUBLIC_AGENTS_LIST_PATH = "/api/agents";
@@ -65,14 +65,15 @@ export class PublicAgentsListHandler extends BaseHandler {
           await discoverProjectAgents(ctx, (context) => this.deps.ensureProjectDiscovery(context)),
         );
       } catch (error) {
-        const detail = readProjectExecutionUnavailable(error);
-        if (detail === undefined) throw error;
-        return this.respond(
-          buildProjectExecutionUnavailableResponse(this.helpers, req, ctx, {
-            detail,
-            instance: PUBLIC_AGENTS_LIST_PATH,
-          }),
+        const answer = answerProjectUnavailable(
+          this.helpers,
+          req,
+          ctx,
+          error,
+          PUBLIC_AGENTS_LIST_PATH,
         );
+        if (!answer) throw error;
+        return this.respond(answer);
       }
 
       const agents: RuntimeAgentPublicMetadata[] = (await Promise.all(
