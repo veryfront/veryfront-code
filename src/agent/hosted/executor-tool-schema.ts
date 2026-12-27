@@ -1,3 +1,4 @@
+import { isUnconfirmedApprovedToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { snapshotSensitiveArguments } from "#veryfront/tool/sensitive-arguments.ts";
 import {
   describeToolApproval,
@@ -146,6 +147,7 @@ const failureCodes = [
   ...CURATED_PROVIDER_FAILURE_CODES,
   "EXTERNAL_SERVICE_ERROR",
   "PERMISSION_DENIED",
+  "APPROVED_TOOL_START_UNCONFIRMED",
   "DURABLE_RUN_EVENT_PERSISTENCE_FAILED",
   "ABORTED",
 ] as const;
@@ -289,16 +291,19 @@ export function executorToolProgress(
 }
 
 export function executorToolFailure(error: unknown): ExecutorToolFrame {
+  if (isUnconfirmedApprovedToolStart(error)) {
+    return { type: "failure", code: "APPROVED_TOOL_START_UNCONFIRMED" };
+  }
   // The provider parser's generic EXTERNAL_SERVICE_ERROR fallback cannot give
   // an unknown error authority to classify a reply. Agent codes need an
   // explicit code or registered error; model codes use the curated helper.
   const explicit = error !== null && typeof error === "object"
     ? getOwnPropertyDescriptor(error, "code")?.value
     : undefined;
-  const classified =
-    snapshotVeryfrontError(error) || somePrivateArray(failureCodes, (code) => code === explicit)
-      ? executorAgentFailureCode(error, "EXECUTOR_AGENT_STREAM_FAILED")
-      : executorModelFailure(error)?.code;
+  const classified = snapshotVeryfrontError(error) ||
+      somePrivateArray(failureCodes, (code) => code === explicit)
+    ? executorAgentFailureCode(error, "EXECUTOR_AGENT_STREAM_FAILED")
+    : executorModelFailure(error)?.code;
   const index = findLastPrivateArrayIndex(failureCodes, (code) => code === classified);
   const code = index < 0 ? undefined : failureCodes[index];
   return { type: "failure", ...(code ? { code } : {}) };
