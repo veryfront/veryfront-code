@@ -7,6 +7,7 @@
  */
 
 import type { DiscoveryResult } from "#veryfront/discovery";
+import { getFailedModuleType } from "#veryfront/discovery/failed-module.ts";
 import {
   createErrorResponse,
   getErrorMessage,
@@ -70,8 +71,8 @@ export function assertModulesDescribed(
   kinds: readonly DescribedKind[],
 ): void {
   if (!isAgentIsolationEnabled()) return;
-  const missing = discovery.errors.some(({ error, typeName }) =>
-    isUndescribedModule(error) && kinds.some((kind) => kind === typeName)
+  const missing = discovery.errors.some((failed) =>
+    isUndescribedModule(failed.error) && kinds.some((kind) => kind === getFailedModuleType(failed))
   );
   if (missing) {
     throw unavailable("The project's process could not describe one of the project's modules");
@@ -84,7 +85,8 @@ export function assertAgentsListable(discovery: DiscoveryResult): void {
   assertModulesDescribed(discovery, ["agent", "prompt"]);
   // An empty list would say that the project has no agents.
   if (
-    discovery.agents.size === 0 && discovery.errors.some(({ typeName }) => typeName === "agent")
+    discovery.agents.size === 0 &&
+    discovery.errors.some((failed) => getFailedModuleType(failed) === "agent")
   ) {
     throw unavailable("None of the project's agents could be loaded");
   }

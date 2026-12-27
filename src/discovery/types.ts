@@ -102,8 +102,7 @@ export interface DiscoveryResult {
   schedules: Map<string, ScheduleDefinition>;
   webhooks: Map<string, WebhookDefinition>;
   evals: Map<string, EvalDefinition>;
-  /** `typeName` is the kind of item a module was loaded for, when loading it failed. */
-  errors: Array<{ file: string; error: Error; typeName?: string }>;
+  errors: Array<{ file: string; error: Error }>;
   /** Diagnostics from the exact agent source and capabilities discovered within that source. */
   agentEntrypointErrors?: Array<{ file: string; error: Error }>;
 }

@@ -531,9 +531,9 @@ describe("a project described by its own worker", () => {
   it("answers a channel message, or names what it cannot run", async () => {
     const model = scriptedModel([{ text: "Hi Alice" }], { modelId: "isolated-lists/scripted" });
     registerModelProvider("isolated-lists", () => model);
-    const send = (id: string) =>
+    const send = (id: string, files = PROJECT_FILES) =>
       inRequest(() =>
-        executeChannelInvoke(channelMessage(id), createContext(), defaultChannelInvokeDeps)
+        executeChannelInvoke(channelMessage(id), createContext(files), defaultChannelInvokeDeps)
       );
     const answered = await send("support");
     assertStringIncludes(JSON.stringify(answered.responseParts), "Hi Alice");
@@ -544,10 +544,18 @@ describe("a project described by its own worker", () => {
     }
     assertEquals(model.systemPrompts().length, 1);
 
-    clearProjectDiscoveryCacheForProject(PROJECT_ID);
-    await loseWorkerFor((request) => request.includes("tools/echo"));
-    const unavailable = await send("support").catch((error) => error);
-    assertEquals(unavailable.status, 503);
+    const files = {
+      ...PROJECT_FILES,
+      "agents/clerk/AGENT.md": "---\nname: Clerk\ndescription: Files papers\n---\nFile papers.",
+      "agents/clerk/tools/desk.ts": toolSource("desk", ""),
+    };
+    for (const lost of ["tools/echo", "agents/clerk/tools/desk"]) {
+      clearProjectDiscoveryCacheForProject(PROJECT_ID);
+      const requests = await loseWorkerFor((request) => request.includes(lost));
+      const unavailable = await send("support", files).catch((error) => error);
+      assertEquals(unavailable.status, 503, lost);
+      assert(requests() > 0, `${lost} was not loaded`);
+    }
     assertEquals(model.systemPrompts().length, 1);
     assertEquals(projectRanHere(), false);
   });
