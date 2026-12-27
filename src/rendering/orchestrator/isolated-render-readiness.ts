@@ -3,8 +3,8 @@
  *
  * While `WORKER_ISOLATION_SSR` is off, a page renders on the host as before.
  * This notes, once per page per process, which features would make isolated
- * rendering refuse that page, so the missing features can be measured before
- * the flag is turned on. It never changes, delays or fails the render.
+ * rendering refuse that page, so the logs show what each page needs. It never
+ * changes, delays or fails the render.
  *
  * @module rendering/orchestrator/isolated-render-readiness
  */
