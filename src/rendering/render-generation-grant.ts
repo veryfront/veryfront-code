@@ -189,10 +189,12 @@ function preparedOwner(
   let readiness: Promise<void> | undefined;
   let stopped = false;
   let released = false;
-  const onExit = () => {
-    // Interrupt each phase without waiting for the dead executor's transport.
+  const interruptResponses = () => {
     exit.abort(new Error("Prepared executor exited before response headers"));
     bodyExit.abort(new Error("Prepared executor exited during response body"));
+  };
+  const onExit = () => {
+    interruptResponses();
     startup.abort(new Error("Prepared executor exited before readiness"));
     // After release this identity can belong to a replacement.
     return released ? Promise.resolve() : pool.retire(identity, "executor-exit");
@@ -291,6 +293,8 @@ function preparedOwner(
         // Stop must be able to interrupt a launch still waiting for readiness.
         const executor = await published?.catch(() => undefined);
         await executor?.stop();
+        // Confirmed shutdown can precede the supervisor's exit notification.
+        interruptResponses();
       },
     },
     async releaseArtifacts() {

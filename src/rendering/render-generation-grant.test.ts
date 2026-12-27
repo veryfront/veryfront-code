@@ -1020,6 +1020,88 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  it("interrupts pending headers and body on confirmed stop before the exit report", async () => {
+    const { input, events, fixture } = await preparedFixture();
+    using time = new FakeTime(fixture.now * 1000);
+    const headers = Promise.withResolvers<Response>();
+    const rendering = Promise.withResolvers<void>();
+    let reportExit!: () => Promise<void>;
+    let stops = 0;
+    const dispatch = {
+      ...input.dispatch,
+      createExecutor: () => ({
+        ...input.dispatch.createExecutor(),
+        async start(onExit: () => Promise<void>) {
+          reportExit = onExit;
+        },
+        async render(request: Request) {
+          if (request.url.endsWith("/pending")) {
+            rendering.resolve();
+            return await headers.promise;
+          }
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array([1]));
+              },
+              cancel() {
+                events.push("cancel");
+              },
+            }),
+          );
+        },
+        async stop() {
+          if (++stops === 1) throw new Error("Unconfirmed stop");
+          events.push("stop");
+        },
+      }),
+    };
+    const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+    const reader = response.body!.getReader();
+    try {
+      assertEquals((await reader.read()).value, new Uint8Array([1]));
+      const request = new Request("https://example.test/pending");
+      const outcomes: string[] = [];
+      const pending = renderPreparedGenerationWithGrant({ ...input, dispatch, request });
+      const settled = Promise.all([pending, reader.read()].map((promise, index) =>
+        promise.then(
+          () => outcomes[index] = "resolved",
+          (error: Error) => outcomes[index] = error.message,
+        )
+      ));
+      await rendering.promise;
+      await assertRejects(() => input.pool.retire(fixture.identity), Error, "Unconfirmed stop");
+      assertEquals(events, ["prepare", "start"]);
+      assertEquals(outcomes, []);
+      await input.pool.retire(fixture.identity);
+      await time.runMicrotasks();
+      assertEquals(outcomes, [
+        "Prepared executor exited before response headers",
+        "Prepared executor exited during response body",
+      ]);
+      await settled;
+      assertEquals(events, ["prepare", "start", "stop", "cancel", "release"]);
+      headers.resolve(
+        new Response(
+          new ReadableStream({
+            cancel() {
+              events.push("discard");
+            },
+          }),
+        ),
+      );
+      await time.runMicrotasks();
+      assertEquals(events.at(-1), "discard");
+      const replacement = await renderPreparedGenerationWithGrant(input);
+      await reportExit();
+      assertEquals(await replacement.text(), "rendered");
+    } finally {
+      headers.resolve(new Response(null));
+      await reader.cancel().catch(() => {});
+      await input.pool.close();
+    }
+  });
+
   it("replaces a ready executor on exit and ignores its late exit reports", async () => {
     const { input, events } = await preparedFixture();
     let reportExit!: () => Promise<void>;
