@@ -227,6 +227,15 @@ export function prepareRenderModule(
     .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
 }
 
+/**
+ * Build one component without layouts, such as a custom 404 page, for
+ * rendering in its project worker. Its stylesheets are not reported, so an
+ * unchanged component is built once per source snapshot.
+ */
+export function prepareComponentModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "component");
+}
+
 /** A page render module and the stylesheets its module graph imports. */
 export interface PreparedRenderModule {
   readonly module: PreparedWorkerModule;
@@ -244,12 +253,14 @@ const PREPARED_MODULE_LABELS = {
   route: "API handler",
   data: "data module",
   render: "page render module",
+  component: "component render module",
 } as const;
 
 const PREPARED_MODULE_SPANS = {
   route: "api.prepareHandlerModule",
   data: "api.prepareDataModule",
   render: "api.prepareRenderModule",
+  component: "api.prepareComponentModule",
 } as const;
 
 function prepareWorkerModule(
@@ -288,8 +299,9 @@ function prepareWorkerModule(
               allowHostTypeScriptConfigReads: false,
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
-              workerRender: kind === "render",
+              workerRender: kind === "render" || kind === "component",
               ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
+              ...(kind === "component" ? { renderLayoutPaths } : {}),
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -2969,6 +2981,13 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   ]);
 }
 
+function reusedBuildKind(
+  options: { workerRender?: boolean; inertComponentImports?: boolean },
+): "component" | "data" | "route" {
+  if (options.workerRender) return "component";
+  return options.inertComponentImports ? "data" : "route";
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  */
@@ -2978,15 +2997,16 @@ function buildTranspiledModuleSource(
   // A render build also reports its stylesheets through `renderStylesheets`,
   // and resolved decorator options come from outside the source snapshot, so
   // neither is described by the reuse key.
-  const reusable = !options.workerRender && options.renderLayoutPaths === undefined &&
-    options.resolvedDecoratorOptions === undefined;
+  const reusable = options.renderStylesheets === undefined &&
+    options.resolvedDecoratorOptions === undefined &&
+    (options.renderLayoutPaths?.length ?? 0) === 0;
   const scope = reusable
     ? [
       buildProjectKey(options.projectDir),
       pathHelper.resolve(options.projectDir),
       pathHelper.resolve(options.modulePath),
       options.frameworkLinkage,
-      options.inertComponentImports ? "data" : "route",
+      reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
     ]
