@@ -175,6 +175,16 @@ function getCandidateId<T, Candidate, Prepared>(
   return candidate.exportName;
 }
 
+async function loadItemModule(
+  file: string,
+  typeName: string,
+  context: FileDiscoveryContext,
+): Promise<unknown> {
+  if (context.loadModule) return await context.loadModule(file);
+  if (typeName === "agent" || typeName === "tool") return await importAgentModule(file, context);
+  return await importModule(file, context);
+}
+
 /**
  * Discover items of a specific type in a directory
  */
@@ -198,11 +208,7 @@ async function discoverItems<T, Candidate, Prepared>(
   for (const file of files) {
     let module: unknown;
     try {
-      module = context.loadModule
-        ? await context.loadModule(file)
-        : handler.typeName === "agent" || handler.typeName === "tool"
-        ? await importAgentModule(file, context)
-        : await importModule(file, context);
+      module = await loadItemModule(file, handler.typeName, context);
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
       result.errors.push({ file, error: ensureError(error) });
