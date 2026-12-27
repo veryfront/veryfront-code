@@ -17,6 +17,30 @@ import { getExecutorProjectCallContextSchema } from "./executor-project-context.
 /** Host service that receives the data events a tool publishes while it runs. */
 export const AGENT_TOOL_DATA_EVENT_SERVICE = "agent-tool-data-event";
 
+/** Host service that searches the knowledge of the run's project. */
+export const AGENT_KNOWLEDGE_SEARCH_SERVICE = "agent-knowledge-search";
+
+export const getWorkerKnowledgeSearchSchema = defineSchema((v) =>
+  v.object({
+    input: v.record(v.string(), getJsonValueSchema()),
+    config: v.object({
+      contentDir: v.string().max(4096).optional(),
+      scope: getJsonValueSchema().optional(),
+    }).strict(),
+  }).strict()
+);
+
+/** Host service that sends one sandbox API request with the run's credential. */
+export const AGENT_SANDBOX_REQUEST_SERVICE = "agent-sandbox-request";
+
+export const getWorkerSandboxRequestSchema = defineSchema((v) =>
+  v.object({
+    method: v.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    path: v.string().max(16_384),
+    body: v.string().optional(),
+  }).strict()
+);
+
 /** Host service that runs a platform operation the calling tool declares. */
 export const AGENT_TOOL_PLATFORM_CALL_SERVICE = "agent-tool-platform-call";
 

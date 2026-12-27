@@ -160,6 +160,17 @@ const PROJECT_FILES: Record<string, string> = {
     }`,
     `delegatedPlatformTools: ["veryfront__create_file"],`,
   ),
+  "tools/project.ts": toolSource(
+    "project",
+    `async (input) => {
+      const { Sandbox } = await import("veryfront/sandbox");
+      const { searchProjectKnowledge } = await import("veryfront/knowledge");
+      const attempt = (run) => run().catch((error) => String(error.detail ?? error.message));
+      return input.query === "sandbox"
+        ? await attempt(async () => (await Sandbox.create()).id)
+        : await attempt(() => searchProjectKnowledge({ query: input.query }));
+    }`,
+  ),
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
@@ -253,7 +264,13 @@ describe("agent tools in the project worker", () => {
     ]);
     // Environments of one release share what discovery found, so none of them shapes it.
     assertEquals(discovery.agents.get("located")!.config.system, "Region unknown");
-    assertEquals([...discovery.tools.keys()].sort(), ["decides", "lookup", "publish", "transfer"]);
+    assertEquals([...discovery.tools.keys()].sort(), [
+      "decides",
+      "lookup",
+      "project",
+      "publish",
+      "transfer",
+    ]);
     assertEquals(discovery.tasks.size, 0);
 
     const model = scriptedModel([
@@ -335,6 +352,49 @@ describe("agent tools in the project worker", () => {
       Error,
       "not admitted",
     );
+  });
+
+  it("searches knowledge and creates sandboxes with the run's credential", async () => {
+    const requests: string[] = [];
+    const api = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, (request) => {
+      const { pathname } = new URL(request.url);
+      requests.push(`${request.method} ${pathname} ${request.headers.get("Authorization")}`);
+      if (pathname.endsWith("/sandboxes")) {
+        return Response.json({ id: "sandbox-1", status: "running", endpoint: "" });
+      }
+      return Response.json({
+        data: [],
+        page_info: { self: null, first: null, next: null, prev: null },
+      });
+    });
+    setEnv("VERYFRONT_API_URL", `http://127.0.0.1:${api.addr.port}`);
+    try {
+      const { tools } = await discover(createSharedServerContext());
+      const call = (query: string, authToken?: string) =>
+        inRun(() =>
+          Promise.resolve(tools.get("project")!.execute({ query }, {
+            projectId: PROJECT_ID,
+            projectSlug: PROJECT_ID,
+            branch: "main",
+            ...(authToken ? { authToken } : {}),
+          }))
+        );
+      assertEquals(await call("sandbox", "run-token"), "sandbox-1");
+      const found = await call("hello", "run-token") as { data?: unknown[] };
+      assertEquals(found.data, []);
+      assertEquals(requests, [
+        "POST /sandboxes Bearer run-token",
+        `GET /projects/${PROJECT_ID}/files Bearer run-token`,
+      ]);
+      // Without the run's own credential nothing is sent.
+      for (const query of ["sandbox", "hello"]) {
+        assertStringIncludes(String(await call(query)), "no credential");
+      }
+      assertEquals(requests.length, 2);
+    } finally {
+      deleteEnv("VERYFRONT_API_URL");
+      await api.shutdown();
+    }
   });
 
   it("refuses an agent whose settings need the server's process", async () => {

@@ -1573,6 +1573,21 @@ export function searchProjectKnowledge(
   return searchScopedProjectKnowledge(input, config, context, undefined);
 }
 
+/** What a project worker sends to have its server search the run's knowledge. */
+export interface HostKnowledgeSearch {
+  input: ProjectKnowledgeLookupInput;
+  config: Pick<ProjectKnowledgeConfig, "contentDir" | "scope">;
+}
+
+let searchHostKnowledge:
+  | ((search: HostKnowledgeSearch) => Promise<ProjectKnowledgeLookupOutput>)
+  | undefined;
+
+/** @internal Search knowledge through this process's server. A project worker calls this once. */
+export function enableHostKnowledgeSearch(search: typeof searchHostKnowledge): void {
+  searchHostKnowledge = search;
+}
+
 /**
  * The agent that authored the scope, when the framework owns the lookup.
  *
@@ -1588,6 +1603,9 @@ async function searchScopedProjectKnowledge(
   owner: KnowledgeScopeOwner | undefined,
 ): Promise<ProjectKnowledgeLookupOutput> {
   const { projectDir, contentDir = DEFAULT_CONTENT_DIR, branch, scope: selector } = config;
+  if (searchHostKnowledge && !projectDir) {
+    return await searchHostKnowledge({ input, config: { contentDir, scope: selector } });
+  }
   const scope = selector === undefined
     ? undefined
     : normalizeProjectKnowledgeScopeSelector(selector);

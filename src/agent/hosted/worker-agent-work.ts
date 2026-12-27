@@ -10,6 +10,11 @@ import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-sche
 import { CANONICAL_INVOKE_AGENT_TOOL_ID } from "#veryfront/agent/runtime/agent-delegation.ts";
 import { AGENT_DELEGATE_TOOL_PREFIX } from "#veryfront/agent/runtime/agent-delegation-names.ts";
 import { getAgentExecutionConfig } from "#veryfront/agent/runtime/execution-config.ts";
+import {
+  enableHostKnowledgeSearch,
+  type ProjectKnowledgeLookupOutput,
+} from "#veryfront/knowledge/index.ts";
+import { enableHostSandboxApi, type HostSandboxResponse } from "#veryfront/sandbox/config.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
@@ -21,6 +26,8 @@ import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { callAgentHostService } from "./worker-agent-host-service.ts";
 import {
+  AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentWorkInputSchema,
@@ -36,6 +43,14 @@ type ModuleItem = WorkerAgentModuleDescription["items"][number];
 // handler first, so the validator is there for them.
 ensureBuiltinSchemaValidator();
 leaveSkillSelectorsUnresolved();
+enableHostKnowledgeSearch((search) =>
+  callAgentHostService(AGENT_KNOWLEDGE_SEARCH_SERVICE, search) as Promise<
+    ProjectKnowledgeLookupOutput
+  >
+);
+enableHostSandboxApi((request) =>
+  callAgentHostService(AGENT_SANDBOX_REQUEST_SERVICE, request) as Promise<HostSandboxResponse>
+);
 
 // Captured before project code runs, which shares these globals.
 const { entries: objectEntries, getPrototypeOf, hasOwn } = Object;

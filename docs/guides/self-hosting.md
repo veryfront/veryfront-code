@@ -80,6 +80,9 @@ and sends each tool call to the worker. An agent run fails with an error that
 names the setting when the agent, one of its tools or an agent it delegates to
 uses something the worker cannot provide yet: agent hooks and middleware,
 `mcpServers`, `memory`, `sandbox`, `outputSchema` or a tool `approval` function.
+Knowledge search and the sandbox API work in a tool: the host sends their
+requests with the credential of the run. Output of a sandbox command arrives
+when the command ends. A tool cannot open a direct connection to a sandbox.
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads. The host evaluates no other project primitive
 while the setting is on: runs of tasks, workflows and evals fail with an error,
