@@ -150,7 +150,9 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       if (via === "import" && isUnresolved(specifier, url, context.parentURL)) {
         // With a hook, the runtime turns a package it cannot find into a path
         // next to the importer. Keep the error it has without one.
-        throw Object.assign(new TypeError(`Import "${specifier}" not a dependency`), { name: "" });
+        const message = `Import "${specifier}" not a dependency and not in import map ` +
+          `from "${context.parentURL}"`;
+        throw Object.assign(new TypeError(message), { name: "" });
       }
       if (url === "node:worker_threads") {
         return via === "import" && context.parentURL !== options.workerThreadsUrl

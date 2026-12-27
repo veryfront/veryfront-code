@@ -51,7 +51,7 @@ const RELEASE_PROBES = [
 const MISSING_PROBES = {
   "import missing package": `Import "missing-package" not a dependency`,
   "import missing private name": `Import "#missing" not a dependency`,
-  "import invalid address": "invalid URL",
+  "import invalid address": `Import "http://[" not a dependency`,
   "require missing node module": "No such built-in module: node:missing",
   "require missing package": "Cannot find module 'missing-package'",
 };
@@ -139,7 +139,7 @@ async function runProbes() {
     try {
       results[name] = await probe();
     } catch (error) {
-      results[name] = String(error?.message ?? error).split("\\n")[0];
+      results[name] = String(error?.message ?? error).split("\\n")[0].replaceAll(files, "");
     }
   }
   console.log("PROBE_RESULTS " + JSON.stringify(results) + " PROBE_END");

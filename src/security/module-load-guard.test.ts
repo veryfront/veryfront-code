@@ -108,7 +108,10 @@ describe("module load guard", () => {
         const { guard, loads } = createGuard("block");
         const error = assertThrows(() => guard.resolve(specifier, IMPORT, beside), TypeError);
         // The runtime puts the text of this error in its own.
-        assertEquals(String(error), `Import "${specifier}" not a dependency`);
+        assertEquals(
+          String(error),
+          `Import "${specifier}" not a dependency and not in import map from "${IMPORT.parentURL}"`,
+        );
         assertEquals(loads, []);
       });
     }
