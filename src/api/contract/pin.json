@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "b9d9d6789447051bc970b2f02a28224b11569b427f5d8b9abd3fc5e84f38c7b2",
+  "sha256": "8f5f80a7a19eea7c38cb7a9eec74feb76fdb6e6f903c3740f4c275199ee78f00",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -67,5 +67,13 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
     "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
+  },
+  "agentWorkerSnapshotAliases": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10149,
+    "commit": "327a647dab7a4c69fc76cc7f7550fe8077a49ef8",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "cce14425b009125ddb837781b8723ab4bbb8c1ed7543882b681599d1d3f9ac66",
+    "change": "Add the 16 optional request_snapshot aliases to numeric and exact worker claims and lease renewals. Omit the integration_connection_bindings default so the generated alias stays optional."
   }
 }

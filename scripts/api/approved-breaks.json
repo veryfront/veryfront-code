@@ -22,6 +22,17 @@
     }
   },
   {
+    "reason": "Numeric and exact worker claim and lease renewal snapshots add optional snake_case aliases alongside their existing camelCase fields.",
+    "migration": "None. Existing leases and fixtures remain valid.",
+    "compatible": true,
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "0116c69e76cf"
+    }
+  },
+  {
     "reason": "Worker claim and lease renewal runs expose the stored timestamps returned by the API.",
     "migration": "Include created_at, claimed_at, last_heartbeat_at and finished_at when constructing typed worker claim or lease renewal responses. Only created_at cannot be null.",
     "breaks": [
