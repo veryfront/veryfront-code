@@ -11,6 +11,7 @@
 import denoConfig from "#deno-config" with { type: "json" };
 import * as pathHelper from "#veryfront/compat/path";
 import { isSafeFrameworkSourceKey } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import { getEnvironment } from "#veryfront/platform/environment.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 
 const frameworkImports: Readonly<Record<string, string>> = denoConfig.imports;
@@ -80,6 +81,21 @@ export const FRAMEWORK_CONFIG_KEY = "#deno-config";
 
 /** What of its configuration the framework's page modules read, as on the host. */
 export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION });
+
+/**
+ * The source of a framework module whose answer depends on the server process.
+ * The worker cannot read the server's environment, so it is given the server's
+ * answer; a production page would otherwise render its development view.
+ */
+export function generatedFrameworkSource(key: string): string | undefined {
+  if (key !== "platform/environment") return undefined;
+  const environment = getEnvironment();
+  return `export const getEnvironment = () => ${JSON.stringify(environment)};
+export const isDevelopment = () => ${environment === "development"};
+export const isProduction = () => ${environment === "production"};
+export const isTest = () => ${environment === "test"};
+`;
+}
 
 /** Resolve an import made by bundled framework source to a framework key. */
 export function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
