@@ -17,7 +17,7 @@ import {
   summaryShowsSensitiveArgument,
 } from "./sensitive-arguments.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
-import { isPlatformApproval } from "./account-approval-rules.ts";
+import { isPlatformApproval } from "./platform-approvals.ts";
 import { recordApprovedToolCall } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";

@@ -3,6 +3,7 @@
  * run's approval gate knows how to read them, so exactly the runs that can ask for approval apply them. A rule never
  * names who approves: only the tool's code does.
  */
+import { isPlatformApprovalGate, markPlatformApprovalGate } from "./platform-approvals.ts";
 import { AGENT_ERROR, PERMISSION_DENIED } from "#veryfront/errors";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
@@ -56,34 +57,6 @@ export function bindAccountApprovalRules(
   readers.set(gate, read);
 }
 
-/** Gates whose approvals the platform keeps, so it can confirm the start of a call they approved. */
-const platformGates = createPrivateWeakStore<object, true>();
-
-/** @internal Record that the platform keeps the approvals of `gate`. */
-export function markPlatformApprovalGate(gate: ToolApprovalGate): ToolApprovalGate {
-  platformGates.set(gate, true);
-  return gate;
-}
-
-/** Approvals the platform keeps. They stay known as such when an app wraps the gate that gave them. */
-const platformDecisions = createPrivateWeakStore<object, true>();
-
-/** @internal Record that the platform keeps the approval `decision` tells of. */
-export function markPlatformApproval<T extends object>(decision: T): T {
-  platformDecisions.set(decision, true);
-  return decision;
-}
-
-/** @internal Whether the platform keeps the approval `decision` tells of. */
-export function isPlatformApproval(decision: object): boolean {
-  return platformDecisions.get(decision) === true;
-}
-
-/** @internal Whether the platform keeps the approvals of `gate`, also when a host wrapped it. */
-export function isPlatformApprovalGate(gate: unknown): boolean {
-  return typeof gate === "function" && platformGates.get(gate) === true;
-}
-
 /**
  * @internal `target` works for the same run as `source`, so it applies the same rules, and its approvals are kept
  * where those of `source` are.
@@ -94,7 +67,7 @@ export function inheritAccountApprovalRules<T extends AccountRulesCarrier>(
 ): T {
   const read = source === undefined ? undefined : readers.get(source);
   if (read) readers.set(target, read);
-  if (source !== undefined && platformGates.get(source)) platformGates.set(target, true);
+  if (isPlatformApprovalGate(source)) markPlatformApprovalGate(target);
   return target;
 }
 

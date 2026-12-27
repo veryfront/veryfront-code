@@ -2,6 +2,7 @@
  * Approval channel backed by Veryfront input requests: each gated call becomes a decision form
  * on its run that someone other than the run's starter must answer, and the call waits for it.
  */
+import { markPlatformApproval, markPlatformApprovalGate } from "./platform-approvals.ts";
 import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -27,8 +28,6 @@ import {
 import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
-  markPlatformApproval,
-  markPlatformApprovalGate,
   parseAccountApprovalRules,
   type ReadAccountApprovalRules,
 } from "./account-approval-rules.ts";

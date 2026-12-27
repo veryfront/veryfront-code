@@ -4,6 +4,11 @@
  * @module tool/approval-start-gate
  */
 
+import {
+  isPlatformApprovalGate,
+  markPlatformApproval,
+  markPlatformApprovalGate,
+} from "./platform-approvals.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors";
 import {
   getCurrentToolCallInvocation,
@@ -15,12 +20,7 @@ import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
-import {
-  inheritAccountApprovalRules,
-  isPlatformApprovalGate,
-  markPlatformApproval,
-  markPlatformApprovalGate,
-} from "./account-approval-rules.ts";
+import { inheritAccountApprovalRules } from "./account-approval-rules.ts";
 import type { ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
 import type { ToolExecutionContext } from "./types.ts";
 
