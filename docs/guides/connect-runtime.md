@@ -292,7 +292,10 @@ ownership. Pass an abort signal to your agent.
 
 For event IDs past `Number.MAX_SAFE_INTEGER`, use `claimExactRun` and
 `renewExactRunLease`. Both return a run with `latest_event_id` as decimal
-text or `null`. They do not return an outcome.
+text or `null`. To also get the renewal outcome, call
+`renewExactRunLeaseWithOutcome` in place of `renewExactRunLease`. It returns
+`{ outcome, run }` with the same outcomes listed above and keeps exact event
+IDs even on a terminal run.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an
