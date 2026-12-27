@@ -15,8 +15,13 @@ import type { Agent } from "#veryfront/agent/types.ts";
 import type { ProjectWorkHandler } from "#veryfront/security/sandbox/project-work-handler.ts";
 import { callWorkerHost, holdWorkerRequest } from "#veryfront/security/sandbox/worker-host-call.ts";
 import type { Prompt } from "#veryfront/prompt";
+import { getPromptMCPConfigSchema } from "#veryfront/prompt/schemas/prompt.schema.ts";
 import { resolveJsonSchemaDocument } from "#veryfront/schemas/schema-identity.ts";
-import { isCallableContractSchema } from "#veryfront/schemas/schema-input.ts";
+import { compileJsonSchemaValidator } from "#veryfront/schemas/json-schema.ts";
+import {
+  isCallableContractSchema,
+  snapshotJsonSchemaObject,
+} from "#veryfront/schemas/schema-input.ts";
 import { leaveSkillSelectorsUnresolved } from "#veryfront/skill/registry.ts";
 import { isPerCallToolApprovalPolicy } from "#veryfront/tool/approval.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -185,12 +190,19 @@ function describeOutputSchema(schema: unknown): Record<string, JsonValue> | bool
 }
 
 function describePrompt(prompt: Prompt, exportNames: string[]): ModuleItem {
-  const { id, description, suggestion, mcp } = prompt;
+  const { id, description, suggestion } = prompt;
+  const mcp = getPromptMCPConfigSchema().safeParse(prompt.mcp);
   const hasOwnId = typeof id === "string" && id !== prompt.__veryfrontGeneratedId;
   return {
     kind: "prompt",
     exportNames,
-    prompt: { id: hasOwnId ? id : undefined, description, suggestion, mcp },
+    // Any export with a `getContent` function counts as a prompt, so nothing else is certain.
+    prompt: {
+      id: hasOwnId && id ? id : undefined,
+      description: typeof description === "string" ? description : "",
+      suggestion: typeof suggestion === "string" ? suggestion : undefined,
+      mcp: mcp.success ? mcp.data : undefined,
+    },
   };
 }
 
@@ -205,8 +217,6 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
 
   const { outputSchema } = settings;
   const declaresOutput = outputSchema !== undefined && outputSchema !== null;
-  // The server checks no output with a schema of the project.
-  if (declaresOutput) unsupported.push("outputSchema");
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
@@ -262,7 +272,10 @@ function readExport(module: ModuleExports, name: string): unknown {
   return hasOwn(module, name) ? module[name] : undefined;
 }
 
-function findTool(module: ModuleExports, call: ToolCall): Tool {
+function findTool(
+  module: ModuleExports,
+  call: Pick<ToolCall, "exportName" | "inlineName">,
+): Tool {
   let value = readExport(module, call.exportName);
   if (call.inlineName !== undefined) {
     const tools = isAgent(value) ? value.config.tools : undefined;
@@ -327,6 +340,12 @@ export const runWorkerAgentWork: ProjectWorkHandler = async ({ module, input, si
         throw INVALID_ARGUMENT.create({ detail: "The agent has no system prompt function" });
       }
       return { system: await agent.config.system() };
+    }
+    case "check-tool-input": {
+      const schema = snapshotJsonSchemaObject(findTool(module, work).inputSchema);
+      if (!schema) throw INVALID_ARGUMENT.create({ detail: "Invalid tool input schema" });
+      const { success } = await compileJsonSchemaValidator(schema)(work.input);
+      return { valid: success };
     }
     case "call-tool": {
       const tool = findTool(module, work);

@@ -386,7 +386,11 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     cacheNamespace: config.cacheNamespace,
     baseDir,
     ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
-    ...(config.loadAgentModule ? { loadAgentModule: config.loadAgentModule } : {}),
+    // Whoever loads modules elsewhere must learn that some were not found because
+    // the source could not be read.
+    ...(config.loadAgentModule
+      ? { loadAgentModule: config.loadAgentModule, abortOnReadError: true }
+      : {}),
     assertCurrent: config.assertCurrent,
   };
 

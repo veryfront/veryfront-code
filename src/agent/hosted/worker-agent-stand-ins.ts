@@ -52,8 +52,8 @@ type PromptDescription = Extract<ModuleItem, { kind: "prompt" }>["prompt"];
 /** Settings a stand-in needs and does not have. Copies of an agent or tool keep it. */
 const UNSUPPORTED = Symbol("veryfront.project-worker.unsupported");
 
-/** The tool checks its input in the project's process. Copies of the tool keep it. */
-const PARSES_INPUT = Symbol("veryfront.project-worker.parses-input");
+/** Checks the input of a tool in the project's process. Copies of the tool keep it. */
+const CHECK_INPUT = Symbol("veryfront.project-worker.check-input");
 
 /** Agent settings that act the same when the server applies them for the project. */
 const SUPPORTED_AGENT_SETTINGS: ReadonlySet<string> = new Set(
@@ -160,7 +160,7 @@ function createToolStandIn(
     dynamicTool({
       ...(description.id === undefined ? {} : { id: description.id }),
       description: description.description,
-      inputSchema: description.parsesInput ? undefined : description.parameters,
+      inputSchema: undefined,
       inputSchemaJson: description.parameters,
       outputSchemaJson: description.outputSchema,
       discovery: description.discovery,
@@ -188,15 +188,25 @@ function createToolStandIn(
     {
       ...(description.env ? { env: description.env } : {}),
       [UNSUPPORTED]: unsupported,
-      [PARSES_INPUT]: description.parsesInput,
+      [CHECK_INPUT]: async (input: unknown): Promise<boolean> => {
+        // A call checks it, once, including any transforms.
+        if (description.parsesInput) return true;
+        const output = await run({ op: "check-tool-input", ...source, input: input as never });
+        return (output as { valid?: unknown }).valid === true;
+      },
     },
   );
   return standIn;
 }
 
-/** Whether the project's process checks the input of this tool against its schema. */
-export function parsesInputInWorker(tool: Tool): boolean {
-  return (tool as { [PARSES_INPUT]?: boolean })[PARSES_INPUT] === true;
+/**
+ * How to check an input against the schema of a tool that a project worker
+ * runs. The schema is the project's, so the server does not evaluate it.
+ */
+export function getWorkerToolInputCheck(
+  tool: Tool,
+): ((input: unknown) => Promise<boolean>) | undefined {
+  return (tool as { [CHECK_INPUT]?: (input: unknown) => Promise<boolean> })[CHECK_INPUT];
 }
 
 /** Why the project worker cannot run this tool, if it cannot. */
@@ -220,6 +230,8 @@ function createPromptStandIn({ id, ...shown }: PromptDescription): Prompt {
 function createAgentStandIn(description: AgentDescription, run: RunWorkerAgentWork): Agent {
   const exportName = description.exportNames[0]!;
   const unsupported = [...description.unsupported];
+  // The server checks no output with a schema of the project.
+  if (description.outputSchema !== undefined) unsupported.push("outputSchema");
   const config: Omit<Partial<AgentConfig>, "outputSchema"> & Record<string, unknown> = {};
   for (const [key, value] of Object.entries(description.config)) {
     if (SUPPORTED_AGENT_SETTINGS.has(key)) config[key] = value;

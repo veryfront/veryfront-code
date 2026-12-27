@@ -59,6 +59,9 @@ const discoveredProjects = new LRUCacheAdapter({ maxEntries: 1000 });
  */
 export const PRODUCTION_DISCOVERY_ERROR_RETRY_MS = 60_000;
 
+/** The same for a module that its worker could not describe, which often passes at once. */
+export const UNDESCRIBED_MODULE_RETRY_MS = 5_000;
+
 let now: () => number = Date.now;
 
 /** Replace the clock that times discovery retries; `undefined` restores it. */
@@ -230,6 +233,12 @@ function workerScope(scope: WorkerScope, key: string): string {
 /** The pool scope of the workers that run one part of the project's current source. */
 export function getProjectWorkerScope(ctx: HandlerContext, scope: WorkerScope): string {
   return workerScope(scope, discoveryKey(ctx));
+}
+
+async function hasUndescribedModule({ errors }: DiscoveryResult): Promise<boolean> {
+  if (!isAgentIsolationEnabled()) return false;
+  const { isUndescribedModule } = await import("./project-worker-discovery.ts");
+  return errors.some(({ error }) => isUndescribedModule(error));
 }
 
 async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
@@ -486,7 +495,10 @@ export async function ensureProjectDiscovery(
     const result = await discovery.promise;
     if (result.errors.length > 0) {
       if (shouldCacheCompletedDiscovery(ctx)) {
-        discovery.retryAt = now() + PRODUCTION_DISCOVERY_ERROR_RETRY_MS;
+        discovery.retryAt = now() +
+          (await hasUndescribedModule(result)
+            ? UNDESCRIBED_MODULE_RETRY_MS
+            : PRODUCTION_DISCOVERY_ERROR_RETRY_MS);
       } else {
         // Mutable sources retry at once: the failing file may already be fixed.
         const current = discoveredProjects.get<DiscoveryRecord>(key);

@@ -7,6 +7,7 @@
 
 import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { loadWorkerAgentModule } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isUnreadableSourceError } from "#veryfront/routing/api/module-loader/project-source-snapshot.ts";
 import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import type { ProjectWorkKind } from "#veryfront/security/sandbox/worker-types.ts";
@@ -34,8 +35,9 @@ export function isProjectWorkOverload(error: unknown): error is Error {
 const undescribedModules = new WeakSet<Error>();
 
 /**
- * Whether a module is missing from a discovery because its worker gave no
- * usable description. A module that fails on its own is not such a case.
+ * Whether a module is missing from a discovery because its source could not be
+ * read or its worker gave no usable description. A module that fails on its own
+ * is not such a case.
  */
 export function isUndescribedModule(error: Error): boolean {
   return undescribedModules.has(error);
@@ -59,9 +61,8 @@ export function createProjectModuleLoader(
       if (isProjectWorkOverload(error)) {
         throw new DiscoveryUnavailableError(error.message, { cause: error });
       }
-      if (run && error instanceof Error && !isProjectCodeError(error)) {
-        undescribedModules.add(error);
-      }
+      const undescribed = run ? !isProjectCodeError(error) : isUnreadableSourceError(error);
+      if (undescribed && error instanceof Error) undescribedModules.add(error);
       throw error;
     }
   };

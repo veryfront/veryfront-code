@@ -91,6 +91,12 @@ export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
     v.object({ op: v.literal("describe-module") }).strict(),
     v.object({ op: v.literal("resolve-system"), exportName: getNameSchema() }).strict(),
     v.object({
+      op: v.literal("check-tool-input"),
+      exportName: getNameSchema(),
+      inlineName: getNameSchema().optional(),
+      input: getJsonValueSchema(),
+    }).strict(),
+    v.object({
       op: v.literal("call-tool"),
       /** The export that holds the tool: the tool itself, or the agent that defines it. */
       exportName: getNameSchema(),
@@ -113,7 +119,7 @@ const getToolDescriptionSchema = defineSchema((v) => {
     id: getNameSchema().optional(),
     description: v.string(),
     parameters: record(),
-    /** The tool checks its input itself. Otherwise the caller checks it against `parameters`. */
+    /** The tool checks its input when it is called. Otherwise `check-tool-input` does. */
     parsesInput: v.boolean(),
     outputSchema: record().optional(),
     discovery: record().optional(),

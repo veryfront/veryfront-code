@@ -31,7 +31,11 @@ import {
   __setWorkerPoolForTests,
   WorkerPool,
 } from "#veryfront/security/sandbox/worker-pool.ts";
-import { clearProjectDiscoveryCacheForProject } from "#veryfront/server/handlers/request/api/project-discovery.ts";
+import {
+  __setProjectDiscoveryClockForTests,
+  clearProjectDiscoveryCacheForProject,
+  UNDESCRIBED_MODULE_RETRY_MS,
+} from "#veryfront/server/handlers/request/api/project-discovery.ts";
 import { createControlPlaneSignature } from "#veryfront/server/handlers/request/internal-agent-run.test-helpers.ts";
 import { InternalAgentsListHandler } from "#veryfront/server/handlers/request/internal-agents-list.handler.ts";
 import { ProjectToolRunHandler } from "#veryfront/server/handlers/request/project-tool-run.handler.ts";
@@ -105,7 +109,9 @@ const PROJECT_FILES: Record<string, string> = {
     "reporter",
     `outputSchema: defineSchema((v) => v.object({ total: v.number() }))(),`,
   ),
-  "agents/hidden.ts": agentSource("hidden", `listed: false,`),
+  // Not a prompt, although it has the function of one.
+  "agents/hidden.ts": agentSource("hidden", `listed: false,`) +
+    "\nexport const doc = { getContent: () => 1, suggestion: 2, mcp: 3 };",
   "agents/hooked.ts": agentSource("hooked", `onToolResult: () => undefined,`),
   "prompts/welcome.ts": `
     import { prompt } from "veryfront/prompt";
@@ -357,6 +363,51 @@ describe("a project described by its own worker", () => {
     assertEquals(projectRanHere(), false);
   });
 
+  it("answers 503 when the project's source could not be read", async () => {
+    const failing = (method: "readDir" | "readFile", path: string) => {
+      const ctx = createContext();
+      const { fs } = ctx.adapter;
+      const original = fs[method].bind(fs) as (path: string) => never;
+      fs[method] = ((requested: string) => {
+        if (requested.endsWith(path)) throw new Error("The source is not available");
+        return original(requested);
+      }) as never;
+      return ctx;
+    };
+    for (
+      const [method, path] of [
+        ["readDir", "/agents"],
+        ["readDir", "/prompts"],
+        ["readFile", "/agents/support.ts"],
+      ] as const
+    ) {
+      clearProjectDiscoveryCacheForProject(PROJECT_ID);
+      assertEquals((await get(LIST, "/api/agents", failing(method, path))).status, 503, path);
+    }
+    for (const [method, path] of [["readDir", "/tools"], ["readFile", "/tools/echo.ts"]] as const) {
+      clearProjectDiscoveryCacheForProject(PROJECT_ID);
+      const unavailable = await runTool("echo", {}, failing(method, path)).catch((error) => error);
+      assertEquals(unavailable.status, 503, path);
+    }
+    clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    assertEquals((await get(LIST, "/api/agents")).status, 200);
+  });
+
+  it("asks again soon for a module that could not be described", async () => {
+    let time = 0;
+    __setProjectDiscoveryClockForTests(() => time);
+    try {
+      await loseWorkerFor((request) => request.includes("agents/support"));
+      assertEquals((await get(LIST, "/api/agents")).status, 503);
+      await __resetPoolForTests();
+      await useWorkers();
+      time = UNDESCRIBED_MODULE_RETRY_MS;
+      assertEquals((await get(LIST, "/api/agents")).status, 200);
+    } finally {
+      __setProjectDiscoveryClockForTests(undefined);
+    }
+  });
+
   it("leaves out an agent that fails by itself, and never answers with an empty list", async () => {
     const broken = { "agents/broken.ts": `${LOADED} throw new Error("broken");` };
     const listed = await get(LIST, "/api/agents", createContext({ ...PROJECT_FILES, ...broken }));
@@ -388,6 +439,13 @@ describe("a project described by its own worker", () => {
     assertEquals((await runTool("raw", { query: 1 })).body.structuredContent.query, 1);
     assertEquals((await runTool("raw", { query: "a" })).body.isError, true);
     assertEquals(projectRanHere(), false);
+  });
+
+  it("does not evaluate a tool's input schema itself", async () => {
+    const checks = await loseWorkerFor((request) => request.includes("check-tool-input"));
+    assertEquals((await runTool("raw", { query: 1 })).body.isError, true);
+    assertEquals((await runTool("echo")).body.isError, false);
+    assertEquals(checks(), 1);
   });
 
   it("refuses a tool before the project's process is asked to run it", async () => {
@@ -428,9 +486,11 @@ describe("a project described by its own worker", () => {
       );
     const answered = await send("support");
     assertStringIncludes(JSON.stringify(answered.responseParts), "Hi Alice");
-    const refused = await send("hooked");
-    assertStringIncludes(JSON.stringify(refused.responseParts), "onToolResult");
-    assertEquals(refused.error, { code: "internal_error", retryable: false });
+    for (const [id, setting] of [["hooked", "onToolResult"], ["reporter", "outputSchema"]]) {
+      const refused = await send(id!);
+      assertStringIncludes(JSON.stringify(refused.responseParts), setting!);
+      assertEquals(refused.error, { code: "internal_error", retryable: false });
+    }
     assertEquals(model.systemPrompts().length, 1);
     assertEquals(projectRanHere(), false);
   });

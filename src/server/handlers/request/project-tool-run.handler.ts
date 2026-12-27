@@ -16,7 +16,7 @@ import {
 } from "#veryfront/server/runtime-handler/timeout-manager.ts";
 import {
   describeWorkerToolRefusal,
-  parsesInputInWorker,
+  getWorkerToolInputCheck,
 } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { assertModulesDescribed, discoverProjectAgents } from "./api/project-agents.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
@@ -47,7 +47,12 @@ const requestSchema = defineSchema((v) =>
 
 async function validateToolArguments(selected: Tool, args: Record<string, unknown>): Promise<void> {
   // Contract schemas are parsed by execute(), once, including any transforms.
-  if (isCallableContractSchema(selected.inputSchema) || parsesInputInWorker(selected)) return;
+  if (isCallableContractSchema(selected.inputSchema)) return;
+  const checkInWorker = getWorkerToolInputCheck(selected);
+  if (checkInWorker) {
+    if (!await checkInWorker(args)) throw new TypeError("Invalid tool arguments");
+    return;
+  }
   const schema = snapshotJsonSchemaObject(selected.inputSchema);
   if (!schema) throw new TypeError("Invalid tool input schema");
   const validation = await compileJsonSchemaValidator(schema)(args);
