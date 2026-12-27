@@ -1,4 +1,6 @@
 import { logger as baseLogger } from "#veryfront/utils";
+import { registerProjectBranchReader } from "./project-branch-route.ts";
+import { readCredentialClaim } from "../credential-claim.ts";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import {
   cancelSharedInitialization,
@@ -184,6 +186,14 @@ export class VeryfrontApiClient {
       tokenProvider,
       retryConfig,
     );
+    if (publicConfig.proxyMode === true && publicConfig.projectId) {
+      registerProjectBranchReader(
+        this.operations,
+        () =>
+          IntrinsicReflectApply(WeakSetPrototypeHas, sourceContextClients, [this]) &&
+          readCredentialClaim(tokenProvider(), "projectId") === publicConfig.projectId,
+      );
+    }
   }
 
   // =============================================================================
