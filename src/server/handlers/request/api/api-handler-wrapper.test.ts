@@ -13,6 +13,7 @@ function createCtx(captured: { options?: Record<string, unknown> }): HandlerCont
     projectDir: "/tmp/project",
     adapter: {
       fs: {
+        stat: createFileAdapter().fs.stat,
         isMultiProjectMode: () => true,
         isVeryfrontAdapter: () => true,
         getUnderlyingAdapter: () => ({}),
@@ -1066,6 +1067,11 @@ describe("ApiHandlerWrapper", () => {
       filesystemReads++;
       return Promise.resolve(false);
     };
+    const stat = ctx.adapter.fs.stat;
+    ctx.adapter.fs.stat = (path) => {
+      filesystemReads++;
+      return stat(path);
+    };
     fs.readDir = async function* () {
       filesystemReads++;
       yield* [];
@@ -1207,9 +1213,8 @@ describe("ApiHandlerWrapper", () => {
 it("returns a retryable source error when API route discovery is unavailable", async () => {
   const adapter = createFileAdapter();
   const stat = adapter.fs.stat;
-  let unavailable = true;
   adapter.fs.stat = (path) =>
-    path.endsWith("/pages/api") && unavailable
+    path.endsWith("/pages/api")
       ? Promise.reject(new Error("lookup unavailable"))
       : stat(path);
   const ctx = {
@@ -1225,5 +1230,4 @@ it("returns a retryable source error when API route discovery is unavailable", a
   assertEquals(result.response?.status, 503);
   assertEquals(result.response?.headers.get("retry-after"), "1");
   assertEquals(result.response?.headers.get("cache-control"), "no-store");
-  unavailable = false;
 });

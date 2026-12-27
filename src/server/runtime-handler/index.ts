@@ -811,12 +811,15 @@ export function createVeryfrontHandler(
   const isProxyMode = opts.config?.fs?.veryfront?.proxyMode === true;
   const shutdownProbeHandler = new HealthHandler();
 
-  const readyPromise = isProxyMode ? Promise.resolve() : apiHandler.initialize().catch((error) => {
+  // Report the initial startup result to the server. Later requests join the
+  // wrapper's current build so a failed route lookup can recover.
+  const ensureReady = () => isProxyMode ? Promise.resolve() : apiHandler.initialize();
+  const readyPromise = ensureReady();
+  void readyPromise.catch((error) => {
     logger.error("API handler initialization failed", {
       error: getErrorMessage(error),
       stack: error instanceof Error ? error.stack : undefined,
     });
-    throw error;
   });
 
   if (isProxyMode) {
@@ -861,7 +864,7 @@ export function createVeryfrontHandler(
     // Fast path for monitoring endpoints
     if (isMonitoringPath(url.pathname)) {
       try {
-        await readyPromise;
+        await ensureReady();
         if (!isProxyMode) await securityLoader.ensureLoaded();
 
         if (url.pathname === "/readyz" && managedAgents && req.method !== "OPTIONS") {
@@ -963,7 +966,7 @@ export function createVeryfrontHandler(
       const spanInfo = startRequestTracing(req, url.pathname);
       let response: Response;
       try {
-        await readyPromise;
+        await ensureReady();
         response = isServerShuttingDown()
           ? buildRuntimeShuttingDownResponse()
           : await managedAgents(req) ??
@@ -1159,7 +1162,7 @@ export function createVeryfrontHandler(
             return new Response("Not Found", { status: 404 });
           }
 
-          await profilePhase("runtime.ready", () => readyPromise);
+          await profilePhase("runtime.ready", ensureReady);
 
           await timeAsync("security:load", loadSecurity);
 

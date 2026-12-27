@@ -316,12 +316,19 @@ describe("StatOperations", () => {
         await statOps.stat("pages/index.tsx");
         now += 5 * 60_000 + 1;
         misses = Promise.all(
-          ["tsx", "jsx", "ts", "js"].map((ext) => statOps.exists(`components/app.${ext}`)),
+          [
+            "pages/api",
+            "middleware.mjs",
+            "components/app.tsx",
+            "components/app.jsx",
+            "components/app.ts",
+            "components/app.js",
+          ].map((path) => statOps.exists(path)),
         );
         await new Promise((resolve) => setTimeout(resolve, 0));
         assertEquals(listings, 1, "expired misses must coalesce one verified listing refresh");
         refreshed.resolve();
-        assertEquals(await misses, [false, false, false, false]);
+        assertEquals(await misses, [false, false, false, false, false, false]);
         assertEquals(await statOps.exists("components/app.tsx"), false);
         assertEquals((await statOps.stat("components/Late.tsx")).isFile, true);
         assertEquals(listings, 1);
@@ -2473,15 +2480,20 @@ it("does not report absence for failed stale branch searches or an open circuit"
     );
     await ops.stat("existing.ts");
     now += 5 * 60_000 + 1;
-    for (let i = 0; i < 6; i++) {
+    const adapter = createMockAdapter();
+    adapter.fs.stat = (path) => ops.stat(path);
+    await assertRejects(
+      () => loadMiddlewareFile("/", adapter),
+      ProjectMiddlewareHostExecutionDeniedError,
+    );
+    assertEquals(searches, 1);
+    for (let i = 0; i < 5; i++) {
       const error = await assertRejects(() => ops.stat("middleware.ts"));
       assertEquals(isNotFoundError(error), false);
     }
     assertEquals(searches, 5);
     const directoryError = await assertRejects(() => ops.stat("pages/api"));
     assertEquals(isNotFoundError(directoryError), false);
-    const adapter = createMockAdapter();
-    adapter.fs.stat = (path) => ops.stat(path);
     await assertRejects(
       () => loadMiddlewareFile("/", adapter),
       ProjectMiddlewareHostExecutionDeniedError,

@@ -116,6 +116,22 @@ function assertHostLoadedNothing(): void {
 try {
   switch (scenario) {
     case "runner": {
+      const stat = adapter.fs.stat;
+      let failed = false;
+      adapter.fs.stat = (path) => {
+        if (path === `${projectDir}/app` && !failed) {
+          failed = true;
+          return Promise.reject(new Error("lookup unavailable"));
+        }
+        return stat(path);
+      };
+      const unavailable = await request("/api/where");
+      assertEquals(unavailable.status, 503);
+      assertEquals(await unavailable.text(), "API route source is temporarily unavailable");
+      assertEquals(unavailable.headers.get("retry-after"), "1");
+      assertEquals(unavailable.headers.get("cache-control"), "no-store");
+      assertHostLoadedNothing();
+
       const response = await request("/api/where");
       const body = await response.text();
       assertEquals(response.status, 200, body);
@@ -163,7 +179,7 @@ try {
       await assertUnavailable("/api/where");
       await assertUnavailable("/api/where", { method: "OPTIONS" });
 
-      // Model a lossy existence check; hosted lookup failures must propagate from stat.
+      // A failed hosted search must propagate through stat even if exists returns false.
       const { exists, stat } = adapter.fs;
       const isMiddleware = (path: string) => path.includes("/middleware.");
       adapter.fs.exists = (path) =>
