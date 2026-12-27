@@ -28,6 +28,7 @@ import {
 import type { Plugin } from "veryfront/extensions/bundler";
 import * as pathHelper from "#veryfront/compat/path";
 import { resolveBareSpecifier } from "#veryfront/transforms/esm/http-cache-helpers.ts";
+import { parseImports } from "#veryfront/transforms/esm/lexer.ts";
 import { parseEsmShUrl } from "#veryfront/transforms/shared/esm-sh-specifier.ts";
 import { NODE_BUILTINS } from "#veryfront/transforms/import-rewriter/route-adapter.ts";
 import type {
@@ -117,10 +118,9 @@ function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-function canonicalQuery(search: string, target?: string): string {
+function canonicalQuery(search: string): string {
   const params = new URLSearchParams(search);
   params.delete("bundle");
-  if (target !== undefined) params.set("target", target);
   params.sort();
   return params.toString();
 }
@@ -139,6 +139,31 @@ export function isPackageInstalled(
     });
 }
 
+/**
+ * The package decides its target, not how it is imported, so every import of
+ * a package links the same copy.
+ */
+export interface RenderTargets {
+  /** For a package that imports React: the build for rendering on a server. */
+  react: string;
+  /** For any other package. */
+  other: string;
+}
+
+const REACT_IMPORT = /^react(?:-dom)?(?:\/|$)/;
+
+/** The one spelling of a render build's query for a target. */
+function renderQuery(query: string, target: string): string {
+  const params = new URLSearchParams(query);
+  const external = new Set((params.get("external") ?? "").split(",").filter(Boolean));
+  // The registry source always leaves these out, whether or not a URL says so.
+  external.add("react").add("react-dom");
+  params.set("external", Array.from(external).sort(byCodeUnit).join(","));
+  params.set("target", target);
+  params.sort();
+  return params.toString();
+}
+
 export interface DependencyStorePluginOptions {
   store: DependencyStore;
   projectDir: string;
@@ -150,8 +175,8 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
-  /** The registry build target of every package, over a URL's own. */
-  target?: string;
+  /** The registry build targets of a render build, over a URL's own. */
+  renderTargets?: RenderTargets;
   /** Decides where each package comes from; the store without one. */
   selectSource?: PackageSourceSelector;
 }
@@ -181,8 +206,18 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
   const budget = createBuildBudget(options.budget ?? DEFAULT_BUDGET);
   const selectSource = options.selectSource ?? (() => "store" as const);
 
-  /** Load within this build's budget. */
   async function load(request: DependencyRequest): Promise<DependencyEntry> {
+    if (!options.renderTargets) return await loadBuild(request);
+    const { react, other } = options.renderTargets;
+    const entry = await loadBuild({ ...request, query: renderQuery(request.query, other) });
+    const imports = await parseImports(entry.code);
+    return imports.some(({ n }) => n !== undefined && REACT_IMPORT.test(n))
+      ? await loadBuild({ ...request, query: renderQuery(request.query, react) })
+      : entry;
+  }
+
+  /** Load within this build's budget. */
+  async function loadBuild(request: DependencyRequest): Promise<DependencyEntry> {
     const id = [request.name, request.version ?? "", request.subpath, request.query].join("\0");
     const { entry } = await budget.load(id, async () => {
       const loaded = await store.load(request);
@@ -247,11 +282,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       // React has no inline version here, and resolves to the framework's.
       version: parsed.version ?? declared ?? null,
       subpath: parsed.subpath,
-      query: queryWithLinkedPackages(
-        canonicalQuery("", options.target),
-        name,
-        declaredDependencies,
-      ),
+      query: queryWithLinkedPackages("", name, declaredDependencies),
     };
   }
 
@@ -279,7 +310,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       version,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages(
-        canonicalQuery(parsed.search, options.target),
+        canonicalQuery(parsed.search),
         parsed.packageName,
         declaredDependencies,
       ),

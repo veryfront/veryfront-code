@@ -22,6 +22,7 @@ import type {
 import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { SERVER_ESM_TARGET } from "#veryfront/transforms/esm/http-cache-helpers.ts";
 import { createHTTPPlugin, ESM_SH_REMOTE_TARGET } from "./esbuild-plugin.ts";
 import {
   createDependencyStorePlugin,
@@ -2703,7 +2704,7 @@ function buildTranspiledModuleSourceUncached(options: {
                   const target = commonJSDeps.has(name)
                     ? null
                     : importMapTarget(denoImports, config, args);
-                  return target !== null && !URL_SCHEME_SPECIFIER.test(target);
+                  return !!target && !URL_SCHEME_SPECIFIER.test(target);
                 },
               }),
             ]
@@ -2749,7 +2750,10 @@ function buildTranspiledModuleSourceUncached(options: {
                 allowedHosts,
                 lockfile: createLockfileManager(projectDir),
                 ...(workerRender
-                  ? { selectSource: selectRenderPackageSource, target: ESM_SH_REMOTE_TARGET }
+                  ? {
+                    selectSource: selectRenderPackageSource,
+                    renderTargets: { react: SERVER_ESM_TARGET, other: ESM_SH_REMOTE_TARGET },
+                  }
                   : {}),
               }),
             ]
