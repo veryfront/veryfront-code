@@ -16,6 +16,7 @@ import {
   DEFAULT_TOOL_APPROVAL_EXPIRES_IN_SECONDS,
   type ToolApprovalGate,
 } from "#veryfront/tool/approval.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import {
   approvalWaitEndsBy,
@@ -47,7 +48,8 @@ const DEFAULT_CLOCK: ToolApprovalWaitClock = {
 
 /**
  * The gate with the session's budget paused while each call waits, and each wait ended before
- * the session stops. Without a session to lend, the gate as it is.
+ * the session stops. It applies the same account rules as `gate`. Without a session to lend, the
+ * gate as it is.
  */
 export function holdToolApprovalWaits(
   gate: ToolApprovalGate,
@@ -57,7 +59,7 @@ export function holdToolApprovalWaits(
   const hold = session?.holdApprovalWait;
   const stopsAt = session?.stopsAt;
   if (!hold && !stopsAt) return gate;
-  return async (request, signal) => {
+  const held: ToolApprovalGate = async (request, signal) => {
     signal?.throwIfAborted();
     const at = clock.now();
     // The request expires this long after it opens; the gate reads its own expiry the same way.
@@ -107,4 +109,5 @@ export function holdToolApprovalWaits(
       release?.();
     }
   };
+  return inheritAccountApprovalRules(held, gate);
 }

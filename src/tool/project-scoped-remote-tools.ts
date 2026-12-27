@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import {
   filterPrivateArray,
   mapPrivateArray,
@@ -7,6 +8,11 @@ import {
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { normalizeToolDisplay } from "./display.ts";
 import { readSensitiveArguments } from "./sensitive-arguments.ts";
+import {
+  carryCoveredToolCall,
+  describeToolApproval,
+  readToolApprovalMetadata,
+} from "./approval.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
@@ -403,6 +409,10 @@ function normalizeToolDefinitions(
     if (display) normalized.display = display;
     const sensitiveArguments = readSensitiveArguments(definition, name);
     if (sensitiveArguments) normalized.sensitiveArguments = sensitiveArguments;
+    const approval = Object.getOwnPropertyDescriptor(definition, "approval")?.value;
+    if (approval !== undefined) {
+      normalized.approval = describeToolApproval(readToolApprovalMetadata(approval, name));
+    }
     copyToolDiscoveryMetadata(definition, normalized);
     const title = definition.title;
     if (title !== undefined) {
@@ -413,7 +423,7 @@ function normalizeToolDefinitions(
       }
       normalized.title = title;
     }
-    const rawAnnotations = definition.annotations;
+    const rawAnnotations = readOwnProperty(definition, "annotations");
     if (rawAnnotations !== undefined) {
       const annotations = snapshotBoundedJsonValue(rawAnnotations);
       if (
@@ -618,10 +628,11 @@ export function createScopedCatalogWithVisibility(
             `Tool "${executionInput.toolName}" is not advertised by remote source "${input.source.id}"`,
         });
       }
+      const givenInput = snapshotToolInput(executionInput.toolName, executionInput.toolInput);
       const hydratedInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
-        toolInput: snapshotToolInput(executionInput.toolName, executionInput.toolInput),
+        toolInput: givenInput,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
       // Before the required-input check, which knows only the listed names. After hydration, so
@@ -630,6 +641,21 @@ export function createScopedCatalogWithVisibility(
         ? listedPlatformToolInput(toolDefinition.name, hydratedInput, toolDefinition.parameters)
         : hydratedInput;
       validateRequiredToolInput({ toolDefinition, toolInput });
+      const carryCovered = (before: Record<string, unknown>, after: Record<string, unknown>) => {
+        carryCoveredToolCall(
+          executionInput.context?.requestToolApproval,
+          executionInput.toolName,
+          before,
+          after,
+        );
+      };
+      // Only the run's own project, on a call that named none: any other project is asked about again.
+      if (
+        hydratedInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
+        executionInput.context?.projectId === activeProjectId
+      ) carryCovered(givenInput, hydratedInput);
+      // The same values under the names the platform lists.
+      if (toolInput !== hydratedInput) carryCovered(hydratedInput, toolInput);
 
       return {
         activeProjectId,

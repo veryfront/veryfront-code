@@ -1,5 +1,6 @@
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { getHostedToolApprovalCapability } from "./tool-approval-capability.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { runWithToolCallOccurrences } from "#veryfront/runtime/tool-call-occurrence.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
@@ -154,6 +155,7 @@ export async function createHostedChatRuntimeDataStream(
               );
             }
             : undefined;
+          if (gate && requestToolApproval) inheritAccountApprovalRules(requestToolApproval, gate);
           const response = await input.runtimeAgent.stream({
             messages: streamInput.messages,
             ...(input.maxOutputTokens !== undefined

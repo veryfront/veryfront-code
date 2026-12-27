@@ -204,6 +204,8 @@ describe("hosted remote tool catalog per-run cache", () => {
               apiMcpUrl: MCP_URL,
               mcpServers: [{ kind: "veryfront-api" }],
             },
+            // The account has no approval rules.
+            approvalFetch: () => Promise.resolve(Response.json({ data: [] })),
             buildLocalTools: () => ({}),
             preloadLatestConversationUserText: false,
           });
