@@ -100,7 +100,7 @@ export async function tryErrorPageFallback(
 
     if (isHostPageRenderingRefused()) {
       const render = createIsolatedFallbackRender(req, ctx, {
-        dependencyPinningCacheKey: dependencySnapshot.cacheKey,
+        dependencySnapshot,
         nonce: builder.nonce,
       });
       // The worker accepts no undefined values.

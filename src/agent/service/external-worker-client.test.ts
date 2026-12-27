@@ -1,7 +1,10 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
-import { createExternalAgentWorkerClient } from "./external-worker-client.ts";
+import {
+  createExternalAgentWorkerClient,
+  type ExternalAgentWorker,
+} from "./external-worker-client.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
 const runId = "worker-run";
@@ -33,6 +36,51 @@ const credentials = {
   }.signature`,
 };
 const input = { workerId: id, runId, leaseDurationSeconds: 30 };
+
+const worker = {
+  id,
+  project_id: id,
+  implementation_kind: "external",
+  worker_key: "worker",
+  status: "active",
+};
+
+for (const connection_status of ["online", "offline", "disabled", undefined] as const) {
+  const expected = connection_status ? { ...worker, connection_status } : worker;
+  const label = connection_status ?? "a missing connection_status";
+
+  it(`createWorker and registerWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected, token: "worker" })),
+    });
+    const registration = {
+      projectReference: id,
+      implementationKind: worker.implementation_kind,
+      implementationDisplayName: "External",
+      workerKey: worker.worker_key,
+    };
+    const deployed: {
+      registerWorker(input: typeof registration): Promise<ExternalAgentWorker>;
+    } = client;
+    assertEquals(await client.createWorker(registration), expected);
+    assertEquals(await deployed.registerWorker(registration), expected);
+  });
+
+  it(`heartbeat and heartbeatWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected })),
+    });
+    const deployed: {
+      heartbeatWorker(workerId: string): Promise<ExternalAgentWorker>;
+    } = client;
+    assertEquals(await client.heartbeat(id), expected);
+    assertEquals(await deployed.heartbeatWorker(id), expected);
+  });
+}
 
 for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
   it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {

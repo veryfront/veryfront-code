@@ -432,6 +432,7 @@ export default function Plain() {
           }
           return Promise.resolve({ logicalPath: path, readPath: path, contents: ".a {}" });
         },
+        readTextFile: () => Promise.reject(new Error("no package is read")),
       },
     };
     let load: ((args: OnLoadArgs) => Promise<unknown>) | undefined;
