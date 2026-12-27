@@ -14,7 +14,7 @@ import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts
 import type { ProjectWorkKind } from "#veryfront/security/sandbox/worker-types.ts";
 import type { HandlerContext } from "../../types.ts";
 import {
-  isProjectCodeError,
+  isReportedByProjectWork,
   PREPARATION_TIMEOUT_MS,
   prepareProjectWork,
   requestModuleDescription,
@@ -68,7 +68,7 @@ export function createProjectModuleLoader(
       if (isProjectWorkOverload(error)) {
         throw new DiscoveryUnavailableError(error.message, { cause: error });
       }
-      const undescribed = run ? !isProjectCodeError(error) : isUnreadableSourceError(error);
+      const undescribed = run ? !isReportedByProjectWork(error) : isUnreadableSourceError(error);
       if (undescribed && error instanceof Error) undescribedModules.add(error);
       throw error;
     }

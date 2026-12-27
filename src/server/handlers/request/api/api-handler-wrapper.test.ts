@@ -13,6 +13,7 @@ function createCtx(captured: { options?: Record<string, unknown> }): HandlerCont
     projectDir: "/tmp/project",
     adapter: {
       fs: {
+        stat: createFileAdapter().fs.stat,
         isMultiProjectMode: () => true,
         isVeryfrontAdapter: () => true,
         getUnderlyingAdapter: () => ({}),
@@ -310,11 +311,21 @@ describe("ApiHandlerWrapper", () => {
       return Promise.resolve();
     };
 
-    const result = await new ApiHandlerWrapper("/tmp/project", ctx.adapter).handle(
+    const wrapper = new ApiHandlerWrapper("/tmp/project", ctx.adapter);
+    const preflight = await wrapper.handle(
       new Request("http://localhost/api/private", { method: "OPTIONS" }),
       ctx,
     );
+    // An unmatched API path has an automatic OPTIONS response. Only unmatched
+    // paths outside the API namespace continue to the next handler.
+    assertEquals(preflight.continue, false);
+    assertEquals(preflight.response?.status, 204);
+    assertEquals(freshnessReasons.includes("primitive-discovery"), false);
 
+    const result = await wrapper.handle(
+      new Request("http://localhost/private", { method: "OPTIONS" }),
+      ctx,
+    );
     assertEquals(result.continue, true);
     assertEquals(freshnessReasons.includes("primitive-discovery"), false);
   });
@@ -1066,6 +1077,11 @@ describe("ApiHandlerWrapper", () => {
       filesystemReads++;
       return Promise.resolve(false);
     };
+    const stat = ctx.adapter.fs.stat;
+    ctx.adapter.fs.stat = (path) => {
+      filesystemReads++;
+      return stat(path);
+    };
     fs.readDir = async function* () {
       filesystemReads++;
       yield* [];
@@ -1202,4 +1218,24 @@ describe("ApiHandlerWrapper", () => {
       "preview requests must not enter production context",
     );
   });
+});
+
+it("returns a retryable source error when API route discovery is unavailable", async () => {
+  const adapter = createFileAdapter();
+  const stat = adapter.fs.stat;
+  adapter.fs.stat = (path) =>
+    path.endsWith("/pages/api") ? Promise.reject(new Error("lookup unavailable")) : stat(path);
+  const ctx = {
+    projectDir: "/project",
+    adapter,
+    config: {},
+    securityConfig: null,
+    isLocalProject: true,
+    allowHostProjectCodeExecution: true,
+  } as HandlerContext;
+  const wrapper = new ApiHandlerWrapper(ctx.projectDir, adapter);
+  const result = await wrapper.handle(new Request("http://localhost/api/example"), ctx);
+  assertEquals(result.response?.status, 503);
+  assertEquals(result.response?.headers.get("retry-after"), "1");
+  assertEquals(result.response?.headers.get("cache-control"), "no-store");
 });

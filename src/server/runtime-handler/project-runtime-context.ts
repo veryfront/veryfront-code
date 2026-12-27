@@ -1,3 +1,4 @@
+import { requestRecord } from "../utils/request-record.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
 import { parseProjectDomain } from "../utils/domain-parser.ts";
@@ -188,7 +189,7 @@ export async function prepareProjectRequest(
   if (input.installedProject) {
     if (isProxyMode) throw new TypeError("Installed project identity cannot be used in proxy mode");
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       url,
       headers: {
         projectId: binding.projectId,
@@ -229,7 +230,7 @@ export async function prepareProjectRequest(
         environment: "production",
         releaseId: binding.releaseId,
       },
-    };
+    });
   }
   const proxyTrusted = isProxyMode ? await (input.trustProxy ?? isProxyTrusted)(req) : undefined;
   // In shared mode, only the same operator-owned proxy decision that admits
@@ -257,7 +258,7 @@ export async function prepareProjectRequest(
   }
   const domain = hostHeader.replace(/:\d+$/, "");
 
-  return {
+  return requestRecord({
     url,
     headers,
     requestContext,
@@ -291,7 +292,7 @@ export async function prepareProjectRequest(
       identityHeadersTrusted,
       !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
     ),
-  };
+  });
 }
 
 export async function resolveProjectIdentity(
@@ -303,14 +304,14 @@ export async function resolveProjectIdentity(
 
   if (input.installedProject) {
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       projectId: binding.projectId,
       projectSlug: binding.projectSlug,
       releaseId: binding.releaseId,
       environmentName: binding.environmentName,
       proxyEnv: "production",
       parsedDomain: installedProjectDomain(binding),
-    };
+    });
   }
 
   return await resolveProject(input.req, input.url, input.headers, {
@@ -372,14 +373,14 @@ export async function resolveProjectRuntimeContext(
         )
         : {};
 
-      return {
+      return requestRecord({
         sourceContext,
         preparedContext: await prepareDeclarativeConfigContext({
           environmentName,
           environment,
         }),
         environment,
-      };
+      });
     })();
     return hostedConfigLoadPromise;
   };
@@ -439,14 +440,14 @@ export async function resolveProjectRuntimeContext(
   input.onEnvironmentResolved?.(envRes);
 
   if (envRes.errorResponse) {
-    return {
+    return requestRecord({
       adapter: adapterRes,
       environment: envRes,
       handlerContext: undefined,
       rawEnvVars: {},
       projectTraceConfig: { status: "disabled" },
       sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
-    };
+    });
   }
 
   // The process-wide SecurityConfigLoader is valid only for a standalone
@@ -631,14 +632,14 @@ export async function resolveProjectRuntimeContext(
     );
   }
 
-  return {
+  return requestRecord({
     adapter: adapterRes,
     environment: envRes,
     handlerContext,
     rawEnvVars,
     projectTraceConfig,
     sourceIntegrationPolicy,
-  };
+  });
 }
 
 function createProxyGuard(

@@ -2,7 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
-import { clearDomainCache, lookupProjectByDomain } from "#veryfront/server/utils/domain-lookup.ts";
+import {
+  __injectCacheForTests,
+  clearDomainCache,
+  lookupProjectByDomain,
+} from "#veryfront/server/utils/domain-lookup.ts";
 
 describe("server/utils/domain-lookup network boundary", () => {
   const cfg = { apiBaseUrl: "https://api.veryfront.test", apiToken: "test-token" };
@@ -13,6 +17,44 @@ describe("server/utils/domain-lookup network boundary", () => {
 
   afterEach(() => {
     clearDomainCache();
+  });
+
+  it("returns prototype-free domain records on fetch and cache hits", async () => {
+    const config = { apiBaseUrl: "https://api.example.test", apiToken: "fixture" };
+    const lookup = () => lookupProjectByDomain("docs.example.test", config);
+    let requests = 0;
+    try {
+      await withMockFetch(() => {
+        requests++;
+        return Promise.resolve(Response.json({ id: "p1", slug: "demo", name: "Demo" }));
+      }, async () => {
+        const first = await lookup();
+        const cached = await lookup();
+        assertEquals(first?.project_slug, "demo");
+        assertEquals(requests, 1);
+        assertEquals(Object.getPrototypeOf(first), null);
+        assertEquals(Object.getPrototypeOf(cached), null);
+      });
+      __injectCacheForTests({
+        get: () =>
+          Promise.resolve(JSON.stringify({
+            project_id: "p1",
+            project_slug: "test",
+            project_name: "Test",
+            environment: { id: "e1", name: "preview" },
+            release_id: null,
+          })),
+        set: () => Promise.resolve(),
+        delete: () => Promise.resolve(),
+        context: { projectId: "p1", environment: "preview", versionId: "v1" },
+      });
+      const restored = await lookup();
+      assertEquals(restored?.project_slug, "test");
+      assertEquals(Object.getPrototypeOf(restored), null);
+    } finally {
+      __injectCacheForTests(null);
+      clearDomainCache();
+    }
   });
 
   it("returns null when the lookup API answers 404", async () => {

@@ -525,6 +525,14 @@ export interface ExternalAgentWorkerClient {
   renewExactRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerExactRun | null
   >;
+  /**
+   * Renew the lease with exact event IDs and report the API outcome. Stop on
+   * `lease_lost` or `run_terminal`. Only `run_terminal` preserves the returned run
+   * for inspection after the claim ends. Older API responses leave `outcome` undefined.
+   */
+  renewExactRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    WorkerLeaseResult<ExternalAgentWorkerExactRun>
+  >;
   /** @deprecated Use {@link ExternalAgentWorkerClient.renewRunLease}. */
   renewLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerRun | null
@@ -867,6 +875,12 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerExactRun | null> {
     return this.#renewLease(EXACT_ROUTES, input);
+  }
+
+  renewExactRunLeaseWithOutcome(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<ExternalAgentWorkerExactRun>> {
+    return this.#renewLeaseWithOutcome(EXACT_ROUTES, input);
   }
 
   async #renewLease<R extends ExternalAgentWorkerClaimedRun>(

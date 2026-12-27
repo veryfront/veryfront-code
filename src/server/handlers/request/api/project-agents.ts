@@ -28,7 +28,7 @@ import {
   isProjectWorkTimeout,
   isUndescribedModule,
 } from "./project-worker-discovery.ts";
-import { isProjectCodeError } from "./project-work-runner.ts";
+import { isReportedByProjectWork } from "./project-work-runner.ts";
 
 const logger = serverLogger.component("project-agents");
 
@@ -109,7 +109,7 @@ export async function checkToolInputInWorker(
     return await check(input, signal);
   } catch (error) {
     // An input whose check runs out of time does so on every try.
-    if (isProjectCodeError(error) || isProjectWorkTimeout(error)) return false;
+    if (isReportedByProjectWork(error) || isProjectWorkTimeout(error)) return false;
     if (isProjectWorkOverload(error)) throw error;
     throw unavailable("The project's process could not check the tool's input. Try again", error);
   }

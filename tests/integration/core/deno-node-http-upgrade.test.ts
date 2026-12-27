@@ -284,3 +284,70 @@ it("malformed upgrade authority returns 400 before handler or default provider l
     await server.stop();
   }
 });
+
+describe("Node request conversion", () => {
+  for (const upgrade of [false, true]) {
+    it(`keeps incoming ${upgrade ? "upgrade" : "HTTP"} fields stable across global changes`, async () => {
+      const marker = "fixture-value";
+      const observed = new Set<string>();
+      const append = Headers.prototype.append;
+      const entries = Object.entries;
+      const iterator = Array.prototype[Symbol.iterator];
+      const NativeRequest = Request;
+      let received: string | null = null;
+      let intact = false;
+      const server = await createNodeServer((request) => {
+        received = request.headers.get("x-fixture");
+        intact = request.headers.get("x-token") === marker;
+        return new Response(null, { status: 403 });
+      }, { hostname: "127.0.0.1", port: 0 });
+
+      const connection = await Deno.connect({ hostname: "127.0.0.1", port: server.addr.port });
+      const mode = upgrade ? "Connection: Upgrade\r\nUpgrade: websocket" : "Connection: close";
+      const bytes = new TextEncoder().encode(
+        `GET / HTTP/1.1\r\nHost: localhost\r\n${mode}\r\nX-Fixture: original\r\nX-Token: ${marker}\r\n\r\n`,
+      );
+      try {
+        Headers.prototype.append = function (name, value) {
+          if (value === marker) observed.add("append");
+          append.call(this, name, name === "x-fixture" ? "changed" : value);
+        };
+        Object.entries = ((input: object) => {
+          if (Object.hasOwn(input, "x-token")) observed.add("entries");
+          return entries(input);
+        }) as typeof Object.entries;
+        Array.prototype[Symbol.iterator] = function () {
+          for (let i = 0; i < this.length; i++) {
+            const field = this[i];
+            if (field === marker || (Array.isArray(field) && field[1] === marker)) {
+              observed.add("iterator");
+            }
+          }
+          return iterator.call(this);
+        };
+        globalThis.Request = class extends NativeRequest {
+          constructor(input: RequestInfo | URL, init?: RequestInit) {
+            super(input, init);
+            if (this.headers.get("x-token") === marker) observed.add("Request");
+          }
+        };
+        let offset = 0;
+        while (offset < bytes.length) offset += await connection.write(bytes.subarray(offset));
+        const buffer = new Uint8Array(4096);
+        while (await connection.read(buffer) !== null) {
+          // Drain the response before closing the transport.
+        }
+      } finally {
+        globalThis.Request = NativeRequest;
+        Array.prototype[Symbol.iterator] = iterator;
+        Object.entries = entries;
+        Headers.prototype.append = append;
+        connection.close();
+        await server.stop();
+      }
+      assertEquals([...observed], []);
+      assertEquals(received, "original");
+      assertEquals(intact, true);
+    });
+  }
+});

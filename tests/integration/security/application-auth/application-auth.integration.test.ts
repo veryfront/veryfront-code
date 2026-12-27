@@ -71,6 +71,7 @@ function createAdapter(values: Readonly<Record<string, string | undefined>>): Ru
     capabilities: {},
     fs: {
       exists: () => Promise.resolve(false),
+      stat: createMockAdapter().fs.stat,
     },
     env: {
       get: (name: string) => values[name],

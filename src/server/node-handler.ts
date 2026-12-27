@@ -1,3 +1,7 @@
+import {
+  createIncomingRequest,
+  incomingRequestUrl,
+} from "#veryfront/platform/adapters/runtime/node/incoming-request.ts";
 import { serverLogger } from "#veryfront/utils";
 import { createClientDisconnectedError } from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { recordNodeIncomingRequestPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
@@ -14,29 +18,6 @@ export function toNodeHandler(
   return (req, res) => {
     void handleNodeRequest(handler, req, res);
   };
-}
-
-/** Build the Web API request that mirrors an incoming Node request. */
-function toWebRequest(req: NodeRequest): Request {
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (typeof value === "string") headers.append(key, value);
-    else if (Array.isArray(value)) {
-      for (const entry of value) headers.append(key, entry);
-    }
-  }
-
-  const method = req.method ?? "GET";
-  const body = method === "GET" || method === "HEAD" ? null : req;
-  const init: RequestInit & { duplex?: string } = {
-    method,
-    headers,
-    body: body as BodyInit | null,
-  };
-  if (body) init.duplex = "half";
-
-  return new Request(url.toString(), init);
 }
 
 /**
@@ -109,7 +90,11 @@ async function handleNodeRequest(
   res: NodeResponse,
 ): Promise<void> {
   try {
-    const request = toWebRequest(req);
+    const request = createIncomingRequest(
+      req,
+      incomingRequestUrl(req, "localhost"),
+      req.method ?? "GET",
+    );
     recordNodeIncomingRequestPeer(request, req);
 
     const response = await handler(request);
