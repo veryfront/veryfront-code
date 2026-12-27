@@ -1,5 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 
@@ -83,6 +83,48 @@ describe("starting an approved call", () => {
       await assertRejects(() => gate(call));
       assertEquals(starts.length, 1);
     }
+  });
+
+  it("does not run a refused call when code in the runtime replaces promise methods", async () => {
+    const { gate, starts } = approvedGate(() =>
+      Response.json({ code: "approval_already_started" }, { status: 409 })
+    );
+    // Let the test runner subscribe to this test before the methods change.
+    await Promise.resolve();
+    const nativeThen = Promise.prototype.then;
+    const nativeConstructor = Promise.prototype.constructor;
+    let outcome: unknown;
+    try {
+      // Makes an ordinary `await` read the refusal as success.
+      Object.defineProperty(Promise.prototype, "constructor", {
+        value: Object,
+        configurable: true,
+        writable: true,
+      });
+      Promise.prototype.then = function (this: Promise<unknown>, resolve, reject) {
+        return Reflect.apply(nativeThen, this, [
+          resolve,
+          (error: unknown) =>
+            String(error).includes("may already have run") ? resolve?.(undefined) : reject?.(error),
+        ]);
+      } as typeof nativeThen;
+      const pending = gate(call);
+      await new Promise<void>((done) => {
+        Reflect.apply(nativeThen, pending, [
+          (value: unknown) => (outcome = value, done()),
+          (error: unknown) => (outcome = error, done()),
+        ]);
+      });
+    } finally {
+      Promise.prototype.then = nativeThen;
+      Object.defineProperty(Promise.prototype, "constructor", {
+        value: nativeConstructor,
+        configurable: true,
+        writable: true,
+      });
+    }
+    assertEquals(starts.length, 1);
+    assertStringIncludes(String(outcome), "may already have run");
   });
 
   it("stops asking once the run is cancelled", async () => {

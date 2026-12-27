@@ -823,7 +823,9 @@ function createGate(
     }
     await announce("updated", current);
     const decision = toDecision(current);
-    if (decision.approved) await start(request.toolName, current.input_request_id, signal);
+    if (decision.approved) {
+      await observePrivatePromise(start(request.toolName, current.input_request_id, signal));
+    }
     if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;
