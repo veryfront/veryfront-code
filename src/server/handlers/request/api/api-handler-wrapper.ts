@@ -1,3 +1,4 @@
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
 import { BaseHandler } from "../../response/base.ts";
 import type {
   HandlerContext,
@@ -65,15 +66,16 @@ export class ApiHandlerWrapper extends BaseHandler {
     this.adapter = adapter;
   }
 
-  async initialize(): Promise<void> {
-    this.initPromise ??= (async () => {
-      await getApiHandler({
-        projectDir: this.projectDir,
-        adapter: this.adapter,
-      } as HandlerContext);
-    })();
-
-    await this.initPromise;
+  initialize(): Promise<void> {
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = getApiHandler({
+      projectDir: this.projectDir,
+      adapter: this.adapter,
+    } as HandlerContext).then(() => {}, (error) => {
+      if (error instanceof DiscoveryUnavailableError) this.initPromise = null;
+      throw error;
+    });
+    return this.initPromise;
   }
 
   async prepareFrameworkOwnedPreflight(req: Request, ctx: HandlerContext): Promise<boolean> {
@@ -234,6 +236,18 @@ export class ApiHandlerWrapper extends BaseHandler {
             : result;
         } catch (error) {
           if (req.signal.aborted) throw error;
+          if (error instanceof DiscoveryUnavailableError) {
+            const response = this.createResponseBuilder(ctx)
+              .withCORS(req, ctx.securityConfig?.cors)
+              .withSecurity(ctx.securityConfig ?? undefined, req)
+              .withCache("no-store")
+              .withHeaders({ "retry-after": "1" })
+              .build(
+                req.method === "HEAD" ? null : "API route source is temporarily unavailable",
+                503,
+              );
+            return this.respond(response);
+          }
           if (execution === "runner") {
             this.logWarn("API route could not be prepared for the runner", {
               pathname,
