@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
-import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { __injectDepsForTests as __injectApiRouteDepsForTests } from "#veryfront/routing/api/handler.ts";
@@ -788,3 +788,63 @@ describe("server/handlers/request/api/pages-api-handler", () => {
     });
   });
 });
+
+for (const layout of ["pages", "app"] as const) {
+  for (const operation of ["stat", "readDir"] as const) {
+    it(`retries ${layout} discovery after a failed ${operation} without caching omissions`, async () => {
+      const adapter = createMockAdapter();
+      const root = "/project-dir";
+      const dir = `${root}/${layout === "pages" ? "pages/api" : "app"}`;
+      const file = layout === "pages" ? `${dir}/example.ts` : `${dir}/api/example/route.ts`;
+      await adapter.fs.writeFile(file, "export const GET = () => new Response('ok');");
+      const originalStat = adapter.fs.stat;
+      const originalReadDir = adapter.fs.readDir;
+      let failed = false;
+      if (operation === "stat") {
+        adapter.fs.stat = (path) => {
+          if (path === dir && !failed) {
+            failed = true;
+            return Promise.reject(new Error("source unavailable"));
+          }
+          return originalStat(path);
+        };
+        // A lossy existence API must not be used by route discovery.
+        adapter.fs.exists = async (path) => {
+          try {
+            await adapter.fs.stat(path);
+            return true;
+          } catch {
+            return false;
+          }
+        };
+      } else {
+        adapter.fs.readDir = async function* (path) {
+          if (path === dir && !failed) {
+            failed = true;
+            throw new Error("source unavailable");
+          }
+          yield* originalReadDir(path);
+        };
+      }
+      const ctx = createHandlerContext({
+        adapter,
+        projectSlug: "lookup-retry",
+        mode: "production",
+        releaseId: "rel-test",
+      });
+      ctx.config = {} as HandlerContext["config"];
+      await assertRejects(() => getApiHandler(ctx));
+      const handler = await getApiHandler(ctx);
+      const preflight = await handler.prepareFrameworkOwnedPreflight(
+        new Request("https://example.test/api/example", {
+          method: "OPTIONS",
+          headers: { origin: "https://client.test", "access-control-request-method": "GET" },
+        }),
+        ctx,
+      );
+      assertEquals(preflight.frameworkOwned, true);
+      assertEquals(preflight.response?.headers.get("allow"), "GET, HEAD, OPTIONS");
+      assertEquals(await getApiHandler(ctx), handler);
+    });
+  }
+}

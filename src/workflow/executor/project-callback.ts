@@ -11,7 +11,7 @@
  *
  * @module
  */
-import { ORCHESTRATION_ERROR } from "#veryfront/errors";
+import { isVeryfrontError, ORCHESTRATION_ERROR } from "#veryfront/errors";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { declareRemoteSchema } from "#veryfront/schemas/schema-identity.ts";
 
@@ -118,7 +118,9 @@ async function awaitReply(
     reply = await invoke(args, options);
   } catch (cause) {
     signal?.throwIfAborted();
-    throw interruptedCall("Project code stopped before it answered", cause);
+    // An error of the framework says why, such as a value that is too large to send.
+    const reason = isVeryfrontError(cause) ? `Project code gave no answer: ${cause.message}` : "";
+    throw interruptedCall(reason || "Project code stopped before it answered", cause);
   }
   // An error that arrives after the abort still says what happened, as it does for a local call.
   if (!reply.ok) throw reply.error;

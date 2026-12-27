@@ -226,17 +226,17 @@ Streaming event emitted during command execution.
 
 ### Functions
 
-| Name                                   | Description                                    | Source                                                                                             |
-| -------------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
-| `createSandboxShellTools`              | Create sandbox shell tools.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `normalizeBashToolSet`                 | Normalizes bash tool set.                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `renameSandboxFileTools`               | Rename sandbox file tools.                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
-| `resolveDefaultSandboxRuntimeEndpoint` | Resolves default sandbox runtime endpoint.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
-| `unwrapSandboxWorkingDirectoryCommand` | Unwrap sandbox working directory command.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| Name                                   | Description                                          | Source                                                                                             |
+| -------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `createAgentServiceSandboxClient`      | **Beta.** Create agent service sandbox client.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createAgentServiceSandboxTools`       | **Beta.** Create agent service sandbox tools.        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxClient`            | **Beta.** Create hosted sandbox client.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createHostedSandboxTools`             | **Beta.** Create hosted sandbox tools.               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
+| `createSandboxShellTools`              | Create sandbox shell tools.                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `normalizeBashToolSet`                 | **Beta.** Normalizes bash tool set.                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `renameSandboxFileTools`               | **Beta.** Rename sandbox file tools.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/shell-tools.ts)         |
+| `resolveDefaultSandboxRuntimeEndpoint` | **Beta.** Resolves default sandbox runtime endpoint. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/lazy-sandbox.ts)        |
+| `unwrapSandboxWorkingDirectoryCommand` | **Beta.** Unwrap sandbox working directory command.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/sandbox/agent-service-tools.ts) |
 
 ### Classes
 

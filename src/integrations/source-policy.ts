@@ -364,6 +364,8 @@ export function parseRegisteredMcpServerToolName(
  * alternate separators are intentionally not accepted at this policy layer.
  * A tool of a registered MCP server (`<slug>__<tool>`) is also accepted, with
  * the slug as its integration: its tool part keeps the server's own spelling.
+ *
+ * @beta
  */
 export function parseIntegrationToolIdentity(toolName: string): IntegrationToolIdentity | null {
   const canonical = parseCanonicalIntegrationToolIdentity(toolName);

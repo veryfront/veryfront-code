@@ -942,8 +942,11 @@ export async function verifyDeployment(
 
     if (
       observedEnvironment?.id === expected.environmentId &&
-      observedEnvironment.deployment?.id === expected.deploymentId &&
-      observedEnvironment.deployment.release?.id === expected.releaseId
+      (observedEnvironment.activeDeployment !== undefined
+        ? observedEnvironment.activeDeployment?.id === expected.deploymentId &&
+          observedEnvironment.activeDeployment.releaseId === expected.releaseId
+        : observedEnvironment.deployment?.id === expected.deploymentId &&
+          observedEnvironment.deployment.release?.id === expected.releaseId)
     ) {
       return {
         projectId: expected.projectId,
@@ -961,10 +964,18 @@ export async function verifyDeployment(
     if (attempt < attempts - 1 && delayMs > 0) await wait(delayMs);
   }
 
-  const observedDeploymentId = observedEnvironment?.deployment?.id ?? "none";
-  const observedReleaseId = observedEnvironment?.deployment?.release?.id ?? "none";
+  const hasActiveDeployment = observedEnvironment?.activeDeployment !== undefined;
+  const observedDeploymentId =
+    (hasActiveDeployment
+      ? observedEnvironment?.activeDeployment?.id
+      : observedEnvironment?.deployment?.id) ?? "none";
+  const observedReleaseId =
+    (hasActiveDeployment
+      ? observedEnvironment?.activeDeployment?.releaseId
+      : observedEnvironment?.deployment?.release?.id) ?? "none";
+  const deploymentKind = hasActiveDeployment ? "serving deployment" : "deployment";
   throw new Error(
-    `Deployment verification failed: environment "${expected.environmentName}" still points to deployment ${observedDeploymentId} / release ${observedReleaseId}; expected deployment ${expected.deploymentId} / release ${expected.releaseId}`,
+    `Deployment verification failed: environment "${expected.environmentName}" still points to ${deploymentKind} ${observedDeploymentId} / release ${observedReleaseId}; expected deployment ${expected.deploymentId} / release ${expected.releaseId}`,
   );
 }
 

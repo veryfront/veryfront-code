@@ -180,8 +180,8 @@ export default function Failed({ statusCode }) { return <p id="generic">{statusC
       "app/not-found.tsx": `${PROBE}
 export default function Missing() { throw new Error("broken"); }`,
       "pages/500.tsx": `${PROBE}
-import { createPortal } from "react-dom";
-export default function Failed() { return <p>{typeof createPortal}</p>; }`,
+import { createRoot } from "react-dom/client";
+export default function Failed() { return <p>{typeof createRoot}</p>; }`,
     }, async (ctx) => {
       assertEquals(await tryNotFoundFallback(request(), "", ctx, new ResponseBuilder()), null);
       assertEquals(

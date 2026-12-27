@@ -5,6 +5,8 @@ order: 41
 status: stable
 ---
 
+**Only these names are stable:** `afterAll`, `afterEach`, `assert`, `assertEquals`, `assertExists`, `assertGreater`, `assertGreaterOrEqual`, `assertInstanceOf`, `assertLess`, `assertLessOrEqual`, `assertMatch`, `assertNotEquals`, `assertNotStrictEquals`, `assertObjectMatch`, `assertRejects`, `assertStrictEquals`, `assertStringIncludes`, `assertThrows`, `BddTestContext`, `beforeAll`, `beforeEach`, `describe`, `fail`, `it`, `test`, `TestOptions`, `waitFor`, `withEnv`, `withTempDir`, `withTempFile`. Every other name on this page can change or move in a minor release.
+
 ## Import
 
 ```ts

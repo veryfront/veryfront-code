@@ -32,6 +32,12 @@
  * function may call the project's own API, and a request must never wait for
  * a thread or an in-flight slot its own caller holds.
  *
+ * Middleware keeps its worker while the handlers behind it run, and those may
+ * need workers of their own. Its workers therefore have their own slots:
+ * `maxWorkersPerProject`, `maxPoolSize` and the queue limits apply to
+ * middleware and, separately, to all other work, so neither side waits for a
+ * slot the other holds.
+ *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
  * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
@@ -432,6 +438,11 @@ function callerWorkerKey(workerKey: string): string {
 /** The kind of work a worker does; thread limits are counted per kind. */
 type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
 
+/** Which slots a worker takes: middleware must not use up those of the code behind it. */
+function slotsOf(kind: WorkerWorkKind): "middleware" | "other" {
+  return kind === "middleware" ? "middleware" : "other";
+}
+
 function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
   return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
 }
@@ -457,6 +468,10 @@ interface PoolEntry {
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
+  /** The shorter idle time the latest request asked for, if any. */
+  idleTimeoutMs: number | undefined;
+  /** Runs while the worker is idle and has such an idle time. */
+  idleTimer: ReturnType<typeof setTimeout> | undefined;
   shutdown: Promise<void> | null;
   healthCheckInFlight: boolean;
   preparedModuleCapacityReached: boolean;
@@ -545,6 +560,12 @@ export interface WorkerExecuteOptions {
    * worker stopped, for a caller that reports the code as stopped.
    */
   waitForStop?: boolean;
+  /**
+   * Retires the worker once it has been idle for this long after the request,
+   * when that is sooner than the pool's `idleTimeoutMs`. The worker's latest
+   * request decides.
+   */
+  idleTimeoutMs?: number;
 }
 
 /** The part of {@link ProjectRunnerSpares} the pool uses. */
@@ -568,6 +589,9 @@ export interface WorkerPoolDependencies {
   /** Test seam for the process CPU budget that sizes per-project concurrency. */
   resolveCpuBudget?: () => CpuBudget;
 }
+
+/** How soon to look again at a worker that was busy when its idle time ended. */
+const BUSY_IDLE_RETRY_MS = 1_000;
 
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
@@ -1211,6 +1235,8 @@ export class WorkerPool {
       overdueRequests: 0,
       retirementRequested: false,
       releaseIdleListener: () => {},
+      idleTimeoutMs: undefined,
+      idleTimer: undefined,
       shutdown: null,
       healthCheckInFlight: false,
       preparedModuleCapacityReached: false,
@@ -1237,7 +1263,7 @@ export class WorkerPool {
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
       workKind: kind,
-      projectWorkers: this.countProjectWorkers(projectKey),
+      projectWorkers: this.countWorkers(slotsOf(kind), projectKey),
       poolSize: this.pool.size,
     });
 
@@ -1309,6 +1335,7 @@ export class WorkerPool {
             // Immediate admission stays synchronous so the worker receives the
             // request in the caller's turn; only queued admissions await.
             entry = admitted instanceof Promise ? await admitted : admitted;
+            entry.idleTimeoutMs = options.idleTimeoutMs;
           } catch (error) {
             const current = this.pool.get(projectId);
             if (
@@ -1604,9 +1631,9 @@ export class WorkerPool {
    * Get aggregate metrics suitable for Prometheus exposition.
    */
   getMetrics(): {
-    /** Current number of active workers */
+    /** Current number of active workers, of middleware and all other work together */
     workerPoolSize: number;
-    /** Configured maximum worker count */
+    /** Configured maximum worker count, for middleware and, separately, all other work */
     workerPoolCapacity: number;
     /** Total requests processed across all workers */
     totalRequestsProcessed: number;
@@ -1940,7 +1967,8 @@ export class WorkerPool {
   private ensureWorkLeavesWorker(projectKey: string): void {
     const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
     const isWork = (entry: PoolEntry) =>
-      entry.projectKey === projectKey && isProjectWorkKind(entry.kind);
+      entry.projectKey === projectKey && isProjectWorkKind(entry.kind) &&
+      slotsOf(entry.kind) === "other";
     const countWork = () => [...this.pool.values()].filter(isWork).length;
     if (countWork() < limit) return;
     const victim = this.findIdleVictim(isWork);
@@ -1953,12 +1981,15 @@ export class WorkerPool {
   }
 
   private ensureCapacityForAdmission(projectKey: string, kind: WorkerWorkKind): void {
-    if (isProjectWorkKind(kind)) this.ensureWorkLeavesWorker(projectKey);
+    const slots = slotsOf(kind);
+    if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
-    if (this.countProjectWorkers(projectKey) >= limit) {
-      const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);
+    if (this.countWorkers(slots, projectKey) >= limit) {
+      const victim = this.findIdleVictim((entry) =>
+        entry.projectKey === projectKey && slotsOf(entry.kind) === slots
+      );
       if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
-      if (this.countProjectWorkers(projectKey) >= limit) {
+      if (this.countWorkers(slots, projectKey) >= limit) {
         throw new WorkerPoolLimitError(
           "project_worker_limit",
           `Project worker limit reached (${limit}); all of the project's workers are busy`,
@@ -1966,15 +1997,16 @@ export class WorkerPool {
       }
     }
 
-    if (this.pool.size < this.config.maxPoolSize) return;
+    if (this.countWorkers(slots) < this.config.maxPoolSize) return;
 
-    const victim = this.findIdleVictim(() => true);
+    const victim = this.findIdleVictim((entry) => slotsOf(entry.kind) === slots);
     if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
 
-    if (this.pool.size >= this.config.maxPoolSize) {
+    const size = this.countWorkers(slots);
+    if (size >= this.config.maxPoolSize) {
       throw new WorkerPoolLimitError(
         "pool_capacity",
-        `Worker pool capacity reached (${this.pool.size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
+        `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
   }
@@ -2024,10 +2056,12 @@ export class WorkerPool {
       : this.config.maxConcurrentRequestsPerWorker;
   }
 
-  private countProjectWorkers(projectKey: string): number {
+  /** Workers that hold these slots, of one project or of all. */
+  private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (entry.projectKey === projectKey) count++;
+      if (slotsOf(entry.kind) !== slots) continue;
+      if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
   }
@@ -2162,6 +2196,7 @@ export class WorkerPool {
     }
 
     entry.activeRequests++;
+    clearTimeout(entry.idleTimer);
     const now = Date.now();
     entry.lastAccessedAt = now;
     entry.busySince ??= now;
@@ -2194,8 +2229,13 @@ export class WorkerPool {
       waitReason = error as Error;
     }
 
+    // Queued middleware must not turn away the code behind other middleware.
+    const slots = slotsOf(kind);
+    let totalQueued = 0;
     let projectQueued = 0;
     for (const queued of this.queue) {
+      if (slotsOf(queued.kind) !== slots) continue;
+      totalQueued++;
       if (queued.projectKey === projectKey) projectQueued++;
     }
     if (projectQueued >= this.config.maxQueuedRequestsPerProject) {
@@ -2204,10 +2244,10 @@ export class WorkerPool {
         `Project request queue is full (${projectQueued}/${this.config.maxQueuedRequestsPerProject}): ${waitReason.message}`,
       );
     }
-    if (this.queue.length >= this.config.maxQueuedRequests) {
+    if (totalQueued >= this.config.maxQueuedRequests) {
       throw new WorkerPoolLimitError(
         "pool_queue_full",
-        `Worker pool request queue is full (${this.queue.length}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
+        `Worker pool request queue is full (${totalQueued}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
       );
     }
 
@@ -2297,17 +2337,21 @@ export class WorkerPool {
    * goes to another waiting project before the same project gets a second.
    */
   private admitNextQueued(): boolean {
+    // A project's running middleware does not count against the code behind it.
+    const share = ({ kind, projectKey }: { kind: WorkerWorkKind; projectKey: string }) =>
+      `${slotsOf(kind)}:${projectKey}`;
     const slots = new Map<string, number>();
     const active = new Map<string, number>();
     for (const entry of this.pool.values()) {
-      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+      const key = share(entry);
+      slots.set(key, (slots.get(key) ?? 0) + 1);
       if (entry.activeRequests > 0) {
-        active.set(entry.projectKey, (active.get(entry.projectKey) ?? 0) + entry.activeRequests);
+        active.set(key, (active.get(key) ?? 0) + entry.activeRequests);
       }
     }
     const ordered = [...this.queue].sort((left, right) =>
-      (active.get(left.projectKey) ?? 0) - (active.get(right.projectKey) ?? 0) ||
-      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      (active.get(share(left)) ?? 0) - (active.get(share(right)) ?? 0) ||
+      (slots.get(share(left)) ?? 0) - (slots.get(share(right)) ?? 0) ||
       left.sequence - right.sequence
     );
     const blockedKeys = new Set<string>();
@@ -2648,7 +2692,26 @@ export class WorkerPool {
 
     if (entry.retirementRequested) {
       this.tryFinalizeRetirement(projectId, entry);
+      return;
     }
+
+    this.startIdleTimer(projectId, entry);
+  }
+
+  /** Retires the worker after its shorter idle time, or once a health check at that time is over. */
+  private startIdleTimer(
+    projectId: string,
+    entry: PoolEntry,
+    delayMs = entry.idleTimeoutMs,
+  ): void {
+    if (delayMs === undefined || entry.activeRequests > 0) return;
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      // Retiring a busy worker would keep its slot while new requests wait for another.
+      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
+      else this.requestRetirement(projectId, entry, "idle_timeout");
+    }, delayMs);
+    unrefTimer(entry.idleTimer);
   }
 
   private markPreparedModuleCapacityReached(
@@ -2721,6 +2784,7 @@ export class WorkerPool {
 
   private terminateEntry(entry: PoolEntry): Promise<void> {
     if (entry.shutdown) return entry.shutdown;
+    clearTimeout(entry.idleTimer);
 
     let workerShutdown: Promise<void>;
     try {
@@ -2848,6 +2912,7 @@ let _apiIsolation = false;
 let _dataIsolation = false;
 let _ssrIsolation = false;
 let _agentIsolation = false;
+let _middlewareIsolation = false;
 let _posture: IsolationPosture | null = null;
 
 /** What one isolation surface was asked for versus what it resolved to. */
@@ -2873,6 +2938,7 @@ export interface IsolationPosture {
   data: IsolationSurfacePosture;
   ssr: IsolationSurfacePosture;
   agents: IsolationSurfacePosture;
+  middleware: IsolationSurfacePosture;
   /**
    * Whether this runtime can prepare isolated API route source at all
    * (security/sandbox/isolation-capability.ts). When false with
@@ -2900,24 +2966,32 @@ function resolveFlags(): void {
   const dataFlag = getHostEnvBoolean("WORKER_ISOLATION_DATA", false);
   const ssrFlag = getHostEnvBoolean("WORKER_ISOLATION_SSR", false);
   const agentsFlag = getHostEnvBoolean("WORKER_ISOLATION_AGENTS", false);
+  const middlewareFlag = getHostEnvBoolean("WORKER_ISOLATION_MIDDLEWARE", false);
   const apiRequested = master && apiFlag;
   _dataIsolation = master && dataFlag;
   _ssrIsolation = master && ssrFlag;
   _agentIsolation = master && agentsFlag;
+  _middlewareIsolation = master && middlewareFlag;
 
   const preparationSupported = isIsolatedApiPreparationSupported();
   const hostExecutionGranted = isHostProjectExecutionOverrideEnabled();
   _apiIsolation = apiRequested;
   _flagsResolved = true;
 
-  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation, _agentIsolation]
-    .filter(Boolean).length;
+  const effectiveSurfaces = [
+    _apiIsolation,
+    _dataIsolation,
+    _ssrIsolation,
+    _agentIsolation,
+    _middlewareIsolation,
+  ].filter(Boolean).length;
   _posture = {
     master,
     api: { requested: apiRequested, effective: _apiIsolation },
     data: { requested: _dataIsolation, effective: _dataIsolation },
     ssr: { requested: _ssrIsolation, effective: _ssrIsolation },
     agents: { requested: _agentIsolation, effective: _agentIsolation },
+    middleware: { requested: _middlewareIsolation, effective: _middlewareIsolation },
     apiPreparationSupported: preparationSupported,
     hostExecutionGranted,
     inForce: effectiveSurfaces > 0,
@@ -2937,14 +3011,16 @@ function resolveFlags(): void {
           "WORKER_ISOLATION_DATA",
           "WORKER_ISOLATION_SSR",
           "WORKER_ISOLATION_AGENTS",
+          "WORKER_ISOLATION_MIDDLEWARE",
         ],
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
-  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag)) {
+  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag || middlewareFlag)) {
     logger.warn(
       "Worker isolation surface flags are set but WORKER_ISOLATION_ENABLED is not; every surface resolves to off",
       {
@@ -2953,6 +3029,7 @@ function resolveFlags(): void {
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
         workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
   } else {
@@ -2968,6 +3045,7 @@ function resolveFlags(): void {
       workerIsolationData: _dataIsolation,
       workerIsolationSsr: _ssrIsolation,
       workerIsolationAgents: _agentIsolation,
+      workerIsolationMiddleware: _middlewareIsolation,
       apiPreparationSupported: preparationSupported,
     });
   }
@@ -3013,6 +3091,7 @@ export function getIsolationPosture(): IsolationPosture {
     data: { requested: false, effective: false },
     ssr: { requested: false, effective: false },
     agents: { requested: false, effective: false },
+    middleware: { requested: false, effective: false },
     apiPreparationSupported: isIsolatedApiPreparationSupported(),
     hostExecutionGranted: false,
     inForce: false,
@@ -3066,6 +3145,16 @@ export function isSSRIsolationEnabled(): boolean {
 export function isAgentIsolationEnabled(): boolean {
   resolveFlags();
   return _agentIsolation;
+}
+
+/**
+ * Whether a server that may not run project code sends root middleware to the
+ * project worker instead of refusing the request.
+ * Controlled by WORKER_ISOLATION_MIDDLEWARE=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isMiddlewareIsolationEnabled(): boolean {
+  resolveFlags();
+  return _middlewareIsolation;
 }
 
 function getHostNonNegativeInteger(key: string): number | undefined {

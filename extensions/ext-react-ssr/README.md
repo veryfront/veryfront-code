@@ -5,7 +5,8 @@ isolated project-worker renderer. Core does not import either package.
 
 The worker renderer uses an extension-owned generated bundle. Its runtime
 module graph is entirely local, so isolated workers do not need remote import,
-network, environment, or broad filesystem permissions to load React.
+network, environment, or broad filesystem permissions to load React. Project
+page modules use the renderer's own React and `react-dom`.
 
 Install and explicitly register the extension through the normal extension
 configuration:

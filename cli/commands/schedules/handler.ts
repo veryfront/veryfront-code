@@ -16,6 +16,7 @@ const getStoredPage = defineSchema((v) =>
     data: v.array(v.object({
       id: v.string().min(1),
       status: v.enum(["active", "paused", "deleting"] as const),
+      health_status: v.unknown().optional(),
       definition_source: v.enum(["manual", "source"] as const),
       source_trigger_id: v.string().nullable(),
       runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
@@ -24,8 +25,17 @@ const getStoredPage = defineSchema((v) =>
   })
 );
 
+const getStoredHealth = defineSchema((v) =>
+  v.object({
+    state: v.enum(["healthy", "stale", "failed", "ignored", "unknown"] as const).optional(),
+    last_run_at: v.string().nullable().optional(),
+  })
+);
+
 type StoredPage = InferSchema<ReturnType<typeof getStoredPage>>;
-type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status">;
+type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status"> & {
+  health_status?: InferSchema<ReturnType<typeof getStoredHealth>>;
+};
 type ListedSchedule = ScheduleDefinition & { storedSchedule?: StoredSchedule | null };
 
 // Bind the host credential and endpoint before importing schedule modules.
@@ -55,7 +65,13 @@ function indexSourceSchedules(
     if (row.definition_source !== "source" || row.runtime_target_kind !== "main_branch") continue;
     if (!id) return false;
     if (row.status !== "deleting" || !stored.has(id)) {
-      stored.set(id, { id: row.id, status: row.status });
+      // Optional health must not invalidate stored status or other rows in the page.
+      const health = getStoredHealth().safeParse(row.health_status);
+      stored.set(id, {
+        id: row.id,
+        status: row.status,
+        ...(health.success ? { health_status: health.data } : {}),
+      });
     }
   }
   return true;
@@ -86,7 +102,10 @@ function formatSchedule(schedule: ListedSchedule): string {
     `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
   const stored = schedule.storedSchedule;
   if (stored === undefined) return local;
-  return stored ? `${local} [stored: ${stored.status}]` : `${local} [not stored on main]`;
+  if (!stored) return `${local} [not stored on main]`;
+  const state = stored.health_status?.state;
+  const health = state ? `, health: ${state}` : "";
+  return `${local} [stored: ${stored.status}${health}]`;
 }
 
 export async function handleSchedulesCommand(

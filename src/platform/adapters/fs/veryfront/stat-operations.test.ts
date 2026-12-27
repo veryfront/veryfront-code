@@ -1,4 +1,9 @@
 import {
+  loadMiddlewareFile,
+  ProjectMiddlewareHostExecutionDeniedError,
+} from "#veryfront/server/dev-server/middleware.ts";
+import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import {
   resolveRequestSignal,
   runWithAmbientAbortSignal,
 } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
@@ -311,12 +316,19 @@ describe("StatOperations", () => {
         await statOps.stat("pages/index.tsx");
         now += 5 * 60_000 + 1;
         misses = Promise.all(
-          ["tsx", "jsx", "ts", "js"].map((ext) => statOps.exists(`components/app.${ext}`)),
+          [
+            "pages/api",
+            "middleware.mjs",
+            "components/app.tsx",
+            "components/app.jsx",
+            "components/app.ts",
+            "components/app.js",
+          ].map((path) => statOps.exists(path)),
         );
         await new Promise((resolve) => setTimeout(resolve, 0));
         assertEquals(listings, 1, "expired misses must coalesce one verified listing refresh");
         refreshed.resolve();
-        assertEquals(await misses, [false, false, false, false]);
+        assertEquals(await misses, [false, false, false, false, false, false]);
         assertEquals(await statOps.exists("components/app.tsx"), false);
         assertEquals((await statOps.stat("components/Late.tsx")).isFile, true);
         assertEquals(listings, 1);
@@ -2484,4 +2496,80 @@ Deno.test("StatOperations cancels physical listing when its last waiter aborts",
   await rejected;
   assertExists(physical);
   assertEquals(physical.aborted, true);
+});
+
+it("does not report absence for failed stale branch searches or an open circuit", async () => {
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    let failing = true;
+    let searches = 0;
+    const ops = createStatOps(
+      createMockClient({
+        searchFiles: (path: string) => {
+          searches++;
+          if (failing) return Promise.reject(new Error("search unavailable"));
+          return Promise.resolve([{ id: path, path }]);
+        },
+      }),
+      new PathNormalizer(),
+      createBranchContextWithFiles([makeFile("existing.ts")]),
+    );
+    await ops.stat("existing.ts");
+    now += 5 * 60_000 + 1;
+    const adapter = createMockAdapter();
+    adapter.fs.stat = (path) => ops.stat(path);
+    await assertRejects(
+      () => loadMiddlewareFile("/", adapter),
+      ProjectMiddlewareHostExecutionDeniedError,
+    );
+    assertEquals(searches, 1);
+    for (let i = 0; i < 5; i++) {
+      const error = await assertRejects(() => ops.stat("middleware.ts"));
+      assertEquals(isNotFoundError(error), false);
+    }
+    assertEquals(searches, 5);
+    const directoryError = await assertRejects(() => ops.stat("pages/api"));
+    assertEquals(isNotFoundError(directoryError), false);
+    await assertRejects(
+      () => loadMiddlewareFile("/", adapter),
+      ProjectMiddlewareHostExecutionDeniedError,
+    );
+    failing = false;
+    now += 30_001;
+    assertEquals((await ops.stat("middleware.ts")).isFile, true);
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+it("recovers stale branch files with other extensions and directories through search", async () => {
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    const searches: string[] = [];
+    const ops = createStatOps(
+      createMockClient({
+        searchFiles: (path: string) => {
+          searches.push(path);
+          if (path === "pages/api/*") {
+            return Promise.resolve([{ path: "pages/api/example.ts" }]);
+          }
+          if (path === "middleware.mjs") return Promise.resolve([{ path }]);
+          return Promise.resolve([]);
+        },
+      }),
+      new PathNormalizer(),
+      createBranchContextWithFiles([makeFile("existing.ts")]),
+    );
+    await ops.stat("existing.ts");
+    now += 5 * 60_000 + 1;
+    assertEquals((await ops.stat("middleware.mjs")).isFile, true);
+    assertEquals((await ops.stat("pages/api")).isDirectory, true);
+    assertEquals(searches, ["middleware.mjs", "pages/api", "pages/api/*"]);
+  } finally {
+    Date.now = originalNow;
+  }
 });

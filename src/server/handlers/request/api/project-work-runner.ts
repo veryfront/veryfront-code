@@ -48,13 +48,27 @@ async function snapshotWorkerContext(describes: boolean) {
   return { ...context, environment };
 }
 
-export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
+/** How long a worker that only describes modules stays idle: its descriptions are kept. */
+export const DESCRIBING_WORKER_IDLE_MS = 30_000;
+
+export interface ProjectWorkOptions
+  extends Omit<WorkerExecuteOptions, "projectKey" | "idleTimeoutMs"> {
   timeoutMs: number;
   /**
    * The work only describes the module. It gets no project environment, and a
    * worker of its own: a module that fails to load ends no other work there.
    */
   describes?: boolean;
+}
+
+const reportedErrors = new WeakSet<Error>();
+
+/**
+ * Whether the worker answered with this error. Any other failure means the
+ * work got no answer: it was refused, stopped, or lost with its process.
+ */
+export function isReportedByProjectWork(error: unknown): error is Error {
+  return error instanceof Error && reportedErrors.has(error);
 }
 
 /** Sends one JSON request to the handler of the module's kind of work. */
@@ -102,8 +116,13 @@ export async function prepareProjectWork(
     }, {
       ...options,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ...(describes ? { idleTimeoutMs: DESCRIBING_WORKER_IDLE_MS } : {}),
     });
-    if (response.type === "error") throw deserializeWorkerError(response.error);
+    if (response.type === "error") {
+      const error = deserializeWorkerError(response.error);
+      reportedErrors.add(error);
+      throw error;
+    }
     if (response.type !== "work-result") {
       throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
     }

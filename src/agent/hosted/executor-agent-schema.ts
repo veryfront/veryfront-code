@@ -54,6 +54,7 @@ const failureStatus = {
   INFERENCE_POLICY_DENIED: 403,
   EXTERNAL_SERVICE_ERROR: 502,
   PERMISSION_DENIED: 403,
+  APPROVED_TOOL_START_UNCONFIRMED: 403,
   DURABLE_RUN_EVENT_PERSISTENCE_FAILED: 500,
   ABORTED: 499,
 } as const;
@@ -93,6 +94,7 @@ export const EXECUTOR_AGENT_FAILURE_CODES = Object.freeze(
     "INFERENCE_POLICY_DENIED",
     "EXTERNAL_SERVICE_ERROR",
     "PERMISSION_DENIED",
+    "APPROVED_TOOL_START_UNCONFIRMED",
     "DURABLE_RUN_EVENT_PERSISTENCE_FAILED",
     "ABORTED",
   ] as const,
@@ -103,16 +105,25 @@ export const getExecutorAgentFailureCodeSchema = defineSchema((v) =>
 );
 type FailureCode = InferSchema<ReturnType<typeof getExecutorAgentFailureCodeSchema>>;
 
+function executorAgentFailureMessage(code: FailureCode): string {
+  switch (code) {
+    case AGENT_PROVIDER_AUTH_ERROR.code:
+      return AGENT_PROVIDER_AUTH_ERROR.message;
+    case PROVIDER_STREAM_PROTOCOL_ERROR.code:
+      return PROVIDER_STREAM_PROTOCOL_ERROR.message;
+    case "AGENT_CONTEXT_WINDOW_EXCEEDED":
+      return AGENT_CONTEXT_WINDOW_EXCEEDED.title;
+    case "APPROVED_TOOL_START_UNCONFIRMED":
+      return "The approved tool call was not started, because its start was not confirmed. It may already have run.";
+    default:
+      return code;
+  }
+}
+
 /** @internal Fixed diagnostics contain neither rejected inputs nor upstream error bodies. */
 export class ExecutorAgentError extends VeryfrontError {
   constructor(readonly code: FailureCode) {
-    const message = code === AGENT_PROVIDER_AUTH_ERROR.code
-      ? AGENT_PROVIDER_AUTH_ERROR.message
-      : code === PROVIDER_STREAM_PROTOCOL_ERROR.code
-      ? PROVIDER_STREAM_PROTOCOL_ERROR.message
-      : code === "AGENT_CONTEXT_WINDOW_EXCEEDED"
-      ? AGENT_CONTEXT_WINDOW_EXCEEDED.title
-      : code;
+    const message = executorAgentFailureMessage(code);
     const definition = defineError({
       slug: code.toLowerCase().replaceAll("_", "-"),
       category: "AGENT",
