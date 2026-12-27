@@ -102943,6 +102943,370 @@
                 }
               }
             }
+          },
+          "200": {
+            "description": "Reused an existing schedule for the source trigger and kept its status.",
+            "headers": {
+              "Location": {
+                "description": "GET path of the schedule.",
+                "schema": {
+                  "type": "string",
+                  "format": "uri-reference"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schedule": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "project_id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "active",
+                            "paused",
+                            "deleting"
+                          ]
+                        },
+                        "target": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "task",
+                                "workflow",
+                                "agent"
+                              ]
+                            },
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 255
+                            },
+                            "conversation_mode": {
+                              "type": "string",
+                              "enum": [
+                                "create_new",
+                                "existing",
+                                "none"
+                              ],
+                              "description": "Conversation behaviour for an agent target. Defaults to none. Use create_new for an agent that delegates with invoke_agent - a run with no conversation cannot be paused for delegation. Agent targets run headlessly by default; create_new or existing creates or appends a conversation message."
+                            },
+                            "conversation_id": {
+                              "type": [
+                                "string",
+                                "null"
+                              ],
+                              "format": "uuid",
+                              "description": "Existing conversation to continue. Only allowed when conversation_mode is existing, and required in that case."
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "id"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "schedule": {
+                          "type": "string"
+                        },
+                        "timezone": {
+                          "type": "string"
+                        },
+                        "runtime_target_kind": {
+                          "type": "string",
+                          "enum": [
+                            "main_branch",
+                            "environment",
+                            "preview_branch"
+                          ]
+                        },
+                        "runtime_target_environment_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "runtime_target_branch_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "config": {
+                          "type": "object",
+                          "additionalProperties": {}
+                        },
+                        "timeout_seconds": {
+                          "type": "integer"
+                        },
+                        "backoff_limit": {
+                          "type": "integer"
+                        },
+                        "concurrency_policy": {
+                          "type": "string"
+                        },
+                        "definition_source": {
+                          "type": "string",
+                          "enum": [
+                            "manual",
+                            "source"
+                          ]
+                        },
+                        "source_trigger_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "source_path": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "source_hash": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_scheduled_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_successful_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "health": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "maxStalenessSeconds": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "maxStalenessSeconds"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "max_runs": {
+                          "type": [
+                            "integer",
+                            "null"
+                          ],
+                          "exclusiveMinimum": 0
+                        },
+                        "run_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "completed_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paused_reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "paused_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_failure_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_failure_code": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_failure_message": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "last_failure_run_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "created_by": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "format": "uuid"
+                        },
+                        "integration_requirements": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "integration": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 255,
+                                "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                              },
+                              "required_scopes": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 255
+                                },
+                                "maxItems": 50,
+                                "default": []
+                              },
+                              "resources": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "kind": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 64,
+                                      "pattern": "^[a-z][a-z0-9_-]*$"
+                                    },
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 512
+                                    },
+                                    "parent": {
+                                      "type": "object",
+                                      "properties": {
+                                        "kind": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 64,
+                                          "pattern": "^[a-z][a-z0-9_-]*$"
+                                        },
+                                        "id": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 512
+                                        }
+                                      },
+                                      "required": [
+                                        "kind",
+                                        "id"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "kind",
+                                    "id"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "maxItems": 50,
+                                "default": []
+                              }
+                            },
+                            "required": [
+                              "integration"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "maxItems": 20,
+                          "default": []
+                        },
+                        "created_at": {
+                          "type": "string"
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "project_id",
+                        "name",
+                        "status",
+                        "target",
+                        "schedule",
+                        "timezone",
+                        "runtime_target_kind",
+                        "runtime_target_environment_id",
+                        "runtime_target_branch_id",
+                        "config",
+                        "timeout_seconds",
+                        "backoff_limit",
+                        "concurrency_policy",
+                        "definition_source",
+                        "source_trigger_id",
+                        "source_path",
+                        "source_hash",
+                        "last_scheduled_at",
+                        "last_successful_at",
+                        "health",
+                        "max_runs",
+                        "run_count",
+                        "completed_at",
+                        "paused_reason",
+                        "paused_at",
+                        "last_failure_at",
+                        "last_failure_code",
+                        "last_failure_message",
+                        "last_failure_run_id",
+                        "created_by",
+                        "created_at",
+                        "updated_at"
+                      ],
+                      "additionalProperties": false,
+                      "description": "The created schedule. New schedules are active by default."
+                    }
+                  },
+                  "required": [
+                    "schedule"
+                  ]
+                }
+              }
+            }
           }
         },
         "x-documentation-source-tag": "Project schedules",
@@ -103207,6 +103571,12 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "max_staleness_seconds": {
+                                "type": "integer",
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991,
+                                "description": "Seconds until a stale alert, measured from the latest of schedule creation, activation (including resume) and the last successful run."
                               }
                             },
                             "required": [
@@ -103235,6 +103605,18 @@
                               "structured",
                               "source_only"
                             ]
+                          },
+                          "materialized_schedule_id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "uuid",
+                            "description": "ID of the persisted schedule for this source trigger and runtime target, or null if none exists."
+                          },
+                          "cron": {
+                            "type": "string",
+                            "description": "The same expression as schedule."
                           }
                         },
                         "required": [
@@ -103257,7 +103639,8 @@
                           "source_trigger_id",
                           "source_path",
                           "source_hash",
-                          "edit_mode"
+                          "edit_mode",
+                          "cron"
                         ],
                         "additionalProperties": false
                       },

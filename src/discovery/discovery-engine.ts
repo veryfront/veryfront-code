@@ -14,7 +14,6 @@ import { agentLogger } from "#veryfront/utils";
 import { ensureError } from "#veryfront/errors";
 import { isExplicitHostProjectCodeExecutionAllowed } from "#veryfront/security/project-locality.ts";
 import { assertProjectModulesRunHere } from "./host-evaluation.ts";
-import { registerSkill, skillRegistry } from "#veryfront/skill/registry.ts";
 import {
   type DiscoveryConfig,
   type DiscoveryHandler,
@@ -26,7 +25,6 @@ import { importAgentModule, importModule } from "./transpiler.ts";
 import { findTypeScriptFiles } from "./file-discovery.ts";
 import {
   agentHandler,
-  discoverSkills,
   evalHandler,
   promptHandler,
   resourceHandler,
@@ -41,7 +39,8 @@ import {
   discoverRuntimeAgentMarkdownEntrypoint,
 } from "./handlers/runtime-agent-markdown-handler.ts";
 import { beginAgentInventory, finishAgentInventory, recordAgentSource } from "./agent-sources.ts";
-import { filenameToId } from "./discovery-utils.ts";
+import { filenameToId, resolveDiscoveryDir } from "./discovery-utils.ts";
+import { replaceProjectSkills } from "./declarative-discovery.ts";
 
 const logger = agentLogger.component("discovery");
 
@@ -136,11 +135,6 @@ function compareDiscoveryFiles(a: string, b: string): number {
   const bIsIndex = isIndexModule(b);
   if (aIsIndex !== bIsIndex) return aIsIndex ? 1 : -1;
   return a.localeCompare(b);
-}
-
-function resolveDiscoveryDir(baseDir: string, dir: string): string {
-  if (baseDir === "") return dir;
-  return `${baseDir}/${dir}`;
 }
 
 function collectNamedDiscoveryCandidates<T, Candidate, Prepared>(
@@ -372,32 +366,10 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     config.verbose,
   );
 
-  // Clear stale skills before any skill registration so deleted/renamed
-  // skills are removed. Global skills are discovered BEFORE agents so that
-  // directory-agent colocated skills (registered during agent discovery)
-  // survive the clear and owned-short-name shadow diagnostics can see the
-  // global ids they shadow.
-  skillRegistry.clear();
-
-  // Discover skills (parallel path — markdown-based, not TypeScript import)
-  for (const dir of config.skillDirs ?? ["skills"]) {
-    const skillResult = await discoverSkills(
-      resolveDiscoveryDir(baseDir, dir),
-      context,
-      config.verbose,
-    );
-    for (const [id, skill] of skillResult.skills) {
-      if (result.skills.has(id)) {
-        logger.warn(`Duplicate skill "${id}" across discovery roots; keeping first registration`);
-        continue;
-      }
-      registerSkill(id, skill);
-      result.skills.set(id, skill);
-    }
-    result.errors.push(
-      ...skillResult.errors.map((e) => ({ file: e.file, error: e.error })),
-    );
-  }
+  // Global skills are discovered BEFORE agents so that directory-agent
+  // colocated skills (registered during agent discovery) survive the clear and
+  // owned-short-name shadow diagnostics can see the global ids they shadow.
+  await replaceProjectSkills(config, result, context);
 
   // Discover agents. Keep this phase separate from unrelated global primitive diagnostics.
   const agentErrorStart = result.errors.length;

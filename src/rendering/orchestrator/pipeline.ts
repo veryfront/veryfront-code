@@ -111,6 +111,7 @@ import {
   getCSSImportReferences,
   runWithCSSCollector,
 } from "#veryfront/modules/react-loader/css-import-collector.ts";
+import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
 import { assembleRenderResult } from "./render-result-assembly.ts";
 import { isMdxEsmExportMismatchError, recoverStaleMdxEsmPreviewCaches } from "../page-rendering.ts";
 import {
@@ -281,6 +282,11 @@ function throwRenderAttemptError(
 /** `{ serverData: true }` when any data result came from `getServerData`. */
 function serverDataFlag(results: readonly FetchedDataResult[]): { serverData?: true } {
   return results.some((result) => result.serverData === true) ? { serverData: true } : {};
+}
+
+interface PreloadedPageModules {
+  loadedPage?: Awaited<ReturnType<PageRenderer["preloadComponentPage"]>>;
+  frameworkProviders?: Awaited<ReturnType<LayoutOrchestrator["preloadFrameworkProviders"]>>;
 }
 
 function mergeRenderDataOptions(
@@ -1106,6 +1112,45 @@ export class RenderPipeline {
     );
   }
 
+  /**
+   * Load the page and the framework providers around it while the page's data
+   * is still being fetched. On a cold server each of them waits on several
+   * shared cache lookups, which would otherwise follow the data fetch.
+   *
+   * Never rejects: whatever failed to load is absent from the result, and the
+   * render loads it again and reports the failure.
+   */
+  private async preloadPageModules(
+    pageInfo: EntityInfo,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options: RenderOptions,
+    signal: AbortSignal,
+  ): Promise<PreloadedPageModules> {
+    // A script page answers by itself and is never wrapped.
+    if (/\.[jt]s$/.test(pageInfo.entity.path)) return {};
+    const [page, providers] = await Promise.allSettled([
+      this.config.pageRenderer.preloadComponentPage(pageInfo, cachedModule, {
+        ...options,
+        abortSignal: signal,
+      }),
+      this.config.layoutOrchestrator.preloadFrameworkProviders({
+        projectSlug: options?.projectSlug,
+        requestUrl: options?.url,
+        dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+        dependencyPinningDependencies: options?.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+        dependencyPinningSource: options?.dependencyPinningSource,
+        reactPeers: options?.reactPeers,
+        environment: options?.environment,
+        signal,
+      }),
+    ]);
+    return {
+      loadedPage: page.status === "fulfilled" ? page.value : undefined,
+      frameworkProviders: providers.status === "fulfilled" ? providers.value : undefined,
+    };
+  }
+
   private async renderPageAttempt(input: {
     slug: string;
     options: RenderOptions;
@@ -1138,6 +1183,7 @@ export class RenderPipeline {
     let responseHeaders: Record<string, string> | undefined;
     let responseCookies: ResponseCookie[] | undefined;
     let serverData = false;
+    const pagePreloadAbort = new AbortController();
 
     try {
       const skipLayouts = isDotPath({
@@ -1186,6 +1232,17 @@ export class RenderPipeline {
           : Promise.resolve();
       // An earlier failure leaves this unawaited; a cancelled preload rejects.
       layoutPreloadPromise.catch(() => {});
+      const pagePreloadSignal = options?.abortSignal
+        ? joinPrivateAbortSignals(options.abortSignal, pagePreloadAbort.signal)
+        : pagePreloadAbort.signal;
+      const pagePreloadPromise: Promise<PreloadedPageModules> = isolatedRender
+        ? Promise.resolve({})
+        : this.preloadPageModules(
+          pageInfo,
+          cacheResult?.cachedModule,
+          options,
+          pagePreloadSignal,
+        );
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1232,6 +1289,8 @@ export class RenderPipeline {
                   responseCookies = dataResolution.cookies;
                   serverData = dataResolution.serverData === true;
                 } catch (error) {
+                  // The data decided the response, so nothing will use the page.
+                  pagePreloadAbort.abort(error);
                   if (error instanceof VeryfrontError) throw error;
 
                   renderPageLog.error("Data fetching error", {
@@ -1307,6 +1366,10 @@ export class RenderPipeline {
       }
 
       const bundlePrepStart = performance.now();
+      const { loadedPage, frameworkProviders } = await awaitAbortable(
+        pagePreloadPromise,
+        options?.abortSignal,
+      );
       const pageBundleResult = await profilePhase(
         "render.prepare_bundles",
         () =>
@@ -1318,6 +1381,7 @@ export class RenderPipeline {
                 slug,
                 cacheResult?.cachedModule,
                 mergedOptions,
+                loadedPage,
               ),
             { "render.slug": slug },
           ),
@@ -1398,6 +1462,7 @@ export class RenderPipeline {
                 options?.environment,
                 options?.dependencyPinningConfiguredVersions,
                 options?.reactPeers,
+                frameworkProviders,
               ),
             {
               "render.slug": slug,

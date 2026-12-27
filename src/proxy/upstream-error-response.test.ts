@@ -2,6 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert";
 import { describe, it } from "#veryfront/testing/bdd";
 import {
   createClientClosedRequestResponse,
+  createDedicatedRuntimeUnavailableResponse,
   createUpstreamFailureResponse,
   createUpstreamNotStartedResponse,
   createUpstreamTimeoutResponse,
@@ -62,6 +63,35 @@ describe("proxy client-closed response", () => {
     assertEquals(await response.json(), {
       code: "RUNTIME_SHUTTING_DOWN",
       message: "Runtime is shutting down; retry against another instance",
+    });
+  });
+
+  it("names a dedicated server that refused without changing the rejection", async () => {
+    assertEquals(
+      createUpstreamNotStartedResponse().headers.has("X-Veryfront-Proxy-Error-Code"),
+      false,
+    );
+    const response = createUpstreamNotStartedResponse(true);
+    assertEquals(
+      response.headers.get("X-Veryfront-Proxy-Error-Code"),
+      "DEDICATED_RUNTIME_UNAVAILABLE",
+    );
+    assertEquals((await response.json()).code, "RUNTIME_SHUTTING_DOWN");
+  });
+});
+
+describe("proxy dedicated runtime unavailable response", () => {
+  it("answers a non-cacheable 503 with a stable code", async () => {
+    const response = createDedicatedRuntimeUnavailableResponse();
+    assertEquals(response.status, 503);
+    assertEquals(response.headers.get("Cache-Control"), "no-store");
+    assertEquals(
+      response.headers.get("X-Veryfront-Proxy-Error-Code"),
+      "DEDICATED_RUNTIME_UNAVAILABLE",
+    );
+    assertEquals(await response.json(), {
+      error: "Dedicated Runtime Unavailable",
+      code: "DEDICATED_RUNTIME_UNAVAILABLE",
     });
   });
 });
