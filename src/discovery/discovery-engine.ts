@@ -175,6 +175,16 @@ function getCandidateId<T, Candidate, Prepared>(
   return candidate.exportName;
 }
 
+async function loadItemModule(
+  file: string,
+  typeName: string,
+  context: FileDiscoveryContext,
+): Promise<unknown> {
+  if (context.loadModule) return await context.loadModule(file);
+  if (typeName === "agent" || typeName === "tool") return await importAgentModule(file, context);
+  return await importModule(file, context);
+}
+
 /**
  * Discover items of a specific type in a directory
  */
@@ -198,9 +208,7 @@ async function discoverItems<T, Candidate, Prepared>(
   for (const file of files) {
     let module: unknown;
     try {
-      module = handler.typeName === "agent" || handler.typeName === "tool"
-        ? await importAgentModule(file, context)
-        : await importModule(file, context);
+      module = await loadItemModule(file, handler.typeName, context);
     } catch (error) {
       if (error instanceof DiscoveryUnavailableError) throw error;
       result.errors.push({ file, error: ensureError(error) });
@@ -314,6 +322,44 @@ async function discoverConfiguredItems<T, Candidate, Prepared>(
   }
 }
 
+function createEmptyDiscoveryResult(): DiscoveryResult {
+  return {
+    tools: new Map(),
+    agents: new Map(),
+    skills: new Map(),
+    resources: new Map(),
+    prompts: new Map(),
+    workflows: new Map(),
+    tasks: new Map(),
+    schedules: new Map(),
+    webhooks: new Map(),
+    evals: new Map(),
+    errors: [],
+  };
+}
+
+/**
+ * Discover one kind of item from modules that `loadModule` evaluates
+ * elsewhere. Files are visited and items are named as in {@link discoverAll}.
+ */
+export async function discoverItemsWith<T, Candidate, Prepared>(
+  handler: DiscoveryHandler<T, Candidate, Prepared>,
+  { baseDir, dirs, fsAdapter, loadModule }:
+    & Required<Pick<FileDiscoveryContext, "baseDir" | "fsAdapter" | "loadModule">>
+    & { dirs: string[] },
+): Promise<DiscoveryResult["errors"]> {
+  const result = createEmptyDiscoveryResult();
+  const context: FileDiscoveryContext = {
+    platform: detectPlatform(),
+    baseDir,
+    fsAdapter,
+    loadModule,
+    onReadError: (file, error) => result.errors.push({ file, error: ensureError(error) }),
+  };
+  await discoverConfiguredItems(dirs, dirs, baseDir, result, context, handler);
+  return result.errors;
+}
+
 /**
  * Discover all items in configured directories
  */
@@ -341,19 +387,7 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     assertCurrent: config.assertCurrent,
   };
 
-  const result: DiscoveryResult = {
-    tools: new Map(),
-    agents: new Map(),
-    skills: new Map(),
-    resources: new Map(),
-    prompts: new Map(),
-    workflows: new Map(),
-    tasks: new Map(),
-    schedules: new Map(),
-    webhooks: new Map(),
-    evals: new Map(),
-    errors: [],
-  };
+  const result = createEmptyDiscoveryResult();
 
   // Discover tools
   await discoverConfiguredItems(

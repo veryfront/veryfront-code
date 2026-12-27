@@ -183,6 +183,7 @@ import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { DiscoveryResult } from "#veryfront/discovery";
 import { MAX_TOOL_APPROVERS } from "#veryfront/tool/approval.ts";
+import type { CapturedRunSchemas, TaskExecutionLifecycle } from "#veryfront/task/run-definition.ts";
 import { runTask, type RunTaskOptions, type TaskRunResult } from "#veryfront/task/runner.ts";
 import { checkDeclaredSchema, schemaIdentitySha256 } from "#veryfront/task/io-contract.ts";
 import {
@@ -284,16 +285,11 @@ import {
   requireProjectRunObservationParent,
   withProjectRunObservationDeadline,
 } from "./project-run/observation-request.ts";
-import {
-  type CapturedRunSchemas,
-  createHostSchemaCapture,
-  type HostSchemaCapture,
-} from "./project-run/schema-capture.ts";
+import { createHostSchemaCapture, type HostSchemaCapture } from "./project-run/schema-capture.ts";
 import {
   executeDiscoveredTaskRun,
   executeTaskRun,
   type TaskDeadlineControl,
-  type TaskExecutionLifecycle,
 } from "./project-run/task-execution.ts";
 import { ensureProjectDiscovery } from "./api/project-discovery.ts";
 import type { HandlerContext, HandlerMetadata, HandlerPriority, HandlerResult } from "../types.ts";
@@ -6629,7 +6625,7 @@ async function executeProjectRun(
                 signal,
                 deps,
                 control,
-                runChild: async (child) => {
+                runChild: async (child, callerSignal) => {
                   const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                   return await createTaskChildRunner({
                     runId: request.runId,
@@ -6638,11 +6634,14 @@ async function executeProjectRun(
                     eventToken: retainedEventToken,
                     hostAppend,
                     authToken: getRuntimeApiToken(req, ctx),
-                    signal,
+                    signal: callerSignal
+                      ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, callerSignal]])
+                      : signal,
                     fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
                     sleep: deps.sleep,
                   })(child);
                 },
+                authToken: getRuntimeApiToken(req, ctx),
                 onCompleted,
                 onExecutionOwned,
                 captureSchemas,

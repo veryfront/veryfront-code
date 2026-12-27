@@ -1,0 +1,110 @@
+/**
+ * Runs work of a project in its project worker: prepares the module that holds
+ * the project's code, and sends JSON requests to the framework's handler there.
+ *
+ * @module server/handlers/request/api/project-work-runner
+ */
+
+import { UNKNOWN_ERROR } from "#veryfront/errors";
+import { isAbsolute, join } from "#veryfront/compat/path";
+import { prepareHandlerModule } from "#veryfront/routing/api/module-loader/loader.ts";
+import { snapshotWorkerSemanticContext } from "#veryfront/routing/api/route-executor.ts";
+import { deserializeWorkerError } from "#veryfront/security/sandbox/worker-error-boundary.ts";
+import {
+  resolveWorkerGeneration,
+  snapshotWorkerGenerationIdentity,
+} from "#veryfront/security/sandbox/worker-generation.ts";
+import {
+  getWorkerPool,
+  type WorkerExecuteOptions,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import type { ProjectWorkKind } from "#veryfront/security/sandbox/worker-types.ts";
+import {
+  getProjectEnvSnapshot,
+  getTrustedProjectEnvIdentity,
+  runWithTrustedProjectEnv,
+} from "#veryfront/server/project-env/storage.ts";
+import type { HandlerContext } from "../../types.ts";
+
+/** Describing a module and building a system prompt hold up the start of a run. */
+export const PREPARATION_TIMEOUT_MS = 60_000;
+
+/** Variables that hold the run's own credential, which stays in the server. */
+const SERVER_ONLY_VARIABLES = ["VERYFRONT_API_TOKEN", "VERYFRONT_API_TOKEN_FILE"];
+
+/** What the project worker may see of the active project environment. */
+async function snapshotWorkerContext(describes: boolean) {
+  // Environments of one release share its descriptions, so none of them shapes one.
+  const projectEnv: Record<string, string> = describes ? {} : { ...getProjectEnvSnapshot() };
+  for (const name of SERVER_ONLY_VARIABLES) delete projectEnv[name];
+  const environment = describes ? {} : { ...getTrustedProjectEnvIdentity() };
+  const context = await runWithTrustedProjectEnv(
+    projectEnv,
+    environment,
+    () => snapshotWorkerSemanticContext({ includeSkills: false }),
+  );
+  return { ...context, environment };
+}
+
+export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
+  timeoutMs: number;
+  /**
+   * The work only describes the module. It gets no project environment, and a
+   * worker of its own: a module that fails to load ends no other work there.
+   */
+  describes?: boolean;
+}
+
+/** Sends one JSON request to the handler of the module's kind of work. */
+export type RunProjectWork = (input: unknown, options: ProjectWorkOptions) => Promise<unknown>;
+
+/**
+ * Prepare one project module for work of `kind`. `scopeId` is the pool scope
+ * of the source the module comes from: work of one source, environment and
+ * integration policy shares a worker.
+ */
+export async function prepareProjectWork(
+  ctx: HandlerContext,
+  { kind, scopeId, file }: { kind: ProjectWorkKind; scopeId: string; file: string },
+): Promise<RunProjectWork> {
+  // The runner outlives the request that prepared it, so it keeps nothing else of the context.
+  const { projectDir } = ctx;
+  const projectKey = ctx.projectId ?? (ctx.projectSlug ? `slug:${ctx.projectSlug}` : undefined);
+  const path = file.replace("file://", "");
+  const module = await prepareHandlerModule({
+    projectDir,
+    modulePath: isAbsolute(path) ? path : join(projectDir, path),
+    adapter: ctx.adapter,
+    config: ctx.config ?? undefined,
+  });
+
+  return async (input, { timeoutMs, describes = false, ...options }) => {
+    const { projectEnv, sourceIntegrationPolicy, generation, environment } =
+      await snapshotWorkerContext(describes);
+    const identity = snapshotWorkerGenerationIdentity(
+      scopeId,
+      JSON.stringify([describes, environment.environmentId ?? null, generation]),
+    );
+    if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
+    const { workerId } = await resolveWorkerGeneration("work", identity);
+    const response = await getWorkerPool().execute(workerId, [projectDir], {
+      type: "run-work",
+      id: crypto.randomUUID(),
+      kind,
+      module,
+      input: JSON.stringify(input),
+      timeoutMs,
+      sourceIntegrationPolicy,
+      projectEnv,
+      environment,
+    }, {
+      ...options,
+      ...(projectKey === undefined ? {} : { projectKey }),
+    });
+    if (response.type === "error") throw deserializeWorkerError(response.error);
+    if (response.type !== "work-result") {
+      throw UNKNOWN_ERROR.create({ detail: "The project worker gave an unexpected response" });
+    }
+    return JSON.parse(response.output);
+  };
+}

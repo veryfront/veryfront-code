@@ -122,7 +122,8 @@ function sanitizeDiscoveryErrorMessage(
     : `${sanitized.slice(0, MAX_DISCOVERY_ERROR_MESSAGE_LENGTH - 3)}...`;
 }
 
-function summarizeDiscoveryFailures(
+/** What the logs say about files that could not be discovered. */
+export function summarizeDiscoveryFailures(
   errors: DiscoveryResult["errors"],
   projectDir: string,
 ): Array<{ file: string; sourceKind: string; message: string }> {
@@ -194,7 +195,8 @@ function discoveryKey(ctx: HandlerContext): string {
   return `${projectIdentity}:preview:${branch}`;
 }
 
-function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
+/** Whether the source is a release, which cannot change under a cached result. */
+export function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
   const registryScope = tryGetRegistryScopeContext();
   if (registryScope) {
     return registryScope.immutable;
@@ -218,14 +220,22 @@ const HOST_ONLY_DISCOVERY_DIRS = {
   webhookDirs: [],
 };
 
-/** The pool scope of the workers that run the agents one discovery found. */
-function agentWorkerScope(key: string): string {
-  return `agents:${key}`;
+/** What a project worker runs. Each has workers of its own, within the limits of the project. */
+const WORKER_SCOPES = ["agents", "tasks"] as const;
+type WorkerScope = (typeof WORKER_SCOPES)[number];
+
+function workerScope(scope: WorkerScope, key: string): string {
+  return `${scope}:${key}`;
+}
+
+/** The pool scope of the workers that run one part of the project's current source. */
+export function getProjectWorkerScope(ctx: HandlerContext, scope: WorkerScope): string {
+  return workerScope(scope, discoveryKey(ctx));
 }
 
 async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
   const { createProjectWorkerModuleLoader } = await import("./project-worker-discovery.ts");
-  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, agentWorkerScope(key)) };
+  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, workerScope("agents", key)) };
 }
 
 /**
@@ -608,7 +618,7 @@ export function clearProjectDiscoveryCacheForProject(projectId: string): void {
 
 /** Retire the completed discovery promise owned by one invocation scope. */
 export function clearProjectDiscoveryCacheForScope(scopeId: string): void {
-  evictWorkerScopeIfPresent(agentWorkerScope(scopeId));
+  for (const scope of WORKER_SCOPES) evictWorkerScopeIfPresent(workerScope(scope, scopeId));
   for (const key of discoveredProjects.keys()) {
     if (key === scopeId || key.startsWith(`${scopeId}:agent-entrypoint:`)) {
       discoveredProjects.delete(key);

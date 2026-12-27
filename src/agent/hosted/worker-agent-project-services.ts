@@ -21,9 +21,16 @@ import {
   resolveSandboxAuthToken,
 } from "#veryfront/sandbox/config.ts";
 import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
-import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
-import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
+  MAX_PROJECT_WORK_JSON_BYTES,
+  type WorkerHostServices,
+} from "#veryfront/security/sandbox/worker-types.ts";
+import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { createAgentHostService } from "./worker-agent-host-service.ts";
+import {
+  AGENT_KNOWLEDGE_SEARCH_SERVICE,
+  AGENT_SANDBOX_CANCEL_SERVICE,
+  AGENT_SANDBOX_REQUEST_SERVICE,
   getWorkerKnowledgeSearchSchema,
   getWorkerSandboxRequestIdSchema,
   getWorkerSandboxRequestSchema,
@@ -33,7 +40,7 @@ function requireRunCredential(context: ToolExecutionContext | undefined): string
   // Deprecated for tools. The server still finds the run's credential here, and keeps it from them.
   const token = context?.authToken; // NOSONAR: the server's own read, not a tool's.
   if (typeof token === "string" && token) return token;
-  throw PERMISSION_DENIED.create({ detail: "This tool call has no credential for the project" });
+  throw PERMISSION_DENIED.create({ detail: "This call has no credential for the project" });
 }
 
 /** Search the knowledge of the run's project, whatever project the worker names. */
@@ -98,7 +105,7 @@ function assertOwnProject(url: URL, body: string | undefined, context: ToolExecu
   ].filter(Boolean);
   if (named.some((reference) => !own.includes(reference))) {
     throw PERMISSION_DENIED.create({
-      detail: "A tool in the project worker can only use sandboxes of its own project",
+      detail: "Code in the project worker can only use sandboxes of its own project",
     });
   }
 }
@@ -180,5 +187,24 @@ export async function runWorkerSandboxRequest(
     status: response.status,
     contentType: response.headers.get("Content-Type"),
     body: await readBoundedText(response),
+  };
+}
+
+/**
+ * The host services behind knowledge search and the sandbox API. Create them
+ * inside the call or run whose credential `context` holds.
+ */
+export function createProjectApiServices(
+  context: ToolExecutionContext | undefined,
+): WorkerHostServices {
+  const sandbox = createWorkerSandboxServices(context);
+  return {
+    [AGENT_KNOWLEDGE_SEARCH_SERVICE]: createAgentHostService((input, signal) =>
+      runWorkerKnowledgeSearch(input, context, signal)
+    ),
+    [AGENT_SANDBOX_REQUEST_SERVICE]: createAgentHostService((input, signal) =>
+      sandbox.send(input as Record<string, unknown>, signal)
+    ),
+    [AGENT_SANDBOX_CANCEL_SERVICE]: createAgentHostService(sandbox.cancel),
   };
 }

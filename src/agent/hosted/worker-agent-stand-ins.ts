@@ -26,14 +26,8 @@ import { toolRegistry } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext, ToolExecutionDataEvent } from "#veryfront/tool/types.ts";
 import { captureExecutorProjectCallContext } from "./executor-project-context.ts";
 import { createAgentHostService } from "./worker-agent-host-service.ts";
+import { createProjectApiServices } from "./worker-agent-project-services.ts";
 import {
-  createWorkerSandboxServices,
-  runWorkerKnowledgeSearch,
-} from "./worker-agent-project-services.ts";
-import {
-  AGENT_KNOWLEDGE_SEARCH_SERVICE,
-  AGENT_SANDBOX_CANCEL_SERVICE,
-  AGENT_SANDBOX_REQUEST_SERVICE,
   AGENT_TOOL_DATA_EVENT_SERVICE,
   AGENT_TOOL_PLATFORM_CALL_SERVICE,
   getWorkerAgentModuleDescriptionSchema,
@@ -121,15 +115,8 @@ function createToolHostServices(context: ToolExecutionContext | undefined): Work
   // The runtime grants this function to one call of one tool. It checks the
   // tool's declaration, the run's grant and the approval rules on every use.
   const executePlatformTool = context?.executePlatformTool;
-  const sandbox = createWorkerSandboxServices(context);
   return {
-    [AGENT_KNOWLEDGE_SEARCH_SERVICE]: createAgentHostService((input, signal) =>
-      runWorkerKnowledgeSearch(input, context, signal)
-    ),
-    [AGENT_SANDBOX_REQUEST_SERVICE]: createAgentHostService((input, signal) =>
-      sandbox.send(input as Record<string, unknown>, signal)
-    ),
-    [AGENT_SANDBOX_CANCEL_SERVICE]: createAgentHostService(sandbox.cancel),
+    ...createProjectApiServices(context),
     [AGENT_TOOL_PLATFORM_CALL_SERVICE]: createAgentHostService(async (input) => {
       const call = getWorkerPlatformCallSchema().safeParse(input);
       if (!call.success) throw INVALID_ARGUMENT.create({ detail: "Invalid platform call" });

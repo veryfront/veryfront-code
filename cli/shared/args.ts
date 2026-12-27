@@ -338,6 +338,7 @@ const COMMAND_VALUE_ARG_KEYS: Readonly<Record<string, readonly string[]>> = {
     "connection",
     "expected-generation",
     "args",
+    "args-file",
     "search",
     "tool",
     "redirect-uri",
@@ -629,6 +630,7 @@ function shouldConsumeLongOptionValue(
   positionalArgs: string[],
   followingCommand: string | undefined,
 ): boolean {
+  if (key === "args-file" && next === "-") return true;
   if (isBooleanFlag(key, positionalArgs) || !isValue(next)) return false;
 
   // Before the command word is known, an unknown option has unknown arity. Do
