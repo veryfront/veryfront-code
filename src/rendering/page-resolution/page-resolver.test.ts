@@ -710,6 +710,18 @@ describe("rendering/page-resolution/page-resolver", () => {
       assertEquals(await resolver.pageExists(""), false);
     });
 
+    it("finds a page the file listing does not show yet by reading it", async () => {
+      const page = "/project/app/page.tsx";
+      const { adapter, reads, resolver } = createVirtualAppAdapter(
+        [page],
+        { "/project/app/page": page },
+      );
+      adapter.fs.stat = () => Promise.reject(fileNotFoundError());
+
+      assertEquals(await resolver.pageExists(""), true);
+      assertEquals(reads, [page]);
+    });
+
     it("does not report a page resolved outside the app directory", async () => {
       const outside = "/project/pages/app/page.tsx";
       const { resolver } = createVirtualAppAdapter([outside], { "/project/app/page": outside });

@@ -306,10 +306,11 @@ async function checkAppPage(
   virtualRoot: string,
   session: EntityResolutionSession,
 ): Promise<true | null> {
-  const exists = session.fileExistsWithinRoot
-    ? await session.fileExistsWithinRoot(filePath, appRoot, virtualRoot)
-    : await loadAppPage(filePath, slug, appRoot, virtualRoot, session) !== null;
-  return exists || null;
+  if (await session.fileExistsWithinRoot?.(filePath, appRoot, virtualRoot)) return true;
+  // A listing can lag a page that was just created, so metadata confirms a page
+  // but never rules one out: an exact read decides that.
+  const page = await loadAppPage(filePath, slug, appRoot, virtualRoot, session);
+  return page === null ? null : true;
 }
 
 async function loadAppPage(
