@@ -272,7 +272,7 @@ To restrict redirects to the current request origin and selected external
 origins, configure an allowlist:
 
 ```ts
-import { defineConfig } from "veryfront/config";
+import { defineConfig } from "veryfront";
 
 export default defineConfig({
   security: {
