@@ -11294,7 +11294,37 @@ export interface components {
         code?: string;
       }[];
     };
-    Label: Record<string, never>;
+    Label: {
+      /**
+       * Format: uuid
+       * @description Label UUID.
+       */
+      id: string;
+      /**
+       * @description Resource to which the label is assigned.
+       * @enum {string}
+       */
+      resource_kind: "project" | "project_agent";
+      /**
+       * Format: uuid
+       * @description Project UUID containing the labeled resource.
+       */
+      project_id: string;
+      source_target_kind?: string | null;
+      source_agent_id?: string | null;
+      /** @description Normalized label namespace. API-created labels use user. */
+      namespace: string;
+      /** @description Normalized lowercase label key. */
+      key: string;
+      /** @description Trimmed label value, or null for a key-only label. */
+      value: string | null;
+      /** @description Trimmed display color, or null when unset. */
+      color?: string | null;
+      /** @description Creation time as an ISO 8601 timestamp. */
+      created_at: string;
+      /** @description Last update time as an ISO 8601 timestamp. */
+      updated_at: string;
+    };
     OkResponse: {
       /** @enum {boolean} */
       ok: true;
@@ -12544,7 +12574,58 @@ export interface components {
       audio_cache_read_input_eur_per_1m?: number;
     } | null;
     /** @description What the provider charges Veryfront (our upstream cost), before markup, in EUR. For a host that invoices in EUR these are that host's published EUR list, unconverted and unrounded. */
-    PublicCatalogProviderPricing: Record<string, never> | null;
+    PublicCatalogProviderPricing: {
+      /** @description Input-token price. EUR per 1M tokens. */
+      input_eur_per_1m: number;
+      /** @description Output-token price. EUR per 1M tokens. */
+      output_eur_per_1m: number;
+      /** @description Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens. */
+      cache_creation_input_eur_per_1m?: number;
+      /** @description One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens. */
+      cache_creation_1h_input_eur_per_1m?: number;
+      /** @description Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens. */
+      cache_read_input_eur_per_1m?: number;
+      /** @description Audio input-token price, when the provider bills it separately. EUR per 1M tokens. */
+      audio_input_eur_per_1m?: number;
+      /** @description Audio output-token price, when the provider bills it separately. EUR per 1M tokens. */
+      audio_output_eur_per_1m?: number;
+      /** @description Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens. */
+      audio_cache_read_input_eur_per_1m?: number;
+      /** @description Provider pricing tiers that apply instead of the base prices under a condition */
+      tiers?: {
+        /**
+         * @description Stable provider pricing tier identifier
+         * @example long-context
+         */
+        id: string;
+        /**
+         * @description Human-readable pricing tier label
+         * @example Long context
+         */
+        label: string;
+        /**
+         * @description Condition where this provider pricing tier applies.
+         * @example Prompts over 200k tokens
+         */
+        applies_to: string;
+        /** @description Input-token price. EUR per 1M tokens. */
+        input_eur_per_1m: number;
+        /** @description Output-token price. EUR per 1M tokens. */
+        output_eur_per_1m: number;
+        /** @description Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens. */
+        cache_creation_input_eur_per_1m?: number;
+        /** @description One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens. */
+        cache_creation_1h_input_eur_per_1m?: number;
+        /** @description Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens. */
+        cache_read_input_eur_per_1m?: number;
+        /** @description Audio input-token price, when the provider bills it separately. EUR per 1M tokens. */
+        audio_input_eur_per_1m?: number;
+        /** @description Audio output-token price, when the provider bills it separately. EUR per 1M tokens. */
+        audio_output_eur_per_1m?: number;
+        /** @description Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens. */
+        audio_cache_read_input_eur_per_1m?: number;
+      }[];
+    } | null;
     /** @description A model deployment, including its location, terms, and pricing. */
     PublicCatalogDeployment: {
       /**
@@ -25637,7 +25718,7 @@ export interface operations {
          * @example {
          *       "name": "My Project",
          *       "description": "A sample project description",
-         *       "templateSlug": "minimal"
+         *       "template_slug": "minimal"
          *     }
          */
         "application/json": {

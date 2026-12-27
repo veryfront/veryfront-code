@@ -1526,7 +1526,78 @@
       },
       "Label": {
         "type": "object",
-        "properties": {}
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Label UUID."
+          },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "project",
+              "project_agent"
+            ],
+            "description": "Resource to which the label is assigned."
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Project UUID containing the labeled resource."
+          },
+          "source_target_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source_agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "namespace": {
+            "type": "string",
+            "description": "Normalized label namespace. API-created labels use user."
+          },
+          "key": {
+            "type": "string",
+            "description": "Normalized lowercase label key."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed label value, or null for a key-only label."
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Trimmed display color, or null when unset."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "Creation time as an ISO 8601 timestamp."
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "Last update time as an ISO 8601 timestamp."
+          }
+        },
+        "required": [
+          "id",
+          "resource_kind",
+          "project_id",
+          "namespace",
+          "key",
+          "value",
+          "created_at",
+          "updated_at"
+        ]
       },
       "OkResponse": {
         "type": "object",
@@ -5103,7 +5174,123 @@
           "object",
           "null"
         ],
-        "properties": {},
+        "properties": {
+          "input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Input-token price. EUR per 1M tokens."
+          },
+          "output_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Output-token price. EUR per 1M tokens."
+          },
+          "cache_creation_input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens."
+          },
+          "cache_creation_1h_input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens."
+          },
+          "cache_read_input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens."
+          },
+          "audio_input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Audio input-token price, when the provider bills it separately. EUR per 1M tokens."
+          },
+          "audio_output_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Audio output-token price, when the provider bills it separately. EUR per 1M tokens."
+          },
+          "audio_cache_read_input_eur_per_1m": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens."
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "description": "Stable provider pricing tier identifier",
+                  "example": "long-context"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "Human-readable pricing tier label",
+                  "example": "Long context"
+                },
+                "applies_to": {
+                  "type": "string",
+                  "description": "Condition where this provider pricing tier applies.",
+                  "example": "Prompts over 200k tokens"
+                },
+                "input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Input-token price. EUR per 1M tokens."
+                },
+                "output_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Output-token price. EUR per 1M tokens."
+                },
+                "cache_creation_input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Default-retention cache-write input-token price, when the provider bills it separately. EUR per 1M tokens."
+                },
+                "cache_creation_1h_input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "One-hour cache-write input-token price, when the provider bills it apart from the default cache write. EUR per 1M tokens."
+                },
+                "cache_read_input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Cache-read input-token price, when the provider bills it separately. EUR per 1M tokens."
+                },
+                "audio_input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Audio input-token price, when the provider bills it separately. EUR per 1M tokens."
+                },
+                "audio_output_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Audio output-token price, when the provider bills it separately. EUR per 1M tokens."
+                },
+                "audio_cache_read_input_eur_per_1m": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Audio cache-read token price, when the provider bills it separately. EUR per 1M tokens."
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "applies_to",
+                "input_eur_per_1m",
+                "output_eur_per_1m"
+              ]
+            },
+            "description": "Provider pricing tiers that apply instead of the base prices under a condition"
+          }
+        },
+        "required": [
+          "input_eur_per_1m",
+          "output_eur_per_1m"
+        ],
         "description": "What the provider charges Veryfront (our upstream cost), before markup, in EUR. For a host that invoices in EUR these are that host's published EUR list, unconverted and unrounded."
       },
       "PublicCatalogDeployment": {
@@ -48656,7 +48843,7 @@
               "example": {
                 "name": "My Project",
                 "description": "A sample project description",
-                "templateSlug": "minimal"
+                "template_slug": "minimal"
               }
             }
           }

@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "9c61cba658992f194b44aab1d57b68a36905f40f6636b623e9edd401fbf809dc",
+  "sha256": "37eea708ed656e6f64d7de98cddf0b8b0233a848fccce5dd739b536e5d2d6a3c",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",

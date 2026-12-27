@@ -32,7 +32,11 @@ const typedArrayByteLengthGetter = reflectGetOwnPropertyDescriptor(
   "byteLength",
 )!.get!;
 
-/** Owned, cloud-compatible inputs for one local webhook target run. */
+/**
+ * Owned, cloud-compatible inputs for one local webhook target run.
+ *
+ * @beta
+ */
 export interface PreparedWebhookInvocation {
   /** Revalidated definition copied away from caller-owned state. */
   definition: WebhookDefinition;
@@ -295,6 +299,8 @@ export function renderWebhookPromptTemplate(
 
 /**
  * Revalidate and own a definition and payload before local webhook execution.
+ *
+ * @beta
  */
 export function prepareWebhookInvocation(
   definition: WebhookDefinition,

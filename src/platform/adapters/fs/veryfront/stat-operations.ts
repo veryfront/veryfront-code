@@ -298,9 +298,7 @@ export class StatOperations extends VeryfrontOperationsBase {
       hasVerifiedListingRefresh(ctx) &&
       !snapshot.fileIndex.has(normalizedPath) && !snapshot.directoryIndex.has(normalizedPath) &&
       !this.isSnapshotAuthoritative(snapshot, ctx) &&
-      !isFrameworkSourcePath(normalizedPath) &&
-      EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext)) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !isFrameworkSourcePath(normalizedPath)
     ) {
       // Only a complete, verified listing can renew published absence authority.
       // Keep that scoped snapshot, even if another request replaces the index.
@@ -362,49 +360,65 @@ export class StatOperations extends VeryfrontOperationsBase {
     // the index is the authoritative listing for this snapshot: it has already
     // answered, and asking again costs one file-listing request per probe.
     if (
-      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath)
     ) {
+      if (!this.apiSearchCircuitBreaker.canSearch()) {
+        throw new Error("Project source lookup is temporarily unavailable");
+      }
       const hasKnownExt = EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext));
-      if (hasKnownExt) {
-        logger.debug("stat file not in index, trying API search", {
+      logger.debug("stat file not in index, trying API search", {
+        normalizedPath,
+        indexSize: fileIdx.size,
+      });
+
+      try {
+        // Search for the exact file path
+        const matches = await this.client.searchFiles(
           normalizedPath,
-          indexSize: fileIdx.size,
-        });
+          searchContext(),
+        );
+        const exactMatch = matches.find((m) => m.path === normalizedPath);
+        const children = !exactMatch && !hasKnownExt
+          ? await this.client.searchFiles(`${normalizedPath}/*`, searchContext())
+          : [];
+        this.apiSearchCircuitBreaker.recordSuccess();
 
-        try {
-          // Search for the exact file path
-          const matches = await this.client.searchFiles(
-            normalizedPath,
-            searchContext(),
-          );
-          this.apiSearchCircuitBreaker.recordSuccess();
-
-          const exactMatch = matches.find((m) => m.path === normalizedPath);
-          if (exactMatch) {
-            logger.debug("stat found via API search", { normalizedPath });
-            // Add to index for future lookups
-            fileIdx.set(normalizedPath, {
-              id: exactMatch.id,
-              version_id: undefined,
-              path: normalizedPath,
-              content: undefined,
-              type: "file",
-              size: 0,
-              updated_at: new Date().toISOString(),
-            });
-            return {
-              size: 0,
-              mtime: new Date(),
-              isDirectory: false,
-              isFile: true,
-              isSymlink: false,
-            };
-          }
-        } catch (error) {
-          resolveRequestSignal(undefined)?.throwIfAborted();
-          reportSearchFailure(error);
+        if (children.some((m) => m.path.startsWith(`${normalizedPath}/`))) {
+          dirIdx.add(normalizedPath);
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: true,
+            isFile: false,
+            isSymlink: false,
+          };
         }
+        if (exactMatch) {
+          logger.debug("stat found via API search", { normalizedPath });
+          // Add to index for future lookups
+          fileIdx.set(normalizedPath, {
+            id: exactMatch.id,
+            version_id: undefined,
+            path: normalizedPath,
+            content: undefined,
+            type: "file",
+            size: 0,
+            updated_at: new Date().toISOString(),
+          });
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: false,
+            isFile: true,
+            isSymlink: false,
+          };
+        }
+      } catch (error) {
+        resolveRequestSignal(undefined)?.throwIfAborted();
+        reportSearchFailure(error);
+        // A failed search is not an authoritative not-found answer, including
+        // when its transport error has a not-found cause.
+        throw new Error("Project source lookup is temporarily unavailable");
       }
     }
 

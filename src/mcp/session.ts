@@ -18,6 +18,7 @@ export interface SessionManagerOptions {
   now?: () => number;
 }
 
+/** @beta */
 export class SessionManager {
   /** id -> last-seen timestamp (ms). */
   private sessions = new Map<string, number>();

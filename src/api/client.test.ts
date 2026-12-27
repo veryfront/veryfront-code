@@ -165,6 +165,10 @@ describe("generated API request transport", () => {
       parameter.name
     );
     assert(list.includes("project_reference") && !list.includes("project_id"));
+    // Shared response types keep their current fields when a list around them is renamed.
+    const schemas = apiContract.components.schemas;
+    assertEquals(["id", "key", "value"].filter((key) => !(key in schemas.Label.properties)), []);
+    assert("input_eur_per_1m" in schemas.PublicCatalogProviderPricing.properties);
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {
