@@ -1,3 +1,5 @@
+import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
+import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { FakeTime } from "#std/testing/time";
 import {
@@ -709,6 +711,22 @@ describe("commands/serve/command", () => {
       const output = captureStdout(() => printServeReady({ port: 3000, bindAddress: "0.0.0.0" }));
       assertStringIncludes(output, "http://localhost:3000");
     });
+
+    for (const projectSlug of ["", "configured-project"]) {
+      it(`warns about the Cloud project only when missing (${projectSlug || "missing"})`, () => {
+        deleteEnv("VERYFRONT_API_TOKEN");
+        deleteEnv("VERYFRONT_API_TOKEN_FILE");
+        setEnv("VERYFRONT_API_KEY", "synthetic-cloud-key");
+        runWithVeryfrontCloudContext({ projectSlug }, () => {
+          const output = captureStdout(() =>
+            printServeReady({ port: 3000, bindAddress: "0.0.0.0" })
+          );
+          assertEquals(output.includes("VERYFRONT_PROJECT_SLUG"), !projectSlug);
+          assertEquals(output.includes("synthetic-cloud-key"), false);
+          assertEquals(output.includes("configured-project"), false);
+        });
+      });
+    }
 
     it("stays silent when an ephemeral port was requested", () => {
       const output = captureStdout(() => printServeReady({ port: 0, bindAddress: "0.0.0.0" }));

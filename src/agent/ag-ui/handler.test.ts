@@ -1,3 +1,4 @@
+import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import {
   type ConnectedLocalRun,
   createConnectedLocalRuntime,
@@ -2510,6 +2511,38 @@ describe("agent/ag-ui-handler", () => {
         "No model credentials configured. Run veryfront login or set VERYFRONT_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or GOOGLE_API_KEY.",
     });
   });
+
+  for (const projectSlug of ["", "configured-project"]) {
+    it(`names the missing Cloud project only when needed (${projectSlug || "missing"})`, async () => {
+      deleteEnv("VERYFRONT_API_TOKEN");
+      deleteEnv("VERYFRONT_API_TOKEN_FILE");
+      setEnv("VERYFRONT_API_KEY", "synthetic-cloud-key");
+      await runWithVeryfrontCloudContext(
+        { projectSlug },
+        async () => {
+          const testAgent = createTestAgent();
+          testAgent.agent.stream = async () => {
+            throw toError(createError({ type: "config", message: "OPENAI_API_KEY not set" }));
+          };
+          const response = await createAgUiHandler({ agent: testAgent.agent })(
+            new Request("http://localhost/api/ag-ui", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hello" }] }],
+              }),
+            }),
+          );
+          assertEquals(response.status, 503);
+          const body = await response.json();
+          assertEquals(body.code, "NO_MODEL_CREDENTIALS");
+          assertEquals(body.error.includes("VERYFRONT_PROJECT_SLUG"), !projectSlug);
+          assertEquals(body.error.includes("synthetic-cloud-key"), false);
+          assertEquals(body.error.includes("configured-project"), false);
+        },
+      );
+    });
+  }
 
   it("returns sanitized server errors when AG-UI agent streaming fails", async () => {
     const testAgent = createTestAgent();
