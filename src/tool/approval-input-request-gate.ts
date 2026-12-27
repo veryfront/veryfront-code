@@ -2,6 +2,7 @@
  * Approval channel backed by Veryfront input requests: each gated call becomes a decision form
  * on its run that someone other than the run's starter must answer, and the call waits for it.
  */
+import { markPlatformApproval, markPlatformApprovalGate } from "./platform-approvals.ts";
 import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
@@ -236,7 +237,7 @@ export function createInputRequestApprovalGate(
     read = reader;
   });
   if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
-  return gate;
+  return markPlatformApprovalGate(gate);
 }
 
 /** The gate itself; `serveRules` receives how its run's account rules are read. */
@@ -724,7 +725,7 @@ function createGate(
       throw error;
     }
     await announce("updated", current);
-    const decision = toDecision(current);
+    const decision = markPlatformApproval(toDecision(current));
     if (decision.approved && occurrence) {
       // An explicitly resumed call uses the original request's occurrence.
       const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;

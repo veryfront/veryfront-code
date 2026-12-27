@@ -88,6 +88,13 @@ In a run of a deployed project, an approved call of a project tool runs only
 after the platform confirms its start. Without that confirmation, for example
 from a platform that does not support it, the call fails and the tool does not
 run.
+
+Set `CONFIRM_APPROVED_TOOL_STARTS=1` to require the same confirmation for
+approved calls that run in the server, without `WORKER_ISOLATION_AGENTS`. It is
+off by default. Turn it on only with a platform that supports confirmed starts.
+Calls approved in the local chat of `veryfront dev` or through your own approval
+store need no confirmation.
+
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads. The host evaluates no other project primitive
 while the setting is on: runs of tasks, workflows and evals fail with an error,

@@ -17,6 +17,7 @@ import {
   summaryShowsSensitiveArgument,
 } from "./sensitive-arguments.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { isPlatformApproval } from "./platform-approvals.ts";
 import { recordApprovedToolCall } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
@@ -970,7 +971,7 @@ export async function requireToolApproval(
     context?.abortSignal,
   );
   if (decision.approved === true && decision.outcome === "approved") {
-    if (context) recordApprovedToolCall(context);
+    if (context && isPlatformApproval(decision)) recordApprovedToolCall(context);
     return undefined;
   }
   // A decision that contradicts itself (approved, but not "approved") fails closed as a denial, and

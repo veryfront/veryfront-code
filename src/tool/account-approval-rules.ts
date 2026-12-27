@@ -3,6 +3,7 @@
  * run's approval gate knows how to read them, so exactly the runs that can ask for approval apply them. A rule never
  * names who approves: only the tool's code does.
  */
+import { isPlatformApprovalGate, markPlatformApprovalGate } from "./platform-approvals.ts";
 import { AGENT_ERROR, PERMISSION_DENIED } from "#veryfront/errors";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { pushPrivateArray } from "#veryfront/security/private-array.ts";
@@ -56,13 +57,17 @@ export function bindAccountApprovalRules(
   readers.set(gate, read);
 }
 
-/** @internal `target` works for the same run as `source`, so it applies the same rules. */
+/**
+ * @internal `target` works for the same run as `source`, so it applies the same rules, and its approvals are kept
+ * where those of `source` are.
+ */
 export function inheritAccountApprovalRules<T extends AccountRulesCarrier>(
   target: T,
   source: AccountRulesCarrier | undefined,
 ): T {
   const read = source === undefined ? undefined : readers.get(source);
   if (read) readers.set(target, read);
+  if (isPlatformApprovalGate(source)) markPlatformApprovalGate(target);
   return target;
 }
 
