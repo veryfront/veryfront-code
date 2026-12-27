@@ -15,6 +15,9 @@
  * It covers `import`, `require` and workers, and nothing else that can evaluate
  * code. A module that does not exist fails as it does without the guard.
  *
+ * It starts after the server's own config and extensions have loaded. A worker
+ * constructor that they imported before that stays as it was.
+ *
  * @module security/module-load-guard
  */
 
