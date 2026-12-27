@@ -231,6 +231,11 @@ count reports members still deferred; repeat the group query on the next model
 step to load the next batch. Tools without resource metadata keep their namespace
 group. Group discovery never changes tool authorization.
 
+For a listing, look for a `list only` name beside the group. For example,
+pass `veryfront__list_evals` as `query` to load just the listing tool. The
+map shows this shortcut when the exact resource listing is deferred alongside
+other tools and space remains after listing the groups.
+
 When a group lookup misses, `query` and `search` can return a `suggestedGroup`.
 For example, `veryfront__identity-access__usres__` can suggest
 `veryfront__identity-access__users__`. The hint requires a single typo with
