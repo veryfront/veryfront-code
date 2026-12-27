@@ -190,8 +190,12 @@ export function isRefusedRunDispatch(
   attemptErrors: readonly unknown[],
 ): boolean {
   return isControlPlaneRunDispatchPost(request, pathname) &&
-    attemptErrors.length > 0 &&
-    attemptErrors.every(isConnectionRefusedError);
+    isEveryAttemptRefused(attemptErrors);
+}
+
+/** Whether every upstream attempt was refused at connect time, so none was delivered. */
+export function isEveryAttemptRefused(attemptErrors: readonly unknown[]): boolean {
+  return attemptErrors.length > 0 && attemptErrors.every(isConnectionRefusedError);
 }
 
 function getRequestBodyReplayKind(request: Request): RequestBodyReplayKind {
