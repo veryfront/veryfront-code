@@ -116,6 +116,16 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
         `/projects/${PROJECT_ID}/runs?sort_by=created_at&sort_order=desc`,
       ],
       [
+        "user_runs_list",
+        { account_id: ACCOUNT_ID, limit: 5 },
+        `/runs?limit=5&account_id=${ACCOUNT_ID}`,
+      ],
+      [
+        "user_conversations_list",
+        { account_id: ACCOUNT_ID, limit: 5 },
+        `/conversations?account_id=${ACCOUNT_ID}&limit=5`,
+      ],
+      [
         "user_conversations_list",
         { project_reference: "bright-mountain", search: "invoice" },
         "/conversations?project_reference=bright-mountain&search=invoice",
@@ -248,6 +258,15 @@ describe("agent/hosted/delegated-user-tools read tools", () => {
         }),
       Error,
       "conversation_id cannot be combined with project_reference",
+    );
+    await assertRejects(
+      () =>
+        execute(tools, "user_runs_list", {
+          project_reference: "bright-mountain",
+          account_id: ACCOUNT_ID,
+        }),
+      Error,
+      "account_id cannot be combined with project_reference",
     );
     assertEquals(calls.length, 0);
   });
