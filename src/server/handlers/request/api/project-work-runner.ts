@@ -48,7 +48,11 @@ async function snapshotWorkerContext(describes: boolean) {
   return { ...context, environment };
 }
 
-export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
+/** How long a worker that only describes modules stays idle: its descriptions are kept. */
+export const DESCRIBING_WORKER_IDLE_MS = 30_000;
+
+export interface ProjectWorkOptions
+  extends Omit<WorkerExecuteOptions, "projectKey" | "idleTimeoutMs"> {
   timeoutMs: number;
   /**
    * The work only describes the module. It gets no project environment, and a
@@ -112,6 +116,7 @@ export async function prepareProjectWork(
     }, {
       ...options,
       ...(projectKey === undefined ? {} : { projectKey }),
+      ...(describes ? { idleTimeoutMs: DESCRIBING_WORKER_IDLE_MS } : {}),
     });
     if (response.type === "error") {
       const error = deserializeWorkerError(response.error);
