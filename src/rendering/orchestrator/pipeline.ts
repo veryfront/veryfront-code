@@ -67,6 +67,7 @@ import { selectDataFunctionFor, selectsServerData } from "#veryfront/data/data-f
 import {
   isDataIsolationEnabled,
   isSSRIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { prepareDataModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import type { PreparedWorkerModule } from "#veryfront/security/sandbox/worker-types.ts";
@@ -1219,7 +1220,10 @@ export class RenderPipeline {
       };
       if (isolatedRender) {
         // Refuse a page this worker render cannot serve before its data runs.
-        await assertIsolatedRenderSupported(isolatedRenderSupport);
+        await awaitAbortable(
+          assertIsolatedRenderSupported(isolatedRenderSupport),
+          options?.abortSignal,
+        );
       } else {
         // Measure, without waiting, what isolated rendering would refuse on this page.
         void noteIsolatedRenderReadiness(isolatedRenderSupport);
@@ -1737,15 +1741,18 @@ export class RenderPipeline {
 
     if (isolatedRender) {
       // Refuse what a request for the page itself refuses, before its data runs.
-      await assertIsolatedRenderSupported({
-        pageInfo,
-        nestedLayouts: layoutResult.nestedLayouts,
-        layoutBundle: layoutResult.layoutBundle,
-        projectDir: this.config.projectDir,
-        adapter: this.config.adapter,
-        config: this.config.config,
-        options,
-      });
+      await awaitAbortable(
+        assertIsolatedRenderSupported({
+          pageInfo,
+          nestedLayouts: layoutResult.nestedLayouts,
+          layoutBundle: layoutResult.layoutBundle,
+          projectDir: this.config.projectDir,
+          adapter: this.config.adapter,
+          config: this.config.config,
+          options,
+        }),
+        options?.abortSignal,
+      );
     }
 
     const pagePath = extractRelativePathShared(pageInfo.entity.path, this.config.projectDir);
@@ -1812,12 +1819,15 @@ export class RenderPipeline {
       async () => {
         // The host lookup loads the component; this one finds it by path.
         const resolved = isolatedRender
-          ? (await findAppRouterComponents({
-            pagePath: pageInfo.entity.path,
-            projectDir: this.config.projectDir,
-            adapter: this.config.adapter,
-            config: this.config.config,
-          })).errorPath
+          ? (await awaitAbortable(
+            findAppRouterComponents({
+              pagePath: pageInfo.entity.path,
+              projectDir: this.config.projectDir,
+              adapter: this.config.adapter,
+              config: this.config.config,
+            }),
+            options?.abortSignal,
+          )).errorPath
           : await this.config.ssrOrchestrator.resolveErrorComponentPath({
             pageInfo,
             pageBundle: {} as PageBundle,
@@ -1993,8 +2003,13 @@ export class RenderPipeline {
       if (cssSignal?.aborted && error === cssSignal.reason) {
         return { css: undefined, cssAction: undefined, cssError: undefined };
       }
-      // The page cannot be rendered here, so its data is refused as well.
-      if (isSSRIsolationEnabled() && projectExecutionUnavailableDetail(error) !== undefined) {
+      // The page cannot be rendered here, or not now: its data without styles
+      // would be cached as a good answer.
+      if (
+        isSSRIsolationEnabled() &&
+        (projectExecutionUnavailableDetail(error) !== undefined ||
+          error instanceof WorkerPoolLimitError)
+      ) {
         throw error;
       }
       const errorMessage = error instanceof Error ? error.message : String(error);

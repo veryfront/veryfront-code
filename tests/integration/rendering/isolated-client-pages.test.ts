@@ -13,13 +13,17 @@ import {
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import {
   __resetPoolForTests,
+  getWorkerPool,
   isSSRIsolationEnabled,
+  WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
+import { __pageCssCacheForTests } from "../../../src/rendering/orchestrator/css-cache.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -143,13 +147,14 @@ describe("client pages rendered in the project worker", () => {
   for (const [name, layouts] of LAYOUTS) {
     it(`gives a client page with ${name} the host's document`, async () => {
       await inProject({ ...layouts, "app/items/[id]/page.tsx": COUNTER }, async (projectDir) => {
+        // The host keeps the modules it evaluates, so the worker goes first.
+        const isolated = await render(projectDir, "items/7", true);
+        assertEquals(takeEvaluatedOnHost(), []);
+
         const host = await render(projectDir, "items/7", false);
         assertStringIncludes(host, '<div id="veryfront-page-island">');
         assert(takeEvaluatedOnHost().includes("page"));
-
-        const isolated = await render(projectDir, "items/7", true);
         assertEquals(isolated, host);
-        assertEquals(takeEvaluatedOnHost(), []);
       });
     });
   }
@@ -214,15 +219,71 @@ describe("page data with pages rendered in the project worker", () => {
 `,
     }, async (projectDir) => {
       for (const slug of ["items/7", "about"]) {
+        // The host keeps the modules it evaluates and the styles it generates,
+        // so the worker goes first.
+        __pageCssCacheForTests.clear();
+        const isolated = await pageData(projectDir, slug, true);
+        assertEquals(isolated.cssError, undefined);
+        assertEquals(takeEvaluatedOnHost(), []);
+
+        __pageCssCacheForTests.clear();
         const host = await pageData(projectDir, slug, false);
         assertEquals(host.errorPath, "app/error.tsx");
         assert(takeEvaluatedOnHost().includes("page"));
-
-        const isolated = await pageData(projectDir, slug, true);
         assertEquals(isolated, host);
-        assertEquals(isolated.cssError, undefined);
-        assertEquals(takeEvaluatedOnHost(), []);
       }
+    });
+  });
+
+  it("fails, rather than answering without styles, while the worker pool is full", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/about/page.tsx": `export default function About() { return <p>About</p>; }`,
+    }, async (projectDir) => {
+      __pageCssCacheForTests.clear();
+      const full = new WorkerPoolLimitError("pool_queue_full", "the pool queue is full");
+      const error = await assertRejects(() =>
+        withRenderer(projectDir, "about", true, (renderer, options) => {
+          getWorkerPool().execute = () => Promise.reject(full);
+          return renderer.resolvePageData("about", options);
+        })
+      );
+      assertEquals(error, full);
+    });
+  });
+
+  it("stops waiting for a file lookup when the request is cancelled", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/about/page.tsx": `export default function About() { return <p>About</p>; }`,
+    }, async (projectDir) => {
+      await setIsolation(true);
+      const cancel = new AbortController();
+      const { fs } = denoAdapter;
+      const stallingFs = Object.assign(Object.create(fs), {
+        readFile(path: string) {
+          if (!path.includes("/error.")) return fs.readFile(path);
+          cancel.abort(new Error("request cancelled"));
+          return new Promise(() => {});
+        },
+      });
+      const renderer = await createRenderer({
+        projectDir,
+        mode: "production",
+        adapter: Object.assign(Object.create(denoAdapter), { fs: stallingFs }),
+      });
+      const url = new URL("http://localhost/about");
+      const error = await assertRejects(() =>
+        runWithExactSourceIntegrationPolicy(
+          { schemaVersion: 1, mode: "unrestricted" },
+          () =>
+            renderer.resolvePageData("about", {
+              url,
+              request: new Request(url),
+              abortSignal: cancel.signal,
+            }),
+        ), Error);
+      assertStringIncludes(String(error), "request cancelled");
     });
   });
 
