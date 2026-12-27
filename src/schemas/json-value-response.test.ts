@@ -2,6 +2,8 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   boundedJsonByteLength,
+  JSON_VALUE_MAX_DEPTH,
+  JSON_VALUE_MAX_NODES,
   snapshotBoundedJsonValue,
   snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
@@ -110,6 +112,22 @@ describe("snapshots that report their own serialized size", () => {
       );
       assertEquals(snapshot.value, plain.value);
       assertEquals(snapshot.serializedBytes, boundedJsonByteLength(value));
+    }
+  });
+
+  it("applies narrower structural budgets during the size walk", () => {
+    const value = { items: [null, 1] };
+    const snapshot = (maxDepth: number, maxNodes: number) =>
+      snapshotBoundedJsonValueWithByteLength(value, 128, 128, { maxDepth, maxNodes });
+    assertEquals(snapshot(2, 4), snapshotBoundedJsonValueWithByteLength(value));
+    assertEquals(snapshot(1, 4), { success: false, path: ["items", 0] });
+    assertEquals(snapshot(2, 3), { success: false, path: ["items", 1] });
+    assertEquals(snapshot(2, 0), { success: false, path: [] });
+    assertEquals(snapshot(JSON_VALUE_MAX_DEPTH + 1, 4), { success: false, path: [] });
+    assertEquals(snapshot(2, JSON_VALUE_MAX_NODES + 1), { success: false, path: [] });
+    for (const invalid of [-1, 1.5, NaN, Infinity]) {
+      assertEquals(snapshot(invalid, 4), { success: false, path: [] });
+      assertEquals(snapshot(2, invalid), { success: false, path: [] });
     }
   });
 
