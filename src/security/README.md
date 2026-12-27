@@ -462,12 +462,22 @@ serve the route, and `refuse` otherwise. `runner` needs all of
 `WORKER_ISOLATION_ENABLED`, `WORKER_ISOLATION_API`, `WORKER_ISOLATION_PROCESS`
 and an absolute path in `WORKER_ISOLATION_PROCESS_LAUNCHER`, a build that can
 prepare isolated routes and start processes, and a resolved project config.
+Project middleware asks the same function and needs
+`WORKER_ISOLATION_MIDDLEWARE` where a route needs `WORKER_ISOLATION_API`.
 
 In `runner` mode the server evaluates no project module. It discovers only the
 skills the project declares in markdown, builds the route without evaluating
-it, and forwards the runner's answer. Pages, project middleware, and a route
+it, and forwards the runner's answer. Pages and a route
 that hands its request to an agent of the project answer 503. Surfaces that no
 runner serves keep calling `requiresIsolatedProjectRuntime`.
+
+Root project middleware decides in the runner whether a request continues. The
+server keeps the request and runs the handlers behind `next()` itself. When the
+runner gives no answer (it cannot start, stops, or exceeds the time limit) the
+request ends with 503, and the handlers run only if the middleware had called
+`next()`. A project without a middleware file starts no runner for it, and a
+failed lookup of the file answers 503. Bodies stay in the server unless the
+middleware reads or replaces them.
 
 Raw-path server-data
 modules are local-only; remote data and renderer-backed module endpoints return

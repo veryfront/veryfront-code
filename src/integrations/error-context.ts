@@ -37,6 +37,7 @@ interface IntegrationErrorFacts {
   httpProblem?: IntegrationHttpProblem;
   condition?: IntegrationFailureCondition;
 }
+/** @beta */
 export function createIntegrationErrorContext(
   facts: IntegrationErrorFacts,
 ): Record<string, unknown> {
@@ -59,11 +60,19 @@ function dataProperties(value: unknown): Record<string, unknown> | undefined {
     return undefined;
   }
 }
-/** Recognizes only an own data discriminator; validation still occurs before serialization. */
+/**
+ * Recognizes only an own data discriminator; validation still occurs before serialization.
+ *
+ * @beta
+ */
 export function isIntegrationErrorContext(value: unknown): boolean {
   return dataProperties(value)?.integrationOperation === true;
 }
-/** Copy only validated safe facts. Accessors, prototypes, extensions and native payloads are excluded. */
+/**
+ * Copy only validated safe facts. Accessors, prototypes, extensions and native payloads are excluded.
+ *
+ * @beta
+ */
 export function readIntegrationErrorContext(value: unknown): Record<string, unknown> | undefined {
   const data = dataProperties(value);
   if (
@@ -99,7 +108,11 @@ export function readIntegrationErrorContext(value: unknown): Record<string, unkn
   };
 }
 
-/** Read only an own data context from the original throwable; generic boundaries discard it. */
+/**
+ * Read only an own data context from the original throwable; generic boundaries discard it.
+ *
+ * @beta
+ */
 export function readIntegrationThrowableContext(
   error: unknown,
 ): Record<string, unknown> | undefined {
