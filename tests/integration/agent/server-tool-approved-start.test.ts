@@ -1,5 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
+import {
+  bindRemoteToolSourceToProject,
+  bindRuntimeRemoteToolSourcesToCredentialOwner,
+} from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -22,6 +25,7 @@ import {
   wrapHostToolSetWithMcpPolicy,
   wrapRemoteToolSourceWithMcpPolicy,
 } from "#veryfront/agent/mcp-tool-policy.ts";
+import { createToolsFromRemoteDefinitions } from "#veryfront/tool/remote-source-tools.ts";
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { MemoryBackend } from "#veryfront/workflow/backends/memory.ts";
 import { createWorkflowApprovalGate } from "#veryfront/workflow/tool-approval-gate.ts";
@@ -375,6 +379,25 @@ describe("an approved tool that runs in the server", () => {
           wrapRemoteToolSourceWithMcpPolicy(remote(execute, true), always),
           { allow: ["pay"] },
         ),
+      }),
+      "a rule, over a source bound to a project": (execute) => ({
+        rule: true,
+        source: bindRemoteToolSourceToProject(
+          wrapRemoteToolSourceWithMcpPolicy(remote(execute, true), always),
+          "project-1",
+        ),
+      }),
+      "a rule, over the tool a source was turned into": (execute) => ({
+        rule: true,
+        tool: createToolsFromRemoteDefinitions(
+          wrapRemoteToolSourceWithMcpPolicy(remote(execute, true), always),
+          [{
+            ...base,
+            name: "pay",
+            parameters: { type: "object" },
+            approval: { perCall: true },
+          }] as never,
+        ).pay as Tool,
       }),
       "a rule, over a source bound to its credential owner": (execute) => ({
         rule: true,

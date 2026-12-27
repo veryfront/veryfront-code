@@ -691,11 +691,11 @@ export function bindRemoteToolSourceToProject(
     defaultProjectId: projectId,
   });
 
-  return inheritTrustedPlatformSource(source, {
+  const bound: RemoteToolSource = inheritTrustedPlatformSource(source, {
     id: source.id,
     ...(source.dispose
       ? {
-        dispose: (context) =>
+        dispose: (context?: ToolExecutionContext) =>
           source.dispose!(context ? withServerProject(context, projectId) : undefined),
       }
       : {}),
@@ -720,6 +720,7 @@ export function bindRemoteToolSourceToProject(
       );
     },
   });
+  return inheritConfirmingSource(source, bound);
 }
 
 function createVeryfrontApiMcpServerToolSource(
