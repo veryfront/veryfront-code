@@ -82,6 +82,11 @@ export interface ExternalAgentWorkerRun {
   runtime_target_branch_id?: string | null;
   latest_event_id: number;
   latest_external_event_sequence: number;
+  created_at?: string;
+  started_at?: string | null;
+  claimed_at?: string | null;
+  last_heartbeat_at?: string | null;
+  finished_at?: string | null;
   lease_owner: string | null;
   lease_expires_at: string | null;
   worker_session: ExternalAgentWorkerSession | null;
@@ -216,6 +221,11 @@ function externalAgentWorkerRun(v: SchemaValidator): Schema<ExternalAgentWorkerR
     runtime_target_branch_id: v.string().uuid().nullable().optional(),
     latest_event_id: v.number(),
     latest_external_event_sequence: v.number(),
+    created_at: v.string().optional(),
+    started_at: v.string().nullable().optional(),
+    claimed_at: v.string().nullable().optional(),
+    last_heartbeat_at: v.string().nullable().optional(),
+    finished_at: v.string().nullable().optional(),
     lease_owner: v.string().nullable(),
     lease_expires_at: v.string().nullable(),
     worker_session: externalAgentWorkerSession(v).nullable().default(null),

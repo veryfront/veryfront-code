@@ -82,6 +82,62 @@ for (const connection_status of ["online", "offline", "disabled", undefined] as 
   });
 }
 
+const storedTimestamps = {
+  created_at: "2026-12-27T10:00:00.000Z",
+  started_at: "2026-12-27T10:01:00.000Z",
+  claimed_at: "2026-12-27T10:02:00.000Z",
+  last_heartbeat_at: "2026-12-27T10:03:00.000Z",
+  finished_at: "2026-12-27T10:04:00.000Z",
+};
+
+for (
+  const [timestampCase, timestamps] of Object.entries({
+    populated: storedTimestamps,
+    nullable: {
+      created_at: storedTimestamps.created_at,
+      started_at: null,
+      claimed_at: null,
+      last_heartbeat_at: null,
+      finished_at: null,
+    },
+    legacy: {},
+  })
+) {
+  for (const exact of [false, true]) {
+    it(`${exact ? "exact" : "numeric"} claims and renewals preserve ${timestampCase} timestamps`, async () => {
+      const numericExpected = { ...run, ...timestamps };
+      const expected = exact
+        ? {
+          ...numericExpected,
+          event_id_encoding: "postgres-bigint-decimal-v1" as const,
+          latest_event_id: "9007199254740993",
+        }
+        : numericExpected;
+      const responses = [
+        { outcome: "claimed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+        { outcome: "renewed", run: expected, credentials },
+      ];
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(Response.json(responses.shift())),
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), expected);
+      assertEquals(
+        await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+        expected,
+      );
+      if (!exact) {
+        assertEquals(await client.renewRunLeaseWithOutcome(input), {
+          outcome: "renewed",
+          run: numericExpected,
+        });
+      }
+    });
+  }
+}
+
 for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
   it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {
     const terminal = { ...run, status: "cancelled" };
