@@ -24,6 +24,7 @@ import {
   type FunctionReference,
   type NodeConfigSkeleton,
   type NodeSkeleton,
+  PLAIN_NODE_SETTINGS,
   type RetrySkeleton,
   type SchemaAnswer,
   type SchemaReference,
@@ -60,22 +61,6 @@ export interface DescribedWorkflow {
 type AnyFunction = (...args: any[]) => unknown;
 
 const MAX_ISSUE_TEXT_CODE_UNITS = 65_536;
-
-const PLAIN_SETTINGS = [
-  "description",
-  "checkpoint",
-  "timeout",
-  "strategy",
-  "waitType",
-  "message",
-  "approvers",
-  "eventName",
-  "_waitKind",
-  "concurrency",
-  "maxIterations",
-  "iterationTimeout",
-  "delay",
-];
 
 /** Whether JSON returns the same value. Absent properties are the only thing it may drop. */
 function isPlainJson(value: unknown): boolean {
@@ -186,7 +171,7 @@ class SkeletonWriter {
     const skeleton: NodeConfigSkeleton = {
       type: config.type,
       settings: Object.fromEntries(
-        PLAIN_SETTINGS.filter((name) => values[name] !== undefined)
+        PLAIN_NODE_SETTINGS.filter((name) => values[name] !== undefined)
           .map((name) => [name, values[name]]),
       ),
       retry: this.#retry(config.retry, `${path}retry`),
