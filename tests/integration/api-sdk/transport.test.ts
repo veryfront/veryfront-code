@@ -171,3 +171,33 @@ describe("generated API failures", () => {
     }
   });
 });
+
+describe("schedule response decoding", () => {
+  it("decodes both reused 200 and created 201 schedule responses", async () => {
+    const { createExecutionApi } = await import("../../../src/api/execution.generated.ts");
+    const id = "22222222-2222-4222-8222-222222222222";
+    const schedule = { id, status: "paused" };
+    for (const status of [200, 201]) {
+      await withMockFetch(
+        () => Promise.resolve(Response.json({ schedule }, { status })),
+        async () => {
+          const api = createExecutionApi(createApiConfig({
+            baseUrl: "https://api.veryfront.org",
+            getToken: () => "",
+            authMode: "none",
+          }));
+          const result = await api.createSchedule({
+            path: { project_reference: "example" },
+            body: {
+              definition_source: "source",
+              source_trigger_id: "daily",
+              source_hash: "example",
+            },
+          });
+          assertEquals(result.schedule.id, id);
+          assertEquals(result.schedule.status, "paused");
+        },
+      );
+    }
+  });
+});

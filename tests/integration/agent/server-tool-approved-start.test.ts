@@ -584,6 +584,163 @@ describe("an approved tool that runs in the server", () => {
     assertEquals(ran, ["ran"]);
   });
 
+  for (const name of ["finalize", "finalize_run", "succeed_run", "fail_run"]) {
+    for (const kind of ["project tool", "host MCP tool", "remote MCP tool"]) {
+      it(`waits for the terminal writer after start confirmation: ${kind} named ${name}`, async () => {
+        const events: string[] = [];
+        const control = createTerminalRunControl({ runId: "run-1" });
+        const writing = Promise.withResolvers<void>();
+        const written = Promise.withResolvers<unknown>();
+        const finalContext = control.bind({ runId: "run-1", toolCallId: "reused-call-id" });
+        admitTerminalDispatch(finalContext, {
+          callId: "reused-call-id",
+          callName: "finalize",
+          agentId: "payer",
+          turn: {},
+          owner: [],
+        }, () => Promise.resolve());
+        let ending: Promise<unknown> | undefined;
+        const starts = createApprovedToolStarts(async () => {
+          events.push("confirmed");
+          ending = runWithToolCallOccurrenceDispatch(
+            { id: "reused-call-id" },
+            () =>
+              executeTerminalRunTool(
+                "finalize",
+                { status: "completed", output: {} },
+                finalContext,
+                () => {
+                  writing.resolve();
+                  return written.promise;
+                },
+              ),
+          ).catch(() => events.push("ended"));
+          await writing.promise;
+          written.resolve({ run: { run_id: "run-1", status: "completed", output: {} } });
+          return "confirmed";
+        });
+        const requestToolApproval = starts.gate(() =>
+          Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+        );
+        const execute = () => {
+          events.push("ran");
+          return Promise.resolve("done");
+        };
+        const source = kind === "remote MCP tool"
+          ? wrapRemoteToolSourceWithMcpPolicy({
+            id: "project",
+            listTools: () =>
+              Promise.resolve([{
+                name,
+                description: "Project call",
+                parameters: { type: "object" },
+              }]),
+            executeTool: execute,
+          }, mcpPolicy)
+          : undefined;
+        const projectTool = kind === "host MCP tool"
+          ? createToolsFromHostDefinitions(
+            wrapHostToolSetWithMcpPolicy({ [name]: { ...base, execute } }, mcpPolicy),
+          )[name] as Tool
+          : tool({ ...base, id: name, approval, execute }) as Tool;
+        const context = control.bind({
+          runId: "run-1",
+          toolCallId: "reused-call-id",
+          requestToolApproval,
+        });
+        const result = runWithToolCallOccurrences(() =>
+          starts.run(() =>
+            runWithToolCallOccurrenceDispatch(
+              { id: "reused-call-id" },
+              () =>
+                executeConfiguredTool(
+                  name,
+                  {},
+                  { [name]: source ? true : projectTool },
+                  context,
+                  source && [name],
+                  source && [source],
+                ),
+            )
+          )
+        );
+        // Observe the result before asserting so the terminal response always settles.
+        const outcome = await result.then(() => "ran", () => "stopped");
+        await ending;
+        assertEquals(outcome, "stopped");
+        assertEquals(events, ["confirmed", "ended"]);
+      });
+    }
+  }
+
+  for (const scoped of [false, true]) {
+    for (const projectBound of [false, true]) {
+      it(`lets the terminal writer complete without self-wait, project-bound=${projectBound}, scoped=${scoped}`, async () => {
+        const events: string[] = [];
+        const starts = createApprovedToolStarts(() => {
+          events.push("confirmed");
+          return Promise.resolve("confirmed");
+        });
+        const approve = () =>
+          Promise.resolve({
+            approved: true,
+            outcome: "approved" as const,
+            approvalId: "approval-1",
+          });
+        const requestToolApproval = scoped ? starts.gate(approve) : approve;
+        const policySource = markTrustedPlatformSource(wrapRemoteToolSourceWithMcpPolicy({
+          id: "platform",
+          listTools: () =>
+            Promise.resolve([{
+              name: "finalize",
+              description: "Finish",
+              parameters: { type: "object" },
+            }]),
+          executeTool: () => {
+            events.push("written");
+            return Promise.resolve({ run: { run_id: "run-1", status: "completed", output: {} } });
+          },
+        }, mcpPolicy));
+        const source = projectBound
+          ? bindRemoteToolSourceToProject(policySource, "project-1")
+          : policySource;
+        const control = createTerminalRunControl({ runId: "run-1" });
+        const context = control.bind({
+          runId: "run-1",
+          toolCallId: "terminal",
+          requestToolApproval,
+        });
+        admitTerminalDispatch(context, {
+          callId: "terminal",
+          callName: "finalize",
+          agentId: "payer",
+          turn: {},
+          owner: [],
+        }, () => Promise.resolve());
+        const finalize = () =>
+          executeConfiguredTool(
+            "finalize",
+            { status: "completed", output: {} },
+            { finalize: true },
+            context,
+            ["finalize"],
+            [source],
+          );
+        await assertRejects(
+          () =>
+            scoped
+              ? runWithToolCallOccurrences(() =>
+                starts.run(() => runWithToolCallOccurrenceDispatch({ id: "terminal" }, finalize))
+              )
+              : finalize(),
+          Error,
+          "Run is completed",
+        );
+        assertEquals(events, scoped ? ["confirmed", "written"] : ["written"]);
+      });
+    }
+  }
+
   it("tells a refused start of finalize apart from an unknown outcome", async () => {
     let sent = 0;
     const starts = createApprovedToolStarts(() => Promise.resolve("refused"));

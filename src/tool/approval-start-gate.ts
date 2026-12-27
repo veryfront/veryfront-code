@@ -6,7 +6,7 @@
 
 import {
   awaitTerminalRunControl,
-  isTerminalRunToolName,
+  isTerminalRunWriter,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   isPlatformApprovalGate,
@@ -267,7 +267,7 @@ export function confirmRunningToolStart(
   context: ToolExecutionContext | undefined,
 ): Promise<void> | undefined {
   const starting = confirmToolStart(toolName, approved, context);
-  if (!starting || isTerminalRunToolName(toolName)) return starting;
+  if (!starting || isTerminalRunWriter(context)) return starting;
   return chainPrivatePromise(starting, () => awaitTerminalRunControl(context));
 }
 

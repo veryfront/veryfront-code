@@ -1,4 +1,4 @@
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { generate, type KitDocument } from "../../../scripts/generate-api-sdk.ts";
 
@@ -76,5 +76,26 @@ describe("SDK formatter integration", () => {
     const result = await child.output();
     assertEquals(result.success, true);
     assertEquals(new TextDecoder().decode(result.stdout), source);
+  });
+});
+
+describe("pinned SDK schedule contract", () => {
+  it("keeps source schedule linkage, cron and health in the pinned contract", async () => {
+    const kit = JSON.parse(
+      await Deno.readTextFile(
+        new URL("../../../src/api/contract/openapi.sdk.json", import.meta.url),
+      ),
+    );
+    const item = kit.paths["/projects/{project_reference}/source-schedules"].get
+      .responses[200].content["application/json"].schema.properties.data.items;
+    assertEquals(item.properties.materialized_schedule_id.type, ["string", "null"]);
+    assert(!item.required.includes("materialized_schedule_id"));
+    assertEquals(item.properties.cron.type, "string");
+    assertEquals(item.properties.health.properties.max_staleness_seconds.type, "integer");
+    const responses = kit.paths["/projects/{project_reference}/schedules"].post.responses;
+    assertEquals(
+      responses[200].content["application/json"].schema,
+      responses[201].content["application/json"].schema,
+    );
   });
 });

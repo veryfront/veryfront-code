@@ -177,18 +177,30 @@ export function snapshotBoundedJsonValue(
  * measured. A boundary that enforces its own byte ceiling on the snapshot can
  * read that size instead of reserializing the copy, which costs a second full
  * traversal and a `JSON.stringify` of every node. Limits, safeguards and
- * rejection paths are those of {@link snapshotBoundedJsonValue}.
+ * rejection paths are those of {@link snapshotBoundedJsonValue}. Callers
+ * may tighten the node and depth ceilings during the same walk.
  */
 export function snapshotBoundedJsonValueWithByteLength(
   value: unknown,
   maxStringBytes = JSON_VALUE_MAX_STRING_BYTES,
   maxSerializedBytes = JSON_VALUE_MAX_SERIALIZED_BYTES,
+  { maxDepth, maxNodes } = { maxDepth: JSON_VALUE_MAX_DEPTH, maxNodes: JSON_VALUE_MAX_NODES },
 ): BoundedJsonSnapshotWithByteLength {
   if (
     !numberIsSafeInteger(maxStringBytes) || maxStringBytes <= 0 ||
-    !numberIsSafeInteger(maxSerializedBytes) || maxSerializedBytes <= 0
+    !numberIsSafeInteger(maxSerializedBytes) || maxSerializedBytes <= 0 ||
+    !numberIsSafeInteger(maxDepth) || maxDepth < 0 || maxDepth > JSON_VALUE_MAX_DEPTH ||
+    !numberIsSafeInteger(maxNodes) || maxNodes < 1 || maxNodes > JSON_VALUE_MAX_NODES
   ) return { success: false, path: [] };
-  return snapshotBoundedJsonWithSize(value, undefined, maxStringBytes, maxSerializedBytes);
+  return snapshotBoundedJsonWithSize(
+    value,
+    undefined,
+    maxStringBytes,
+    maxSerializedBytes,
+    false,
+    false,
+    { maxDepth, maxNodes },
+  );
 }
 
 /** Data-only output whose existing contract is a serialized byte budget, not request node/depth ceilings.
@@ -243,6 +255,10 @@ function snapshotBoundedJsonWithSize(
   maxSerializedBytes = JSON_VALUE_MAX_SERIALIZED_BYTES,
   byteBounded = false,
   detachPrototypes = false,
+  { maxDepth, maxNodes } = {
+    maxDepth: byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_DEPTH,
+    maxNodes: byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_NODES,
+  },
 ):
   | { success: true; value: BoundedJsonValue; serializedBytes: number }
   | { success: false; path: readonly BoundedJsonPathSegment[] } {
@@ -251,8 +267,6 @@ function snapshotBoundedJsonWithSize(
     const activeAncestors = new NativeSet<object>();
     const stack = createWorkList<SnapshotFrame>();
     stack[0] = { kind: "visit", value, depth: 0, path: undefined };
-    const maxNodes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_NODES;
-    const maxDepth = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_DEPTH;
     const maxKeyBytes = byteBounded ? maxSerializedBytes : JSON_VALUE_MAX_KEY_BYTES;
     const containerPolicy: SnapshotContainerPolicy = {
       maxNodes,

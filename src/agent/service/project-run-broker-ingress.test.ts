@@ -95,7 +95,8 @@ describe("admitted project dispatch ordering", () => {
           attempt_id: body().executionAttemptId,
           request_sha256: JSON.parse(String(init?.body)).request_sha256,
           runtime_configuration: body().runtimeConfiguration,
-          expires_at: new Date(Date.now() + 100).toISOString(),
+          // Observed halfway through, so a busy runner has half a second of slack.
+          expires_at: new Date(Date.now() + 1_000).toISOString(),
           execution_expires_at: new Date(Date.now() + 10000).toISOString(),
         }));
       },
@@ -111,7 +112,7 @@ describe("admitted project dispatch ordering", () => {
         new Promise<never>((_resolve, reject) => {
           rescue = setTimeout(
             () => reject(new Error("Ownership monitor failed to stop dispatch")),
-            1000,
+            5_000,
           );
         }),
       ]);

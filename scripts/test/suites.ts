@@ -244,6 +244,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   // The worker pool charges process RSS growth to active requests, including allocations by peers.
   // These drive the real pool and hold a worker busy for seconds, so a peer's allocation in
   // that window is attributed to the worker and breaches its 512 MiB budget.
+  "tests/integration/rendering/isolated-error-pages.test.ts",
   "tests/integration/rendering/isolated-page-render.test.ts",
   "tests/integration/rendering/pipeline-worker-isolation.test.ts",
   "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
