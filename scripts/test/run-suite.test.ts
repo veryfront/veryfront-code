@@ -119,8 +119,10 @@ describe("worker memory accounting", () => {
       "tests/integration/security/isolated-admitted-agent-api-route.test.ts";
     const streaming =
       "tests/integration/security/isolated-streaming-api-route.test.ts";
+    const agent = "tests/integration/security/isolated-agent-api-route.test.ts";
+    const work = "tests/integration/security/project-work.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
-    const isolated = [render, pipeline, admitted, streaming];
+    const isolated = [render, pipeline, admitted, agent, streaming, work];
     for (const limit of [50, 100, null]) {
       assertEquals(
         partitionDenoSuiteFiles(

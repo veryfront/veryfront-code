@@ -6,20 +6,11 @@ versions are listed at
 
 ## Unreleased
 
-### Added: Filter environments by exact name
+## 0.1.1295 - 2026-12-27
 
-Pass `query.name` to `listEnvironments` for a case-sensitive match. Existing
-calls without a name work as before. Keep the name on each page because several
-environments can match.
+### Breaking
 
-`veryfront deploy` and connected `veryfront dev` now stop if multiple
-environments have the requested name. Rename duplicates before retrying.
-
-Affected exports
-
-- `src/api/contract/api.generated#operations changed`
-
-### Breaking: Internal import paths and names left the package
+#### Internal import paths and names left the package
 
 The package now exports only what we support for your code. If TypeScript or your
 bundler reports a missing path or name after the upgrade, find it here.
@@ -132,23 +123,7 @@ Affected exports
 - `./task#discoverTasks export-removed`
 - `./task#findTaskById export-removed`
 
-### Changed: Worker claim and lease results include an outcome
-
-When you construct typed SDK responses for `claimAgentWorkerRun`, include
-`outcome: "idle"` or `outcome: "claimed"`. For `renewAgentWorkerRunLease`, include
-`outcome: "renewed"`, `outcome: "lease_lost"` or `outcome: "run_terminal"`.
-The generated types now match the API response contract.
-
-The external worker client returns `null` and clears its stored claim when a
-renewal reports lease loss or a terminal run, even if a run is returned. An idle
-claim returns `null`. Its public method return types stay unchanged, and responses
-from older APIs without `outcome` keep their existing behavior.
-
-Affected exports
-
-- `src/api/contract/api.generated#operations changed`
-
-### Breaking: Conversation categories and the responding agent field removed
+#### Conversation categories and the responding agent field removed
 
 Remove `type` from calls to `Conversation.create` and `Conversation.list`.
 For a list, use `agentId` or `participantIds` to find conversations by participant.
@@ -177,7 +152,40 @@ Affected exports
 - `./conversations#ListConversationsParams changed`
 - `src/api/contract/api.generated#operations changed`
 
-### Changed: An agent run summary can have no requesting user
+### Added
+
+#### Filter environments by exact name
+
+Pass `query.name` to `listEnvironments` for a case-sensitive match. Existing
+calls without a name work as before. Keep the name on each page because several
+environments can match.
+
+`veryfront deploy` and connected `veryfront dev` now stop if multiple
+environments have the requested name. Rename duplicates before retrying.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+### Changed
+
+#### Worker claim and lease results include an outcome
+
+When you construct typed SDK responses for `claimAgentWorkerRun`, include
+`outcome: "idle"` or `outcome: "claimed"`. For `renewAgentWorkerRunLease`, include
+`outcome: "renewed"`, `outcome: "lease_lost"` or `outcome: "run_terminal"`.
+The generated types now match the API response contract.
+
+The external worker client returns `null` and clears its stored claim when a
+renewal reports lease loss or a terminal run, even if a run is returned. An idle
+claim returns `null`. Its public method return types stay unchanged, and responses
+from older APIs without `outcome` keep their existing behavior.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
+#### An agent run summary can have no requesting user
 
 `requested_by_user_id` can be `null` for runs started by a schedule or
 another agent. Handle this case when reading a run summary.
@@ -186,7 +194,7 @@ Affected exports
 
 - `src/api/contract/api.generated#components changed`
 
-### Changed: Recover oversized uploads in the same turn
+#### Recover oversized uploads in the same turn
 
 OpenAI and OpenAI-compatible providers refuse one request that alone is over
 their per-minute token limit with a 429, the same status as a rate limit. A

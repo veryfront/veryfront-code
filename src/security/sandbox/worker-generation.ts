@@ -6,7 +6,7 @@ const WORKER_KEY_PREFIX = "veryfront-worker:v1";
 const SHA_256_HEX_LENGTH = 64;
 const SHA_256_FRAME_PREFIX = `${SHA_256_HEX_LENGTH}:`;
 const LOWERCASE_HEX_PATTERN = /^[0-9a-f]+$/;
-const WORKER_KINDS = ["api", "data", "ssr"] as const;
+const WORKER_KINDS = ["api", "data", "ssr", "work"] as const;
 
 export type WorkerKind = (typeof WORKER_KINDS)[number];
 
@@ -34,8 +34,8 @@ function requireGenerationField(value: unknown, label: string): string {
 }
 
 function requireWorkerKind(kind: unknown): WorkerKind {
-  if (kind !== "api" && kind !== "data" && kind !== "ssr") {
-    throw new TypeError('Worker kind must be "api", "data", or "ssr"');
+  if (kind !== "api" && kind !== "data" && kind !== "ssr" && kind !== "work") {
+    throw new TypeError('Worker kind must be "api", "data", "ssr", or "work"');
   }
   return kind;
 }

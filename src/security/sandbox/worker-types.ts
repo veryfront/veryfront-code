@@ -125,6 +125,7 @@ export type WorkerRequest =
   | ExecutePagesRouteRequest
   | InspectApiRouteMethodsRequest
   | FetchDataRequest
+  | RunWorkRequest
   | RenderSSRRequest;
 
 export interface ExecuteAppRouteRequest {
@@ -231,6 +232,50 @@ export interface FetchDataRequest {
   /** Project skill metadata registered before the worker loads a project module. */
   skills?: WorkerSkillCatalog;
 }
+
+/** Handlers a {@link RunWorkRequest} can name. */
+export const PROJECT_WORK_KINDS = ["agent"] as const;
+
+/** What a {@link RunWorkRequest} runs. The worker has one handler per kind. */
+export type ProjectWorkKind = (typeof PROJECT_WORK_KINDS)[number];
+
+/** The project environment a work request runs in, beside its variables. */
+export interface ProjectWorkEnvironment {
+  projectId?: string;
+  projectSlug?: string;
+  environmentId?: string;
+}
+
+/**
+ * Runs one piece of project code that is not an HTTP request, such as an
+ * agent's tool call. The host names the handler and passes JSON; the handler
+ * finds the project's code in `module`.
+ *
+ * Every request carries its own project environment, integration policy and
+ * deadline. A cancelled or late request is stopped on its own; other requests
+ * of the worker keep running.
+ */
+export interface RunWorkRequest {
+  /** Host-owned enabled log levels; zero preserves plain console output without a request logger. */
+  consoleLevelMask?: number;
+  type: "run-work";
+  id: string;
+  kind: ProjectWorkKind;
+  module: PreparedWorkerModule;
+  /** JSON text the handler of `kind` reads. */
+  input: string;
+  /** How long the request may run once the worker has it. */
+  timeoutMs: number;
+  /** Exact source-owned integration policy for this project execution. */
+  sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  projectEnv?: Record<string, string>;
+  environment?: ProjectWorkEnvironment;
+  /** Project skill metadata registered before the worker loads a project module. */
+  skills?: WorkerSkillCatalog;
+}
+
+/** Maximum UTF-8 size of a work request's input, and of its output (10 MiB). */
+export const MAX_PROJECT_WORK_JSON_BYTES = 10 * 1024 * 1024;
 
 export interface RenderSSRRequest {
   type: "render-ssr";
@@ -383,9 +428,17 @@ export type WorkerResponse =
   | WorkerAgentHandoffResponse
   | WorkerRouteMethodsResponse
   | WorkerDataResultResponse
+  | WorkerWorkResultResponse
   | WorkerSSRResultResponse
   | WorkerPreparedModuleCapacityResponse
   | WorkerErrorResponse;
+
+export interface WorkerWorkResultResponse {
+  type: "work-result";
+  id: string;
+  /** JSON text the handler returned. */
+  output: string;
+}
 
 export interface WorkerSSRResultResponse {
   type: "ssr-result";
@@ -480,6 +533,14 @@ export interface WorkerRouteCancelled {
   traceRecords?: string;
   type: "route-cancelled";
   id: string;
+  /** Project code of a work request still runs; `work-settled` follows once it ends. */
+  running?: boolean;
+}
+
+/** @internal Project code of a cancelled work request has ended. */
+export interface WorkerWorkSettled {
+  type: "work-settled";
+  id: string;
 }
 
 /** Maximum bytes in one frame of a streamed route response (64 KiB). */
@@ -550,6 +611,8 @@ export interface WorkerErrorResponse {
   type: "error";
   id: string;
   error: SerializedError;
+  /** The module of a work request failed to load, and this worker keeps that failure. */
+  moduleFailed?: boolean;
 }
 
 /**
