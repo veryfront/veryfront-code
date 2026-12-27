@@ -39,6 +39,7 @@ import {
 import { inheritRequestPeerProvenance } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import {
   inheritIngressCredentials,
+  readIngressHeader,
   sealIngressCredentials,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
@@ -693,6 +694,7 @@ export function createVeryfrontHandler(
   opts: RuntimeHandlerOptions = { projectDir },
 ): ((req: Request) => Promise<Response>) & { ready?: Promise<void>; close(): Promise<void> } {
   const dedicatedProjectId = opts.dedicatedProjectId;
+  const projectAssignment = opts.projectAssignment;
   const installedProjectRun = opts.installedProjectRun === undefined
     ? undefined
     : parseExecutorInstallation(getExecutorProjectRunInstallSchema(), opts.installedProjectRun);
@@ -738,7 +740,7 @@ export function createVeryfrontHandler(
       typeof opts.projectRuns.handle !== "function" || typeof opts.projectRuns.close !== "function"
     )
   ) throw new TypeError("Project run broker requires a proxy without host project execution");
-  if (opts.projectAssignment && (opts.managedAgents || opts.projectRuns)) {
+  if (projectAssignment && (opts.managedAgents || opts.projectRuns)) {
     // Their routes answer before a request's project is known.
     throw new TypeError("A runtime limited to assigned projects cannot serve as a broker");
   }
@@ -867,6 +869,10 @@ export function createVeryfrontHandler(
     // have replaced Headers.prototype methods, and every later read on a
     // request that still carries run credentials would expose them.
     const req = sealIngressCredentials(incoming);
+    // Read here for the assignment checks: project code can change the headers,
+    // and every value derived from them, from the next call on.
+    const requestedProjectId = projectAssignment && readIngressHeader(req, "x-project-id");
+    const requestedEnvironmentId = projectAssignment && readIngressHeader(req, "x-environment-id");
     const url = new URL(req.url);
     // Stop admission before project resolution can load more tenant code.
     // Existing response bodies keep draining; kubelet probes remain reachable.
@@ -1063,7 +1069,7 @@ export function createVeryfrontHandler(
       // state on first access; admitting attacker-controlled slugs there would
       // let rejected requests grow shared-process state indefinitely.
       const refusal = preparedRequest.proxyGuard ??
-        refuseUnassignedProject(opts.projectAssignment, headers.projectId, headers.environmentId);
+        refuseUnassignedProject(projectAssignment, requestedProjectId, requestedEnvironmentId);
       if (refusal) {
         try {
           logger.warn(refusal.detail, {
@@ -1248,11 +1254,11 @@ export function createVeryfrontHandler(
           );
           updateRequestProfileContext({ projectSlug: projectRes.projectSlug });
           // A domain lookup can name a different project than the headers did.
-          // The environment id belongs to the project in the headers only.
+          // The requested environment id belongs to the requested project only.
           const refusal = refuseUnassignedProject(
-            opts.projectAssignment,
+            projectAssignment,
             projectRes.projectId,
-            projectRes.projectId === headers.projectId ? headers.environmentId : undefined,
+            projectRes.projectId === requestedProjectId ? requestedEnvironmentId : undefined,
           );
           if (refusal) return refusal.response;
 

@@ -2,14 +2,9 @@ import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
   readIngressCredential,
-  readIngressHeader,
 } from "#veryfront/security/http/ingress-credentials.ts";
 import { parseProjectDomain } from "../utils/domain-parser.ts";
 import { getClassificationRequestHost } from "../utils/request-host.ts";
-
-// Identity stays host-owned after project modules run in this process.
-const apply = Reflect.apply;
-const StringTrim = String.prototype.trim;
 
 export interface RequestContext {
   token: string;
@@ -46,8 +41,7 @@ export function createRequestContext(
   // `PROJECT.PREVIEW.EXAMPLE.` is still a preview host.
   const effectiveHost = getClassificationRequestHost(req, undefined, trustProxy);
   const parsed = parseProjectDomain(effectiveHost);
-  const headerProjectSlug = apply(StringTrim, readIngressHeader(req, "x-project-slug") ?? "", []) ||
-    undefined;
+  const headerProjectSlug = req.headers.get("x-project-slug")?.trim() || undefined;
 
   // Mode derives from server-trusted signals only. The `x-environment` header
   // is client-controlled and must NOT be able to flip a production request

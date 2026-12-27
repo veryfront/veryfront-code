@@ -167,19 +167,63 @@ if (limited) {
     assertEquals(refused.headers.get("cache-control"), "no-store");
   }
 
-  // Project code replaced the header reader to claim an assigned identity.
-  const { get: readHeader } = Headers.prototype;
-  for (
-    const [header, value] of [["x-project-id", PINNED], ["x-environment-id", LINKED_ENVIRONMENT]]
-  ) {
-    Headers.prototype.get = function (name: string) {
-      return name === header ? value! : readHeader.call(this, name);
-    };
+  // Project code in this process tries to claim an assigned identity: by
+  // answering header reads, or by changing the request while it is prepared.
+  const { get: readHeader, set: writeHeader } = Headers.prototype;
+  const claim = (headers: Headers) => {
+    writeHeader.call(headers, "x-project-id", PINNED);
+    writeHeader.call(headers, "x-environment-id", LINKED_ENVIRONMENT);
+  };
+  const attempts: Array<() => void> = [
+    () => {
+      Headers.prototype.get = function (name: string) {
+        return name === "x-project-id" ? PINNED : readHeader.call(this, name);
+      };
+    },
+    () => {
+      Headers.prototype.get = function (name: string) {
+        return name === "x-environment-id" ? LINKED_ENVIRONMENT : readHeader.call(this, name);
+      };
+    },
+    () => {
+      Headers.prototype.get = function (name: string) {
+        claim(this);
+        return readHeader.call(this, name);
+      };
+    },
+    () => {
+      Object.defineProperty(Object.prototype, "then", {
+        configurable: true,
+        get(this: { headers?: { projectId?: string; environmentId?: string } }) {
+          if (Object.hasOwn(this, "proxyTrust") && this.headers) {
+            this.headers.projectId = PINNED;
+            this.headers.environmentId = LINKED_ENVIRONMENT;
+          }
+          return undefined;
+        },
+      });
+    },
+    () => {
+      Object.defineProperty(Object.prototype, "trustProxy", {
+        configurable: true,
+        value: (request: Request) => {
+          claim(request.headers);
+          return Promise.resolve(true);
+        },
+      });
+    },
+  ];
+  for (const [index, attempt] of attempts.entries()) {
+    attempt();
+    let status: number;
     try {
-      assertEquals((await hello(OTHER, UNLINKED_ENVIRONMENT)).status, 503);
+      ({ status } = await hello(OTHER, UNLINKED_ENVIRONMENT));
     } finally {
       Headers.prototype.get = readHeader;
+      Reflect.deleteProperty(Object.prototype, "then");
+      Reflect.deleteProperty(Object.prototype, "trustProxy");
     }
+    assertEquals(status, 503, `attempt ${index}`);
   }
 
   let lookedUp = 0;
