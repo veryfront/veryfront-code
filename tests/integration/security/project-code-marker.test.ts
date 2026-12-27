@@ -79,8 +79,9 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   eval: {
     project: "app-router",
-    runs: "refused",
-    answer: "Evals cannot run",
+    runs: "own process",
+    // This server has no API to store the report in, so the run itself fails.
+    answer: '"records":1,"passed":1',
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   prompt: { project: "app-router", runs: "not loaded" },
@@ -336,6 +337,19 @@ describe("where project code runs", () => {
     });
     assertEquals(run.marks, [], run.log);
     assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
+  });
+
+  it("refuses tasks and evals when no launcher starts the project process", {
+    ignore: !isDeno,
+  }, async () => {
+    const run = await runServer("app-router", {
+      ...PROJECT_PROCESSES,
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+    });
+    for (const kind of ["task", "eval"]) {
+      assertEquals(phasesOf(run, kind), [], run.log);
+      assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
+    }
   });
 
   // The kinds a shared server refuses can still report a process of their own.

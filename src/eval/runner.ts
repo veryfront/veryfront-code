@@ -266,7 +266,24 @@ async function runToolTarget(
   return { input, result };
 }
 
-function emitEvalRuntimeMetrics(report: EvalReport): void {
+/** How long one record's target took, and whether the record passed. */
+export interface EvalRecordTiming {
+  durationMs: number;
+  passed: boolean;
+}
+
+export function readEvalRecordTiming(record: EvalRecord): EvalRecordTiming {
+  return { durationMs: record.durationMs, passed: evalRecordPassed(record) };
+}
+
+/**
+ * Count the results of a finished eval in this process.
+ * `timings` replaces those of the report's own records, for a report without them.
+ */
+export function emitEvalRuntimeMetrics(
+  report: EvalReport,
+  timings: readonly EvalRecordTiming[] = report.records.map(readEvalRecordTiming),
+): void {
   const baseAttributes = {
     eval_id: report.definitionId,
     target_kind: report.targetKind,
@@ -320,11 +337,11 @@ function emitEvalRuntimeMetrics(report: EvalReport): void {
     }
   }
 
-  for (const record of report.records) {
-    runtimeMetrics.histogram("vf_eval_duration_ms", record.durationMs, {
+  for (const { durationMs, passed } of timings) {
+    runtimeMetrics.histogram("vf_eval_duration_ms", durationMs, {
       ...baseAttributes,
       metric: "duration",
-      outcome: evalRecordPassed(record) ? "pass" : "fail",
+      outcome: passed ? "pass" : "fail",
     });
   }
 }
@@ -880,14 +897,17 @@ export async function runEval(
 export function runHostedEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
+  /** Sees each record as its case finishes. An error it throws ends the eval. */
+  onRecord?: (record: EvalRecord) => void,
 ): Promise<LocalEvalReport> {
-  return executeEval(definition, options, true);
+  return executeEval(definition, options, true, onRecord);
 }
 
 async function executeEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
   hosted = false,
+  onRecord?: (record: EvalRecord) => void,
 ): Promise<LocalEvalReport> {
   if (!isEvalDefinition(definition)) {
     throw createEvalValidationError("runEval requires a valid eval definition");
@@ -967,6 +987,7 @@ async function executeEval(
       blocked,
     );
     throwIfEvalAborted(signal);
+    onRecord?.(record);
     records[index] = record;
     notifyEvalProgress(options, {
       type: "record-finished",
