@@ -162,6 +162,9 @@ OAuth client credentials are also supported through
 
 For explicit settings, import the beta factory from
 `veryfront/extensions/ext-eval-report-mlflow` in `veryfront.config.ts`.
+Use the default ES module import shown below with the standalone CLI.
+Veryfront Cloud accepts the declaration but ignores its exporter settings.
+
 Programmatic transport overrides do not inherit host credentials. When an
 extension config sets `trackingUri`, `fetch`, or `oauthTokenUrl`, provide its
 `trackingToken`, basic-auth fields, or complete OAuth client-credentials fields

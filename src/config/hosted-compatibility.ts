@@ -3,7 +3,8 @@
  *
  * A hosted project's `veryfront.config.ts` is never imported: the shared
  * multi-project runtime evaluates it as data through the bounded declarative
- * evaluator, which accepts only literals and the four `veryfront` helpers.
+ * evaluator, which accepts literals, four `veryfront` helpers
+ * and first-party extension declarations.
  * Anything else is rejected on every request, so the deploy itself looks
  * healthy while the environment answers 500 to all traffic.
  *
@@ -35,6 +36,7 @@ import {
   type DeclarativeConfigFileName,
   evaluateDeclarativeConfig,
 } from "./declarative-evaluator.ts";
+import { MLFLOW_EXTENSION_IMPORT } from "#veryfront/extensions/first-party-defaults.ts";
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 
 /** Longest source excerpt echoed back to the developer. */
@@ -183,14 +185,12 @@ function describeReason(
     return {
       summary:
         `The hosted runtime reads the configuration file as data and never imports project ` +
-        `modules: it accepts imports naming any of defineConfig, defineConfigWithEnv, getEnv ` +
-        `and mergeConfigs from "veryfront", default imports of first-party "@veryfront/ext-*" ` +
-        `extension packages, and no other import at all. Any other imported value is a ` +
-        `capability that runtime cannot load, so a project that declares one answers 500 on ` +
-        `every request.`,
+        `modules. It accepts defineConfig, defineConfigWithEnv, getEnv and mergeConfigs from ` +
+        `"veryfront" and default imports from first-party "@veryfront/ext-*" packages or ` +
+        `"${MLFLOW_EXTENSION_IMPORT}". Other imports cause every request to return 500.`,
       remedy:
         `Remove the import and the value it provides from the configuration file. Extensions ` +
-        `outside the first-party "@veryfront/ext-*" set are supported when you run or ` +
+        `outside the first-party set are supported when you run or ` +
         `self-host the project yourself; they cannot be declared in a configuration file ` +
         `deployed to Veryfront Cloud.`,
     };
@@ -200,7 +200,7 @@ function describeReason(
       summary:
         `The hosted runtime does not run project-declared extensions: under "extensions" it ` +
         `accepts { name, enabled: false }, which turns an extension off, and a first-party ` +
-        `extension declaration (an imported "@veryfront/ext-*" factory call), which it ignores ` +
+        `extension declaration (an imported factory call), which it ignores ` +
         `because the platform provides the capability itself.`,
       remedy:
         `Remove the other extension entries from the configuration file. Extensions outside ` +

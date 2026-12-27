@@ -1,3 +1,4 @@
+import { missingCloudProjectHint } from "../../shared/inference-setup.ts";
 import { cwd, getEnv } from "veryfront/internal/platform";
 import {
   gracefullyShutdownProductionServer,
@@ -244,6 +245,8 @@ export function printServeReady(options: { port: number; bindAddress: string }):
   console.log();
   console.log(`  ${success("✓")} Ready`);
   console.log(`  ${brand(serveReadyUrl(options.bindAddress, options.port))}`);
+  const projectHint = missingCloudProjectHint();
+  if (projectHint) console.log(`  ${projectHint}`);
   console.log();
 }
 
