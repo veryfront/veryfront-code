@@ -61,11 +61,8 @@ export function createIsolatedPageEntrySource(
     `import * as Module${index} from ${JSON.stringify(specifier)};`
   );
   const components = specifiers.map((specifier, index) => {
-    const choose = !isContentModulePath(specifier)
-      ? "component"
-      : index === 0
-      ? "contentPage"
-      : "contentLayout";
+    const chooseContent = index === 0 ? "contentPage" : "contentLayout";
+    const choose = isContentModulePath(specifier) ? chooseContent : "component";
     return `${choose}(Module${index}, ${JSON.stringify(specifier)})`;
   });
   const key = JSON.stringify(ISOLATED_LAYOUT_PROPS_KEY);
