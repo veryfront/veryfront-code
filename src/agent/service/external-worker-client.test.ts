@@ -83,15 +83,55 @@ for (const outcome of ["renewed", undefined] as const) {
   });
 }
 
+const exactRun = {
+  ...run,
+  event_id_encoding: "postgres-bigint-decimal-v1" as const,
+  latest_event_id: "9007199254740993",
+};
+
+for (const outcome of ["renewed", "lease_lost", "run_terminal", undefined] as const) {
+  it(`renewExactRunLeaseWithOutcome handles ${outcome ?? "a missing outcome"}`, async () => {
+    const updated = {
+      ...exactRun,
+      latest_event_id: "9007199254740995",
+      status: outcome === "run_terminal" ? "completed" : "running",
+    };
+    const responses = [
+      { outcome: "claimed", run: exactRun, credentials },
+      { outcome, run: updated, credentials },
+    ];
+    const requests: Request[] = [];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: (url, init) => {
+        requests.push(new Request(url, init));
+        return Promise.resolve(Response.json(responses.shift()));
+      },
+    });
+    await client.claimExactRun(input);
+    assertEquals(await client.renewExactRunLeaseWithOutcome(input), {
+      outcome,
+      run: outcome === "lease_lost" ? null : updated,
+    });
+    assertEquals(requests[1]?.method, "POST");
+    assertEquals(
+      requests[1]?.url,
+      `https://api.example.test/agent-workers/workers/${id}/runs/${runId}/lease/exact`,
+    );
+    if (outcome === "lease_lost" || outcome === "run_terminal") {
+      await assertRejects(
+        () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+        Error,
+        "claim authority",
+      );
+    }
+  });
+}
+
 for (const exact of [false, true]) {
   const family = exact ? "exact" : "numeric";
-  const claimedRun = exact
-    ? {
-      ...run,
-      event_id_encoding: "postgres-bigint-decimal-v1" as const,
-      latest_event_id: "9007199254740993",
-    }
-    : run;
+  const claimedRun = exact ? exactRun : run;
 
   for (const outcome of ["lease_lost", "run_terminal"]) {
     it(`${family} renewal stops on ${outcome} even when the response contains a run and credentials`, async () => {
