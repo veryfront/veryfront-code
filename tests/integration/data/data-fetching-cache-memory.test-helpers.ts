@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate } from "node:timers";
-import { CacheManager } from "./data-fetching-cache.ts";
+import { CacheManager } from "#veryfront/data/data-fetching-cache.ts";
 
 // Run in a separate process with exposed GC, without the test runner's interval
 // suppression. Request contexts must become unreachable after rendering ends.

@@ -11,7 +11,7 @@ it("releases completed request contexts after repeated cache construction and GC
       "--allow-env",
       "--deny-net",
       "--v8-flags=--expose-gc",
-      new URL("./data-fetching-cache.memory.test-helpers.ts", import.meta.url).href,
+      new URL("./data-fetching-cache-memory.test-helpers.ts", import.meta.url).href,
     ],
     env: { VF_DISABLE_LRU_INTERVAL: "0" },
     stdout: "piped",
