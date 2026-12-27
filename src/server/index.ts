@@ -273,15 +273,12 @@ export async function createHandler(
   const projectDir = options.projectDir ?? cwd();
 
   if (options.mode === "production") {
+    // This handler has no trusted proxy that states a request's project, so it
+    // refuses to start when the operator limits the server to some projects.
+    readHostProjectAssignment(false);
     const adapter = await runtime.get();
     const bootstrap = await bootstrapProd(projectDir, adapter);
-    const projectAssignment = readHostProjectAssignment(
-      bootstrap.config.fs?.veryfront?.proxyMode === true,
-    );
-    const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, {
-      projectDir,
-      projectAssignment,
-    });
+    const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
     const handler = async (req: Request, info?: unknown) => {
       recordHandlerRequestPeer(req, info);
       return toNativeResponse(await internalHandler(req));

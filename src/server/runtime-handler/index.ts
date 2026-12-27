@@ -190,7 +190,7 @@ import {
   resolveProjectRuntimeContext,
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
-import { parseIdentityLabelHeader } from "./project-resolution.ts";
+import { normalizeIdentityLabel, parseIdentityLabelHeader } from "./project-resolution.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import {
@@ -679,10 +679,17 @@ export interface RuntimeHandlerOptions {
 /** The refusal for a project that is not assigned to this server, if any. */
 function refuseUnassignedProject(
   assignment: HostProjectAssignment | undefined,
-  projectId: string | undefined,
-  environmentId: string | undefined,
+  project: { projectId?: string; projectSlug?: string } | undefined,
+  requested: { projectId?: string; projectSlug?: string; environmentId?: string } | undefined,
 ): { detail: string; response: Response } | undefined {
-  if (!assignment || isAssignedToHost(assignment, projectId, environmentId)) return undefined;
+  if (!assignment) return undefined;
+  // The id is checked and the slug selects the source, so both must stay as requested.
+  const isRequested = project?.projectId === requested?.projectId &&
+    project?.projectSlug === requested?.projectSlug;
+  if (
+    requested?.projectSlug && isRequested &&
+    isAssignedToHost(assignment, requested.projectId, requested.environmentId)
+  ) return undefined;
   const detail = "This server does not serve the requested project";
   const response = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, { detail });
   response.headers.set("cache-control", "no-store");
@@ -874,6 +881,8 @@ export function createVeryfrontHandler(
     // change the headers, and every value derived from them, from the next call on.
     const requested = projectAssignment && {
       projectId: readIngressHeader(req, "x-project-id"),
+      projectSlug: normalizeIdentityLabel(readIngressHeader(req, "x-project-slug")),
+      releaseId: readIngressHeader(req, "x-release-id"),
       environmentId: readIngressHeader(req, "x-environment-id"),
       environmentName: parseIdentityLabelHeader(readIngressHeader(req, "x-environment-name")),
     };
@@ -1039,7 +1048,9 @@ export function createVeryfrontHandler(
     }
     // The request runs with the identity that is checked, not with a later reading of it.
     const headers = { ...preparedRequest.headers, ...requested };
-    const { requestContext: reqCtx } = preparedRequest;
+    const reqCtx = requested
+      ? { ...preparedRequest.requestContext, slug: requested.projectSlug ?? "" }
+      : preparedRequest.requestContext;
     const { proxyTrusted } = preparedRequest.proxyTrust;
 
     const loggerContext: RequestContext = {
@@ -1075,7 +1086,7 @@ export function createVeryfrontHandler(
       // state on first access; admitting attacker-controlled slugs there would
       // let rejected requests grow shared-process state indefinitely.
       const refusal = preparedRequest.proxyGuard ??
-        refuseUnassignedProject(projectAssignment, requested?.projectId, requested?.environmentId);
+        refuseUnassignedProject(projectAssignment, requested, requested);
       if (refusal) {
         try {
           logger.warn(refusal.detail, {
@@ -1260,12 +1271,7 @@ export function createVeryfrontHandler(
           );
           updateRequestProfileContext({ projectSlug: projectRes.projectSlug });
           // A domain lookup can name a different project than the headers did.
-          // The requested environment id belongs to the requested project only.
-          const refusal = refuseUnassignedProject(
-            projectAssignment,
-            projectRes.projectId,
-            projectRes.projectId === requested?.projectId ? requested?.environmentId : undefined,
-          );
+          const refusal = refuseUnassignedProject(projectAssignment, projectRes, requested);
           if (refusal) {
             logger.warn(refusal.detail, {
               pathname: url.pathname,

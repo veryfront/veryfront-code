@@ -8,6 +8,7 @@ import "../../_helpers/contract-init.ts";
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { createHandler } from "#veryfront/server/index.ts";
 import type { BootstrapResult } from "#veryfront/server/bootstrap.ts";
 import { __injectDepsForTests } from "#veryfront/server/runtime-handler/project-resolution.ts";
 import type { lookupProjectByDomain } from "#veryfront/server/utils/domain-lookup.ts";
@@ -50,18 +51,18 @@ const projectDir = "/virtual/app";
 const adapter = createMockAdapter();
 adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
 const entered: string[] = [];
-const environments: (string | null | undefined)[] = [];
+const sources: string[] = [];
 Object.assign(adapter.fs, {
   isMultiProjectMode: () => true,
   runWithContext: (
-    _slug: string,
+    slug: string,
     _token: string,
     operation: () => Promise<unknown>,
     projectId: string,
     options: { releaseId: string; environmentName?: string | null },
   ) => {
     entered.push(projectId);
-    environments.push(options.environmentName);
+    sources.push([slug, options.environmentName, options.releaseId].join());
     return runWithCacheKeyContext(
       { projectId, mode: "production", versionId: options.releaseId },
       operation,
@@ -258,6 +259,13 @@ if (limited) {
   assertEquals(entered, []);
   assertEquals(Reflect.get(globalThis, MARKER), undefined);
   assertEquals((await get("/healthz")).status, 200);
+  const unnamed = { "x-project-slug": "" };
+  assertEquals((await get("/api/hello", PINNED, LINKED_ENVIRONMENT, unnamed)).status >= 500, true);
+  await assertRejects(
+    () => createHandler({ mode: "production", projectDir }),
+    Error,
+    "needs a server in proxy mode",
+  );
 } else {
   assertEquals((await hello(OTHER, UNLINKED_ENVIRONMENT)).body, "served");
 }
@@ -269,22 +277,26 @@ assert(entered.includes(PINNED) && entered.includes(OTHER));
 assert(Reflect.get(globalThis, MARKER) > 0);
 
 if (limited) {
-  // An assigned request keeps the environment it was checked for.
+  // An assigned request keeps the project and environment it was checked for.
   const { get: readHeader } = Headers.prototype;
-  environments.length = 0;
+  sources.length = 0;
   requestedUrls.length = 0;
   Headers.prototype.get = function (name: string) {
     if (name === "x-environment-id") return UNLINKED_ENVIRONMENT;
-    return name === "x-environment-name" ? "staging" : readHeader.call(this, name);
+    if (name === "x-environment-name") return "staging";
+    if (name === "x-project-slug") return "victim";
+    return name === "x-release-id" ? "release-2" : readHeader.call(this, name);
   };
   try {
     assertEquals((await hello(OTHER, LINKED_ENVIRONMENT)).body, "served");
   } finally {
     Headers.prototype.get = readHeader;
   }
-  assert(environments.length > 0);
-  assert(environments.every((name) => name === "production"), environments.join());
-  assertEquals(requestedUrls.filter((url) => url.includes(UNLINKED_ENVIRONMENT)), []);
+  assertEquals([...new Set(sources)], ["other,production,release-1"]);
+  assertEquals(
+    requestedUrls.filter((url) => url.includes(UNLINKED_ENVIRONMENT) || url.includes("victim")),
+    [],
+  );
 }
 
 await server.stop();

@@ -25,7 +25,7 @@ import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
 // Source labels remain host-owned after project modules run in this process.
 const apply = Reflect.apply;
 const StringTrim = String.prototype.trim;
-function normalizeIdentityLabel(value: string | null | undefined): string | undefined {
+export function normalizeIdentityLabel(value: string | null | undefined): string | undefined {
   return value ? apply(StringTrim, value, []) || undefined : undefined;
 }
 
