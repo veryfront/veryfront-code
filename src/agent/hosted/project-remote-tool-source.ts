@@ -791,13 +791,13 @@ function createHostedProjectRemoteToolSourceFromConfig(
     },
     { getSourceProjectId: input.getProjectId },
     traceRemoteTools,
-    resolveVisibility && (async (projectId, context) => {
+    resolveVisibility && (async (projectId, context, prepareCatalog) => {
       const visible = await resolveVisibility({
         source,
         projectId,
         context,
         profileToolName: accessProfileToolName,
-      });
+      }, prepareCatalog);
       return (name: string) =>
         visible(name) && (
           isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||
