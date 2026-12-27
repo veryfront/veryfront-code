@@ -5,6 +5,7 @@ import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts"
 import { wrapWithCurrentContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
+import { isNotFoundError } from "#veryfront/platform/compat/not-found-error.ts";
 import { dirname, join, normalize } from "#veryfront/compat/path/index.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { BundlerPlugin } from "veryfront/extensions/bundler";
@@ -114,22 +115,42 @@ function createRequestLoggerMiddleware(): MiddlewareFunction {
   };
 }
 
+/**
+ * Whether a project without the host-execution capability may have this
+ * middleware file. `exists()` may answer `false` for a path it could not look
+ * up, so only a not-found answer counts as absent.
+ */
+async function mayHaveMiddleware(path: string, adapter: RuntimeAdapter): Promise<boolean> {
+  try {
+    await adapter.fs.stat(path);
+    return true;
+  } catch (error) {
+    if (isNotFoundError(error)) return false;
+    logger.warn("Project middleware could not be looked up", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return true;
+  }
+}
+
 export async function loadMiddlewareFile(
   projectDir: string,
   adapter: RuntimeAdapter,
   options: MiddlewareLoadOptions = {},
 ): Promise<MiddlewareFunction[]> {
   const middlewareFiles = ["middleware.ts", "middleware.js", "middleware.mjs"];
+  const allowHostExecution = isExplicitHostProjectCodeExecutionAllowed(options);
 
   for (const middlewareFile of middlewareFiles) {
     const middlewarePath = join(projectDir, middlewareFile);
-    if (!(await adapter.fs.exists(middlewarePath))) continue;
     // Shared runtimes may inspect project-scoped metadata to determine that no
     // middleware exists, but they must never read or evaluate a discovered
     // middleware module in the host process.
-    if (!isExplicitHostProjectCodeExecutionAllowed(options)) {
+    if (!allowHostExecution) {
+      if (!(await mayHaveMiddleware(middlewarePath, adapter))) continue;
       throw new ProjectMiddlewareHostExecutionDeniedError();
     }
+    if (!(await adapter.fs.exists(middlewarePath))) continue;
 
     try {
       logger.debug(`Loading ${middlewareFile}`);
