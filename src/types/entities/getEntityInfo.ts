@@ -97,6 +97,7 @@ interface CapturedEntityReadAuthority {
   readonly readDir?: CapturedMethod<[string], AsyncIterable<unknown>>;
   readonly resolveFile?: CapturedMethod<[string], Promise<string | null>>;
   readonly resolveEntityId?: CapturedMethod<[string], unknown>;
+  readonly stat?: CapturedMethod<[string], Promise<unknown>>;
 }
 
 /** @internal Cancellation-aware operations shared by framework entity resolvers. */
@@ -110,6 +111,15 @@ export interface EntityResolutionSession extends EntityResolutionGate {
   readonly hasResolveFile: boolean;
   resolveFile(path: string): Promise<string | null>;
   readDirectory(path: string): Promise<readonly EntityResolutionDirectoryEntry[]>;
+  /**
+   * Whether a file exists inside the root, from metadata alone. Absent where
+   * metadata cannot prove that because links may be resolved.
+   */
+  readonly fileExistsWithinRoot?: (
+    filePath: string,
+    rootDir: string,
+    virtualRoot?: string,
+  ) => Promise<boolean>;
   readEntityWithinRoot(
     filePath: string,
     rootDir: string,
@@ -425,6 +435,9 @@ function captureEntityReadAuthority(
     ? captureDataMethod<[string], Promise<string | null>>(fileSystem, "resolveFile")
     : undefined;
   const resolveEntityId = adapter ? captureEntityIdResolver(adapter) : undefined;
+  const stat = symlinkFree
+    ? captureDataMethod<[string], Promise<unknown>>(fileSystem, "stat")
+    : undefined;
 
   return Object.freeze({
     bounded,
@@ -433,6 +446,7 @@ function captureEntityReadAuthority(
     readDir,
     resolveFile,
     resolveEntityId,
+    stat,
   });
 }
 
@@ -607,7 +621,7 @@ export async function withEntityResolutionAdmission<T>(
   operation: (session: EntityResolutionSession) => Promise<T>,
 ): Promise<T> {
   const context = createResolutionContext(adapter, options);
-  const resolveFile = context.authority.resolveFile;
+  const { resolveFile, stat } = context.authority;
   const session: EntityResolutionSession = Object.freeze({
     throwIfCancelled: context.throwIfCancelled,
     awaitOperation: context.awaitOperation,
@@ -629,6 +643,24 @@ export async function withEntityResolutionAdmission<T>(
     readDirectory(path: string): Promise<readonly DirectoryEntry[]> {
       return readDirectoryEntries(path, context);
     },
+    fileExistsWithinRoot: stat && (async (
+      filePath: string,
+      rootDir: string,
+      virtualRoot = "",
+    ): Promise<boolean> => {
+      if (!isBoundedPath(filePath) || !isBoundedPath(rootDir) || !isBoundedPath(virtualRoot)) {
+        return false;
+      }
+      if (!isLexicallyWithinRoot(filePath, rootDir, virtualRoot)) return false;
+      try {
+        const info = await awaitResolution(context, () => stat.invoke(filePath));
+        return typeof info === "object" && info !== null &&
+          (info as { isFile?: unknown }).isFile === true;
+      } catch (error) {
+        if (isFileNotFoundError(error)) return false;
+        throw error;
+      }
+    }),
     readEntityWithinRoot(
       filePath: string,
       rootDir: string,

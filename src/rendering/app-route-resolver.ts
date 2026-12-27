@@ -36,13 +36,48 @@ const APP_PAGE_EXTENSION_PRIORITY = [
   ".js",
 ] as const;
 
-export async function getAppRouteEntity(
+/** What a lookup makes of one candidate page file; `null` moves on to the next. */
+type PageFileLoader<T> = (
+  filePath: string,
+  slug: string,
+  appRoot: string,
+  virtualRoot: string,
+  session: EntityResolutionSession,
+) => Promise<T | null>;
+
+export function getAppRouteEntity(
   projectDir: string,
   slug: string,
   adapter: RuntimeAdapter,
   appDirName = "app",
   options: EntityResolutionOptions = {},
 ): Promise<EntityInfo | null> {
+  return findAppRoutePage(projectDir, slug, adapter, appDirName, options, loadAppPage);
+}
+
+/**
+ * Whether an App Router page answers this slug. Walks the same candidates as
+ * `getAppRouteEntity`, but downloads no source where file metadata is enough.
+ */
+export async function appRouteExists(
+  projectDir: string,
+  slug: string,
+  adapter: RuntimeAdapter,
+  appDirName = "app",
+  options: EntityResolutionOptions = {},
+): Promise<boolean> {
+  return await findAppRoutePage(projectDir, slug, adapter, appDirName, options, checkAppPage) ===
+    true;
+}
+
+async function findAppRoutePage<T>(
+  projectDir: string,
+  slug: string,
+  adapter: RuntimeAdapter,
+  appDirName: string,
+  options: EntityResolutionOptions,
+  loadPage: PageFileLoader<T>,
+): Promise<T | null> {
   const normalizedSlug = normalizeRouteSlug(slug);
   const normalizedAppDir = normalizeProjectDirectory(appDirName);
   if (
@@ -64,6 +99,7 @@ export async function getAppRouteEntity(
         normalizedSlug,
         normalizedAppDir,
         session,
+        loadPage,
       );
       if (exactMatch) return exactMatch;
 
@@ -72,17 +108,19 @@ export async function getAppRouteEntity(
         normalizedSlug,
         normalizedAppDir,
         session,
+        loadPage,
       );
     },
   );
 }
 
-async function tryExactMatch(
+async function tryExactMatch<T>(
   appRoot: string,
   slug: string,
   virtualRoot: string,
   session: EntityResolutionSession,
-): Promise<EntityInfo | null> {
+  loadPage: PageFileLoader<T>,
+): Promise<T | null> {
   const base = slug === "" ? appRoot : join(appRoot, slug);
 
   if (session.hasResolveFile) {
@@ -90,7 +128,7 @@ async function tryExactMatch(
       const resolvedPath = await session.resolveFile(basePath);
       if (resolvedPath === null) continue;
 
-      const entity = await loadAppPage(
+      const entity = await loadPage(
         resolvedPath,
         slug,
         appRoot,
@@ -103,7 +141,7 @@ async function tryExactMatch(
   }
 
   for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
-    const entity = await loadAppPage(
+    const entity = await loadPage(
       `${base}/page${extension}`,
       slug,
       appRoot,
@@ -113,7 +151,7 @@ async function tryExactMatch(
     if (entity) return entity;
   }
   for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
-    const entity = await loadAppPage(
+    const entity = await loadPage(
       `${base}${extension}`,
       slug,
       appRoot,
@@ -126,12 +164,13 @@ async function tryExactMatch(
   return null;
 }
 
-async function tryDynamicMatch(
+async function tryDynamicMatch<T>(
   appRoot: string,
   slug: string,
   virtualRoot: string,
   session: EntityResolutionSession,
-): Promise<EntityInfo | null> {
+  loadPage: PageFileLoader<T>,
+): Promise<T | null> {
   const segments = slug === "" ? [] : slug.split("/");
   let currentDir = appRoot;
 
@@ -156,6 +195,7 @@ async function tryDynamicMatch(
     appRoot,
     virtualRoot,
     session,
+    loadPage,
   );
   if (directPage) return directPage;
 
@@ -167,6 +207,7 @@ async function tryDynamicMatch(
       appRoot,
       virtualRoot,
       session,
+      loadPage,
     );
   }
 
@@ -239,13 +280,14 @@ async function readDirectoryOrNull(
   }
 }
 
-async function loadPageFromDirectory(
+async function loadPageFromDirectory<T>(
   directory: string,
   slug: string,
   appRoot: string,
   virtualRoot: string,
   session: EntityResolutionSession,
-): Promise<EntityInfo | null> {
+  loadPage: PageFileLoader<T>,
+): Promise<T | null> {
   // Choose from the directory listing instead of probing each extension: an
   // adapter may answer a read for a missing extension with a sibling file,
   // which would label that file's source with the wrong extension.
@@ -258,7 +300,7 @@ async function loadPageFromDirectory(
   for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
     const fileName = `page${extension}`;
     if (!fileNames.has(fileName)) continue;
-    const entity = await loadAppPage(
+    const entity = await loadPage(
       join(directory, fileName),
       slug,
       appRoot,
@@ -268,6 +310,19 @@ async function loadPageFromDirectory(
     if (entity) return entity;
   }
   return null;
+}
+
+async function checkAppPage(
+  filePath: string,
+  slug: string,
+  appRoot: string,
+  virtualRoot: string,
+  session: EntityResolutionSession,
+): Promise<true | null> {
+  const exists = session.fileExistsWithinRoot
+    ? await session.fileExistsWithinRoot(filePath, appRoot, virtualRoot)
+    : await loadAppPage(filePath, slug, appRoot, virtualRoot, session) !== null;
+  return exists || null;
 }
 
 async function loadAppPage(
