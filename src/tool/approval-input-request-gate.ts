@@ -418,26 +418,9 @@ function createGate(
             body: privateJsonStringify({ attempt_id: attemptId }),
           }),
         );
-        if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
-        const answer = (body ?? {}) as { attempt_id?: unknown; code?: unknown; detail?: unknown };
-        if (response.ok) {
-          if (answer.attempt_id === attemptId) return;
-          throw INVALID_ARGUMENT.create({
-            detail: `The start of the approved ${toolName} call was not confirmed. It did not run.`,
-          });
-        }
-        if (
-          response.status === 404 && typeof answer.detail === "string" &&
-          apply(stringStartsWith, answer.detail, [ROUTE_NOT_FOUND])
-        ) return;
-        if (response.status === 409 && answer.code === "approval_already_started") {
-          throw INVALID_ARGUMENT.create({
-            detail:
-              `Another attempt already started the approved ${toolName} call, so it may already have run. ` +
-              "It was not run again. Check its effect before asking for it again.",
-          });
-        }
-        throw failure(response, body);
+        const refusal = startRefusal(toolName, attemptId, response, body);
+        if (refusal === undefined) return;
+        throw refusal === "failed" ? failure(response, body) : refusal;
       } catch (error) {
         if (signal?.aborted || !isRetryableFailure(error) || dateNow() > deadline) throw error;
         agentLogger.warn("Could not confirm the start of an approved tool call; retrying", {
@@ -882,6 +865,31 @@ class TransientApprovalFailure extends Error {
     );
     this.name = "TransientApprovalFailure";
   }
+}
+
+/** Why the platform's answer to a start keeps the approved call from running; undefined when it may run. */
+function startRefusal(
+  toolName: string,
+  attemptId: string,
+  response: Response,
+  body: unknown,
+): Error | "failed" | undefined {
+  if (isTransientStatus(response.status)) return new TransientApprovalFailure(response, body);
+  const answer = (body ?? {}) as { attempt_id?: unknown; code?: unknown; detail?: unknown };
+  if (response.ok) {
+    return answer.attempt_id === attemptId ? undefined : INVALID_ARGUMENT.create({
+      detail: `The start of the approved ${toolName} call was not confirmed. It did not run.`,
+    });
+  }
+  const routeMissing = response.status === 404 && typeof answer.detail === "string" &&
+    apply(stringStartsWith, answer.detail, [ROUTE_NOT_FOUND]) as boolean;
+  if (routeMissing) return undefined;
+  if (response.status !== 409 || answer.code !== "approval_already_started") return "failed";
+  return INVALID_ARGUMENT.create({
+    detail:
+      `Another attempt already started the approved ${toolName} call, so it may already have run. ` +
+      "It was not run again. Check its effect before asking for it again.",
+  });
 }
 
 /** The API refused to open a request because of the approvers the tool named. */

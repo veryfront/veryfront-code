@@ -14,6 +14,7 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
+import { confirmingStarts } from "#veryfront/tool/approval-gate.test-helpers.ts";
 
 const runId = "33333333-3333-4333-8333-333333333333";
 const receipt = {
@@ -83,7 +84,7 @@ describe("hosted payment and transaction label approval", () => {
         ...carrier,
         apiUrl,
         authToken: "synthetic-approval-parent",
-        fetch: (url, init) => {
+        fetch: confirmingStarts((url, init) => {
           if (String(url).endsWith("/approval-requirements")) {
             return Promise.resolve(Response.json({ data: [] }));
           }
@@ -97,7 +98,7 @@ describe("hosted payment and transaction label approval", () => {
             status: "submitted",
             response: { values: { decision: "approve" }, actor: { type: "human", id: "checker" } },
           }, { status: 201 }));
-        },
+        }),
       });
       const gate = getHostedToolApprovalCapability(carrier, carrier.runId)!;
       const baseUrl = scenario === "custom endpoint" ? "https://elsewhere.test" : apiUrl;

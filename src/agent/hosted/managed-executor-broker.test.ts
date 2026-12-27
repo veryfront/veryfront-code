@@ -71,6 +71,7 @@ import type { ChatUiMessage } from "#veryfront/chat/types.ts";
 import type { AgentRuntimeMessage } from "#veryfront/agent/runtime/message-adapter.ts";
 import { bindToolResultSequence } from "#veryfront/runtime/tool-result-sequence.ts";
 import { getManagedToolResultFence } from "./managed-tool-result-fence.ts";
+import { confirmingStarts } from "#veryfront/tool/approval-gate.test-helpers.ts";
 
 const modelId = "veryfront-cloud/openai/synthetic";
 const owner = { scopeKind: "project" as const, projectId: "11111111-1111-4111-8111-111111111111" };
@@ -2226,7 +2227,7 @@ describe("broker-local trusted runtime", () => {
         runId: "run-1",
         apiUrl: "https://approval.example.test",
         authToken: "synthetic-private-approval-token",
-        fetch: ((url, init) => {
+        fetch: confirmingStarts((url, init) => {
           if (String(url).endsWith("/approval-requirements")) {
             return Promise.resolve(Response.json({ data: [] }));
           }
@@ -2251,7 +2252,7 @@ describe("broker-local trusted runtime", () => {
               },
             }, { status: 201 }),
           );
-        }) as typeof fetch,
+        }),
       });
       const approvalChunks = await drainTrustedFixture(f);
       assertEquals(requests, 1, JSON.stringify(approvalChunks));

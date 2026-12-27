@@ -20,6 +20,7 @@ import type {
   ExecutorRuntimeFacades,
   ExecutorRuntimePreparationGrant,
 } from "#veryfront/agent/hosted/executor-runtime-prepare.ts";
+import { confirmingStarts } from "#veryfront/tool/approval-gate.test-helpers.ts";
 
 const binding = {
   allocationId: "synthetic-allocation",
@@ -240,7 +241,7 @@ async function fixture(options: {
       authToken: "synthetic-host-only-approval",
       runId: context.runId,
       signal: lifetime.signal,
-      fetch: (url, init) => {
+      fetch: confirmingStarts((url, init) => {
         assertEquals(
           new Headers(init?.headers).get("authorization"),
           "Bearer synthetic-host-only-approval",
@@ -264,7 +265,7 @@ async function fixture(options: {
             actor: { type: "human", id: "checker" },
           },
         }, { status: 201 }));
-      },
+      }),
     });
   }
   const owner = createTrustedRuntimePreparation(preparationInput);
