@@ -2516,13 +2516,11 @@ it("recovers stale branch files with other extensions and directories through se
       createMockClient({
         searchFiles: (path: string) => {
           searches.push(path);
-          return Promise.resolve(
-            path === "pages/api/*"
-              ? [{ path: "pages/api/example.ts" }]
-              : path === "middleware.mjs"
-              ? [{ path }]
-              : [],
-          );
+          if (path === "pages/api/*") {
+            return Promise.resolve([{ path: "pages/api/example.ts" }]);
+          }
+          if (path === "middleware.mjs") return Promise.resolve([{ path }]);
+          return Promise.resolve([]);
         },
       }),
       new PathNormalizer(),

@@ -66,13 +66,15 @@ export class ApiHandlerWrapper extends BaseHandler {
   }
 
   initialize(): Promise<void> {
-    return this.initPromise ??= getApiHandler({
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = getApiHandler({
       projectDir: this.projectDir,
       adapter: this.adapter,
     } as HandlerContext).then(() => {}, (error) => {
       if (error instanceof DiscoveryUnavailableError) this.initPromise = null;
       throw error;
     });
+    return this.initPromise;
   }
 
   async prepareFrameworkOwnedPreflight(req: Request, ctx: HandlerContext): Promise<boolean> {
