@@ -75,6 +75,10 @@ function toJsonRecord(value: unknown): Record<string, JsonValue> {
   return toJson(value) as Record<string, JsonValue>;
 }
 
+function toOptionalJsonRecord(value: unknown): Record<string, JsonValue> | undefined {
+  return value === undefined ? undefined : toJsonRecord(value);
+}
+
 function describeTool(tool: Tool): WorkerAgentToolDescription {
   const definition = toolToProviderDefinition(tool);
   const generatedId = tool.__veryfrontGeneratedId;
@@ -86,33 +90,28 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
     else approval = toJsonRecord(tool.approval);
   }
   if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
+  // The answer travels as JSON, which leaves out what is undefined.
   return {
-    ...(hasOwnId ? { id: tool.id } : {}),
+    id: hasOwnId ? tool.id : undefined,
     description: tool.description ?? "",
     parameters: toJsonRecord(definition.parameters),
-    ...(definition.outputSchema ? { outputSchema: toJsonRecord(definition.outputSchema) } : {}),
-    ...(definition.discovery ? { discovery: toJsonRecord(definition.discovery) } : {}),
-    ...(definition.display ? { display: toJsonRecord(definition.display) } : {}),
-    ...(tool.mcp ? { mcp: toJsonRecord(tool.mcp) } : {}),
-    ...(tool.sensitiveArguments ? { sensitiveArguments: [...tool.sensitiveArguments] } : {}),
-    ...(tool.env
-      ? { env: tool.env.map(({ name, required, secret }) => ({ name, required, secret })) }
-      : {}),
-    ...(tool.delegatedIntegrationTools
-      ? { delegatedIntegrationTools: [...tool.delegatedIntegrationTools] }
-      : {}),
-    ...(tool.delegatedPlatformTools
-      ? { delegatedPlatformTools: [...tool.delegatedPlatformTools] }
-      : {}),
-    ...(approval ? { approval } : {}),
+    outputSchema: toOptionalJsonRecord(definition.outputSchema),
+    discovery: toOptionalJsonRecord(definition.discovery),
+    display: toOptionalJsonRecord(definition.display),
+    mcp: toOptionalJsonRecord(tool.mcp),
+    sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
+    env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
+    delegatedIntegrationTools: tool.delegatedIntegrationTools &&
+      [...tool.delegatedIntegrationTools],
+    delegatedPlatformTools: tool.delegatedPlatformTools && [...tool.delegatedPlatformTools],
+    approval,
     unsupported,
   };
 }
 
-function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
-  const settings = getAgentExecutionConfig(agent.config);
+/** The agent's settings that have a JSON form, and the names of those that have none. */
+function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) {
   const config: Record<string, JsonValue> = {};
-  const inlineTools: Record<string, WorkerAgentToolDescription> = {};
   const unsupported: string[] = [];
   for (const [key, value] of objectEntries(settings)) {
     if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
@@ -123,6 +122,13 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
       unsupported.push(key);
     }
   }
+  return { config, unsupported };
+}
+
+function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
+  const settings = getAgentExecutionConfig(agent.config);
+  const { config, unsupported } = describeSettings(settings);
+  const inlineTools: Record<string, WorkerAgentToolDescription> = {};
 
   const systemFunction = typeof settings.system === "function";
   if (!systemFunction && settings.system !== undefined) config.system = toJson(settings.system);
@@ -134,6 +140,7 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
     for (const [name, value] of objectEntries(settings.tools)) {
       if (isTool(value)) inlineTools[name] = describeTool(value);
       else if (typeof value === "boolean") selected[name] = value;
+      else unsupported.push(`tools.${name}`);
     }
     config.tools = selected;
   }

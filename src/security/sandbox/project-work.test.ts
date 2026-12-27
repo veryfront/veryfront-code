@@ -41,8 +41,9 @@ const PROJECT_SOURCE = `
     await new Promise((resolve) => setTimeout(resolve, 600));
     return "finished";
   });
-  export const publishes = tool(async (_input, context) => {
+  export const publishes = tool(async (input, context) => {
     for (let index = 0; index < 40; index++) context.publishDataEvent({ type: "step", index });
+    if (input.query === "fail") throw new Error("failed after publishing");
     return "finished";
   });
   export const fails = tool(async () => { throw new TypeError("no such record"); });
@@ -213,6 +214,14 @@ workerSuite("project work in a project worker", () => {
       },
     });
     assertEquals([result, delivered], ["finished", 40]);
+    const failing = callRequest("publishes");
+    failing.input = failing.input.replace('"query":"a"', '"query":"fail"');
+    const response = await running.execute(failing, {
+      hostServices: {
+        "agent-tool-data-event": () => Promise.resolve(void delivered++),
+      },
+    });
+    assertEquals([response.type, delivered], ["error", 80]);
   });
 
   it("keeps other calls when a module fails to load", async () => {
@@ -222,6 +231,18 @@ workerSuite("project work in a project worker", () => {
     assert(response.type === "error");
     assertEquals([response.error.message, response.moduleFailed], ["cannot load", true]);
     assertEquals(await other, "finished");
+  });
+
+  it("loads a failed module afresh once the worker's other calls are done", async () => {
+    const { pool, workers } = startPool();
+    const run = (request: RunWorkRequest) => pool.execute("scope-a", ["/tmp"], request);
+    const other = run(callRequest("waits"));
+    const broken = await run(callRequest("echo", { module: BROKEN_MODULE }));
+    assertEquals([broken.type, workers[0]!.status], ["error", "busy"]);
+    assertEquals((await other).type, "work-result");
+    assertEquals(workers[0]!.status, "terminated");
+    assertEquals((await run(callRequest("echo"))).type, "work-result");
+    assertEquals(workers.length, 2);
   });
 
   it("replaces a worker whose cancelled code goes on, once its other calls are done", async () => {

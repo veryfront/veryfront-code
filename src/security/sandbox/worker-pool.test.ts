@@ -1393,25 +1393,20 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
   });
 
   it("starts queued work on a successor when its worker is retired meanwhile", async () => {
-    const controlled = createControlledPool({
-      maxActiveRequestsPerProject: 2,
-      maxConcurrentRequestsPerWorker: 2,
-      maxQueuedRequestsPerProject: 1,
-    });
+    const controlled = createControlledPool({ maxQueuedRequestsPerProject: 1 });
     pool = controlled.pool;
-    const run = (id: string) => pool.execute("scope-a", ["/tmp"], makeWorkRequest(id));
+    const running = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"));
+    const queued = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-2"));
+    assertEquals(controlled.workers.size, 1);
 
-    const running = [run("a-1"), run("a-2")];
-    const queued = run("a-3");
-    const workerA = latestWorker(controlled.workers, "scope-a");
     pool.evictWorker("scope-a");
-    workerA.complete("a-1");
     for (let turn = 0; turn < 20; turn++) await Promise.resolve();
     const successor = [...controlled.workers.values()][1]![0]!;
-    assertEquals(successor.requests.map((request) => request.id), ["a-3"]);
-    successor.complete("a-3");
-    workerA.complete("a-2");
-    await Promise.all([...running, queued]);
+    assertEquals(successor.requests.map((request) => request.id), ["a-2"]);
+    successor.complete("a-2");
+    await queued;
+    latestWorker(controlled.workers, "scope-a").complete("a-1");
+    await running;
   });
 
   it("moves work to a successor when its worker is full of modules", async () => {

@@ -452,6 +452,8 @@ interface PoolEntry {
   activeRequests: number;
   /** Active requests that were cancelled and whose project code did not stop in time. */
   overdueRequests: number;
+  /** A module failed to load. The worker keeps that failure, so it is replaced once idle. */
+  moduleFailed: boolean;
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
@@ -1197,6 +1199,7 @@ export class WorkerPool {
       rendererModuleUrl,
       activeRequests: 0,
       overdueRequests: 0,
+      moduleFailed: false,
       retirementRequested: false,
       releaseIdleListener: () => {},
       shutdown: null,
@@ -1488,7 +1491,7 @@ export class WorkerPool {
    */
   evictWorker(projectId: string): void {
     this.markQueuedForRetirement((workerKey) => callerWorkerKey(workerKey) === projectId);
-    for (const [workerKey, entry] of [...this.pool.entries()]) {
+    for (const [workerKey, entry] of [...this.pool]) {
       if (callerWorkerKey(workerKey) !== projectId) continue;
       if (this.pool.get(workerKey) === entry) this.requestRetirement(workerKey, entry, "explicit");
     }
@@ -2396,10 +2399,7 @@ export class WorkerPool {
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
-      // Alone on its worker, a failed module gets a fresh worker for its next use.
-      if (response.type === "error" && response.moduleFailed && entry.activeRequests === 1) {
-        this.requestRetirement(projectId, entry, "module_failed");
-      }
+      if (response.type === "error" && response.moduleFailed) entry.moduleFailed = true;
       if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
     } finally {
@@ -2614,6 +2614,11 @@ export class WorkerPool {
       return;
     }
 
+    if (entry.moduleFailed && entry.activeRequests === 0) {
+      this.requestRetirement(projectId, entry, "module_failed");
+      return;
+    }
+
     if (entry.retirementRequested) {
       this.tryFinalizeRetirement(projectId, entry);
     }
@@ -2642,6 +2647,8 @@ export class WorkerPool {
         reason,
         pending: this.isBusy(entry),
       });
+      // Work that waited for this worker can start on a successor now.
+      if (this.queue.length > 0) queueMicrotask(() => this.pumpQueue());
     }
 
     this.tryFinalizeRetirement(projectId, entry);

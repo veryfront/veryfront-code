@@ -883,7 +883,7 @@ export class ProjectWorker {
           );
         }
         this.assertReadScopeGenerationConfined();
-        if (this.pending.has(requestId)) {
+        if (this.pending.has(requestId) || this.lingeringWork.has(requestId)) {
           return Promise.reject(UNKNOWN_ERROR.create({ detail: "Duplicate worker request id" }));
         }
         if (request.type === "render-ssr" && request.delivery !== "string") {

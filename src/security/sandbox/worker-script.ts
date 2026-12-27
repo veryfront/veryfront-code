@@ -4164,12 +4164,14 @@ function handleRouteControlMessage(type: "route-stream-credit" | "route-cancel",
   }
 }
 
-/** Load the framework's handler for one kind of work. A worker loads only the kinds it runs. */
-async function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {
-  switch (kind) {
-    case "agent":
-      return (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork;
-  }
+/** The framework's handlers. A worker loads only those for the kinds of work it runs. */
+const WORK_HANDLERS: Record<ProjectWorkKind, () => Promise<ProjectWorkHandler>> = {
+  agent: async () =>
+    (await import("#veryfront/agent/hosted/worker-agent-work.ts")).runWorkerAgentWork,
+};
+
+function loadWorkHandler(kind: ProjectWorkKind): Promise<ProjectWorkHandler> {
+  return WORK_HANDLERS[kind]();
 }
 
 /** Run one work request until it ends or the host cancels it. */
@@ -4191,14 +4193,18 @@ async function handleRunWork(
         kind: "page",
       });
       if (running.cancelled) throw new NativeError("The request was cancelled");
-      const output = await handler({
-        module,
-        moduleId: request.module.sha256,
-        input: jsonParse(request.input),
-        signal,
-      });
-      // Host calls the work started without waiting for them still belong to it.
-      await settleWorkerRequestHolds();
+      let output: unknown;
+      try {
+        output = await handler({
+          module,
+          moduleId: request.module.sha256,
+          input: jsonParse(request.input),
+          signal,
+        });
+      } finally {
+        // Host calls the work started without waiting for them still belong to it.
+        await settleWorkerRequestHolds();
+      }
       const text = jsonStringify(output) ?? "null";
       if (byteLengthOf(encodeUtf8(text)) > MAX_PROJECT_WORK_JSON_BYTES) {
         throw new NativeError("Project work returned more than the worker limit");
@@ -4228,22 +4234,22 @@ async function processRunWorkRequest(
   const signal = apply(abortControllerSignalGetter, running.abort, []) as AbortSignal;
   let ended = false;
   let reportEnd: WorkerWorkSettled | undefined;
+  const onEnd = (): void => {
+    ended = true;
+    if (reportEnd) sendControlMessage(reportEnd);
+  };
+  const start = (): Promise<string | undefined> => {
+    stopRouteRequestInThisContext(running);
+    const work = handleRunWork(request, running, signal);
+    apply(promiseThen, work, [onEnd, onEnd]);
+    return untilCancelled(work, signal);
+  };
   const output = await runWithQueuedWorkerHostCalls(
     request.id,
     () =>
       runWithWorkerConsole(
         request.id,
-        () =>
-          runWithWorkerSourceIntegrationPolicy(request.sourceIntegrationPolicy, () => {
-            stopRouteRequestInThisContext(running);
-            const work = handleRunWork(request, running, signal);
-            const onEnd = (): void => {
-              ended = true;
-              if (reportEnd) sendControlMessage(reportEnd);
-            };
-            apply(promiseThen, work, [onEnd, onEnd]);
-            return untilCancelled(work, signal);
-          }),
+        () => runWithWorkerSourceIntegrationPolicy(request.sourceIntegrationPolicy, start),
         request.consoleLevelMask,
       ),
   );
