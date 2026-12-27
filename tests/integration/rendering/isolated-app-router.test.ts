@@ -335,6 +335,11 @@ export default function Page() { return <p>{Object.keys(framework).length}</p>; 
       shared: `import { read } from "../../lib/env.ts";
 export default function Page() { return <p>{read("GREETING")}</p>; }
 `,
+      config: `import { defineConfigWithEnv } from "veryfront";
+export default function Page() {
+  return <p>{defineConfigWithEnv((title) => ({ title })).title}</p>;
+}
+`,
     };
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
@@ -352,7 +357,8 @@ export default function Page() { return <p>{typeof framework.redirect} {typeof n
           isLocalProject: false,
         });
         assert(answer.kind === "overloaded", `${slug}: ${answer.kind}`);
-        assertStringIncludes(answer.error.message, 'the import "getEnv" of "veryfront"');
+        const name = slug === "config" ? "defineConfigWithEnv" : "getEnv";
+        assertStringIncludes(answer.error.message, `the import "${name}" of "veryfront"`);
       }
       assertStringIncludes(
         await render(projectDir, "unused", true),
