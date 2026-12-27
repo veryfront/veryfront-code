@@ -26,8 +26,20 @@ export interface ProjectSourceSnapshot {
   read(path: string): Promise<ProjectSourceFile>;
   readTextFile(path: string): Promise<string>;
   readTextFileWithinLimit(path: string, maximumBytes: number, label: string): Promise<string>;
-  /** Whether a read failed for another reason than that the file does not exist. */
+  /** Whether a read failed for another reason than that no such file exists. */
   hasFailedRead(): boolean;
+}
+
+/** Whether the path names a directory, which an import can do by mistake. */
+function isDirectoryError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    if (current.name === "IsADirectory" || (current as { code?: unknown }).code === "EISDIR") {
+      return true;
+    }
+    current = current.cause;
+  }
+  return false;
 }
 
 const unreadableSourceErrors = new WeakSet<object>();
@@ -142,7 +154,7 @@ export async function createProjectSourceSnapshot(
     try {
       return await read();
     } catch (error) {
-      if (!isNotFoundError(error)) failedRead = true;
+      if (!isNotFoundError(error) && !isDirectoryError(error)) failedRead = true;
       throw error;
     }
   }
@@ -193,7 +205,12 @@ export async function createProjectSourceSnapshot(
         readPath,
         maximumBytes,
         label,
-      ).then((result) => result.content);
+      ).then((result) => result.content, (error) => {
+        // The reader names the label when it does not accept the contents. A
+        // network failure can be a TypeError too.
+        if (error instanceof TypeError && error.message.startsWith(label)) throw error;
+        return recordFailure(() => Promise.reject(error));
+      });
       snapshots.set(readPath, contents);
       try {
         return await contents;
