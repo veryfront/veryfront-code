@@ -342,7 +342,7 @@ export async function discoverAll(config: DiscoveryConfig): Promise<DiscoveryRes
     fsAdapter: config.fsAdapter,
     cacheNamespace: config.cacheNamespace,
     baseDir,
-    allowHostProjectCodeExecution: hostExecutionAllowed,
+    ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
     ...(config.loadAgentModule ? { loadAgentModule: config.loadAgentModule } : {}),
     assertCurrent: config.assertCurrent,
   };

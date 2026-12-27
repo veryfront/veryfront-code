@@ -410,7 +410,8 @@ export async function ensureProjectDiscovery(
           cacheNamespace,
           config: ctx.config,
           fsAdapter: ctx.adapter.fs,
-          allowHostProjectCodeExecution: hostExecutionAllowed,
+          // The requiresIsolatedProjectRuntime guard at the top of this function decides it.
+          ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
         });
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
