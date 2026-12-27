@@ -98,11 +98,15 @@ function request(path: string, init: RequestInit = {}): Promise<Response> {
   });
 }
 
-async function assertUnavailable(path: string, init?: RequestInit): Promise<void> {
+async function assertUnavailable(
+  path: string,
+  init?: RequestInit,
+  detail = "project-execution-unavailable",
+): Promise<void> {
   const response = await request(path, init);
   const body = await response.text();
   assertEquals(response.status, 503, `${path}: ${body}`);
-  assert(body.includes("project-execution-unavailable"), body);
+  assert(body.includes("project-execution-unavailable") && body.includes(detail), body);
 }
 
 function assertHostLoadedNothing(): void {
@@ -134,7 +138,7 @@ try {
       await missing.body?.cancel();
       assertEquals(missing.status, 404);
 
-      await assertUnavailable("/about");
+      await assertUnavailable("/about", {}, "runs only a project's API routes");
       assertHostLoadedNothing();
       break;
     }
@@ -158,6 +162,27 @@ try {
     case "middleware": {
       await assertUnavailable("/api/where");
       await assertUnavailable("/api/where", { method: "OPTIONS" });
+
+      // Like the hosted adapter, `exists` hides a lookup that failed.
+      const { exists, stat } = adapter.fs;
+      const isMiddleware = (path: string) => path.includes("/middleware.");
+      adapter.fs.exists = (path) =>
+        isMiddleware(path) ? Promise.resolve(false) : exists.call(adapter.fs, path);
+      adapter.fs.stat = (path) =>
+        isMiddleware(path)
+          ? Promise.reject(new Error("source unavailable"))
+          : stat.call(adapter.fs, path);
+      await assertUnavailable("/api/where");
+      Object.assign(adapter.fs, { exists, stat });
+      await assertUnavailable("/api/where");
+
+      // The control: only the middleware kept the route from the runner.
+      adapter.fs.files.delete(`${projectDir}/middleware.ts`);
+      adapter.fs.files.delete("middleware.ts");
+      const response = await request("/api/where");
+      const body = await response.text();
+      assertEquals(response.status, 200, body);
+      assertNotEquals(JSON.parse(body).pid, Deno.pid);
       assertHostLoadedNothing();
       break;
     }
