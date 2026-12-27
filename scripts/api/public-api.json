@@ -307,6 +307,9 @@
     "./extensions/eval": {
       "status": "beta"
     },
+    "./extensions/ext-eval-report-mlflow": {
+      "status": "beta"
+    },
     "./extensions/parser": {
       "status": "beta"
     },

@@ -497,6 +497,134 @@ it("capability phrase search orders all four match ranks before name tie-breakin
   );
 });
 
+it("ranks the complete namespaced action ahead of deferred extensions in both search modes", () => {
+  const actions = {
+    get_agent: "get_agent_capabilities",
+    get_run: "get_run_event",
+    get_file: "get_file_chunk",
+  };
+  for (const [action, extension] of Object.entries(actions)) {
+    const core = definition(`veryfront__${action}`, "Core reader");
+    const related = definition(`veryfront__${extension}`, "Related reader");
+    const query = action.replace("_", " ");
+    for (const authorized of [[related], [related, core]]) {
+      const input = { query, authorized, available: [core] };
+      const state = createToolExposureState();
+      const first = searchToolExposureMetadata(input).matches[0];
+      assertEquals(first?.name, core.name);
+      assertEquals(first?.status, "available");
+      assertEquals(searchToolExposure({ ...input, state }).matches.map((m) => m.name), [core.name]);
+      assertEquals(state.loadedToolNames.size, 0);
+    }
+  }
+});
+
+it("ranks action suffixes and prefixes before incidental name matches across apps", () => {
+  const authorized = [
+    definition("alpha__bulk_send_message", "Batch"),
+    definition("beta__send_message_later", "Schedule"),
+    definition("zeta__send_message", "Send now"),
+  ];
+  assertEquals(searchCatalog(authorized, "send message"), [
+    "zeta__send_message",
+    "beta__send_message_later",
+    "alpha__bulk_send_message",
+  ]);
+  assertEquals(searchCatalog(authorized, "alpha__send_message"), []);
+});
+
+it("keeps a parameter phrase from hiding a tool that names the requested capability", () => {
+  const authorized = [
+    definition("archive", "Archive an export", "Example label: list members"),
+    definition("veryfront__list_project_members", "Read the project roster"),
+  ];
+  const query = "list members";
+  const expected = ["veryfront__list_project_members", "archive"];
+  assertEquals(searchCatalog(authorized, query), expected);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+    expected,
+  );
+});
+
+it("loads a matching capability even when a visible tool mentions the phrase in a parameter", () => {
+  const state = createToolExposureState();
+  const result = searchToolExposure({
+    query: "list members",
+    available: [definition("archive", "Archive an export", "Example label: list members")],
+    authorized: [definition("veryfront__list_project_members", "Read the project roster")],
+    state,
+  });
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], ["veryfront__list_project_members"]);
+});
+
+it("ranks focused descriptions above verbose matches and rewards repeated query terms", () => {
+  const authorized = [
+    definition("a_reader", "Find messages for a team in a mailbox with optional filters by label"),
+    definition("b_reader", "Find messages by mailbox"),
+    definition("z_reader", "Mailbox messages by mailbox"),
+  ];
+  assertEquals(searchCatalog(authorized, "messages mailbox"), ["z_reader", "b_reader", "a_reader"]);
+});
+
+for (
+  const [query, visible, deferred] of [
+    [
+      "calendar event create",
+      definition("veryfront__create_event", "Make an entry in calendar"),
+      definition("gcal__create_event_with_guests", "Make an entry in calendar with guests"),
+    ],
+    [
+      "messages mailbox",
+      definition("a_reader", "Find messages by mailbox"),
+      definition("z_reader", "Find messages in any mailbox with filters"),
+    ],
+    [
+      "send message",
+      definition("veryfront__send_message_draft", "Prepare a draft"),
+      definition("slack__bulk_send_message", "Send in bulk"),
+    ],
+    [
+      "search",
+      definition("veryfront__search_docs", "Find documentation"),
+      definition("gmail__email_search", "Find email"),
+    ],
+  ] as const
+) {
+  it(`keeps an equally relevant deferred action loadable for "${query}"`, () => {
+    const input = { query, available: [visible], authorized: [deferred] };
+    const state = createToolExposureState();
+    assertEquals(searchToolExposureMetadata(input).matches.map((m) => m.name), [
+      visible.name,
+      deferred.name,
+    ]);
+    assertEquals(searchToolExposure({ ...input, state }).loadedCount, 1);
+    assertEquals([...state.loadedToolNames], [deferred.name]);
+  });
+}
+
+it("keeps a long capability description ahead of an incidental parameter match", () => {
+  const authorized = [
+    definition("archive", "Save", "Mailbox label"),
+    definition("reader", "Read a mailbox " + "with optional filters ".repeat(12)),
+    definition("draft", "Write"),
+    definition("sender", "Send"),
+    definition("deleter", "Delete"),
+  ];
+  const query = "mailbox quota";
+  assertEquals(searchCatalog(authorized, query), ["reader", "archive"]);
+  assertEquals(searchToolExposureMetadata({ query, authorized }).matches[0]?.name, "reader");
+  const result = searchToolExposure({
+    query,
+    authorized,
+    available: [authorized[1]!],
+    state: createToolExposureState(),
+  });
+  assertEquals(result.matches.map((m) => m.name), ["reader"]);
+  assertEquals(result.loadedCount, 0);
+});
+
 it("tool search normalizes ASCII case and underscores as spaces", () => {
   assertEquals(
     searchToolExposure({
@@ -2909,4 +3037,10 @@ it("does not suggest a resource shadowed by a visible definition of the same nam
   });
   assertEquals(result.miss, true);
   assertEquals(Object.hasOwn(result, "suggestedGroup"), false);
+});
+
+it("fits the list query guidance and search contract within the startup budget", () => {
+  const search = createToolSearchDefinition();
+  assert(JSON.stringify(search).length <= 1800);
+  assert(search.description.includes("list only"));
 });

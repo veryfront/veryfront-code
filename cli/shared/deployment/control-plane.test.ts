@@ -208,7 +208,7 @@ describe("createHttpDeployControlPlane", () => {
     );
   });
 
-  it("reads environment pages until the named environment is found", async () => {
+  it("sends the exact environment name on every page", async () => {
     const requests: Array<{ path: string; params?: Record<string, string> }> = [];
     const controlPlane = createHttpDeployControlPlane(
       config,
@@ -241,10 +241,10 @@ describe("createHttpDeployControlPlane", () => {
       projectId: "project-1",
     });
     assertEquals(requests, [
-      { path: "/projects/project-1/environments", params: { limit: "100" } },
+      { path: "/projects/project-1/environments", params: { limit: "100", name: "production" } },
       {
         path: "/projects/project-1/environments",
-        params: { limit: "100", cursor: "cursor-2" },
+        params: { limit: "100", name: "production", cursor: "cursor-2" },
       },
     ]);
   });
@@ -325,14 +325,14 @@ describe("createHttpDeployControlPlane", () => {
 });
 
 describe("createHttpDeployControlPlane environments", () => {
-  it("finds the named environment among others and normalizes it", async () => {
+  it("matches case exactly when the API ignores the name filter", async () => {
     const controlPlane = createHttpDeployControlPlane(
       config,
       mockClientReturning({
         get: () =>
           Promise.resolve({
             data: [
-              { id: "env-1", name: "production", protected: true },
+              { id: "env-1", name: "Staging", protected: true },
               { id: "env-2", name: "staging", protected: false },
             ],
             page_info: {},
@@ -345,6 +345,50 @@ describe("createHttpDeployControlPlane environments", () => {
       name: "staging",
       protected: false,
     });
+  });
+
+  it("rejects two exact matches across pages instead of picking the first", async () => {
+    const controlPlane = createHttpDeployControlPlane(
+      config,
+      mockClientReturning({
+        get: (_path, params) =>
+          Promise.resolve(
+            params?.cursor ? { data: [{ id: "env-2", name: "staging", protected: true }] } : {
+              data: [{ id: "env-1", name: "staging", protected: false }],
+              page_info: { next: "cursor-2" },
+            },
+          ),
+      }),
+    );
+
+    await assertRejects(
+      () => controlPlane.getEnvironment("my-project", "staging"),
+      Error,
+      'Found 2 environments named "staging"',
+    );
+  });
+
+  it("counts every exact match even after the name is already ambiguous", async () => {
+    const controlPlane = createHttpDeployControlPlane(
+      config,
+      mockClientReturning({
+        get: (_path, params) =>
+          Promise.resolve(
+            params?.cursor
+              ? { data: [{ id: "env-3", name: "staging" }, { id: "env-4", name: "Staging" }] }
+              : {
+                data: [{ id: "env-1", name: "staging" }, { id: "env-2", name: "staging" }],
+                page_info: { next: "cursor-2" },
+              },
+          ),
+      }),
+    );
+
+    await assertRejects(
+      () => controlPlane.getEnvironment("my-project", "staging"),
+      Error,
+      'Found 3 environments named "staging"',
+    );
   });
 
   it("returns null when the named environment does not exist", async () => {

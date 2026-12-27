@@ -58,6 +58,7 @@ import {
 } from "./child-fork-runtime-start.ts";
 import { prepareDefaultHostedChildForkSandboxToolSources } from "./child-fork-tool-sources.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { executeHostedChildForkToolInput } from "./child-fork-execution-runner.ts";
 import { createHostedChildInvokeTool } from "./child-invoke-tool.ts";
 import {
@@ -733,6 +734,7 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
     toolCallId: string;
     abortSignal?: AbortSignal;
     sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
+    requestToolApproval?: ToolExecutionContext["requestToolApproval"];
   },
   runtimeOptions: {
     childAgentId: string;
@@ -862,7 +864,11 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       logger: options.logger,
       pendingToolLogWriter: options.logger,
       writeLog: writeHostedChildExecutionLog,
-      startRuntime: options.startRuntime ?? startHostedChildForkRuntimeWithHostTools,
+      // The child's calls follow the account rules of the run that delegates to it.
+      startRuntime: (startInput) =>
+        (options.startRuntime ?? startHostedChildForkRuntimeWithHostTools)(
+          inheritAccountApprovalRules(startInput, execution.requestToolApproval),
+        ),
       shouldRethrowError: options.shouldRethrowError,
       instrumentation,
       sourceIntegrationPolicy: execution.sourceIntegrationPolicy,
@@ -1066,6 +1072,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
               toolCallId,
               abortSignal: runtimeOptions.abortSignal ?? abortSignal,
               sourceIntegrationPolicy,
+              requestToolApproval: executionContext?.requestToolApproval,
             },
             {
               childAgentId,

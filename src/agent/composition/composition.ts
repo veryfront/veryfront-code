@@ -31,6 +31,7 @@ import { ProjectScopedRegistryManager } from "#veryfront/registry/project-scoped
 import { getAgentToolInputSchema } from "../schemas/index.ts";
 import { getRuntimeSourceIntegrationPolicyFromContext } from "../runtime/runtime-tool-config.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { accountRulesOnlyGate } from "#veryfront/tool/account-approval-rules.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { streamDataStreamEvents } from "../streaming/data-stream.ts";
 import {
@@ -58,6 +59,15 @@ function buildAdmittedChildStreamContext(
   streamContext.runId = runId;
   streamContext.runIdBindsToolAuthorization = true;
   return streamContext;
+}
+
+/** A child without a run of its own cannot ask for approval, but its calls follow the parent's account rules. */
+function unadmittedChildStreamContext(
+  context: ToolExecutionContext | undefined,
+): Record<string, unknown> | undefined {
+  const parentGate = context?.requestToolApproval;
+  const requestToolApproval = parentGate && accountRulesOnlyGate(parentGate);
+  return requestToolApproval ? { requestToolApproval } : undefined;
 }
 
 /** Agent as tool helper. */
@@ -125,7 +135,7 @@ async function runAgentAsStreamingTool(
       const childRunId = control?.runId ?? privateRuntime?.runId;
       const streamContext = childRunId
         ? buildAdmittedChildStreamContext(context, childRunId)
-        : undefined;
+        : unadmittedChildStreamContext(context);
       const streamInput = {
         input,
         ...(streamContext ? { context: streamContext } : {}),

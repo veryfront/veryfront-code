@@ -1,4 +1,5 @@
 import type { HostToolTraceRunner } from "#veryfront/tool/tracing.ts";
+import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import {
   currentPlatformToolName,
   renamedPlatformToolNameCounterpart,
@@ -521,7 +522,7 @@ function createRunCachedHostedProjectRemoteToolSource(
           activeProjectId: inputExecution.activeProjectId,
           activeBranchId: inputExecution.activeBranchId,
           error,
-        })
+        }) && await accountRulesAllowFallback(inputExecution.context, retryToolName)
       ) {
         return await executeRetryTool(inputExecution);
       }
@@ -598,7 +599,7 @@ function createRunCachedHostedProjectRemoteToolSource(
           activeProjectId,
           activeBranchId,
           error: result,
-        })
+        }) && await accountRulesAllowFallback(context, retryToolName)
       ) {
         result = await executeRetryTool({
           toolInput: trustedToolInput,
@@ -791,13 +792,13 @@ function createHostedProjectRemoteToolSourceFromConfig(
     },
     { getSourceProjectId: input.getProjectId },
     traceRemoteTools,
-    resolveVisibility && (async (projectId, context) => {
+    resolveVisibility && (async (projectId, context, prepareCatalog) => {
       const visible = await resolveVisibility({
         source,
         projectId,
         context,
         profileToolName: accessProfileToolName,
-      });
+      }, prepareCatalog);
       return (name: string) =>
         visible(name) && (
           isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||

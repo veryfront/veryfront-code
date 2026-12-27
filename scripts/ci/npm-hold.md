@@ -12,6 +12,21 @@ npm stays the public channel:
   an earlier RC that npm acknowledged is not visible yet, so the `rc` tag never moves
   backwards. That refusal, and an RC npm acknowledged but does not show within an
   hour, end the job with a warning instead of a failure.
+- Publications run one at a time. A run that gets its turn while a newer RC on `main`
+  that contains it has passed its checks and waits gives way: it records `superseded by
+  <sha>` in its summary and finishes without writing to npm, so only the newest waiting
+  RC publishes. Its GitHub release and framework pins are not affected. A publication
+  that started always finishes. Stable and maintenance releases never give way, and if
+  the check for a newer RC fails, the run publishes.
+- If that newer publication then fails, the registry gate watchdog runs it once more. If
+  it fails again or was cancelled, the watchdog publishes the newest run that gave way.
+  A publication that npm refused partway may still land, so that run can stay off npm
+  until the failed version settles or is treated as abandoned after 48 hours. The
+  watchdog tries a publication that was kept off npm again every hour, unless a newer
+  RC publishes. It stops when the run reaches 45 attempts; the next RC then publishes
+  instead. An RC npm acknowledged but does not show yet counts as published, so the runs
+  that gave way to it are not tried. Setting the Actions variable
+  `REGISTRY_WATCHDOG_DISABLED` to `true` turns giving way and these retries off.
 - An acknowledged version npm still does not show after 48 hours is treated as
   abandoned, and later RCs publish again.
 
@@ -26,12 +41,11 @@ record expires. Nothing else is needed while npm reviews a version.
 
 If npm reports that it blocked a version, run the `Record an npm block` workflow
 with that version. It attaches `veryfront-<version>.npm-blocked.json` to the release.
-Framework pins refuse a release that carries it, and also any release whose packages
-npm still does not show 48 hours after it was published.
+Framework pins refuse a release that carries it.
 
 ## Production
 
-Staging may run a version npm holds. Production promotion of an image built on a
-framework version waits until npm shows every first-party package the image installs
-at that version, and a recorded or automatic block stops it. The index field
-`npm_core_suspended` exempts the core package while its npm publication is suspended.
+Staging and production may run a version npm holds or never received: an image that
+installs every first-party package from its attested release asset does not need npm. An
+image that still installs one from npm waits until npm shows that exact version. A
+recorded block stops both.

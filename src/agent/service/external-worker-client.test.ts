@@ -34,6 +34,55 @@ const credentials = {
 };
 const input = { workerId: id, runId, leaseDurationSeconds: 30 };
 
+for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
+  it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {
+    const terminal = { ...run, status: "cancelled" };
+    const responses = [
+      { outcome: "claimed", run, credentials },
+      outcome ? { outcome, run: terminal, credentials } : { run: null },
+    ];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json(responses.shift())),
+    });
+    await client.claimRun(input);
+    assertEquals(await client.renewRunLeaseWithOutcome(input), {
+      outcome,
+      run: outcome === "run_terminal" ? terminal : null,
+    });
+    await assertRejects(
+      () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+      Error,
+      "claim authority",
+    );
+  });
+}
+
+for (const outcome of ["renewed", undefined] as const) {
+  it(`renewRunLeaseWithOutcome keeps the lease for ${outcome ?? "a missing outcome"}`, async () => {
+    const renewed = { ...run, latest_external_event_sequence: 3 };
+    const responses = [
+      { outcome: "claimed", run, credentials },
+      { outcome, run: renewed, credentials: { ...credentials, run_event_token: "renewed-writer" } },
+      { ok: true },
+    ];
+    const requests: Request[] = [];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: (url, init) => {
+        requests.push(new Request(url, init));
+        return Promise.resolve(Response.json(responses.shift()));
+      },
+    });
+    await client.claimRun(input);
+    assertEquals(await client.renewRunLeaseWithOutcome(input), { outcome, run: renewed });
+    await client.appendRunEvents({ runId, conversationId: id, events: [] });
+    assertEquals(requests[2]?.headers.get("Authorization"), "Bearer renewed-writer");
+  });
+}
+
 for (const exact of [false, true]) {
   const family = exact ? "exact" : "numeric";
   const claimedRun = exact

@@ -317,6 +317,10 @@ type WorkerLeaseResponse<R> = {
   credentials?: RunCredentials;
   outcome?: "renewed" | "lease_lost" | "run_terminal";
 };
+type WorkerLeaseResult<R> = {
+  outcome: WorkerLeaseResponse<R>["outcome"];
+  run: R | null;
+};
 
 function runCredentials(v: SchemaValidator): Schema<RunCredentials> {
   return v.object({
@@ -491,6 +495,14 @@ export interface ExternalAgentWorkerClient {
    */
   renewRunLease(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
     ExternalAgentWorkerRun | null
+  >;
+  /**
+   * Renew the lease and report the API outcome. Stop on `lease_lost` or
+   * `run_terminal`. Only `run_terminal` preserves the returned run for inspection
+   * after the claim ends. Older API responses leave `outcome` undefined.
+   */
+  renewRunLeaseWithOutcome(input: RenewExternalAgentWorkerRunLeaseInput): Promise<
+    WorkerLeaseResult<ExternalAgentWorkerRun>
   >;
   /**
    * Claim the next queued run, or only `canonicalRunId`, with exact event IDs.
@@ -842,6 +854,12 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     return this.#renewLease(NUMERIC_ROUTES, input);
   }
 
+  renewRunLeaseWithOutcome(
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<ExternalAgentWorkerRun>> {
+    return this.#renewLeaseWithOutcome(NUMERIC_ROUTES, input);
+  }
+
   renewExactRunLease(
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<ExternalAgentWorkerExactRun | null> {
@@ -852,6 +870,14 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
     routes: WorkerRouteFamily<R>,
     input: RenewExternalAgentWorkerRunLeaseInput,
   ): Promise<R | null> {
+    const { outcome, run } = await this.#renewLeaseWithOutcome(routes, input);
+    return outcome === "run_terminal" ? null : run;
+  }
+
+  async #renewLeaseWithOutcome<R extends ExternalAgentWorkerClaimedRun>(
+    routes: WorkerRouteFamily<R>,
+    input: RenewExternalAgentWorkerRunLeaseInput,
+  ): Promise<WorkerLeaseResult<R>> {
     const previousCredentials = apply(mapGet, this.#runCredentials, [input.runId]) as
       | RunCredentials
       | undefined;
@@ -866,10 +892,9 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
       },
       { workerId: input.workerId },
     );
-    if (response.outcome === "lease_lost" || response.outcome === "run_terminal") {
-      response.run = null;
-    }
-    if (response.run && response.credentials) {
+    const { outcome } = response;
+    const stopped = outcome === "lease_lost" || outcome === "run_terminal";
+    if (!stopped && response.run && response.credentials) {
       const responseCredentials = response.credentials;
       const probeRun = this.#probeRun(response.run, responseCredentials);
       apply(mapSet, this.#runCredentials, [response.run.run_id, responseCredentials]);
@@ -895,7 +920,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
           runId,
           leaseDurationSeconds: input.leaseDurationSeconds,
         }).catch(() => null);
-        if (recovered) return recovered;
+        if (recovered) return { outcome, run: recovered };
         apply(mapDelete, this.#runCredentials, [runId]);
         apply(mapDelete, this.#runClaims, [runId]);
         throw error;
@@ -905,8 +930,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
         workerId: input.workerId,
         run: response.run,
       }]);
-    }
-    if (!response.run || !response.credentials) {
+    } else {
       const previousClaim = apply(mapGet, this.#runClaims, [input.runId]) as
         | { workerId: string; run: ExternalAgentWorkerClaimedRun }
         | undefined;
@@ -924,7 +948,7 @@ class DefaultExternalAgentWorkerClient implements ExternalAgentWorkerClient {
         );
       }
     }
-    return response.run;
+    return { outcome, run: outcome === "lease_lost" ? null : response.run };
   }
 
   recordSession(

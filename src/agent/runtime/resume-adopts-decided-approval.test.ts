@@ -57,6 +57,10 @@ function runsApi(listed: unknown[], answers: { created?: unknown; polled?: unkno
     fetch: (input, init) => {
       const url = String(input).replace("http://api.test", "");
       const method = init?.method ?? "GET";
+      // The account has no approval rules.
+      if (url.endsWith("/approval-requirements")) {
+        return Promise.resolve(Response.json({ data: [] }));
+      }
       sent.push(`${method} ${url.split("?")[0]}`);
       if (method === "GET" && url.startsWith(`/runs/${RUN_ID}/input-requests`)) {
         return Promise.resolve(Response.json({ data: listed, page_info: { next: null } }));

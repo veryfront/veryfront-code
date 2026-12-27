@@ -316,19 +316,28 @@ top-level strings, integers, or a list of strings:
 - `query: "<name or phrase>"` searches and loads matching schemas for the next
   model step.
 
-Search uses deterministic, case-insensitive matching. It treats
-underscores as spaces and ranks results in this order:
+Search ignores case and treats underscores as spaces. For a phrase such as
+`get agent`, the runtime checks these matches in order.
 
-1. Exact tool name.
-2. Tool name substring.
-3. Tool description substring.
-4. Input parameter description substring.
+1. Complete tool name, such as `get_agent`.
+2. Complete action after a namespace, such as `veryfront__get_agent`.
+3. Action prefix, such as `veryfront__get_agent_source`.
+4. Other matches in the tool name, then the description, then parameter text.
+
+If only parameter text contains the full phrase, search also scores the
+individual words. For example, a search for `list members` can find
+`list_project_members` even if another tool uses the phrase in an example.
 
 An exact canonical integration query such as `gmail__list_emails` never loads a
 sibling action when that action is unavailable. It can return an authorized
 catalog reader with integration guidance, or report a miss.
 
-Equal-rank matches use ASCII tool-name order. A phrase query returns up to five
+For example, a preview for `send message` ranks `send_message_draft` ahead of
+`bulk_send_message`. If you can already call the first tool, a loading query
+still loads the second. A shorter description also cannot hide a deferred tool
+that matches the same words in the same fields.
+
+Ties favor deferred tools, then ASCII tool-name order. A phrase query returns up to five
 matches. A group query returns up to ten and reports how many remain.
 The `search`, `query` and `names` modes return the tool name, description,
 loading status and, when available, a `signature` such as

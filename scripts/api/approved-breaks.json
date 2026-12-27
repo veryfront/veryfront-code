@@ -199,5 +199,16 @@
       "./task#TaskDiscoveryOptions export-removed": "removed",
       "./task#TaskDiscoveryResult export-removed": "removed"
     }
+  },
+  {
+    "reason": "listEnvironments accepts an optional name query for exact, case-sensitive matches. Existing requests and response types are unchanged.",
+    "migration": "No change is required. To filter by name, pass query.name on each page and handle all matches.",
+    "compatible": true,
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "5639c1835c52"
+    }
   }
 ]

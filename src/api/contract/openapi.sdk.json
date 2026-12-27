@@ -173999,6 +173999,17 @@
           {
             "schema": {
               "type": "string",
+              "description": "Match the environment name exactly, including case. All matches are paginated.",
+              "example": "staging"
+            },
+            "required": false,
+            "description": "Match the environment name exactly, including case. All matches are paginated.",
+            "name": "name",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
               "enum": [
                 "name",
                 "updated_at"

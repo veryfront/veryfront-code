@@ -4399,3 +4399,40 @@ export function GET() {
     }
   },
 );
+
+it(
+  "loads the bundled MLflow exporter from a compiled CLI config",
+  COMPILED_BINARY_E2E_OPTIONS,
+  async () => {
+    await ensureBinaryCompiled();
+    const projectDir = await makeTempDir({ prefix: "compiled-mlflow-config-" });
+    try {
+      await Deno.writeTextFile(
+        join(projectDir, "veryfront.config.ts"),
+        `
+import extEvalReportMlflow from "veryfront/extensions/ext-eval-report-mlflow";
+import { defineConfig } from "veryfront";
+export default defineConfig({
+  extensions: [extEvalReportMlflow({ trackingUri: "https://mlflow.example.test" })],
+});
+`,
+      );
+      const result = await new Deno.Command(BINARY_PATH, {
+        args: ["eval", "--list"],
+        cwd: projectDir,
+        env: { LOG_FORMAT: "text", VERYFRONT_NO_UPDATE_CHECK: "1", NO_COLOR: "1" },
+        stdin: "null",
+        stdout: "piped",
+        stderr: "piped",
+        signal: AbortSignal.timeout(120_000),
+      }).output();
+      const output = new TextDecoder().decode(result.stdout) +
+        new TextDecoder().decode(result.stderr);
+      assertEquals(result.code, 0, output);
+      assertStringIncludes(output, "No evals found.");
+    } finally {
+      await Deno.remove(projectDir, { recursive: true });
+      await cleanupBinaryTestCache();
+    }
+  },
+);

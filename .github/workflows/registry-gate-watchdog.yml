@@ -19,6 +19,8 @@ on:
       - scripts/ci/registry-gate-watchdog.ts
       - scripts/ci/registry-gate-watchdog.test.ts
       - scripts/ci/registry-gate-watchdog.md
+      - scripts/ci/rc-publication-queue.ts
+      - scripts/ci/rc-publication-queue.test.ts
       - tests/integration/ci/registry-gate-watchdog-workflow.test.ts
   push:
     branches: [main]
@@ -27,6 +29,8 @@ on:
       - scripts/ci/registry-gate-watchdog.ts
       - scripts/ci/registry-gate-watchdog.test.ts
       - scripts/ci/registry-gate-watchdog.md
+      - scripts/ci/rc-publication-queue.ts
+      - scripts/ci/rc-publication-queue.test.ts
       - tests/integration/ci/registry-gate-watchdog-workflow.test.ts
 
 permissions:
@@ -49,11 +53,11 @@ jobs:
         timeout-minutes: 5
       - name: Check watchdog source
         run: |
-          deno fmt --check --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts scripts/ci/registry-gate-watchdog.md
+          deno fmt --check --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts scripts/ci/rc-publication-queue.ts scripts/ci/rc-publication-queue.test.ts scripts/ci/registry-gate-watchdog.md
           deno fmt --check --line-width=100 --config=scripts/test.deno.json tests/integration/ci/registry-gate-watchdog-workflow.test.ts
-          deno lint --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts
-          deno check --frozen --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts
-          deno task test:file scripts/ci/registry-gate-watchdog.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts tests/integration/ci/workflow-concurrency.test.ts
+          deno lint --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts scripts/ci/rc-publication-queue.ts scripts/ci/rc-publication-queue.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts
+          deno check --frozen --config=scripts/test.deno.json scripts/ci/registry-gate-watchdog.ts scripts/ci/registry-gate-watchdog.test.ts scripts/ci/rc-publication-queue.ts scripts/ci/rc-publication-queue.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts
+          deno task test:file scripts/ci/registry-gate-watchdog.test.ts scripts/ci/rc-publication-queue.test.ts tests/integration/ci/registry-gate-watchdog-workflow.test.ts tests/integration/ci/workflow-concurrency.test.ts
 
   watchdog:
     if: always() && (needs.contract.result == 'success' || needs.contract.result == 'skipped') && vars.REGISTRY_WATCHDOG_DISABLED != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
@@ -85,3 +89,17 @@ jobs:
             --allow-env=GITHUB_REPOSITORY,GH_TOKEN,GITHUB_STEP_SUMMARY \
             --allow-write="$GITHUB_STEP_SUMMARY" \
             scripts/ci/registry-gate-watchdog.ts "${args[@]}"
+      # Runs even when the gate recovery above failed. A run id limits the
+      # watchdog to that run, so this scan is skipped.
+      - name: Publish the newest RC again after a failed publication
+        if: ${{ !cancelled() && inputs.run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          deno run --no-config --allow-net=api.github.com \
+            --allow-env=GITHUB_REPOSITORY,GH_TOKEN,GITHUB_STEP_SUMMARY \
+            --allow-write="$GITHUB_STEP_SUMMARY" \
+            scripts/ci/rc-publication-queue.ts recover "${args[@]}"

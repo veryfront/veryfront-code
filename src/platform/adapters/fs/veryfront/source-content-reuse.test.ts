@@ -310,15 +310,24 @@ describe("source content reuse across fresh credentials", () => {
     second.adapter.dispose();
   });
 
-  it("downloads a branch once for successive hosted project credentials", async () => {
+  describe("with hosted project credentials", () => {
     const projectId = "project-123";
-    const [source] = await sourceFiles({ "agents/assistant.ts": "export default {};" });
-    const downloads: string[] = [];
+    const PAGE = "pages/index.tsx";
+    const API_ROUTE = "app/api/check/route.ts";
+    let reads: string[] = [];
+    beforeEach(() => {
+      reads = [];
+    });
 
-    async function readWithFreshCredential(exp: number): Promise<boolean> {
+    /** Lists the branch through the real client. Only the branch endpoint shows the API route. */
+    async function list(apiToken: string) {
+      const files = await sourceFiles({
+        [PAGE]: "export default null;",
+        [API_ROUTE]: "export const GET = () => new Response();",
+      });
       const client = new VeryfrontApiClient({
         apiBaseUrl: "https://api.example.com",
-        apiToken: createTestServiceToken({ projectId, exp }),
+        apiToken,
         projectId,
         projectSlug: "test-project",
         proxyMode: true,
@@ -328,18 +337,18 @@ describe("source content reuse across fresh credentials", () => {
       Object.defineProperty(operations, "request", {
         value: (endpoint: string) => {
           const url = new URL(endpoint, "https://api.example.com");
-          const withoutContent = url.searchParams.has("fields");
-          if (!withoutContent) downloads.push(url.pathname);
+          const project = url.pathname.includes("/branches/");
+          const metadata = url.searchParams.has("fields");
+          reads.push(`${project ? "project" : "visitor"} ${metadata ? "metadata" : "full"}`);
           return Promise.resolve({
-            data: [{
-              path: source!.path,
+            data: files.filter((file) => project || file.path !== API_ROUTE).map((file) => ({
+              path: file.path,
               type: "file",
-              size: source!.content.length,
+              size: file.content.length,
               updated_at: "2026-10-02T00:00:00.000Z",
-              ...(!withoutContent && { content: source!.content }),
-              // The branch files endpoint reports no checksums.
-              ...(!url.pathname.includes("/branches/") && { checksum: source!.checksum }),
-            }],
+              checksum: file.checksum,
+              ...(!metadata && { content: file.content }),
+            })),
             page_info: { self: null, first: null, next: null, prev: null },
           });
         },
@@ -349,15 +358,35 @@ describe("source content reuse across fresh credentials", () => {
         { sourceType: "branch", projectSlug: "test-project", branch: "main" },
         "source-a",
       );
-      assertEquals(listing.files[0]?.content, source!.content);
-      return listing.contentReused;
+      assertEquals(listing.files.every((file) => typeof file.content === "string"), true);
+      return { paths: listing.files.map((file) => file.path), reused: listing.contentReused };
     }
 
-    const now = Math.floor(Date.now() / 1000);
-    assertEquals(await readWithFreshCredential(now + 600), false);
-    assertEquals(await readWithFreshCredential(now + 601), true);
-    assertEquals(await readWithFreshCredential(now + 602), true);
-    assertEquals(downloads.length, 1, "each credential must not download the branch again");
+    const projectToken = (exp: number) =>
+      createTestServiceToken({ projectId, exp: Math.floor(Date.now() / 1000) + exp });
+
+    it("downloads a branch once for successive credentials", async () => {
+      assertEquals((await list(projectToken(600))).reused, false);
+      assertEquals((await list(projectToken(601))).reused, true);
+      assertEquals((await list(projectToken(602))).reused, true);
+      assertEquals(reads, ["project full", "project metadata", "project metadata"]);
+    });
+
+    it("shares contents with visitors without showing them API routes", async () => {
+      assertEquals(await list("visitor-one"), { paths: [PAGE], reused: false });
+      // The visitor's contents lack the API route, so the project downloads the branch once.
+      const project = [PAGE, API_ROUTE];
+      assertEquals(await list(projectToken(600)), { paths: project, reused: false });
+      assertEquals(await list("visitor-two"), { paths: [PAGE], reused: true });
+      assertEquals(await list(projectToken(601)), { paths: project, reused: true });
+      assertEquals(reads, [
+        "visitor full",
+        "project metadata",
+        "project full",
+        "visitor metadata",
+        "project metadata",
+      ]);
+    });
   });
 
   it("lists published sources with contents and never reuses them", async () => {
