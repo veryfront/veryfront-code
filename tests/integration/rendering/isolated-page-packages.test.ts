@@ -24,6 +24,8 @@ import {
   createDependencyStore,
 } from "#veryfront/transforms/dependency-store/index.ts";
 import { hashDependencyPins } from "#veryfront/transforms/esm/dependency-snapshot.ts";
+import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
+import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -308,6 +310,34 @@ export default function Page() { return <p id="target">{plain + " " + node}</p>;
 `,
     });
     assertStringIncludes(html, '<p id="target">es2020 es2020</p>');
+  });
+
+  it("builds a page with an installed package declared with build metadata", async () => {
+    await withTestContext("isolated-packages-metadata", async ({ projectDir }) => {
+      const files = {
+        "node_modules/example-gfm/package.json": JSON.stringify({
+          name: "example-gfm",
+          version: "4.0.1+build.1",
+          type: "module",
+          main: "index.js",
+        }),
+        "node_modules/example-gfm/index.js": `export default (text) => text;\n`,
+        "package.json": JSON.stringify({ dependencies: { "example-gfm": "4.0.1+build.1" } }),
+        "pages/index.tsx": `import gfm from "example-gfm";
+export default function Page() { return <p>{gfm("hello")}</p>; }
+`,
+      };
+      for (const [path, source] of Object.entries(files)) {
+        await mkdir(dirname(join(projectDir, path)), { recursive: true });
+        await writeTextFile(join(projectDir, path), source);
+      }
+      const { module } = await prepareRenderModule({
+        projectDir,
+        modulePath: join(projectDir, "pages/index.tsx"),
+        adapter: denoAdapter,
+      });
+      assertStringIncludes(module.source, "example-gfm@4.0.1+build.1");
+    });
   });
 
   it("refuses an installed alias of another package, naming it", async () => {

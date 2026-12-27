@@ -261,10 +261,14 @@ async function userPackageRefusal(
   { name, declared, pinned }: { name: string; declared: string; pinned: boolean },
 ): Promise<string | undefined> {
   // Both an installed and a linked package load from the registry by name.
-  if (!isRegistryVersion(declared)) {
+  const linkable = isRegistryVersion(declared);
+  // A version with build metadata (`1.0.0+build`) loads only when installed.
+  if (!linkable && versionAdmission("0.0.0", declared) === null) {
     return `the package "${name}" at "${declared}", which is not a registry version,`;
   }
-  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) return undefined;
+  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) {
+    return linkable ? undefined : `the package "${name}" at "${declared}", which is not installed,`;
+  }
   if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
     return `the package "${name}", which uses React,`;
   }
