@@ -2106,6 +2106,12 @@ export class DAGExecutor {
       // Kept apart from the first failure, so an enclosing node never repeats a call whose
       // outcome is unknown because a sibling failed first.
       let interruption: WorkflowExecutionError | undefined;
+      const recordInterruption = (nodeId: string, error: string, cause: unknown) => {
+        if (!isInterruptedProjectCall(cause)) return;
+        interruption ??= cause as WorkflowExecutionError;
+        // A parked run starts its failed nodes again when it resumes, so it must fail instead.
+        if (outcome?.kind === "waiting") outcome = { kind: "failed", nodeId, error };
+      };
       // Every node the settled batch parked, in index order. Dependency-free
       // waits run in one batch and all suspend; reporting only the first
       // would persist a durable record for it alone, leaving the others
@@ -2141,7 +2147,7 @@ export class DAGExecutor {
               result.reason.slug === "agent-not-found"
             ? result.reason
             : undefined;
-          if (isInterruptedProjectCall(result.reason)) interruption ??= result.reason;
+          recordInterruption(nodeId, error, result.reason);
           if (!outcome) outcome = { kind: "failed", nodeId, error, errorCause };
           continue;
         }
@@ -2208,14 +2214,13 @@ export class DAGExecutor {
         }
 
         if (nodeResult.state.status === "failed") {
-          if (isInterruptedProjectCall(nodeResult.errorCause)) {
-            interruption ??= nodeResult.errorCause;
-          }
+          const error = nodeResult.state.error ?? "Unknown error";
+          recordInterruption(nodeId, error, nodeResult.errorCause);
           if (!outcome) {
             outcome = {
               kind: "failed",
               nodeId,
-              error: nodeResult.state.error ?? "Unknown error",
+              error,
               errorCause: nodeResult.errorCause,
             };
           }

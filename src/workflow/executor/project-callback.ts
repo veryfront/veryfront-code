@@ -74,6 +74,9 @@ function interruptedCall(detail: string, cause: unknown): Error {
 /**
  * Whether `error` reports a project call that ended without an answer. The function may or may not
  * have run, so such a call is never repeated automatically and never counts as an answer.
+ *
+ * A call the caller aborted, such as a step that reached its timeout, is not interrupted. It ends
+ * with the abort reason and follows the same retry rules as an ordinary function.
  */
 export function isInterruptedProjectCall(error: unknown): boolean {
   return typeof error === "object" && error !== null &&

@@ -295,6 +295,18 @@ describe("a run whose project code answers from somewhere else", () => {
     assert(failed?.error?.message.includes('Node "group" failed'));
   });
 
+  it("fails a run with an interrupted step instead of parking it on a wait beside it", async () => {
+    const runId = await run({
+      steps: [
+        dependsOn(waitForApproval("approve")),
+        dependsOn(step("interrupted", { tool: tool(lost) })),
+      ],
+    });
+    const failed = await backend.getRun(runId);
+    assertEquals(failed?.status, "failed");
+    assert(failed?.error?.message.includes('Node "interrupted" failed'));
+  });
+
   it("does not complete a run that is cancelled while its output is selected", async () => {
     const asked = Promise.withResolvers<void>();
     client.register({
