@@ -1,3 +1,4 @@
+import { requestRecord } from "../utils/request-record.ts";
 import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 /**
  * Project Resolution Module
@@ -319,14 +320,14 @@ export async function resolveProject(
     }
   }
 
-  return {
+  return requestRecord({
     projectSlug,
     projectId,
     releaseId,
     environmentName,
     proxyEnv,
     parsedDomain,
-  };
+  });
 }
 
 // Re-export for convenience

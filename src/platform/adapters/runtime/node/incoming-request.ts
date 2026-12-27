@@ -18,6 +18,7 @@ const URLToString = NativeURL.prototype.toString;
 const Apply = Reflect.apply;
 const ObjectKeys = Object.keys;
 const ArrayIsArray = Array.isArray;
+const StringStartsWith = String.prototype.startsWith;
 
 /** Private correlation header injected by Node upgrade transports. */
 export const NODE_WEBSOCKET_UPGRADE_ID_HEADER = "x-veryfront-node-upgrade-id";
@@ -31,6 +32,42 @@ export function incomingRequestUrl(req: IncomingRequest, fallbackHostname: strin
   return Apply(URLToString, url, []);
 }
 
+function appendField(
+  headers: [string, string][],
+  name: string,
+  value: string | string[] | undefined,
+  upgrade: boolean,
+): void {
+  if (typeof value === "string") {
+    headers[headers.length] = [name, value];
+  } else if (ArrayIsArray(value)) {
+    if (upgrade) {
+      headers[headers.length] = [name, value[0] ?? ""];
+      return;
+    }
+    for (let i = 0; i < value.length; i++) headers[headers.length] = [name, value[i]!];
+  }
+}
+
+function incomingHeaders(req: IncomingRequest, upgradeId?: string): [string, string][] {
+  const source = req.headers;
+  const authority = req.httpVersionMajor === 2 ? source[":authority"] : undefined;
+  const names = ObjectKeys(source);
+  const headers: [string, string][] = [];
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i]!;
+    if (Apply(StringStartsWith, name, [":"])) continue;
+    if (typeof authority === "string" && name === "host") continue;
+    if (upgradeId !== undefined && name === NODE_WEBSOCKET_UPGRADE_ID_HEADER) continue;
+    appendField(headers, name, source[name], upgradeId !== undefined);
+  }
+  if (typeof authority === "string") headers[headers.length] = ["host", authority];
+  if (upgradeId !== undefined) {
+    headers[headers.length] = [NODE_WEBSOCKET_UPGRADE_ID_HEADER, upgradeId];
+  }
+  return headers;
+}
+
 /** Convert parsed Node fields without dispatching through replaceable iterators. */
 export function createIncomingRequest(
   req: IncomingRequest,
@@ -42,30 +79,7 @@ export function createIncomingRequest(
   assertNativeHeaderProcessing();
   assertNativeRequestDefaults();
   assertArrayWritesUnobserved();
-  const source = req.headers;
-  const authority = req.httpVersionMajor === 2 ? source[":authority"] : undefined;
-  const names = ObjectKeys(source);
-  const headers: [string, string][] = [];
-  for (let i = 0; i < names.length; i++) {
-    const name = names[i]!;
-    if (name[0] === ":") continue;
-    if (typeof authority === "string" && name === "host") continue;
-    if (upgradeId !== undefined && name === NODE_WEBSOCKET_UPGRADE_ID_HEADER) continue;
-    const value = source[name];
-    if (typeof value === "string") {
-      headers[headers.length] = [name, value];
-    } else if (ArrayIsArray(value)) {
-      if (upgradeId !== undefined) {
-        headers[headers.length] = [name, value[0] ?? ""];
-      } else {
-        for (let j = 0; j < value.length; j++) headers[headers.length] = [name, value[j]!];
-      }
-    }
-  }
-  if (typeof authority === "string") headers[headers.length] = ["host", authority];
-  if (upgradeId !== undefined) {
-    headers[headers.length] = [NODE_WEBSOCKET_UPGRADE_ID_HEADER, upgradeId];
-  }
+  const headers = incomingHeaders(req, upgradeId);
 
   // The native helpers consume pairs by index, preserve separate cookies and
   // pass null-prototype header and option records to the captured constructor.
