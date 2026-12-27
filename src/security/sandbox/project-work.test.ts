@@ -37,8 +37,8 @@ const PROJECT_SOURCE = `
     await context.publishDataEvent({ type: "started" });
     await new Promise((resolve) => setTimeout(resolve, 60_000));
   });
-  export const waits = tool(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 600));
+  export const waits = tool(async (_input, context) => {
+    await context.publishDataEvent({ type: "wait" });
     return "finished";
   });
   export const publishes = tool(async (input, context) => {
@@ -159,6 +159,15 @@ workerSuite("project work in a project worker", () => {
     return { outcome };
   }
 
+  /** Options for the `waits` tool, which returns once the test lets it. */
+  function holdCall() {
+    const gate = Promise.withResolvers<void>();
+    return {
+      options: { hostServices: { "agent-tool-data-event": () => gate.promise } },
+      release: () => gate.resolve(),
+    };
+  }
+
   it("runs a tool with its call's identity and no credential", async () => {
     const running = startWorker();
     const first = await resultOf(running, callRequest("echo")) as Record<string, unknown>;
@@ -226,19 +235,24 @@ workerSuite("project work in a project worker", () => {
 
   it("keeps other calls when a module fails to load", async () => {
     const running = startWorker();
-    const other = resultOf(running, callRequest("waits"));
+    const held = holdCall();
+    const other = resultOf(running, callRequest("waits"), held.options);
     const response = await running.execute(callRequest("echo", { module: BROKEN_MODULE }));
     assert(response.type === "error");
     assertEquals([response.error.message, response.moduleFailed], ["cannot load", true]);
+    held.release();
     assertEquals(await other, "finished");
   });
 
   it("loads a failed module afresh once the worker's other calls are done", async () => {
     const { pool, workers } = startPool();
-    const run = (request: RunWorkRequest) => pool.execute("scope-a", ["/tmp"], request);
-    const other = run(callRequest("waits"));
+    const run = (request: RunWorkRequest, options?: ProjectWorkerExecuteOptions) =>
+      pool.execute("scope-a", ["/tmp"], request, options);
+    const held = holdCall();
+    const other = run(callRequest("waits"), held.options);
     const broken = await run(callRequest("echo", { module: BROKEN_MODULE }));
     assertEquals([broken.type, workers[0]!.status], ["error", "busy"]);
+    held.release();
     assertEquals((await other).type, "work-result");
     assertEquals(workers[0]!.status, "terminated");
     assertEquals((await run(callRequest("echo"))).type, "work-result");
@@ -255,15 +269,17 @@ workerSuite("project work in a project worker", () => {
       callRequest("slow"),
       controller.signal,
     );
-    const other = run(callRequest("waits"));
+    const held = holdCall();
+    const other = run(callRequest("waits"), held.options);
     controller.abort(new Error("the user stopped the run"));
     await assertRejects(() => outcome, Error, "the user stopped the run");
-    await new Promise((resolve) => setTimeout(resolve, 200));
 
-    // New work starts on another worker while the first one finishes.
-    const next = await run(callRequest("echo"));
-    assertEquals([next.type, workers.length], ["work-result", 2]);
+    // After the grace period new work starts on another worker while the first one finishes.
+    while (workers.length === 1) {
+      assertEquals((await run(callRequest("echo"))).type, "work-result");
+    }
     assertEquals(workers[0]!.status, "busy");
+    held.release();
     assertEquals((await other).type, "work-result");
     assertEquals(workers[0]!.status, "terminated");
     assertEquals(pool.getStats().poolSize, 1);
