@@ -1,5 +1,12 @@
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
+import { prepareDuringRemoteMcpRequest } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
-import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
+import type {
+  HostToolTraceRunner,
+  RemoteToolSource,
+  ToolDefinition,
+  ToolExecutionContext,
+} from "#veryfront/tool";
 
 export type VeryfrontApiToolAccessVisibility = "visible" | "hidden";
 export type VeryfrontApiToolAccessFamily = "collaboration" | "runtime" | "domains" | "export";
@@ -48,6 +55,9 @@ const TOOL_ACCESS_PROFILE_TOOL_NAME = "get_tool_access_profile";
 const CANONICAL_TOOL_ACCESS_PROFILE_TOOL_NAME = `veryfront__${TOOL_ACCESS_PROFILE_TOOL_NAME}`;
 
 const toolAccessRules = new Map<string, VeryfrontApiToolAccessRule>([
+  ["upsert_project_member", { family: "collaboration", action: "create_invite" }],
+  // The previous name of upsert_project_member. Gate it like its replacement so a hidden
+  // create_invite action cannot leak through either name. Inert once the API drops it.
   ["create_project_invitation", { family: "collaboration", action: "create_invite" }],
   // The API still lists the deprecated create_invite tool. Gate it like its replacement so a
   // hidden create_invite action cannot leak through the alias. Inert once the API drops it.
@@ -268,16 +278,26 @@ export function resolveVeryfrontApiToolAccessProfileToolName(
     : TOOL_ACCESS_PROFILE_TOOL_NAME;
 }
 
+function accessProfileExecutionContext(
+  context: ToolExecutionContext | undefined,
+): ToolExecutionContext | undefined {
+  if (!context?.requestToolApproval) return context;
+  // Discovery is a framework read, not a call that borrowed a tool's approval.
+  const { requestToolApproval: _approval, ...frameworkContext } = context;
+  return inheritTerminalRunControl(context, frameworkContext);
+}
+
 export async function fetchVeryfrontApiToolAccessProfile(input: {
   source: RemoteToolSource;
   projectId: string;
   context?: ToolExecutionContext;
   toolName?: string;
 }): Promise<VeryfrontApiToolAccessProfile | null> {
+  const executeContext = accessProfileExecutionContext(input.context);
   const rawProfile = await input.source.executeTool(
     input.toolName ?? CANONICAL_TOOL_ACCESS_PROFILE_TOOL_NAME,
     { project_reference: input.projectId },
-    input.context,
+    executeContext,
   );
   return parseVeryfrontApiToolAccessProfile(rawProfile);
 }
@@ -318,6 +338,11 @@ export async function filterVeryfrontApiToolDefinitionsWithAccessProfile(input: 
   });
 }
 
+type ProfileRequest = Omit<
+  Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+  "toolDefinitions"
+>;
+
 type VeryfrontApiToolAccessProfileScope = {
   readonly projectId: string;
   readonly toolName: string | undefined;
@@ -336,15 +361,16 @@ function isSameVeryfrontApiToolAccessProfileScope(
 }
 
 /**
- * Create an access-profile filter that reuses one fetched profile while it
+ * Resolve a name predicate that reuses one fetched profile while it
  * stays fresh, for the same project, credential, branch and run. Concurrent
  * listings share one fetch. A failed, malformed or expired profile is never
  * reused: the listing fails closed and the next one fetches again. Create one
  * per run.
  */
-export function createCachedVeryfrontApiToolAccessFilter(): (
-  input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
-) => Promise<ToolDefinition[]> {
+export function createCachedVeryfrontApiToolVisibility(trace?: HostToolTraceRunner): (
+  input: ProfileRequest,
+  prepareCatalog?: () => void,
+) => Promise<(name: string) => boolean> {
   let cached:
     | { scope: VeryfrontApiToolAccessProfileScope; profile: VeryfrontApiToolAccessProfile }
     | undefined;
@@ -357,19 +383,22 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
     | undefined;
 
   function fetchProfile(
-    input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+    input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): NonNullable<typeof inFlight> {
     const entry: NonNullable<typeof inFlight> = { scope, signal: input.context?.abortSignal };
     inFlight = entry;
     entry.promise = (async () => {
       try {
-        const profile = await fetchVeryfrontApiToolAccessProfile({
-          source: input.source,
-          projectId: scope.projectId,
-          context: input.context,
-          toolName: input.profileToolName,
-        });
+        const requestProfile = () =>
+          fetchVeryfrontApiToolAccessProfile({
+            source: input.source,
+            projectId: scope.projectId,
+            context: input.context,
+            toolName: input.profileToolName,
+          });
+        const profile =
+          await (trace ? trace("chat.fetchToolAccessProfile", requestProfile) : requestProfile());
         if (inFlight === entry && profile && isVeryfrontApiToolAccessProfileFresh(profile)) {
           cached = { scope, profile };
         }
@@ -383,7 +412,7 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
 
   /** Load a profile, or `null` so the listing fails closed. */
   async function loadProfile(
-    input: Parameters<typeof filterVeryfrontApiToolDefinitionsWithAccessProfile>[0],
+    input: ProfileRequest,
     scope: VeryfrontApiToolAccessProfileScope,
   ): Promise<VeryfrontApiToolAccessProfile | null> {
     const signal = input.context?.abortSignal;
@@ -406,10 +435,12 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
     return null;
   }
 
-  return async (input) => {
+  return async (input, prepareCatalog) => {
     if (!input.projectId) {
-      return [...input.toolDefinitions];
+      return () => true;
     }
+    // Preparation and transport must share the same context for the dispatch observer.
+    const request = { ...input, context: accessProfileExecutionContext(input.context) };
 
     const scope: VeryfrontApiToolAccessProfileScope = {
       projectId: input.projectId,
@@ -418,20 +449,25 @@ export function createCachedVeryfrontApiToolAccessFilter(): (
       branch: input.context?.branch,
       runId: input.context?.runId,
     };
-    const profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
-        isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
-      ? cached.profile
-      : await loadProfile(input, scope);
+    let profile: VeryfrontApiToolAccessProfile | null;
+    if (prepareCatalog && request.context && !cached && !inFlight) {
+      profile = await prepareDuringRemoteMcpRequest(
+        request.context,
+        () => loadProfile(request, scope),
+        prepareCatalog,
+      );
+    } else {
+      // Preserve the freshness check after validation, including on refresh.
+      prepareCatalog?.();
+      profile = cached && isSameVeryfrontApiToolAccessProfileScope(cached.scope, scope) &&
+          isVeryfrontApiToolAccessProfileFresh(cached.profile, input.nowMs)
+        ? cached.profile
+        : await loadProfile(request, scope);
+    }
 
-    return profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
-      ? filterVeryfrontApiToolDefinitionsByAccessProfile({
-        toolDefinitions: input.toolDefinitions,
-        profile,
-      })
-      : filterVeryfrontApiToolDefinitionsByAccessProfile({
-        toolDefinitions: input.toolDefinitions,
-        profile: null,
-        mode: "closed",
-      });
+    const fresh = profile && isVeryfrontApiToolAccessProfileFresh(profile, input.nowMs)
+      ? profile
+      : null;
+    return (name) => shouldExposeVeryfrontApiTool(fresh, name, "closed");
   };
 }

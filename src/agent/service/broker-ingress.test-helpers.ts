@@ -33,10 +33,32 @@ export function invocation(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const INGRESS_CREDENTIAL_HEADERS = [
+  ["inferenceAuthToken", "x-veryfront-inference-token"],
+  ["sourceAuthToken", "x-veryfront-source-token"],
+] as const;
+
+/**
+ * Sign an invocation the way the control plane sends it: the inference and
+ * source credentials leave the body and travel as sealed ingress headers
+ * (veryfront-issue-inbox#4594). `keepBodyCredentials` sends them in the body
+ * instead, for tests of a request the runtime must refuse.
+ */
 export async function signedRequest(
   bodyValue = invocation(),
   overrides: Parameters<typeof createControlPlaneSignature>[1] = {},
+  { keepBodyCredentials = false }: { keepBodyCredentials?: boolean } = {},
 ) {
+  const credentialHeaders: Record<string, string> = {};
+  const credentials = (bodyValue as { credentials?: unknown }).credentials;
+  if (!keepBodyCredentials && credentials && typeof credentials === "object") {
+    const remaining: Record<string, unknown> = { ...credentials };
+    for (const [field, header] of INGRESS_CREDENTIAL_HEADERS) {
+      if (typeof remaining[field] === "string") credentialHeaders[header] = remaining[field];
+      delete remaining[field];
+    }
+    bodyValue = { ...bodyValue, credentials: remaining } as typeof bodyValue;
+  }
   const rawBody = JSON.stringify(bodyValue);
   const signature = await createControlPlaneSignature(rawBody, {
     audience: "demo-project",
@@ -54,6 +76,7 @@ export async function signedRequest(
         "content-type": "application/json",
         "x-veryfront-control-plane-jws": signature.jws,
         "x-veryfront-run-event-token": "run-event-token",
+        ...credentialHeaders,
       },
       body: rawBody,
     }),

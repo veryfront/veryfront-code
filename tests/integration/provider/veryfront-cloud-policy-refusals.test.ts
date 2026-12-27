@@ -1,9 +1,17 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import {
+  installMockFetch,
+  restoreMockFetch,
+  withMockFetch,
+} from "#veryfront/testing/mock-fetch.ts";
 import { parseProviderError } from "#veryfront/chat/provider-errors.ts";
-import { requestJson } from "#veryfront/provider/runtime-loader/provider-http.ts";
+import { createRuntimeProviderStreamFailure } from "#veryfront/runtime/provider-stream-error-provenance.ts";
+import {
+  buildProviderError,
+  requestJson,
+} from "#veryfront/provider/runtime-loader/provider-http.ts";
 import { createVeryfrontCloudFetch } from "#veryfront/provider/veryfront-cloud/shared.ts";
 
 describe("gateway scoped model refusals", () => {
@@ -73,6 +81,38 @@ describe("gateway scoped model refusals", () => {
           restoreMockFetch();
         }
       }
+    });
+  }
+});
+
+describe("gateway credit limit refusals", () => {
+  for (
+    const [code, kind] of [
+      ["insufficient-credits", "account_balance"],
+      ["agent-run-credit-limit", "agent_run"],
+      ["provider-spend-limit", "provider_spend"],
+    ] as const
+  ) {
+    it(`keeps the neutral gateway 402 code ${code} as limit.kind`, async () => {
+      const response = await withMockFetch(
+        () =>
+          Promise.resolve(
+            Response.json({ error: { code, message: "Limit reached" } }, { status: 402 }),
+          ),
+        () => {
+          const base = "https://api.veryfront.com/ai/v1";
+          const gateway = createVeryfrontCloudFetch("vf_test_provider", base, undefined, {
+            wireModelProvider: "openai",
+          });
+          return gateway(`${base}/chat/completions`, {
+            method: "POST",
+            body: JSON.stringify({ model: "gpt-5.5" }),
+          });
+        },
+      );
+      const error = await buildProviderError("openai", response);
+      assertEquals(parseProviderError(error).limit, { kind });
+      assertEquals(parseProviderError(createRuntimeProviderStreamFailure(error)).limit, { kind });
     });
   }
 });

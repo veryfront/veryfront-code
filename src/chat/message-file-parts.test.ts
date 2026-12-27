@@ -46,3 +46,17 @@ Deno.test("rewriteUnsupportedFilePartsAsAnnotations annotates inline files outsi
   assertEquals(text.includes("memo.mp3"), true);
   assertEquals(text.includes("SUQz"), false, "base64 must not become prompt text");
 });
+
+for (const mediaType of ["audio/mpeg", "video/mp4", "application/zip"]) {
+  Deno.test(`message preparation preserves remote user ${mediaType} for Google serialization`, () => {
+    const file = {
+      type: "file" as const,
+      mediaType,
+      filename: "attachment",
+      uploadId: "upload-1",
+      url: "https://generativelanguage.googleapis.com/v1beta/files/attachment",
+    };
+    const messages: ChatUiMessage[] = [{ id: "u", role: "user", parts: [file] }];
+    assertEquals(rewriteUnsupportedFilePartsAsAnnotations(messages, "google")[0]!.parts, [file]);
+  });
+}

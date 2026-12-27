@@ -2,7 +2,15 @@
  * Tool type definitions
  */
 
-import type { ToolApprovalGate, ToolApprovalPolicy } from "./approval.ts";
+import type { ToolDisplay } from "./display.ts";
+import type {
+  ToolApproval,
+  ToolApprovalGate,
+  ToolApprovalMetadata,
+  ToolApprovalPolicy,
+} from "./approval.ts";
+import type { ActsForPersonName } from "./acts-for-person.ts";
+import type { PersonActions } from "./as-person.ts";
 import type { JsonSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import type { BlobStorage } from "#veryfront/workflow/blob/types.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/annotations.ts";
@@ -18,8 +26,13 @@ export interface ToolConfig<TInput = any, TOutput = any> {
   /** Tool description for the AI model */
   description: string;
 
+  /** Project variables checked before hosted tool tests and tool evals. Include names and flags only. */
+  env?: readonly { readonly name: string; readonly required: boolean; readonly secret: boolean }[];
+
   /** Catalog navigation hints for `veryfront__tool_search`, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
 
   /**
    * Native integration tools this local wrapper may call through the platform.
@@ -32,10 +45,27 @@ export interface ToolConfig<TInput = any, TOutput = any> {
   delegatedPlatformTools?: readonly string[];
 
   /**
-   * Require a person other than the run's initiator to approve each call before it runs
-   * (maker-checker). The host supplies the approval channel; without one the call fails.
+   * Preview, not yet active: the delegated capabilities this tool may use to act for the person
+   * the run acts for, and the delegated audience scopes it may call, each as
+   * `<audience URI>#<scope>`. Must be a subset of its agent's `actsForPeople`. Declarations do not
+   * grant authority; an account admin and the person still have to allow them.
    */
-  approval?: ToolApprovalPolicy;
+  actsForPerson?: readonly ActsForPersonName[];
+
+  /**
+   * Require a person other than the run's initiator to approve each call before it runs
+   * (maker-checker). The host supplies the approval channel; without one the call fails. A function
+   * decides per call whether to ask, and whom (`ToolApprovalFunction`).
+   */
+  approval?: ToolApproval;
+
+  /**
+   * Top-level arguments whose values only this tool and the people who may approve a call read,
+   * such as `["iban"]`. The runtime hides them from the chat stream, the message history and later
+   * model calls, which see `[hidden: sensitive argument]`. An `approval.summary` cannot name them.
+   * What the tool returns or logs is not hidden.
+   */
+  sensitiveArguments?: readonly string[];
 
   /**
    * Input schema produced via `defineSchema((v) => …)` (or any
@@ -100,10 +130,20 @@ export interface ToolExecutionContext {
   userId?: string;
   /** Project slug/reference for project-local platform API tools */
   projectSlug?: string;
-  /** Request-scoped Veryfront auth token for project-local platform API tools */
+  /**
+   * Request-scoped Veryfront auth token for project-local platform API tools.
+   * @deprecated Declare `delegatedPlatformTools` on the tool and call
+   * `executePlatformTool` from its execution context instead.
+   */
   authToken?: string;
   /** Host approval channel for tools declared with `approval`. */
   requestToolApproval?: ToolApprovalGate;
+  /**
+   * Preview: act for the person the run acts for, within the tool's `actsForPerson`. Only the
+   * managed executor supplies it, and only to a tool that declares `actsForPerson` in a published
+   * agent's chat. Absent everywhere else.
+   */
+  asPerson?: PersonActions;
   /** Invoke an admitted platform dependency without exposing its host credential. */
   executePlatformTool?: (name: string, input: Record<string, unknown>) => Promise<unknown>;
   /** Runtime-owned Veryfront API base URL for project-local platform API tools */
@@ -185,16 +225,25 @@ export interface Tool<TInput = any, TOutput = any> {
   /** Tool description */
   description: string;
 
+  /** Project variable declarations captured by the tool factory. */
+  readonly env?: ToolConfig["env"];
+
   /** Catalog navigation hints, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
 
   /** Native integration tools this local wrapper may call through the platform. */
   delegatedIntegrationTools?: readonly string[];
 
   /** Platform operations requested by this wrapper; declarations do not grant authority. */
   readonly delegatedPlatformTools?: readonly string[];
+  /** Preview, not yet active: delegated capabilities this tool declares; grants nothing. */
+  readonly actsForPerson?: readonly ActsForPersonName[];
   /** Approval policy; when set, every call waits for a checker. */
   readonly approval?: ToolApprovalPolicy;
+  /** Arguments whose values only the tool and a call's approvers read. */
+  readonly sensitiveArguments?: readonly string[];
 
   /** Input schema produced by `defineSchema` (or any SchemaValidator-backed builder). */
   inputSchema: Schema<TInput>;
@@ -236,8 +285,11 @@ export interface Tool<TInput = any, TOutput = any> {
  *
  * Hosts can use this for already-materialized framework tools, including
  * tools loaded from remote sources.
+ * Input types are erased at this heterogeneous boundary; concrete tools retain
+ * their schema-inferred input and output types.
  */
-export type ToolSet = Record<string, Tool<unknown, unknown>>;
+// deno-lint-ignore no-explicit-any -- each tool has its own schema-validated input type
+export type ToolSet = Record<string, Tool<any, unknown>>;
 
 /**
  * Catalog navigation hints for tool discovery. These fields never grant tool
@@ -257,6 +309,8 @@ export interface ToolDiscoveryMetadata {
  * Provider-facing tool definition used for model/tool registration.
  */
 export interface ToolDefinition {
+  /** Stable registration identity and current per-tool approval requirement, enforced by the API. */
+  registeredMcpServer?: { id: string; approvalRequired: boolean };
   name: string;
   description: string;
   parameters: JsonSchema;
@@ -264,8 +318,17 @@ export interface ToolDefinition {
   outputSchema?: JsonSchema;
   /** Catalog navigation hints, without execution authority. */
   discovery?: ToolDiscoveryMetadata;
+  /** Public state labels for chat tool steps. */
+  display?: Readonly<ToolDisplay>;
   title?: string;
   annotations?: ToolAnnotations;
+  /**
+   * The approval the tool asks for, as its source publishes it. The source enforces it; a host reads it to know the
+   * tool is gated and whom it asks.
+   */
+  approval?: ToolApprovalMetadata;
+  /** Arguments whose values only the tool and a call's approvers read. */
+  sensitiveArguments?: readonly string[];
 }
 
 /**

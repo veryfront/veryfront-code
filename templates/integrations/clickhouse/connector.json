@@ -137,6 +137,31 @@
           "transform": "result"
         }
       }
+    },
+    {
+      "id": "clickhouse__list_backups",
+      "name": "List Backups",
+      "description": "List service backups",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/backups",
+        "params": {
+          "organizationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Organization UUID",
+            "required": true
+          },
+          "serviceId": {
+            "type": "string",
+            "in": "path",
+            "description": "Service UUID (from List Services)",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

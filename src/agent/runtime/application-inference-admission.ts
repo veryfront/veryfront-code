@@ -1,7 +1,8 @@
-import { resolveRuntimeModel } from "./model-resolution.ts";
+import { resolveRuntimeModel, routesDirectWithoutCatalog } from "./model-resolution.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
+import { withResponseBodyScope } from "#veryfront/utils/response-body-scope.ts";
 import { createVeryfrontCloudInferenceModel } from "#veryfront/provider/veryfront-cloud/provider.ts";
 import {
   requireSecureInferenceApiBaseUrl,
@@ -12,7 +13,16 @@ import {
   withVeryfrontCloudCatalogScope,
 } from "#veryfront/provider/veryfront-cloud/catalog-client.ts";
 import { resolveVeryfrontInferenceApiBaseUrlFromHostEnv } from "#veryfront/platform/cloud/resolver.ts";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import type { AgentRuntimeInternalOptions } from "./index.ts";
+import {
+  createApplicationInferenceRuntimeAdmission,
+  getHostApplicationInferenceAdmitter,
+} from "./host-application-inference-admitter.ts";
+import {
+  type ConversationRunChunkMirror,
+  createHostedConversationRunChunkMirror,
+} from "#veryfront/agent/conversation/run-chunk-mirror.ts";
 import {
   type AgentModelRuntimeResolver,
   registerModelRuntimeResolverCatalog,
@@ -42,6 +52,8 @@ export type ApplicationInferenceFinalizeStatus = "completed" | "failed" | "cance
 export interface ApplicationInferenceAdmission {
   runId: string;
   inferenceToken: string;
+  /** Appends the run's events; absent when the API does not issue one. */
+  runEventToken?: string;
   expiresAt: string;
   finalize: (status: ApplicationInferenceFinalizeStatus) => Promise<void> | void;
 }
@@ -64,6 +76,11 @@ export interface PrivateApplicationInferenceRuntime {
   finish: (status: ApplicationInferenceFinalizeStatus) => void;
   onAbandon: () => void;
   prepareAgent<T>(fn: () => T): Promise<T>;
+  /**
+   * Mirrors the run's chat stream to its events, as hosted chat records its
+   * runs. Absent when the admission carried no run event token.
+   */
+  createRunChunkMirror?: () => ConversationRunChunkMirror;
 }
 
 interface RetainedCredentialScope {
@@ -223,6 +240,29 @@ function createPrivateRuntime(
   defineOwnDataProperty(runtime, "finish", finish, { enumerable: true });
   defineOwnDataProperty(runtime, "onAbandon", () => finish("failed"), { enumerable: true });
   defineOwnDataProperty(runtime, "prepareAgent", transport.prepareAgent, { enumerable: true });
+  const runEventToken = admission.runEventToken;
+  if (typeof runEventToken === "string" && runEventToken.length > 0) {
+    const apiUrl = resolveTrustedInferenceApiBaseUrl();
+    defineOwnDataProperty(
+      runtime,
+      "createRunChunkMirror",
+      () =>
+        createHostedConversationRunChunkMirror({
+          authToken: runEventToken,
+          apiUrl,
+          // A deployed page's run belongs to no conversation. Appends address
+          // the run; the mirror keeps this id only in its local receipts.
+          conversationId: admission.runId,
+          runId: admission.runId,
+          latestEventId: 0,
+          latestExternalEventSequence: 0,
+          // The host's captured transport: tenant code that replaces
+          // `globalThis.fetch` must never receive the run event token.
+          fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
+        }),
+      { enumerable: true },
+    );
+  }
   defineOwnDataProperty(runtime, "then", undefined);
   return runtime;
 }
@@ -256,14 +296,14 @@ export async function runWithApplicationInferenceAdmission<T>(
   signal: AbortSignal = unboundedScopeSignal,
 ): Promise<T> {
   const scope = createApplicationInferenceScope({ admit, signal });
-  try {
-    return await (IntrinsicReflectApply(AsyncLocalStorageRun, scopes, [
-      scope,
-      fn,
-    ]) as Promise<T>);
-  } finally {
-    scope.active = false;
-  }
+  // The scope stays active while a response body that `fn` returned streams:
+  // the work producing it may still ask for admission.
+  return await withResponseBodyScope(
+    () => IntrinsicReflectApply(AsyncLocalStorageRun, scopes, [scope, fn]) as Promise<T>,
+    () => {
+      scope.active = false;
+    },
+  );
 }
 
 function createInactiveApplicationInferenceScope(): ApplicationInferenceScope {
@@ -358,6 +398,69 @@ export async function getPrivateApplicationInferenceRuntimeOptions(
     | undefined;
   if (!isApplicationInferenceScopeActive(scope)) return undefined;
   return await admitPrivateApplicationInferenceRuntime(scope, agentId, signal);
+}
+
+/** Whether a run needs an admitted runtime, and the runtime when it was admitted. */
+export interface ApplicationInferenceRuntimeAdmission {
+  required: boolean;
+  runtime?: PrivateApplicationInferenceRuntime;
+}
+
+/** Admits a run on behalf of code that has no admission scope of its own. */
+export type HostApplicationInferenceAdmitter = (
+  agentId: string,
+  model: string | undefined,
+  signal: AbortSignal | undefined,
+) => Promise<ApplicationInferenceRuntimeAdmission>;
+
+export {
+  __resetHostApplicationInferenceAdmissionForTests,
+  createApplicationInferenceRuntimeAdmission,
+  enableHostApplicationInferenceAdmission,
+} from "./host-application-inference-admitter.ts";
+
+/**
+ * A model this realm reaches itself is never admitted by the host, which
+ * cannot see it: a local model, a provider the application registered its own
+ * runtime for, or one it holds a key for.
+ */
+function resolvesInThisRealm(model: string | undefined): boolean {
+  return model?.startsWith("local/") === true || routesDirectWithoutCatalog(model);
+}
+
+/**
+ * Whether {@link admitApplicationInferenceRuntime} can require an admitted
+ * runtime for `model`. Synchronous, so a caller that needs none adds no async
+ * step before it starts the run.
+ */
+export function mayRequireApplicationInferenceRuntime(model: string | undefined): boolean {
+  if (getHostApplicationInferenceAdmitter() && !hasApplicationInferenceAdmission()) {
+    return !resolvesInThisRealm(model);
+  }
+  return shouldUseApplicationInferenceRuntime(model);
+}
+
+/**
+ * Decide whether `model` runs on an admitted runtime and admit it. Inside a
+ * project worker the host decides and admits; elsewhere the scope in the
+ * current async context does. `runtime` is absent when a required admission
+ * was cancelled.
+ */
+export async function admitApplicationInferenceRuntime(
+  agentId: string,
+  model: string | undefined,
+  signal?: AbortSignal,
+): Promise<ApplicationInferenceRuntimeAdmission> {
+  const hostAdmitter = getHostApplicationInferenceAdmitter();
+  if (hostAdmitter && !hasApplicationInferenceAdmission()) {
+    if (resolvesInThisRealm(model)) return createApplicationInferenceRuntimeAdmission(false);
+    return await hostAdmitter(agentId, model, signal);
+  }
+  if (!shouldUseApplicationInferenceRuntime(model)) {
+    return createApplicationInferenceRuntimeAdmission(false);
+  }
+  const runtime = await getPrivateApplicationInferenceRuntimeOptions(agentId, signal);
+  return createApplicationInferenceRuntimeAdmission(true, runtime);
 }
 
 export function shouldUseApplicationInferenceRuntime(model: string | undefined): boolean {

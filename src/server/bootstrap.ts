@@ -17,6 +17,7 @@ import {
 } from "#veryfront/extensions/llm/index.ts";
 import { ensureBuiltinSchemaValidator } from "#veryfront/extensions/builtin-extensions.ts";
 import { MISSING_EXTENSION_ERROR } from "#veryfront/extensions/errors.ts";
+import { formatInstallCommand } from "#veryfront/extensions/install-command.ts";
 import { getRecommendation } from "#veryfront/extensions/recommendations.ts";
 import {
   type NodeWebSocketServerProvider,
@@ -111,7 +112,9 @@ function assertRequiredContracts(): void {
       message: `Missing extension for contract "Bundler"${
         recommendation ? `. Recommended: ${recommendation}` : ""
       }`,
-      detail: recommendation ? `Install it with: deno add ${recommendation}` : undefined,
+      detail: recommendation
+        ? `Install it with: ${formatInstallCommand(recommendation)}`
+        : undefined,
     });
   }
   if (!tryResolve("ModuleLexer")) {

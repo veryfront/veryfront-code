@@ -32,13 +32,41 @@ project has multiple accessible accounts. Framework tool calls inside an agent
 run use the connection selected by the hosted runtime, and a `connection_id`
 passed inside tool arguments is provider input rather than an account selector.
 
+## Connector tool kinds
+
+Connector tools can declare an optional `kind`: `read`, `write`, `payment`, or
+`payment_adjacent`. Declare `payment` for actions that charge, capture, refund,
+collect, authorize a payment, create a payment link or checkout, or approve pay.
+Use `payment_adjacent` for actions that set a price or buy an item billed to the
+account, such as a shipping label. These tools still set `requiresWrite: true`.
+Writing an invoice or payment record without moving money remains `write`.
+
+The packaged catalog preserves the declared kind. If you add or rename a payment
+tool, keep its kind in `connector.json` with its endpoint and other metadata.
+
 ## Google permissions
 
 Gmail requests `gmail.modify` for reading, drafts, sending, labels, and reversible
 Trash. Permanent message and thread deletion is not exposed. Existing broader
-grants remain active until the user revokes access and reconnects. Update the
-Google Cloud consent configuration to match the runtime scopes before recording
-verification evidence.
+grants remain active until the user revokes access and reconnects. Configure the
+Google Cloud consent screen for the scopes your integration requests.
+
+List and get Gmail filters with `gmail.modify`. Creating and deleting filters
+require the additional `gmail.settings.basic` scope. Add it to the Google Cloud
+consent screen. In a scaffolded app, set `GMAIL_FILTER_WRITES_ENABLED=true`
+and restart the app. The option defaults to `false`. Hosted projects request
+the scope when their tool policy allows either filter write. Reconnect Gmail
+to grant the additional scope before using either tool.
+
+To archive incoming newsletters, call
+`gmail__create_filter` with these arguments.
+
+```json
+{
+  "criteria": { "from": "news@example.com" },
+  "action": { "removeLabelIds": ["INBOX"] }
+}
+```
 
 ## Calendar result pages
 
@@ -109,8 +137,21 @@ PROJECT_ID=$(curl -sS -o /dev/null -D - \
   awk 'tolower($1) == "x-veryfront-project-id:" { print $2 }' | tr -d '\r')
 ```
 
-The CLI equivalent is
-`veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json`.
+In the CLI, search the catalog by name, then use the integration name from
+`data.integrations` to list its tools.
+
+```bash
+veryfront integration list --search gmail --project "$VERYFRONT_PROJECT" --json
+veryfront integration tools gmail --project "$VERYFRONT_PROJECT" --json
+```
+
+Before you connect Gmail, the second command returns `tools: []` under `data`
+because the project lists only tools from connected integrations. Look for
+`connected: false`, read the tool definitions in `catalog_tools`, and follow
+`next_step` to connect Gmail and run the command again.
+
+The CLI omits these three extra fields if it cannot read the connections or
+catalog entry, or if the integration uses project credentials.
 
 ### Connect the provider account
 
@@ -119,6 +160,11 @@ The first call without a connection returns a tool result with `isError: true`,
 `structuredContent.connectUrl`. No provider request is sent. Provider consent is
 a separate login to Gmail and always needs a person in a browser:
 
+- **Local chat:** In a linked project running `veryfront dev` on localhost,
+  select **Connect** on the latest message. Approve access in the default browser
+  on the development machine. Once Veryfront confirms the connection, the chat
+  reruns that turn in the same conversation. If the browser cannot open or
+  confirmation fails, run the command on the card and select **Try again**.
 - **CLI:** Run `veryfront integration connect gmail --project "$VERYFRONT_PROJECT"`.
   It opens the browser, waits at most `--timeout` seconds (default 300), and
   confirms the new connection from inventory. Add `--scope project` to create a
@@ -355,6 +401,25 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+To avoid shell quoting, save the JSON object in a UTF-8 file named
+`args.json`.
+
+```json
+{ "q": "in:inbox", "maxResults": 1 }
+```
+
+Use `--args-file args.json` in place of `--args`. To read the same object
+from standard input, use `--args-file -`.
+
+```bash
+veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
+  --connection "$CONNECTION_ID" --expected-generation "$CONNECTION_GENERATION_ID" \
+  --args-file args.json --json
+```
+
+Use only one argument source per call. The input and the complete serialized
+request must each fit within 4 MiB.
+
 `--expected-generation` requires `--connection`. `status --tool` rejects
 `--scope` because the selected connection determines its scope.
 
@@ -417,6 +482,11 @@ places that result at a different path:
 | MCP        | The JSON-RPC `result`                                                                                                                  |
 | TypeScript | `outcome.result`, with `outcome.status` set to `success` or `tool_error`                                                               |
 | CLI        | `data.result` with `success: true`; a tool failure exits 1 with `error.code` set to `INTEGRATION_TOOL_ERROR` and the outcome in `data` |
+
+A CLI tool failure with condition slug `provider-not-connected` also includes a
+top-level `next_step` with the connect command for the resolved project, such as
+`veryfront integration connect github --project "<PROJECT_SLUG>"`. The failed
+call exits 1 and keeps the outcome in `data` without replaying the tool call.
 
 A tool failure keeps the native result and sets `isError: true`, with a code in
 `structuredContent.error`:
@@ -513,6 +583,11 @@ query-string credentials, GraphQL, response enrichment, multipart bodies, raw
 bodies, dynamic endpoint origins, and tools outside the exact grant. Use managed
 execution for per-user OAuth and other unsupported connector features.
 
+For local passthrough uploads, a declared `Content-Type` input takes precedence
+over the endpoint default. For example, `text/csv` sends the supplied string
+with its quotes and line breaks intact. `application/json` and media types
+ending in `+json` encode the value as JSON.
+
 For unattended Outlook mail access, use `createOutlookServiceAccountToolSource`.
 It reads one configured mailbox with Microsoft Entra app-only credentials. See
 [Run Outlook integration tools locally](./self-hosting.md#run-outlook-integration-tools-locally).
@@ -546,6 +621,10 @@ The agent source is the capability declaration. Its tool list determines which
 remote integration tools the agent can call. Removing a tool from agent source
 removes it from that agent without changing project-wide policy or credentials.
 
+Tools of an MCP server registered on the project are selected the same way, by
+their `<slug>__<tool>` name. See
+[MCP servers registered on the project](./agents.md#mcp-servers-registered-on-the-project).
+
 ## Narrow capabilities in source configuration
 
 `veryfront.config.ts` can apply an optional allowlist to every agent running
@@ -573,7 +652,8 @@ Omitting `integrations` applies no source-level restriction. An empty
 project tools unchanged. A listed integration with no `allowedTools` value
 keeps all of its tools eligible; an empty array keeps none. Integration keys
 must be canonical connector names, and tool entries are exact connector-local
-IDs. The `integration__tool` namespace is reserved for integration tools, so
+IDs. A registered MCP server's slug is not a connector name, so a restricted
+source denies the tools of registered MCP servers. The `integration__tool` namespace is reserved for integration tools, so
 restricted runs treat every name in that namespace as an integration even when
 the running framework build does not yet know its connector.
 
@@ -680,14 +760,13 @@ For credential types, scopes, and recovery that apply to every provider, see
 
 ## Available integrations
 
-The built-in connector catalog contains 205 connectors. Whether you can use one
-depends on three availability states. Each state narrows the one before it.
+Browse the built-in connector catalog to find supported integrations. Whether you can use one
+depends on its package release and runtime configuration.
 
 | State                   | Meaning                                                                                 | Decided by                                        |
 | ----------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | Package-declared        | The package ships the connector template and lists its name.                            | The `veryfront` package version                   |
 | Environment-enabled     | The running process publishes the connector in its catalog, CLI, and MCP catalog tools. | Environment variables of that process             |
-| Operationally qualified | A representative read has executed against the real provider on a recorded release.     | The [qualification record](#qualification-record) |
 
 ### Package-declared
 
@@ -738,25 +817,6 @@ authenticated API tool discovery. Skipped discovery does not advertise tools.
 Studio links use the known Studio origin for the API or `STUDIO_URL` exported
 before the process starts. Project `.env` values and later environment changes
 do not change those links.
-
-### Qualification record
-
-Unit tests exercise the header, Basic, and client-credential wiring against
-fixtures. Fixture coverage shows the request is built correctly; it does not
-qualify a provider. A connector counts as operationally qualified only when a
-representative read has run against the real provider on a recorded release.
-
-| Representative   | Auth family                                | Evidence kind                                                 |
-| ---------------- | ------------------------------------------ | ------------------------------------------------------------- |
-| `gmail`          | OAuth authorization code (managed)         | Real provider read on a hosted release (`gmail__list_emails`) |
-| `activecampaign` | API key                                    | Fixture and published metadata only                           |
-| `twilio`         | Basic                                      | Fixture and published metadata only                           |
-| `personio`       | OAuth client credentials                   | Fixture and published metadata only                           |
-| `salesforce`     | OAuth client credentials (service account) | Fixture and published metadata only                           |
-| `outlook`        | Entra client credentials (app-only)        | Fixture only                                                  |
-
-Every other connector is package-declared and, where enabled, environment-enabled,
-but not operationally qualified.
 
 ## Text exports
 

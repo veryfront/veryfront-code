@@ -269,6 +269,16 @@ function getConfigImportMap(config: VeryfrontConfig): ImportMapConfig | null {
   }
 }
 
+/**
+ * Import map of a project that has no `deno.json` of its own: the framework
+ * defaults plus the config. Reads no files.
+ */
+export function buildConfiguredImportMap(config: VeryfrontConfig): ImportMapConfig {
+  return normalizeImportMapForRuntime(
+    mergeImportMaps(DEFAULT_IMPORT_MAP, getConfigImportMap(config) ?? { imports: {}, scopes: {} }),
+  );
+}
+
 export function loadImportMap(
   startPath: string,
   adapter?: RuntimeAdapter,

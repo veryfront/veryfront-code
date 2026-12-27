@@ -58,6 +58,7 @@ import {
   readAppliedBody,
   refusalSummary,
   sendWrite,
+  toolCallIdempotencyKey,
   writeFailure,
 } from "./delegated-user-http.ts";
 import {
@@ -200,6 +201,8 @@ const MAX_SEARCH_CHARS = 200;
 const MAX_CURSOR_CHARS = 2048;
 /** Pages of 100 read while looking for a project by its name. */
 const NAME_SEARCH_MAX_PAGES = 10;
+/** Pages of 100 a project count reads before it reports a partial count. */
+const PROJECT_COUNT_MAX_PAGES = 100;
 
 type QueryValue = string | number | boolean | readonly string[] | undefined;
 
@@ -262,16 +265,136 @@ async function readJson(
   return result.body;
 }
 
-/** Send one JSON change as the person and return the JSON body of a 2xx answer. */
+/** The fields of a project that a search returns: enough to tell projects apart and open one. */
+const PROJECT_SEARCH_SUMMARY_FIELDS = [
+  "id",
+  "slug",
+  "name",
+  "account_id",
+  "account_name",
+  "type",
+  "created_at",
+  "updated_at",
+] as const;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A project search page as the model reads it: each project's summary and the next page's cursor. A full project
+ * record carries its environments, members and capabilities, about 2.7 KB each, so a person with hundreds of
+ * projects filled the model's request with pages it does not need and the provider refused it as too large.
+ * `user_project_get` reads one project in full.
+ */
+function projectSearchSummary(body: unknown): unknown {
+  if (!isPlainRecord(body) || !Array.isArray(body.data)) return body;
+  const pageInfo = isPlainRecord(body.page_info) ? body.page_info : undefined;
+  return {
+    data: body.data.map((project) => {
+      if (!isPlainRecord(project)) return project;
+      const summary: Record<string, unknown> = {};
+      for (const field of PROJECT_SEARCH_SUMMARY_FIELDS) {
+        if (project[field] !== undefined) summary[field] = project[field];
+      }
+      return summary;
+    }),
+    ...(pageInfo ? { page_info: { next: pageInfo.next ?? null } } : {}),
+  };
+}
+
+type ProjectAccountCount = { account_id: string; account_name?: string; count: number };
+
+/** The running tally of a project count: each project once, and the count in each account. */
+type ProjectTally = {
+  ids: Set<string>;
+  accounts: Map<string, ProjectAccountCount>;
+  total: number;
+};
+
+/** Add one page of projects to the tally. A project an earlier page returned is counted once. */
+function tallyProjects(tally: ProjectTally, projects: readonly unknown[]): void {
+  for (const project of projects) {
+    const id = ownValue(project, "id");
+    if (typeof id === "string") {
+      if (tally.ids.has(id)) continue;
+      tally.ids.add(id);
+    }
+    tally.total++;
+    const accountId = ownValue(project, "account_id");
+    if (typeof accountId !== "string") continue;
+    const entry = tally.accounts.get(accountId) ?? { account_id: accountId, count: 0 };
+    const accountName = ownValue(project, "account_name");
+    if (entry.account_name === undefined && typeof accountName === "string") {
+      entry.account_name = accountName;
+    }
+    entry.count++;
+    tally.accounts.set(accountId, entry);
+  }
+}
+
+/**
+ * Count the projects a search matches by reading every page, so the model gets an exact total instead of adding up
+ * pages itself. The search API returns no total, and a model paging through hundreds of projects was slow and
+ * miscounted. After PROJECT_COUNT_MAX_PAGES pages it stops and says the count is partial.
+ */
+async function countProjects(
+  api: HostedDelegatedUserApi,
+  input: ProjectsSearchInput,
+  context: ToolExecutionContext | undefined,
+): Promise<Record<string, unknown>> {
+  if (input.cursor !== undefined || input.limit !== undefined) {
+    throw INVALID_ARGUMENT.create({
+      detail: "count reads every page itself; leave out limit and cursor",
+    });
+  }
+  const tally: ProjectTally = { ids: new Set(), accounts: new Map(), total: 0 };
+  let cursor: string | undefined;
+  for (let page = 0; page < PROJECT_COUNT_MAX_PAGES; page++) {
+    const body = await readJson(
+      api,
+      buildPath("/projects", {
+        search: input.search,
+        account_id: input.account_id,
+        access: input.access,
+        limit: MAX_PAGE_SIZE,
+        cursor,
+      }),
+      context,
+    );
+    const data = ownValue(body, "data");
+    if (!Array.isArray(data)) throw new Error("The project search returned no project list.");
+    tallyProjects(tally, data);
+    const next = ownValue(ownValue(body, "page_info"), "next");
+    if (typeof next !== "string" || next.length === 0 || next === cursor) {
+      return { total: tally.total, complete: true, by_account: [...tally.accounts.values()] };
+    }
+    cursor = next;
+  }
+  return {
+    total: tally.total,
+    complete: false,
+    by_account: [...tally.accounts.values()],
+    detail: `Counted the first ${
+      PROJECT_COUNT_MAX_PAGES * MAX_PAGE_SIZE
+    } projects only; there are more. Say the total is at least this number.`,
+  };
+}
+
+/**
+ * Send one JSON change as the person and return the JSON body of a 2xx answer.
+ * The change carries the tool call's `Idempotency-Key`, kept across the 401
+ * retry and sent again when the same tool call runs again.
+ */
 async function writeJson(
   api: HostedDelegatedUserApi,
   path: string,
   method: "POST" | "PATCH",
   body: Record<string, unknown>,
   context: ToolExecutionContext | undefined,
-  idempotencyKey?: string,
 ): Promise<unknown> {
   const abortSignal = context?.abortSignal;
+  const idempotencyKey = await toolCallIdempotencyKey(api.runId, context, `${method} ${path}`);
   const response = await sendWrite(api, path, method, body, context, idempotencyKey);
   const status = delegatedResponseStatus(response);
   if (status < 200 || status > 299) {
@@ -294,6 +417,10 @@ const getProjectsSearchSchema = defineSchema((v) =>
     account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Only projects of this account."),
     access: v.enum(["all", "owned", "invited", "shared"]).optional(),
+    count: v.boolean().optional()
+      .describe(
+        "true to count every matching project instead of returning a page: the tool reads all pages itself and returns the exact total and the count in each account. Use it for any how-many question.",
+      ),
     ...pageFields(v),
   }).strict()
 );
@@ -309,6 +436,8 @@ const getRunsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list runs across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only runs of this account's projects. Only without project_reference."),
     status: v.array(v.string().min(1).max(64)).max(16).optional(),
     conversation_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Only without project_reference."),
@@ -322,6 +451,8 @@ const getConversationsListSchema = defineSchema((v) =>
   v.object({
     project_reference: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
       .describe("Project UUID or slug. Omit to list across the person's projects."),
+    account_id: v.string().min(1).max(MAX_REFERENCE_CHARS).optional()
+      .describe("Only conversations of this account's projects."),
     search: v.string().min(1).max(MAX_SEARCH_CHARS).optional(),
     sort_by: v.enum(["updated_at", "created_at", "title", "message_count"]).optional(),
     sort_order: v.enum(["asc", "desc"]).optional(),
@@ -525,10 +656,12 @@ type ProjectsSearchInput = PageInput & {
   search?: string;
   account_id?: string;
   access?: "all" | "owned" | "invited" | "shared";
+  count?: boolean;
 };
 type ProjectGetInput = { project_reference: string };
 type RunsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   status?: string[];
   conversation_id?: string;
   sort_by?: "created_at" | "status" | "duration";
@@ -536,6 +669,7 @@ type RunsListInput = PageInput & {
 };
 type ConversationsListInput = PageInput & {
   project_reference?: string;
+  account_id?: string;
   search?: string;
   sort_by?: "updated_at" | "created_at" | "title" | "message_count";
   sort_order?: "asc" | "desc";
@@ -1843,14 +1977,13 @@ function createCapabilityTools(
         requireStillGranted("input_requests.answer");
         const requestId = requirePathSegment(input.input_request_id, "input_request_id");
         // Exactly { values }: the input_requests.answer guard admits nothing else.
-        // The route requires an Idempotency-Key: one per answer, kept across the 401 retry.
+        // The route requires an Idempotency-Key: writeJson sends the tool call's own.
         const response = await writeJson(
           api,
           `/input-requests/${requestId}/responses`,
           "POST",
           { values: input.values },
           context,
-          crypto.randomUUID(),
         );
         return {
           changed: `Answered the input request ${input.input_request_id}.`,
@@ -2230,19 +2363,21 @@ export function createHostedDelegatedUserTools(
     user_projects_search: tool<ProjectsSearchInput, unknown>({
       id: "user_projects_search",
       description:
-        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name and account.",
+        "Find the person's projects across their accounts by name or slug. Use it to find a project before opening it. Returns each project's id, slug, name, account, type and dates, and page_info.next for the next page; read one project in full with user_project_get. To answer how many projects there are, pass count: true (with account_id for one account) and report its total; never add up pages yourself.",
       inputSchema: getProjectsSearchSchema(),
-      execute: (input, context) =>
-        readJson(
-          api,
-          buildPath("/projects", {
-            search: input.search,
-            account_id: input.account_id,
-            access: input.access,
-            limit: input.limit,
-            cursor: input.cursor,
-          }),
-          context,
+      execute: async (input, context) =>
+        input.count === true ? await countProjects(api, input, context) : projectSearchSummary(
+          await readJson(
+            api,
+            buildPath("/projects", {
+              search: input.search,
+              account_id: input.account_id,
+              access: input.access,
+              limit: input.limit,
+              cursor: input.cursor,
+            }),
+            context,
+          ),
         ),
     }),
     user_project_get: tool<ProjectGetInput, unknown>({
@@ -2260,7 +2395,7 @@ export function createHostedDelegatedUserTools(
     user_runs_list: tool<RunsListInput, unknown>({
       id: "user_runs_list",
       description:
-        "List runs the person can see, across their projects or in one project. Newest first unless sorted.",
+        "List runs the person can see, across their projects, in one account or in one project. Newest first unless sorted.",
       inputSchema: getRunsListSchema(),
       execute: (input, context) => {
         const query = {
@@ -2273,13 +2408,22 @@ export function createHostedDelegatedUserTools(
         if (input.project_reference === undefined) {
           return readJson(
             api,
-            buildPath("/runs", { ...query, conversation_id: input.conversation_id }),
+            buildPath("/runs", {
+              ...query,
+              account_id: input.account_id,
+              conversation_id: input.conversation_id,
+            }),
             context,
           );
         }
         if (input.conversation_id !== undefined) {
           throw INVALID_ARGUMENT.create({
             detail: "conversation_id cannot be combined with project_reference",
+          });
+        }
+        if (input.account_id !== undefined) {
+          throw INVALID_ARGUMENT.create({
+            detail: "account_id cannot be combined with project_reference",
           });
         }
         return readJson(
@@ -2295,13 +2439,14 @@ export function createHostedDelegatedUserTools(
     user_conversations_list: tool<ConversationsListInput, unknown>({
       id: "user_conversations_list",
       description:
-        "List the person's conversations, across their projects or in one project, optionally matching a search text.",
+        "List the person's conversations, across their projects, in one account or in one project, optionally matching a search text.",
       inputSchema: getConversationsListSchema(),
       execute: (input, context) =>
         readJson(
           api,
           buildPath("/conversations", {
             project_reference: input.project_reference,
+            account_id: input.account_id,
             search: input.search,
             sort_by: input.sort_by,
             sort_order: input.sort_order,

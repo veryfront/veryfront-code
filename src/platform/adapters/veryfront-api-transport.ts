@@ -1,3 +1,4 @@
+import { sanitizeBoundedDiagnosticText } from "#veryfront/errors/diagnostic-policy.ts";
 import { retryWithBackoff } from "#veryfront/errors/error-handlers.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors/error-registry.ts";
 import { VeryfrontError } from "#veryfront/errors/types.ts";
@@ -49,11 +50,16 @@ const NativeHeaders = Headers;
 const NativeURL = URL;
 const IntrinsicReflectApply = Reflect.apply;
 const HeadersPrototypeHas = NativeHeaders.prototype.has;
+const HeadersPrototypeGet = NativeHeaders.prototype.get;
 const HeadersPrototypeSet = NativeHeaders.prototype.set;
 const HeadersPrototypeDelete = NativeHeaders.prototype.delete;
 
 function hasHeader(headers: Headers, name: string): boolean {
   return IntrinsicReflectApply(HeadersPrototypeHas, headers, [name]) as boolean;
+}
+
+function getHeader(headers: Headers, name: string): string | null {
+  return IntrinsicReflectApply(HeadersPrototypeGet, headers, [name]) as string | null;
 }
 
 function setHeader(headers: Headers, name: string, value: string): void {
@@ -90,6 +96,18 @@ export interface TransportRequestInit {
   redirect?: RequestRedirect;
   /** Allow bounded upstream error bodies in logs/error context. Defaults to true. */
   includeErrorBodyInDiagnostics?: boolean;
+  /**
+   * The operation is safe to send again by design (content-addressed, fenced by
+   * an attempt, or setting an absolute value), so the default retry policy treats
+   * it like an idempotent method. Set it only when the API dedupes the replay.
+   */
+  replaySafe?: boolean;
+  /**
+   * In problem mode the caller handles response failures. Suppress the response
+   * log and preserve the API problem on the thrown error, even after retries.
+   * The default keeps the transport's logging and final error wrapper.
+   */
+  errorResponseMode?: "default" | "problem";
 }
 
 export interface VeryfrontApiTransportConfig<T> {
@@ -107,6 +125,15 @@ export interface VeryfrontApiTransportConfig<T> {
     signal?: AbortSignal,
   ) => Promise<T>;
   afterFetch?: (status: number, durationMs: number) => void;
+  /**
+   * Host retry decision. It replaces the default policy outright, including its
+   * method check: the host then owns whether a mutation may be sent again.
+   *
+   * The default retries an idempotent request (GET, HEAD, OPTIONS, PUT, DELETE)
+   * or one that carries an `Idempotency-Key` or sets `replaySafe`, on network failures, timeouts, 5xx
+   * and 429. Any other request (POST, PATCH without a key) is retried only on
+   * 429, because a 5xx or a lost connection may come after the server applied it.
+   */
   shouldRetry?: (error: unknown, attempt: number) => boolean;
   onRetry?: (info: {
     error: Error;
@@ -161,12 +188,13 @@ function createValidatedVeryfrontApiTransport<T>(
   const { maxRetries, initialDelay, maxDelay } = retry;
   const onResponse = config.onResponse ??
     (readVeryfrontApiResponse as (r: Response, i: TransportRequestInit, u: string) => Promise<T>);
-  const shouldRetry = config.shouldRetry ?? defaultShouldRetry;
+  const hostShouldRetry = config.shouldRetry ?? undefined;
+  const shouldRetry = hostShouldRetry ?? defaultShouldRetry;
   const customWrapFinalError = config.wrapFinalError;
   const wrapFinalError = customWrapFinalError ??
-    ((err: Error) =>
+    ((err: Error, lastAttempt: number) =>
       API_CLIENT_ERROR.create({
-        detail: `API request failed after ${maxRetries} retries: ${err.message}`,
+        detail: `API request failed after ${lastAttempt} retries: ${err.message}`,
         cause: err,
         context: { details: { originalError: err } },
       }));
@@ -191,6 +219,12 @@ function createValidatedVeryfrontApiTransport<T>(
       const requestHeaders = new NativeHeaders(init.headers);
       const body = init.body;
       const redirect = requireRedirectPolicy(init.redirect);
+      // A host predicate decides alone. Otherwise a mutation without an
+      // idempotency guarantee is sent again only when the server refused it.
+      const replaySafe = hostShouldRetry !== undefined ||
+        init.replaySafe === true ||
+        IDEMPOTENT_METHODS.has(method.toUpperCase()) ||
+        hasIdempotencyKey(requestHeaders, defaultHeaderSnapshot);
       const responseInit: TransportRequestInit = Object.freeze({
         onResponse: init.onResponse,
         method,
@@ -204,15 +238,19 @@ function createValidatedVeryfrontApiTransport<T>(
         signal: callerSignal,
         redirect,
         includeErrorBodyInDiagnostics: init.includeErrorBodyInDiagnostics !== false,
+        errorResponseMode: init.errorResponseMode ?? "default",
       });
       // Capture the token once per request: retries of this request must not
       // pick up mid-flight token mutations (setRequestToken/clearRequestToken),
       // matching the pre-transport requestWithRetry semantics.
       const token = authMode === "none" ? "" : getToken();
       let responseError: unknown;
+      // The status of this attempt's response, kept even when decoding its body fails.
+      let attemptStatus: number | undefined;
       return await retryWithBackoff(
         async (signal, attempt) => {
           responseError = undefined;
+          attemptStatus = undefined;
           const doFetch = async (): Promise<T> => {
             const headers = new NativeHeaders(requestHeaders);
             for (const [k, v] of defaultHeaderSnapshot) {
@@ -256,6 +294,8 @@ function createValidatedVeryfrontApiTransport<T>(
               const fetchArguments = nativeFetchArguments(url, requestInit);
               res = await trustedHostFetch(fetchArguments[0], fetchArguments[1]);
             }
+            // A redirected 429 answers a later hop: the original request may have run.
+            attemptStatus = res.redirected ? undefined : res.status;
             afterFetch?.(res.status, performance.now() - start);
             try {
               return await (responseInit.onResponse ?? onResponse)(
@@ -265,7 +305,14 @@ function createValidatedVeryfrontApiTransport<T>(
                 signal,
               ) as T;
             } catch (error) {
-              if (responseInit.onResponse) responseError = error;
+              // The retry wrapper otherwise replaces a 429 or 5xx with a generic
+              // failure, even when the SDK makes only one attempt.
+              if (
+                responseInit.onResponse ||
+                (responseInit.errorResponseMode === "problem" && readVeryfrontApiProblem(error))
+              ) {
+                responseError = error;
+              }
               throw error;
             }
           };
@@ -284,6 +331,10 @@ function createValidatedVeryfrontApiTransport<T>(
           timeoutMs,
           shouldRetry(error, attempt) {
             return callerSignal?.aborted !== true && shouldRetry(error, attempt);
+          },
+          mayResend() {
+            // A 429 is sent before the server does the work.
+            return replaySafe || attemptStatus === 429;
           },
           onRetry: onRetry
             ? ({ error, attempt, delay, isTimeout }) =>
@@ -359,6 +410,97 @@ export function createCanonicalVeryfrontApiTransport(
   );
 }
 
+/** The problem details the API returned with an error response (RFC 9457). */
+export interface VeryfrontApiProblem {
+  /** The server's own error slug, for example `resource-not-found`. */
+  readonly slug: string;
+  /** Short, human-readable summary of the problem, for example `Resource Not Found`. */
+  readonly title?: string;
+  /** HTTP status the server reported with the problem. */
+  readonly status: number;
+  /** What went wrong on this request, for example `Integration x not found`. */
+  readonly detail?: string;
+  /** Request path the problem refers to. */
+  readonly instance?: string;
+  /** The server's suggested next step. */
+  readonly suggestion?: string;
+}
+
+const PROBLEM_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;
+// Keep the validated snapshot independent of mutable, caller-owned error context.
+const responseProblems = new WeakMap<object, VeryfrontApiProblem>();
+
+function problemText(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0
+    ? sanitizeBoundedDiagnosticText(value)
+    : undefined;
+}
+
+function problemSlug(fields: Record<string, unknown>): string | undefined {
+  if (typeof fields.slug === "string") return fields.slug;
+  if (typeof fields.type === "string") return fields.type.split(/[#/]/).pop();
+  return undefined;
+}
+
+/**
+ * Read an RFC 9457 problem document out of a bounded error body.
+ *
+ * The API sends the slug both as its own field and as the last segment of the
+ * `type` URL; either spelling identifies the problem. Anything that does not
+ * name a problem is left out rather than guessed at.
+ */
+function parseVeryfrontApiProblem(
+  text: string,
+  status: number,
+): VeryfrontApiProblem | undefined {
+  if (text.length === 0) return undefined;
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof document !== "object" || document === null || Array.isArray(document)) {
+    return undefined;
+  }
+  const fields = document as Record<string, unknown>;
+  const named = problemSlug(fields);
+  if (!named || !PROBLEM_SLUG_PATTERN.test(named)) return undefined;
+  const reported = fields.status;
+  return Object.freeze({
+    slug: named,
+    title: problemText(fields.title),
+    status: typeof reported === "number" && Number.isSafeInteger(reported) &&
+        reported >= 100 && reported <= 599
+      ? reported
+      : status,
+    detail: problemText(fields.detail),
+    instance: problemText(fields.instance),
+    suggestion: problemText(fields.suggestion),
+  });
+}
+
+/**
+ * Read the server's problem details off an error this transport threw.
+ *
+ * Every error response is reported as `api-client-error`, because the failing
+ * request is the client's. The problem the server named travels in the error
+ * context; this reads it back without the caller parsing the body again.
+ *
+ * @example
+ * ```ts
+ * try {
+ *   await agents.getAgentSource({ path: { project_reference: ref, agent_id: id } });
+ * } catch (error) {
+ *   if (readVeryfrontApiProblem(error)?.slug !== "resource-not-found") throw error;
+ *   return undefined;
+ * }
+ * ```
+ */
+export function readVeryfrontApiProblem(error: unknown): VeryfrontApiProblem | undefined {
+  return typeof error === "object" && error !== null ? responseProblems.get(error) : undefined;
+}
+
 function logTimeout(url: string, timeoutMs: number, attempt: number): void {
   log.warn("Request timed out", {
     url: sanitizeUrlCredentials(url),
@@ -380,30 +522,45 @@ export async function readVeryfrontApiResponse(
       MAX_VERYFRONT_API_ERROR_BODY_BYTES,
       signal,
     );
-    const isExpected404 = init.expected404 === true && response.status === 404;
-    const level = isExpected404 ? "debug" : response.status >= 500 ? "error" : "warn";
     const redactedUrl = sanitizeUrlCredentials(url);
     const includeErrorBody = init.includeErrorBodyInDiagnostics !== false;
-    apiClientLog[level]("Request failed", {
-      url: redactedUrl,
-      status: response.status,
-      statusText: response.statusText,
-      responseText: includeErrorBody ? text.slice(0, 500) : undefined,
-      responseTruncated: truncated,
-    });
+    // The problem is read out of the upstream body, so a caller that keeps that
+    // body out of diagnostics keeps the problem out of them too.
+    const problemMode = init.errorResponseMode === "problem";
+    const problem = problemMode && includeErrorBody
+      ? parseVeryfrontApiProblem(text, response.status)
+      : undefined;
+    if (!problemMode) {
+      const isExpected404 = init.expected404 === true && response.status === 404;
+      const failureLevel = response.status >= 500 ? "error" : "warn";
+      const level = isExpected404 ? "debug" : failureLevel;
+      apiClientLog[level]("Request failed", {
+        url: redactedUrl,
+        status: response.status,
+        statusText: response.statusText,
+        responseText: includeErrorBody ? text.slice(0, 500) : undefined,
+        responseTruncated: truncated,
+      });
+    }
     const details: Record<string, unknown> = {
       url: redactedUrl,
       responseTruncated: truncated,
     };
     if (includeErrorBody) details.responseText = text;
-    throw API_CLIENT_ERROR.create({
-      detail: `API request failed: ${response.status} ${response.statusText}`,
+    // The server names the failure; without this the caller sees only the
+    // status line and has to re-parse the body to learn which problem it was.
+    if (problem) details.problem = problem;
+    const error = API_CLIENT_ERROR.create({
+      detail: `API request failed: ${response.status} ${response.statusText}` +
+        (problem?.detail === undefined ? "" : `: ${problem.detail}`),
       status: response.status,
       // Redacted so error telemetry cannot leak token query params.
       context: {
         details,
       },
     });
+    if (problem) responseProblems.set(error, problem);
+    throw error;
   }
 
   if (response.status === 204) return undefined;
@@ -607,6 +764,21 @@ function cancelResponseReaderIfPresent(response: Response, reason: unknown): voi
   } catch {
     // Cancellation is best-effort; the Content-Length limit has already failed closed.
   }
+}
+
+// RFC 9110 section 9.2.2: sending these again has the same effect as sending once.
+const IDEMPOTENT_METHODS: ReadonlySet<string> = new Set([
+  "GET",
+  "HEAD",
+  "OPTIONS",
+  "PUT",
+  "DELETE",
+]);
+
+/** The header the request sends, request over default, must carry a nonblank key. */
+function hasIdempotencyKey(requestHeaders: Headers, defaultHeaders: Headers): boolean {
+  const source = hasHeader(requestHeaders, "Idempotency-Key") ? requestHeaders : defaultHeaders;
+  return (getHeader(source, "Idempotency-Key") ?? "").trim() !== "";
 }
 
 function defaultShouldRetry(error: unknown): boolean {

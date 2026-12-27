@@ -73,6 +73,12 @@ export type InputField = {
   readonly "label"?: string;
   readonly "required"?: boolean;
   readonly "options"?: readonly EventJsonValue[];
+  readonly "multiple"?: boolean;
+  readonly "allowOther"?: boolean;
+  readonly "details"?: readonly {
+    readonly "label": string;
+    readonly "value": string;
+  }[];
 };
 
 export type InputRequestSnapshot = {
@@ -145,6 +151,12 @@ export type RunCancelled = {
 
 export type RunLogCaptured = {
   readonly "text": string;
+  readonly "extensions"?: Extensions;
+};
+
+export type DelegationUnavailable = {
+  readonly "reason": "no_covering_consent" | string;
+  readonly "message"?: string;
   readonly "extensions"?: Extensions;
 };
 
@@ -429,6 +441,7 @@ export interface EventEnvelopeRequiredByType {
   readonly "com.veryfront.run.failed": "runid";
   readonly "com.veryfront.run.cancelled": "runid";
   readonly "com.veryfront.run.log.captured": "runid";
+  readonly "com.veryfront.delegation.unavailable": "runid";
   readonly "com.veryfront.child-run.reported": "runid";
   readonly "com.veryfront.step.started": "runid";
   readonly "com.veryfront.step.succeeded": "runid";
@@ -451,6 +464,7 @@ export interface EventPayloadByType {
   readonly "com.veryfront.run.failed": RunFailed;
   readonly "com.veryfront.run.cancelled": RunCancelled;
   readonly "com.veryfront.run.log.captured": RunLogCaptured;
+  readonly "com.veryfront.delegation.unavailable": DelegationUnavailable;
   readonly "com.veryfront.child-run.reported": ChildRunReported;
   readonly "com.veryfront.step.started": StepStarted;
   readonly "com.veryfront.step.succeeded": StepSucceeded;

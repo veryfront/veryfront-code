@@ -2,6 +2,10 @@ import { defineSchema, getJsonValueSchema, lazySchema } from "#veryfront/schemas
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import { withDefaultResearchArtifactPath } from "../artifacts/default-research-artifact-policy.ts";
 import type { ChildRunResultMode } from "../child-run/result-summary.ts";
+import {
+  CHILD_TASK_DESCRIPTION_HINT,
+  resolveChildTaskDescription,
+} from "../child-run/task-description.ts";
 import { INVALID_AGENT_PROJECT_REFERENCE_MESSAGE } from "../project/context.ts";
 import type { RuntimeAgentThinkingConfig } from "../runtime/agent-definition.ts";
 import {
@@ -20,7 +24,7 @@ export type HostedChildForkResultMode = ChildRunResultMode;
 
 export const getHostedChildForkToolInputSchema = defineSchema((v) =>
   v.object({
-    description: v.string().describe("3-5 word task summary"),
+    description: v.string().optional().describe(CHILD_TASK_DESCRIPTION_HINT),
     prompt: v.string().describe("Detailed instructions for the task"),
     context: v.record(v.string(), getJsonValueSchema()).default({}).describe(
       "Structured data payload for the child task. Use this for critical facts, records, ids, decisions, and values the child must act on. Defaults to {} when the delegation has no record or evidence payload.",
@@ -75,11 +79,25 @@ export const hostedChildForkToolInputSchema = lazySchema(getHostedChildForkToolI
 type ParsedHostedChildForkToolInput = InferSchema<
   ReturnType<typeof getHostedChildForkToolInputSchema>
 >;
-export type HostedChildForkToolInput =
+/** Hosted child fork tool input as the model sends it: `description` may be absent. */
+export type HostedChildForkToolCallInput =
   & Omit<ParsedHostedChildForkToolInput, "context">
   & {
     context?: ParsedHostedChildForkToolInput["context"];
   };
+/** Hosted child fork tool input with the task description resolved. */
+export type HostedChildForkToolInput =
+  & Omit<HostedChildForkToolCallInput, "description">
+  & {
+    description: string;
+  };
+
+/** Returns the tool call input with its task description resolved. */
+export function withResolvedHostedChildForkDescription<
+  TInput extends { description?: string },
+>(input: TInput): Omit<TInput, "description"> & { description: string } {
+  return { ...input, description: resolveChildTaskDescription(input) };
+}
 
 /** Configuration used by hosted child fork runtime. */
 export type HostedChildForkRuntimeConfig = {

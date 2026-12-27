@@ -19,7 +19,13 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
-import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import { createWorkflowClient, type WorkflowClient } from "../../api/workflow-client.ts";
 import { dependsOn, workflow } from "../../dsl/workflow.ts";
 import { map } from "../../dsl/map.ts";
@@ -3051,6 +3057,16 @@ describe("RedisBackend", () => {
       assertEquals(retrieved?._tenant?.token, "vf_token");
     });
 
+    it("persists who started the run, and reads a run stored without it as unknown", async () => {
+      await backend.createRun(createTestRun("run-started-by", { startedBy: "alice@example.com" }));
+      await backend.createRun(createTestRun("run-no-starter"));
+
+      assertEquals((await backend.getRun("run-started-by"))?.startedBy, "alice@example.com");
+      const legacy = await backend.getRun("run-no-starter");
+      assertExists(legacy);
+      assertEquals(legacy.startedBy, undefined);
+    });
+
     it("reports an invalid duplicated input through the workflow serializer", async () => {
       const input = { total: 1n };
       const run = createTestRun("run-invalid-input", {
@@ -5312,9 +5328,21 @@ describe("RedisBackend", () => {
     it("stops without repairing while another process holds the repair lock", async () => {
       mockRedis.store.set("test:schema-v1:index:terminal-retention-repair-lock", "other");
 
-      const batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
-
-      assertEquals(batch, { candidates: [], hasMore: false });
+      const messages: string[] = [];
+      const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+        if (entry.component === "redis-backend") messages.push(entry.message);
+      });
+      try {
+        setLogLevel(LogLevel.DEBUG);
+        const batch = await backend.listTerminalRunRetentionCandidates(new Date(10), 1);
+        assertEquals(batch, { candidates: [], hasMore: false });
+      } finally {
+        unsubscribe();
+        __resetLoggerConfigForTests();
+      }
+      assertEquals(messages, [
+        "[workflow-run-retention] Deferred store repair because the lock is busy",
+      ]);
       assertEquals(
         mockRedis.scriptCalls.some(({ script }) =>
           script.includes("backfill-workflow-queue-message-index")

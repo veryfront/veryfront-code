@@ -1,6 +1,6 @@
-import { logger as baseLogger } from "veryfront/utils/logger";
+import { logger as baseLogger } from "veryfront/internal/utils/logger";
 import { type Span, SpanNames } from "veryfront/observability";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { isProxy as isProxyWithoutHooks } from "node:util/types";
 import {
   disconnectRedisClient,
@@ -27,7 +27,7 @@ import {
   REVISIONED_CACHE_KEY_PREFIX,
   type RevisionedCacheBackend,
   validateDistributedCacheKeyPrefix,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 import {
   parseRedisRevisionExchangeResult,
   parseRedisRevisionReadResult,

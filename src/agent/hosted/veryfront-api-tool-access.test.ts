@@ -1,8 +1,12 @@
+import { remoteMcpDispatchObserver } from "#veryfront/tool/remote-mcp-dispatch.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
 import {
-  createCachedVeryfrontApiToolAccessFilter,
+  createCachedVeryfrontApiToolVisibility,
   filterVeryfrontApiToolDefinitionsByAccessProfile,
   filterVeryfrontApiToolDefinitionsWithAccessProfile,
   parseVeryfrontApiToolAccessProfile,
@@ -182,11 +186,13 @@ function collaborationProfile(
 }
 
 describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
-  it("gates create_project_invitation and its create_invite alias by the create_invite action", () => {
+  it("gates upsert_project_member and its previous names by the create_invite action", () => {
     const toolDefinitions = [
       remoteTool("create_invite"),
       remoteTool("create_project_invitation"),
       remoteTool("veryfront__create_project_invitation"),
+      remoteTool("upsert_project_member"),
+      remoteTool("veryfront__upsert_project_member"),
       remoteTool("update_file"),
     ];
 
@@ -196,7 +202,7 @@ describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
         profile: parseVeryfrontApiToolAccessProfile(collaborationProfile("hidden")),
       }).map((tool) => tool.name),
       ["update_file"],
-      "a hidden create_invite action must hide the canonical invitation tool as well as the alias",
+      "a hidden create_invite action must hide the tool under its current and previous names",
     );
     assertEquals(
       filterVeryfrontApiToolDefinitionsByAccessProfile({
@@ -207,6 +213,8 @@ describe("filterVeryfrontApiToolDefinitionsByAccessProfile", () => {
         "create_invite",
         "create_project_invitation",
         "veryfront__create_project_invitation",
+        "upsert_project_member",
+        "veryfront__upsert_project_member",
         "update_file",
       ],
     );
@@ -307,7 +315,97 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
   );
 });
 
-describe("createCachedVeryfrontApiToolAccessFilter", () => {
+Deno.test("access-profile discovery does not borrow a tool approval gate", async () => {
+  const starts = createApprovedToolStarts(() => {
+    throw new Error("discovery needs no start confirmation");
+  });
+  const requestToolApproval = starts.gate(() => {
+    throw new Error("discovery needs no approval");
+  });
+  const abortSignal = new AbortController().signal;
+  const context = {
+    projectId: "project-1",
+    authToken: "fixture-token",
+    abortSignal,
+    requestToolApproval,
+  };
+  let received: ToolExecutionContext | undefined;
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "profile",
+    listTools: () => Promise.resolve([]),
+    executeTool: (_name, _args, nextContext) => {
+      received = nextContext;
+      return Promise.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    },
+  }, { allow: ["veryfront__get_tool_access_profile"] });
+  const visible = await starts.run(() =>
+    filterVeryfrontApiToolDefinitionsWithAccessProfile({
+      source,
+      projectId: "project-1",
+      toolDefinitions: [remoteTool("create_server"), remoteTool("delete_server")],
+      context,
+    })
+  );
+  assertEquals(visible.map(({ name }) => name), ["create_server"]);
+  assertEquals(received, { projectId: "project-1", authToken: "fixture-token", abortSignal });
+  assertEquals(context.requestToolApproval, requestToolApproval);
+});
+
+describe("createCachedVeryfrontApiToolVisibility", () => {
+  it("preserves discovery dispatch preparation when removing an approval gate", async () => {
+    const starts = createApprovedToolStarts(() => {
+      throw new Error("no tool start");
+    });
+    const context = {
+      requestToolApproval: starts.gate(() => {
+        throw new Error("no tool approval");
+      }),
+    };
+    const response = Promise.withResolvers<unknown>();
+    const events: string[] = [];
+    const source: RemoteToolSource = {
+      id: "profile",
+      listTools: () => Promise.resolve([]),
+      executeTool: (_name, _args, nextContext) => {
+        assertEquals(nextContext?.requestToolApproval, undefined);
+        const dispatched = remoteMcpDispatchObserver(nextContext);
+        assertEquals(typeof dispatched, "function");
+        events.push("dispatched");
+        dispatched!();
+        return response.promise;
+      },
+    };
+    const visible = await createCachedVeryfrontApiToolVisibility()({
+      source,
+      projectId: "project-1",
+      context,
+    }, () => {
+      events.push("prepared");
+      response.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    });
+    assertEquals(visible("create_server"), true);
+    assertEquals(events, ["dispatched", "prepared"]);
+    assertEquals(typeof context.requestToolApproval, "function");
+  });
+
+  function createFilter() {
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    return async (
+      input: Parameters<typeof visibility>[0] & { toolDefinitions: ToolDefinition[] },
+    ) => {
+      const visible = await visibility(input);
+      return input.toolDefinitions.filter(({ name }) => visible(name));
+    };
+  }
+
   function profileSource(input: {
     onFetch?: (context: ToolExecutionContext | undefined) => Promise<void>;
     fail?: () => boolean;
@@ -335,7 +433,7 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
 
   it("reuses a fresh profile for the same scope and refetches for another project", async () => {
     const { source, fetches } = profileSource();
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const list = (projectId: string) =>
       filter({ source, toolDefinitions: tools, projectId, context: { authToken: "a" } });
 
@@ -346,10 +444,22 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
     assertEquals(fetches(), 2);
   });
 
+  it("refreshes a cached profile that expires during catalog validation", async () => {
+    const { source, fetches } = profileSource();
+    const visibility = createCachedVeryfrontApiToolVisibility();
+    const input = { source, projectId: "project-1", context: {}, nowMs: Date.now() };
+    await visibility(input);
+    const visible = await visibility(input, () => {
+      input.nowMs += 120_000;
+    });
+    assertEquals(fetches(), 2);
+    assertEquals(visible("create_server"), false);
+  });
+
   it("fails closed on a failed fetch and fetches again next time", async () => {
     let failing = true;
     const { source, fetches } = profileSource({ fail: () => failing });
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const list = () => filter({ source, toolDefinitions: tools, projectId: "project-1" });
 
     assertEquals(names(await list()), ["get_file"]);
@@ -367,7 +477,7 @@ describe("createCachedVeryfrontApiToolAccessFilter", () => {
         context?.abortSignal?.throwIfAborted();
       },
     });
-    const filter = createCachedVeryfrontApiToolAccessFilter();
+    const filter = createFilter();
     const controller = new AbortController();
     const cancelled = filter({
       source,

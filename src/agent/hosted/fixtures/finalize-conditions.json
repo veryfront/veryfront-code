@@ -1,0 +1,22 @@
+{
+  "if": { "required": ["input"] },
+  "then": {
+    "properties": { "run_id": {}, "idempotency_key": {}, "input": {} },
+    "required": ["input"],
+    "additionalProperties": false
+  },
+  "else": {
+    "oneOf": [
+      {
+        "properties": {
+          "run_id": {},
+          "idempotency_key": {},
+          "status": { "enum": ["completed"] },
+          "output": {}
+        },
+        "required": ["status"],
+        "additionalProperties": false
+      }
+    ]
+  }
+}

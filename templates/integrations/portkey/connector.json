@@ -329,6 +329,35 @@
           }
         }
       }
+    },
+    {
+      "id": "portkey__list_prompts",
+      "name": "List Prompts",
+      "description": "List prompt templates",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.portkey.ai/v1/prompts",
+        "params": {
+          "collection_id": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by prompt collection ID"
+          },
+          "current_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number"
+          },
+          "page_size": {
+            "type": "number",
+            "in": "query",
+            "description": "Prompts per page",
+            "default": 20
+          }
+        }
+      }
     }
   ],
   "prompts": [

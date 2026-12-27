@@ -1,0 +1,246 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { it } from "#veryfront/testing/bdd.ts";
+import { createExternalAgentWorkerClient } from "./external-worker-client.ts";
+
+const id = "11111111-1111-4111-8111-111111111111";
+const runId = "worker-run";
+const run = {
+  run_id: runId,
+  conversation_id: id,
+  message_id: id,
+  project_id: id,
+  agent_id: "worker",
+  status: "running",
+  request_snapshot: null,
+  latest_event_id: 2,
+  latest_external_event_sequence: 1,
+  lease_owner: id,
+  lease_expires_at: null,
+  worker_session: null,
+};
+const credentials = {
+  auth_token: "invocation",
+  run_event_token: "writer",
+  run_terminal_token: `header.${
+    btoa(JSON.stringify({
+      runId,
+      canonicalRunId: id,
+      tokenUse: "run_event_writer",
+      writerPurpose: "current_run_terminal",
+      dispatchNonce: "generation",
+    }))
+  }.signature`,
+};
+const input = { workerId: id, runId, leaseDurationSeconds: 30 };
+
+for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
+  it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {
+    const terminal = { ...run, status: "cancelled" };
+    const responses = [
+      { outcome: "claimed", run, credentials },
+      outcome ? { outcome, run: terminal, credentials } : { run: null },
+    ];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json(responses.shift())),
+    });
+    await client.claimRun(input);
+    assertEquals(await client.renewRunLeaseWithOutcome(input), {
+      outcome,
+      run: outcome === "run_terminal" ? terminal : null,
+    });
+    await assertRejects(
+      () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+      Error,
+      "claim authority",
+    );
+  });
+}
+
+for (const outcome of ["renewed", undefined] as const) {
+  it(`renewRunLeaseWithOutcome keeps the lease for ${outcome ?? "a missing outcome"}`, async () => {
+    const renewed = { ...run, latest_external_event_sequence: 3 };
+    const responses = [
+      { outcome: "claimed", run, credentials },
+      { outcome, run: renewed, credentials: { ...credentials, run_event_token: "renewed-writer" } },
+      { ok: true },
+    ];
+    const requests: Request[] = [];
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: (url, init) => {
+        requests.push(new Request(url, init));
+        return Promise.resolve(Response.json(responses.shift()));
+      },
+    });
+    await client.claimRun(input);
+    assertEquals(await client.renewRunLeaseWithOutcome(input), { outcome, run: renewed });
+    await client.appendRunEvents({ runId, conversationId: id, events: [] });
+    assertEquals(requests[2]?.headers.get("Authorization"), "Bearer renewed-writer");
+  });
+}
+
+for (const exact of [false, true]) {
+  const family = exact ? "exact" : "numeric";
+  const claimedRun = exact
+    ? {
+      ...run,
+      event_id_encoding: "postgres-bigint-decimal-v1" as const,
+      latest_event_id: "9007199254740993",
+    }
+    : run;
+
+  for (const outcome of ["lease_lost", "run_terminal"]) {
+    it(`${family} renewal stops on ${outcome} even when the response contains a run and credentials`, async () => {
+      const responses = [
+        { outcome: "claimed", run: claimedRun, credentials },
+        { outcome, run: { ...claimedRun, status: "completed" }, credentials },
+      ];
+      const phases: string[] = [];
+      let requests = 0;
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => {
+          requests++;
+          return Promise.resolve(Response.json(responses.shift()));
+        },
+        ownershipProbe: {
+          afterClaim: async () => {
+            phases.push("claimed");
+          },
+          afterRenew: async () => {
+            phases.push("renewed");
+          },
+          afterLeaseLost: async () => {
+            phases.push("lost");
+          },
+          afterCancelled: async () => {},
+        },
+      });
+      const claim = exact ? client.claimExactRun(input) : client.claimRun(input);
+      assertEquals(await claim, claimedRun);
+      const renewal = exact ? client.renewExactRunLease(input) : client.renewRunLease(input);
+      assertEquals(await renewal, null);
+      await assertRejects(
+        () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+        Error,
+        "claim authority",
+      );
+      assertEquals(requests, 2);
+      assertEquals(phases, ["claimed", "lost"]);
+    });
+
+    for (const phase of ["claim", "renewal"]) {
+      it(`${family} ${phase} recovery does not restore a lease with ${outcome}`, async () => {
+        const responses = [
+          { outcome: "claimed", run: claimedRun, credentials },
+          ...(phase === "renewal" ? [{ outcome: "renewed", run: claimedRun, credentials }] : []),
+          { outcome, run: { ...claimedRun, status: "completed" }, credentials },
+        ];
+        const cursorFailure = async () => {
+          throw new Error("ownership probe append cursor is unavailable");
+        };
+        let requests = 0;
+        const client = createExternalAgentWorkerClient({
+          apiUrl: "https://api.example.test",
+          authToken: "owner",
+          fetch: () => {
+            requests++;
+            return Promise.resolve(Response.json(responses.shift()));
+          },
+          ownershipProbe: {
+            afterClaim: phase === "claim" ? cursorFailure : async () => {},
+            afterRenew: phase === "renewal" ? cursorFailure : async () => {},
+            afterLeaseLost: async () => {},
+            afterCancelled: async () => {},
+          },
+        });
+        const claim = () => exact ? client.claimExactRun(input) : client.claimRun(input);
+        const renew = () => exact ? client.renewExactRunLease(input) : client.renewRunLease(input);
+        if (phase === "renewal") assertEquals(await claim(), claimedRun);
+        await assertRejects(
+          phase === "claim" ? claim : renew,
+          Error,
+          "ownership probe append cursor is unavailable",
+        );
+        await assertRejects(
+          () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+          Error,
+          "claim authority",
+        );
+        assertEquals(requests, phase === "claim" ? 2 : 3);
+      });
+    }
+  }
+
+  for (const claimOutcome of ["claimed", undefined]) {
+    for (const leaseOutcome of ["renewed", undefined]) {
+      it(`${family} claim ${claimOutcome ?? "without outcome"} and renewal ${leaseOutcome ?? "without outcome"} retain the lease`, async () => {
+        const responses = [
+          { outcome: claimOutcome, run: claimedRun, credentials },
+          {
+            outcome: leaseOutcome,
+            run: { ...claimedRun, latest_external_event_sequence: 3 },
+            credentials: { ...credentials, run_event_token: "renewed-writer" },
+          },
+          { ok: true },
+        ];
+        const requests: Request[] = [];
+        const client = createExternalAgentWorkerClient({
+          apiUrl: "https://api.example.test",
+          authToken: "owner",
+          fetch: (url, init) => {
+            requests.push(new Request(url, init));
+            return Promise.resolve(Response.json(responses.shift()));
+          },
+        });
+        assertEquals(
+          await (exact ? client.claimExactRun(input) : client.claimRun(input)),
+          claimedRun,
+        );
+        assertEquals(
+          await (exact ? client.renewExactRunLease(input) : client.renewRunLease(input)),
+          { ...claimedRun, latest_external_event_sequence: 3 },
+        );
+        await client.appendRunEvents({ runId, conversationId: id, events: [] });
+        const suffix = exact ? "/exact" : "";
+        assertEquals(requests.map((request) => new URL(request.url).pathname), [
+          `/agent-workers/workers/${id}/claim${suffix}`,
+          `/agent-workers/workers/${id}/runs/${runId}/lease${suffix}`,
+          `/runs/${id}/events`,
+        ]);
+        assertEquals(requests[2]?.headers.get("Authorization"), "Bearer renewed-writer");
+      });
+    }
+  }
+
+  for (const outcome of ["idle", undefined]) {
+    it(`${family} idle claim ${outcome ?? "without outcome"} returns null`, async () => {
+      const client = createExternalAgentWorkerClient({
+        apiUrl: "https://api.example.test",
+        authToken: "owner",
+        fetch: () => Promise.resolve(Response.json({ outcome, run: null })),
+      });
+      assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), null);
+    });
+  }
+
+  it(`${family} explicit idle ignores a returned run and does not install its credentials`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () =>
+        Promise.resolve(Response.json({ outcome: "idle", run: claimedRun, credentials })),
+    });
+    assertEquals(await (exact ? client.claimExactRun(input) : client.claimRun(input)), null);
+    await assertRejects(
+      () => client.appendRunEvents({ runId, conversationId: id, events: [] }),
+      Error,
+      "claim authority",
+    );
+  });
+}

@@ -59,6 +59,22 @@ sequenceDiagram
 5. Runtime errors are converted to Veryfront error shapes before reaching public
    handlers.
 
+## Model access in isolated API routes
+
+When an isolated API route calls `generate()` or `stream()` on an agent, the
+agent loop and its project tools run in the worker. This applies whether the
+route creates the agent or imports it from `agents/`.
+
+For Veryfront Cloud models, the worker asks the host to resolve the model and
+make the provider calls in the project's request context. The host keeps the
+platform credentials. It returns the result to the worker or, for a stream,
+delivers one frame each time the worker asks for more. The host closes any
+remaining model streams when the request ends.
+
+Model resolution stays in the worker for `local/` models and agents with a
+`resolveModelTransport` hook. The worker also contacts a provider directly
+when it can use the project's own key or registered runtime.
+
 ## Message schema compatibility
 
 Agent message parts use the canonical tool-call shape with a `tool-` prefixed
@@ -251,7 +267,7 @@ adds a mixed lifecycle/runtime object channel and backend idempotency.
 
 Control-plane checkpoint consumers import `AgentPauseCheckpoint`,
 `getAgentPauseCheckpointSchema` and `parseAgentPauseCheckpoint` from
-`veryfront/agent/pause-checkpoint`. Configure the schema validator before parsing,
+`veryfront/internal/agent/pause-checkpoint`. Configure the schema validator before parsing,
 as with the other Veryfront schemas. This entrypoint exposes the native
 continuation parser and type; private host pause capabilities stay in the runtime.
 
@@ -302,7 +318,7 @@ stops the service at startup. When the variable is unset, the token renders as
 ### Recovery snapshot consumer contract
 
 Use `parseManagedRecoverySnapshotV1` from
-`veryfront/runtime/managed-recovery-snapshot` after configuring the schema
+`veryfront/internal/runtime/managed-recovery-snapshot` after configuring the schema
 validator. Its input is untrusted snapshot data; its output is a validated
 version-one native recovery snapshot. Invalid version, source or run bindings,
 acknowledgement cursors, replay state, tool receipts, or inconsistent continuation

@@ -210,6 +210,30 @@
           "transform": "deploymentRedeploy"
         }
       }
+    },
+    {
+      "id": "railway__get_service",
+      "name": "Get Service",
+      "description": "Get service and project ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://backboard.railway.com/graphql/v2",
+        "params": {
+          "id": {
+            "type": "string",
+            "in": "body",
+            "description": "Service ID",
+            "required": true
+          }
+        },
+        "type": "graphql",
+        "query": "query($id: String!) { service(id: $id) { id name icon createdAt projectId } }",
+        "response": {
+          "transform": "service"
+        }
+      }
     }
   ],
   "prompts": [

@@ -7,7 +7,7 @@ import {
   getEnv,
   isExtendedFSAdapter,
   type VeryfrontApiClient,
-} from "veryfront/platform";
+} from "veryfront/internal/platform";
 import { runtime } from "#cli/runtime-adapter";
 import {
   buildPreparedCSSArtifactFromFiles,

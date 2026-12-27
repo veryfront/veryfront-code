@@ -207,18 +207,20 @@ describe("scaffold engine", () => {
     });
   });
 
-  it("gives a scaffolded tool the same id discovery derives from its filename", () => {
+  it("gives a scaffolded tool or prompt the same id discovery derives from its filename", () => {
     const projectDir = "/project";
 
-    for (const name of ["get-weather", "get weather", "search_docs", "searchDocs"]) {
-      const file = planScaffold({ projectDir, type: "tool", name }).files[0]!;
-      const discoveredId = filenameToId(file.path);
+    for (const type of ["tool", "prompt"] as const) {
+      for (const name of ["get-weather", "get weather", "search_docs", "searchDocs"]) {
+        const file = planScaffold({ projectDir, type, name }).files[0]!;
+        const discoveredId = filenameToId(file.path);
 
-      assertStringIncludes(
-        file.content,
-        `id: "${discoveredId}",`,
-        `scaffolded tool "${name}" must declare the id discovery derives from ${file.path}`,
-      );
+        assertStringIncludes(
+          file.content,
+          `id: "${discoveredId}",`,
+          `scaffolded ${type} "${name}" must declare the id discovery derives from ${file.path}`,
+        );
+      }
     }
   });
 

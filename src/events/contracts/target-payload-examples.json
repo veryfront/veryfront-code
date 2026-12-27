@@ -240,6 +240,63 @@
       "expectValid": true
     },
     {
+      "id": "com.veryfront.delegation.unavailable/minimal",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": true
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/with-message",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "message": "This schedule needs your OK to act as you."
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": true
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/producer-extension",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "extensions": {
+          "https://example.test/extensions": {
+            "traceLabel": "sample",
+            "details": {
+              "arbitrary_key": "producer-owned"
+            }
+          }
+        }
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": true
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/namespaced-reason-code",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "https://example.test/delegation/reasons/paused"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": true
+    },
+    {
       "id": "com.veryfront.child-run.reported/minimal",
       "eventType": "com.veryfront.child-run.reported",
       "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/ChildRunReported",
@@ -1977,6 +2034,121 @@
       "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/RunLogCaptured",
       "data": {
         "text": "Captured execution log",
+        "extensions": {
+          "https://example.test/extensions": "scalar"
+        }
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/reject-data-type",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "type": "com.veryfront.delegation.unavailable"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/reject-runtime-bloat",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "receiverGeneration": "generation-a"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/missing-reason",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {},
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/blank-reason",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": ""
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/arbitrary-reason-text",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no consent was found"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/relative-reason-code",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "delegation/no-consent"
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/empty-message",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "message": ""
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/invalid-extension-namespace",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
+        "extensions": {
+          "not-a-uri": {}
+        }
+      },
+      "envelopeContext": {
+        "runid": "run-a"
+      },
+      "expectValid": false
+    },
+    {
+      "id": "com.veryfront.delegation.unavailable/invalid-extension-value",
+      "eventType": "com.veryfront.delegation.unavailable",
+      "schemaRef": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "data": {
+        "reason": "no_covering_consent",
         "extensions": {
           "https://example.test/extensions": "scalar"
         }
@@ -5196,8 +5368,8 @@
     }
   ],
   "coverage": {
-    "eventTypes": 36,
-    "positiveCases": 99,
-    "negativeCases": 271
+    "eventTypes": 37,
+    "positiveCases": 103,
+    "negativeCases": 280
   }
 }

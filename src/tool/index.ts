@@ -94,15 +94,55 @@ export { list, requireToolApproval, role, user } from "./approval.ts";
 export type {
   ApproverAccountRole,
   ApproverTarget,
+  NamedToolApprovalPolicy,
+  ToolApproval,
+  ToolApprovalContext,
   ToolApprovalDecision,
+  ToolApprovalEscalation,
+  ToolApprovalFunction,
   ToolApprovalGate,
   ToolApprovalPolicy,
   ToolApprovalRefusal,
   ToolApprovalRequest,
+  ToolApprovalStatus,
 } from "./approval.ts";
 export { createInputRequestApprovalGate } from "./approval-input-request-gate.ts";
 export type { InputRequestApprovalGateOptions } from "./approval-input-request-gate.ts";
+export { assertFourEyes, createCallbackApprovalGate } from "./approval-callback-gate.ts";
+export type {
+  CallbackApprovalAnswer,
+  CallbackApprovalGateOptions,
+  CallbackApprovalTicket,
+  FourEyesParties,
+} from "./approval-callback-gate.ts";
 export type { DynamicToolConfig } from "./factory.ts";
+export type {
+  ActsForPeopleAudienceDeclaration,
+  ActsForPeopleDeclaration,
+  ActsForPeopleReadCapability,
+  ActsForPeopleSensitiveCapability,
+  ActsForPeopleWriteCapability,
+  ActsForPersonCapability,
+  ActsForPersonName,
+  AudienceScopeReference,
+} from "./acts-for-person.ts";
+export {
+  DELEGATED_REQUEST_HEADERS,
+  DELEGATED_REQUEST_METHODS,
+  PERSON_ACTION_METHODS,
+  PersonActionError,
+} from "./as-person.ts";
+export type {
+  DelegatedRequest,
+  DelegatedRequestHeaderName,
+  DelegatedRequestMethod,
+  DelegatedRequestResponse,
+  PersonActionErrorCode,
+  PersonActionMethod,
+  PersonActionRequest,
+  PersonActionResponse,
+  PersonActions,
+} from "./as-person.ts";
 export { createSleepTool, DEFAULT_SLEEP_TOOL_MAX_SECONDS, sleepTool } from "./sleep.ts";
 export type {
   CreateSleepToolOptions,
@@ -111,6 +151,7 @@ export type {
   SleepToolWait,
 } from "./sleep.ts";
 export {
+  claimPlatformRemoteMCPToolSourceFactory,
   createRemoteMCPToolSource,
   createRemoteMCPToolSourceFactoryWithTransport,
   getRemoteMCPSharedDiscoveryScope,
@@ -163,3 +204,5 @@ export { toolRegistry } from "./registry.ts";
 export { executeTool, isToolVisibleTo } from "./executor.ts";
 
 export type { JsonSchema } from "./schema/index.ts";
+
+export type { ToolDisplay } from "./display.ts";

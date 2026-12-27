@@ -12,7 +12,7 @@ import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { parseUpArgs, UpArgsSchema, upCommand } from "./index.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import { normalizeProjectSlug } from "#cli/shared/slug";
@@ -166,6 +166,7 @@ const VERIFIED_RESULT: LiveSourceResult = {
   environmentId: "environment-1",
   url: "https://verified.example.test/dashboard",
   urlVerification: "responded",
+  sourceMatch: "unavailable",
   protected: false,
   commitSha: "a".repeat(40),
   sourceDigest: "sha256:verified",
@@ -334,7 +335,7 @@ describe("Up Command", () => {
   });
 
   describe("upCommand", () => {
-    it("authenticates from the explicit project directory", async () => {
+    it("authenticates with shell credentials for the explicit project directory", async () => {
       const projectDir = await Deno.makeTempDir();
       const authHome = await Deno.makeTempDir();
       const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
@@ -350,7 +351,6 @@ describe("Up Command", () => {
             JSON.stringify(
               {
                 projectSlug: "target-project",
-                apiToken: "target-config-token",
                 apiUrl: "https://target-control.example.test/api",
               },
               null,
@@ -359,7 +359,8 @@ describe("Up Command", () => {
           }\n`,
         );
         const env = createTestEnvironmentConfig({
-          apiToken: undefined,
+          apiToken: "target-shell-token",
+          apiUrl: "https://target-control.example.test/api",
           homeDir: authHome,
           xdgConfigHome: authHome,
         });
@@ -377,7 +378,7 @@ describe("Up Command", () => {
         );
 
         assertEquals(requestedUrl, "https://target-control.example.test/api/me");
-        assertEquals(requestedAuth, "Bearer target-config-token");
+        assertEquals(requestedAuth, "Bearer target-shell-token");
         assertEquals(requests.length, 1);
         assertEquals(requests[0]?.projectDir, projectDir);
       } finally {
@@ -527,6 +528,7 @@ describe("Up Command", () => {
             studioUrl: "https://veryfront.com/projects/verified-slug?branch=main",
             previewUrl: VERIFIED_RESULT.url,
             urlVerification: "responded",
+            sourceMatch: "unavailable",
             warnings: [],
             nextCommand: "veryfront deploy",
           },
@@ -535,6 +537,43 @@ describe("Up Command", () => {
         setJsonMode(false);
         resetInteractiveMode();
         await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("says the Preview serves the pushed source only once that is confirmed", async () => {
+      for (
+        const [sourceMatch, expected] of [
+          ["confirmed", "  Preview serves the pushed source."],
+          [
+            "unconfirmed",
+            "  Preview URL responds, but the pushed source is not confirmed yet; it may take a moment to appear.",
+          ],
+        ] as const
+      ) {
+        const projectDir = await createLinkedProjectDir();
+        const { deployProject } = recordingDeployProject({
+          kind: "live-source",
+          result: { ...VERIFIED_RESULT, protected: true, sourceMatch },
+        });
+        try {
+          setNonInteractive(true);
+          const { output } = await captureLog(() =>
+            withMockFetch(
+              authCheckOnlyFetch(),
+              () => upCommand({ projectDir }, authenticatedEnv(projectDir), { deployProject }),
+            )
+          );
+
+          const lines = output.map(stripAnsi);
+          assertEquals(lines.includes(expected), true, sourceMatch);
+          assertEquals(
+            lines.includes("  Preview URL responds; new source may take a moment to appear."),
+            false,
+          );
+        } finally {
+          resetInteractiveMode();
+          await Deno.remove(projectDir, { recursive: true });
+        }
       }
     });
 

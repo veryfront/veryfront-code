@@ -342,7 +342,8 @@ describe("zodToJsonSchema", () => {
 });
 
 // veryfront-issue-inbox#5586: a schema another service checks an answer against before the runtime parses it must
-// accept every value the runtime accepts; it may be looser, never stricter.
+// accept every value the runtime accepts; it may be looser, never stricter, except that it refuses an
+// unknown key the runtime would silently strip.
 describe("zodToInputJsonSchema", () => {
   it("marks a coercing value as accepting anything, with the type it coerces to", () => {
     const schema = z.object({
@@ -361,9 +362,35 @@ describe("zodToInputJsonSchema", () => {
       },
       // A coercion may accept a missing value, so only the plain number is required.
       required: ["plain"],
+      additionalProperties: false,
     });
     // The output schema stays as it was.
     assertEquals(zodToJsonSchema(z.coerce.number()), { type: "number" });
+  });
+
+  it("refuses an unknown key the parser would drop, unless the object keeps unknown keys", () => {
+    // A plain object strips unknown keys: an answer carrying one would lose it unseen.
+    assertEquals(zodToInputJsonSchema(z.object({ a: z.object({ b: z.number() }) })), {
+      type: "object",
+      properties: {
+        a: {
+          type: "object",
+          properties: { b: { type: "number" } },
+          required: ["b"],
+          additionalProperties: false,
+        },
+      },
+      required: ["a"],
+      additionalProperties: false,
+    });
+    assertEquals(zodToInputJsonSchema(z.looseObject({})).additionalProperties, true);
+    assertEquals(
+      zodToInputJsonSchema(z.object({}).catchall(z.string())).additionalProperties,
+      { type: "string" },
+    );
+    assertEquals(zodToInputJsonSchema(z.strictObject({})).additionalProperties, false);
+    // The output schema stays as it was.
+    assertEquals(zodToJsonSchema(z.object({})).additionalProperties, undefined);
   });
 
   it("states no constraint the runtime checks after changing the input", () => {
@@ -381,6 +408,7 @@ describe("zodToInputJsonSchema", () => {
         type: "object",
         properties: { email: { type: "string" }, late: {} },
         required: ["email"],
+        additionalProperties: false,
       },
     );
   });
@@ -406,6 +434,7 @@ describe("zodToInputJsonSchema", () => {
           flag: { "x-veryfront-coerce": "boolean" },
           name: { "x-veryfront-coerce": "string" },
         },
+        additionalProperties: false,
       },
     );
   });

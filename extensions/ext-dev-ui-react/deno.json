@@ -25,7 +25,7 @@
     "react-dom/client": "npm:react-dom@19.2.4/client",
     "react/jsx-runtime": "npm:react@19.2.4/jsx-runtime",
     "veryfront/extensions": "../../src/extensions/index.ts",
-    "veryfront/extensions/dev-ui": "../../src/extensions/dev-ui/index.ts"
+    "veryfront/internal/extensions/dev-ui": "../../src/extensions/dev-ui/index.ts"
   },
   "compilerOptions": {
     "jsx": "react-jsx",

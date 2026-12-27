@@ -411,6 +411,42 @@ describe("worker-script serializeError", () => {
 });
 
 describe("worker-script request snapshots", () => {
+  it("preserves host console levels for both route protocols and rejects invalid masks", () => {
+    for (const type of ["execute-app-route", "execute-pages-route"] as const) {
+      const serialized = {
+        url: "http://localhost/api/test",
+        method: "GET",
+        headers: [],
+        body: null,
+      };
+      const request = {
+        type,
+        id: "console-mask",
+        module: { source: "export {};", sha256: "a".repeat(64) },
+        modulePath: "/project/app/api/route.ts",
+        method: "GET",
+        projectDir: "/project",
+        sourceIntegrationPolicy: TEST_SOURCE_INTEGRATION_POLICY,
+        applicationIdentity: null,
+        ...(type === "execute-app-route"
+          ? { request: serialized, params: {} }
+          : { context: { ...serialized, params: {}, cookies: {} } }),
+      };
+      for (const consoleLevelMask of [0, 8, 14, 15]) {
+        const snapshot = snapshotWorkerRequest({ ...request, consoleLevelMask });
+        assert(snapshot.type === "execute-app-route" || snapshot.type === "execute-pages-route");
+        assertEquals(snapshot.consoleLevelMask, consoleLevelMask);
+      }
+      for (const consoleLevelMask of [-1, 16, 1.5, "14", null, NaN]) {
+        assertThrows(
+          () => snapshotWorkerRequest({ ...request, consoleLevelMask }),
+          TypeError,
+          "consoleLevelMask",
+        );
+      }
+    }
+  });
+
   it("deeply detaches a prepared API request before it is queued", () => {
     const original = {
       type: "execute-app-route",

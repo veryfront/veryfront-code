@@ -77,8 +77,8 @@ describe("AgentCard — composability contract", () => {
     assertStringIncludes(errored, "Error", "error status renders the Error label");
     assertStringIncludes(
       errored,
-      "bg-[var(--status-error)]",
-      "error status uses the red dot",
+      "bg-[var(--status-error-graphic)]",
+      "error status uses the red dot, on the 3:1 graphic hue",
     );
     assert(!errored.includes("animate-pulse"), "error status does not pulse");
 

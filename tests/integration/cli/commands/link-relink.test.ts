@@ -9,7 +9,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { PROJECT_LINK_STALE, VeryfrontError } from "veryfront/errors";
 import { COMMANDS } from "../../../../cli/help/command-definitions.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
@@ -54,6 +54,7 @@ const LIVE_RESULT: LiveSourceResult = {
   environmentId: "environment-1",
   url: "https://live-app.preview.example.test",
   urlVerification: "responded",
+  sourceMatch: "unavailable",
   protected: false,
   commitSha: null,
   sourceDigest: "sha256:live",

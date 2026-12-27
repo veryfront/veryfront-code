@@ -289,14 +289,14 @@ describe("AI Gateway quickstart SDK snippets", () => {
     );
   });
 
-  it("sends the project header when the account-key line is uncommented", async () => {
+  it("sends the project header when the personal-key line is uncommented", async () => {
     const snippets = (await getSnippets()).map((snippet) => {
-      const accountKey = snippet.replace(
+      const withProjectHeader = snippet.replace(
         /^(\s*)\/\/ ((?:defaultHeaders|headers): \{ "x-veryfront-project-slug": )"<PROJECT_SLUG>"/m,
         '$1$2"example-project"',
       );
-      assert(accountKey !== snippet, `snippet has an account-key line:\n${snippet}`);
-      return accountKey;
+      assert(withProjectHeader !== snippet, `snippet has a personal-key line:\n${snippet}`);
+      return withProjectHeader;
     });
 
     const requests = await runSnippetsWithOfficialClients(snippets);

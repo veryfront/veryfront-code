@@ -255,3 +255,65 @@ export function updatePage(userId: string, options: {
     }),
   });
 }
+
+interface NotionComment {
+  id: string;
+  discussion_id: string;
+  created_time: string;
+  created_by?: { id: string };
+  rich_text: Array<{ plain_text: string }>;
+}
+
+export async function listComments(userId: string, blockId: string): Promise<NotionComment[]> {
+  const comments: NotionComment[] = [];
+  let cursor: string | undefined;
+
+  do {
+    const response = await notionContentRequest<NotionResponse<NotionComment>>(
+      userId,
+      ["comments"],
+      "GET",
+      undefined,
+      { block_id: blockId, page_size: 100, start_cursor: cursor },
+    );
+    comments.push(...(response.results ?? []));
+    cursor = response.has_more ? response.next_cursor ?? undefined : undefined;
+  } while (cursor);
+
+  return comments;
+}
+
+// Keep the legacy database endpoints on their original version.
+export function notionContentRequest<T = unknown>(
+  userId: string,
+  path: string[],
+  method: "GET" | "POST" | "PATCH" = "GET",
+  body?: Record<string, unknown>,
+  query: Record<string, string | number | string[] | undefined> = {},
+): Promise<T> {
+  const segments = path.map((part) => {
+    if (!part || part === "." || part === "..") {
+      throw new Error("Expected a single Notion path segment");
+    }
+    return encodeURIComponent(part);
+  });
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(query)) {
+    if (value === undefined) continue;
+    for (const item of Array.isArray(value) ? value : [value]) params.append(name, String(item));
+  }
+  const suffix = params.size ? `?${params}` : "";
+  return notionFetch<T>(userId, `/${segments.join("/")}${suffix}`, {
+    method,
+    headers: { "Notion-Version": "2026-03-11" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+}
+
+export function getPageMarkdown(userId: string, pageId: string): Promise<{
+  markdown: string;
+  truncated?: boolean;
+  unknown_block_ids?: string[];
+}> {
+  return notionContentRequest(userId, ["pages", pageId, "markdown"]);
+}

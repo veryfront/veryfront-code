@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { primordialArraySet } from "#veryfront/platform/compat/primordials/array.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 /**
@@ -10,7 +11,11 @@ import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/pri
 
 import { isHostHttpApiOrigin } from "#veryfront/config/host-api-base.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
-import { getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process/env.ts";
+import { resolveHostAddresses } from "#veryfront/platform/compat/dns.ts";
+import {
+  getHostBootEnv,
+  getHostEnvExcludingEnvFile,
+} from "#veryfront/platform/compat/process/env.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { fetchWithPinnedAddresses } from "#veryfront/platform/compat/http/pinned-fetch.ts";
 import { createNativeRequestInit } from "#veryfront/platform/compat/http/native-request-init.ts";
@@ -19,13 +24,15 @@ import {
   guardedEgressFetch,
   isAllowlistablePrivateAddressEgressBlock,
   isInternalEgressOverrideEnabled,
-  type ResolveWorkerHost,
   WORKER_INTERNAL_EGRESS_ALLOWED_HOSTS_ENV,
   WorkerEgressBlockedError,
-  type WorkerEgressFetch,
-  type WorkerEgressPinnedFetch,
-  type WorkerEgressRedirect,
 } from "#veryfront/security/sandbox/worker-egress-guard.ts";
+import type {
+  ResolveWorkerHost,
+  WorkerEgressFetch,
+  WorkerEgressPinnedFetch,
+  WorkerEgressRedirect,
+} from "#veryfront/security/sandbox/worker-egress-types.ts";
 
 export const HOST_INTERNAL_EGRESS_OVERRIDE_ENV = "VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS";
 export const HOST_ALLOWED_INTERNAL_PROVIDER_ORIGINS_ENV =
@@ -52,6 +59,8 @@ export interface GuardedOutboundFetchOptions {
   authorizeUrl?: (url: URL) => void | Promise<void>;
   /** Observe each redirect after its guarded destination request succeeds. */
   onRedirect?: (redirect: WorkerEgressRedirect) => void | Promise<void>;
+  /** Synchronously recheck the host admission after asynchronous request preparation. */
+  assertBeforeSend?: () => void;
   /** Host-only observer called once the transport dispatches a request. */
   onRequestDispatched?: () => void;
 }
@@ -65,8 +74,8 @@ export interface OutboundFetchTransport {
    *
    * The guard resolves the destination host before it reaches `fetch` or
    * `pinnedFetch`, so a transport that never opens a socket still triggers a
-   * live lookup unless it supplies this too. Production leaves it unset and
-   * keeps `defaultResolveHost`.
+   * live lookup unless it supplies this too. Hosted API requests can resolve
+   * the gateway Service while keeping the original HTTPS origin.
    */
   resolveHost?: ResolveWorkerHost;
 }
@@ -117,7 +126,7 @@ const URLPathnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "pat
 const URLHostnameGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hostname")?.get;
 const URLSearchGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "search")?.get;
 const URLHashGet = Object.getOwnPropertyDescriptor(NativeURL.prototype, "hash")?.get;
-const RequestUrlGet = Object.getOwnPropertyDescriptor(NativeRequest.prototype, "url")?.get;
+const RequestUrlGet = resolveInheritedGetter(NativeRequest.prototype, "url");
 const StringPrototypeIndexOf = String.prototype.indexOf;
 const StringPrototypeSlice = String.prototype.slice;
 const StringPrototypeTrim = String.prototype.trim;
@@ -227,7 +236,7 @@ function splitOnCommas(value: string): string[] {
   }
 }
 
-function readNativeURLString<T>(target: T, getter: ((this: T) => string) | undefined): string {
+function readNativeURLString<T>(target: T, getter: ((this: T) => unknown) | undefined): string {
   if (!getter) {
     throw new TypeError("URL/Request accessors are unavailable");
   }
@@ -350,10 +359,17 @@ function getTrustedHostTransport(): TrustedHostTransport {
   if (bunExtraCaFile) {
     return {
       fetch: capturedHostFetch,
-      async pinnedFetch(url, addresses, init, _tls, onRequestDispatched) {
-        return await fetchWithPinnedAddresses(url, addresses, init, {
-          trustedCaCertificates: await loadBunTrustedCaCertificates(),
-        }, onRequestDispatched);
+      async pinnedFetch(url, addresses, init, _tls, onRequestDispatched, assertBeforeSend) {
+        return await fetchWithPinnedAddresses(
+          url,
+          addresses,
+          init,
+          {
+            trustedCaCertificates: await loadBunTrustedCaCertificates(),
+          },
+          onRequestDispatched,
+          assertBeforeSend,
+        );
       },
     };
   }
@@ -426,6 +442,7 @@ async function fetchWithHostTransport(
     },
     onRedirect: options.onRedirect,
     onRequestDispatched: options.onRequestDispatched,
+    assertBeforeSend: options.assertBeforeSend,
     allowedResolvedAddressesForTests: transport.allowedResolvedAddressesForTests,
     options: {
       allowInternalEgress: allowInternalEgress ||
@@ -574,7 +591,8 @@ async function fetchWithBoundaryErrors(
  */
 let operatorVeryfrontApiOrigins: ReadonlySet<string> | undefined;
 
-function parseOperatorVeryfrontApiOrigin(value: string | undefined): string | undefined {
+/** @internal Read the origin of a host-configured API URL using the captured URL primitives. */
+export function parseOperatorVeryfrontApiOrigin(value: string | undefined): string | undefined {
   if (typeof value !== "string") return undefined;
   const trimmedValue = IntrinsicReflectApply(StringPrototypeTrim, value, []) as string;
   if (!trimmedValue) return undefined;
@@ -644,6 +662,7 @@ function createOriginBoundFetchWithTransport(
   allowOperatorVeryfrontApiOrigin = false,
   onRequestDispatched?: () => void,
   retainTransportSettlement = false,
+  assertBeforeSend?: () => void,
 ): typeof fetch {
   const base = new NativeURL(baseUrl);
   const baseProtocol = readNativeURLString(base, URLProtocolGet);
@@ -742,6 +761,7 @@ function createOriginBoundFetchWithTransport(
         createNativeRequestInit(init, { redirect: "error" }),
         {
           onRequestDispatched,
+          assertBeforeSend,
           authorizeUrl(url) {
             if (readNativeURLString(url, URLOriginGet) !== baseOrigin) {
               throw new OutboundRequestBlockedError(
@@ -877,6 +897,27 @@ export async function guardedOutboundFetch(
 }
 
 /**
+ * @internal Start CPU work once the Node upload has flushed. Other transports
+ * retain their existing dispatch signal. Usage observers still see commitment
+ * to send, even if a connection subsequently fails.
+ */
+export function guardedOutboundFetchWithUploadObserver(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  ready: () => void,
+): Promise<Response> {
+  const transport = getTrustedHostTransport();
+  if (!isNode || (transport.pinnedFetch && transport.pinnedFetch !== fetchWithPinnedAddresses)) {
+    return fetchWithBoundaryErrors(input, init, { onRequestDispatched: ready }, transport);
+  }
+  return fetchWithBoundaryErrors(input, init, {}, {
+    ...transport,
+    pinnedFetch: (url, addresses, request, tls, dispatched, assertBeforeSend) =>
+      fetchWithPinnedAddresses(url, addresses, request, tls, dispatched, assertBeforeSend, ready),
+  });
+}
+
+/**
  * Fetch a caller-validated HTTP loopback development endpoint.
  *
  * This is deliberately not a flag on `guardedOutboundFetch`: generic callers
@@ -903,6 +944,7 @@ export async function guardedExactHttpLoopbackOutboundFetch(
       },
       onRedirect: options.onRedirect,
       onRequestDispatched: options.onRequestDispatched,
+      assertBeforeSend: options.assertBeforeSend,
     },
     getTrustedHostTransport(),
     true,
@@ -918,6 +960,31 @@ export function createOriginBoundOutboundFetch(baseUrl: string): typeof fetch {
   return createOriginBoundFetchWithTransport(baseUrl, getTrustedHostTransport());
 }
 
+// The pinned resolver queries DNS directly, so a hosts-file alias cannot steer
+// inference. Change only the lookup for the exact HTTPS API configured at boot.
+// The guard still checks the answers against the original host and the pinned
+// connection still uses that host for TLS and HTTP.
+function veryfrontApiTransport(baseUrl: string): TrustedHostTransport {
+  const transport = getTrustedHostTransport();
+  const configuredGateway = getHostBootEnv("VERYFRONT_API_GATEWAY_DNS_NAME");
+  if (!configuredGateway) return transport;
+  const gateway = IntrinsicReflectApply(StringPrototypeTrim, configuredGateway, []) as string;
+  if (!gateway) return transport;
+  const base = new NativeURL(baseUrl);
+  if (
+    readNativeURLString(base, URLProtocolGet) !== "https:" ||
+    readNativeURLString(base, URLOriginGet) !==
+      parseOperatorVeryfrontApiOrigin(getHostBootEnv("VERYFRONT_API_BASE_URL"))
+  ) return transport;
+
+  const apiHost = readNativeURLString(base, URLHostnameGet);
+  const resolve = transport.resolveHost ?? resolveHostAddresses;
+  return {
+    ...transport,
+    resolveHost: (host) => resolve(host === apiHost ? gateway : host),
+  };
+}
+
 /**
  * Create a credential-safe transport for the Veryfront API at `baseUrl`.
  *
@@ -931,13 +998,16 @@ export function createOriginBoundOutboundFetch(baseUrl: string): typeof fetch {
 export function createVeryfrontApiOriginBoundOutboundFetch(
   baseUrl: string,
   onRequestDispatched?: () => void,
+  assertBeforeSend?: () => void,
 ): typeof fetch {
   return createOriginBoundFetchWithTransport(
     baseUrl,
-    getTrustedHostTransport(),
+    veryfrontApiTransport(baseUrl),
     false,
     true,
     onRequestDispatched,
+    false,
+    assertBeforeSend,
   );
 }
 
@@ -945,7 +1015,7 @@ export function createVeryfrontApiOriginBoundOutboundFetch(
 export function createVeryfrontApiDownloadOutboundFetch(baseUrl: string): typeof fetch {
   return createOriginBoundFetchWithTransport(
     baseUrl,
-    getTrustedHostTransport(),
+    veryfrontApiTransport(baseUrl),
     false,
     true,
     undefined,

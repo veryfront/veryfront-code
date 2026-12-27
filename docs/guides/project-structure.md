@@ -248,7 +248,7 @@ refetches the remote dependencies it needs.
 - Start a component that uses state, effects, or event handlers with
   `"use client"`. Without it, the component renders only on the server and its
   handlers never run. See [Pages and routing](./pages-and-routing.md).
-- Without an `id`, an agent or tool is named after its file in camelCase:
+- Without an `id`, an agent, tool or prompt is named after its file in camelCase:
   `tools/get-weather.ts` registers as `getWeather`.
 - Set `maxSteps` on an agent that calls many tools. Without it, the agent stops
   after 20 steps, even before it answers. See [Agents](./agents.md).

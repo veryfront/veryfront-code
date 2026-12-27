@@ -1,6 +1,11 @@
+import { createExecutorChannel } from "#veryfront/agent/executor/channel.ts";
+import { createExecutorRunStopTransport } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import type { JsonValue } from "#veryfront/schemas/index.ts";
+import { runRemoteIntegrationTool } from "#veryfront/integrations/remote-tools.ts";
 import { buildEmbeddingCallDescriptor } from "#veryfront/runtime/embedding-model-call-context.ts";
 import { prepareProjectRunBrokerIngress } from "#veryfront/agent/service/project-run-broker-ingress.ts";
 import { decodeProjectRunOutput } from "#veryfront/agent/hosted/project-run-output-stream.ts";
+import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import { createHash as hashCapturedTaskBody } from "node:crypto";
 import { createExecutorProjectRunRuntime } from "#veryfront/agent/hosted/executor-project-run-runtime.ts";
 import {
@@ -20,6 +25,7 @@ import { RunStopRegistry } from "#veryfront/internal-agents/run-stop-registry.ts
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import "#veryfront/html/styles-builder/__tests__/css-processor-setup.ts";
+import { list, role } from "#veryfront/tool/approval.ts";
 import { CONTROL_PLANE_OWNED_START } from "#veryfront/workflow/dsl/validation.ts";
 import {
   assert,
@@ -27,6 +33,7 @@ import {
   assertExists,
   assertMatch,
   assertNotEquals,
+  assertRejects,
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
@@ -34,7 +41,7 @@ import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 import type { Agent } from "#veryfront/agent";
 import { agent } from "#veryfront/agent/factory.ts";
-import { tool } from "#veryfront/tool";
+import { dynamicTool, type Tool, tool, type ToolApproval } from "#veryfront/tool";
 import {
   createWorkflowClient,
   step,
@@ -66,8 +73,15 @@ import {
 } from "#veryfront/platform/compat/process/env.ts";
 import type { HandlerContext } from "#veryfront/types";
 import { createAgentServiceEvalAdapter } from "#veryfront/eval/agent-service.ts";
-import { runEval as runEvalDefinition } from "#veryfront/eval/runner.ts";
-import { datasets, evalAgent, evalDataset, type EvalReport, metrics } from "veryfront/eval";
+import { runEval as runEvalDefinition, runHostedEval } from "#veryfront/eval/runner.ts";
+import {
+  datasets,
+  evalAgent,
+  evalDataset,
+  type EvalReport,
+  evalTool,
+  metrics,
+} from "veryfront/eval";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { EVAL_LOAD_FAILED } from "#veryfront/errors/error-registry/agent.ts";
 import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
@@ -83,6 +97,7 @@ import {
   recordRequestTransportLifetime,
 } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
 import { __subscribeLogRecordEmitter } from "#veryfront/utils/logger/logger.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import {
@@ -207,6 +222,7 @@ import {
 } from "./project-run-execute.handler.ts";
 import { createControlPlaneSignature, createCtx } from "./internal-agent-run.test-helpers.ts";
 import { MemoryBackend } from "#veryfront/workflow/backends/memory.ts";
+import { createApprovalDataMismatch } from "#veryfront/workflow/runtime/approval-manager.ts";
 import { dependsOn } from "#veryfront/workflow/dsl/workflow.ts";
 import { waitForApproval, waitForEvent, waitForRuns } from "#veryfront/workflow/dsl/wait.ts";
 import type { WorkflowNode, WorkflowRun } from "#veryfront/workflow/types.ts";
@@ -1972,6 +1988,22 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     ]);
   });
 
+  it("reports a workflow that calls a missing agent as AGENT_NOT_FOUND", async () => {
+    const message = "Step todo calls agent replace-me, which does not exist in this project";
+
+    const missing = await executeFailedWorkflow(
+      { message, code: "AGENT_NOT_FOUND" },
+      "run_workflow_missing_agent",
+    );
+    assertEquals(missing.success, false);
+    assertEquals(missing.error_code, "AGENT_NOT_FOUND");
+    assertStringIncludes(missing.error, message);
+
+    const generic = await executeFailedWorkflow({ message }, "run_workflow_generic_failure");
+    assertEquals(generic.success, false);
+    assertEquals(generic.error_code, undefined);
+  });
+
   it("fails the bridge response when parallel child-run waits exceed the aggregate cap", async () => {
     const childIds = (prefix: string) =>
       Array.from({ length: 600 }, (_, index) => `run_${prefix}_${index}`);
@@ -3213,6 +3245,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               headers: { "Content-Type": "application/octet-stream" },
             });
           }
+          // The source publishes one document, so the retirement probe of its
+          // next part position finds nothing to retire.
+          if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+            return Response.json({ status: "absent" });
+          }
           assertStringIncludes(url, "/projects/demo-project/files/knowledge%2Fguide.md");
           uploads.push({ url, body: requestJsonBody(init) ?? {} });
           return await canonicalKnowledgePublicationResponse(
@@ -3308,6 +3345,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
                     status: 200,
                     headers: { "Content-Type": "application/octet-stream" },
                   });
+                }
+                // The source publishes one document, so the retirement probe of
+                // its next part position finds nothing to retire.
+                if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+                  return Response.json({ status: "absent" });
                 }
                 return await canonicalKnowledgePublicationResponse(
                   "knowledge/guide.md",
@@ -4315,6 +4357,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
               headers: { "Content-Type": "Application/Octet-Stream ; charset=binary" },
             });
           }
+          // The source publishes one document, so the retirement probe of its
+          // next part position finds nothing to retire.
+          if (new URL(url).pathname.endsWith("/knowledge/ingest-source")) {
+            return Response.json({ status: "absent" });
+          }
           assertStringIncludes(url, "/projects/demo-project/files/knowledge%2Fguide.md");
           uploads.push({ url, body: requestJsonBody(init) ?? {} });
           return await canonicalKnowledgePublicationResponse(
@@ -4386,6 +4433,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
           assertEquals(new URL(url).searchParams.get("branch_id"), "branch-retained");
           const request = requestJsonBody(init);
           const resource = request?.resource;
+          // Each source publishes one document here, so the retirement probe of
+          // its next part position finds nothing to retire.
+          if (typeof resource === "string" && resource.includes("#part-")) {
+            return Response.json({ status: "absent" });
+          }
           const name = sources.find((source) => resource === `uploads/${source}.md`);
           assertExists(name);
           assertEquals(request?.source_key, JSON.stringify(["upload", `uploads/${name}.md`]));
@@ -4900,6 +4952,120 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.result.state, "ready");
     assertEquals(requests.some((request) => request.includes("asset-manifest/assets")), true);
     assertEquals(requests.some((request) => request.startsWith("PUT ")), true);
+  });
+
+  it("completes every built-in build on a shared runtime that refuses project code", async () => {
+    const marker = "__buildRanProjectCode";
+    const globals = globalThis as Record<string, unknown>;
+    const sources = {
+      "pages/index.tsx": `globalThis.${marker} = "page";
+export default function Page() { return <main className="px-4">Hi</main>; }`,
+      "tools/lookup.ts": `import { tool } from "veryfront/tool";
+import { defineSchema } from "veryfront/schemas";
+globalThis.${marker} = "tool";
+export default tool({
+  id: "lookup",
+  description: "Look up a record",
+  inputSchema: defineSchema((v) => v.object({ id: v.string() }))(),
+  execute: ({ id }) => ({ id }),
+});`,
+      "tasks/nightly.ts": `globalThis.${marker} = "task"; export default { run: () => 1 };`,
+    };
+    const json = (value: unknown) =>
+      new Response(JSON.stringify(value), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    const styleRecorder = createStyleArtifactFetchRecorder();
+    const configs = {
+      "task:release-asset-build": { release_id: "release-1", release_version: 1 },
+      "task:style-artifact-build": { environment_name: "Preview" },
+      "task:dependency-artifact-build": {
+        artifact_id: "11111111-1111-4111-8111-111111111111",
+        attempt_count: 1,
+        identity: {
+          origin_key: "npm:public",
+          package_name: "fixture-package",
+          exact_version: "1.2.3",
+          subpath: "",
+          target: "es2022",
+          profile: "standard-v1",
+        },
+        policy: { decision: "allow" },
+      },
+    };
+
+    for (const [target, config] of Object.entries(configs)) {
+      const runId = `run_refusing_runtime_${target.slice("task:".length)}`;
+      const signed = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        { runId, kind: "task", target, projectId: "proj-1", config },
+        { "x-token": "test-token" },
+      );
+      const ctx = target === "task:style-artifact-build"
+        ? createStyleArtifactCtx(signed.publicKeyPem, {
+          files: Object.entries(sources).map(([path, content]) => ({ path, content })),
+          stylesheet: "@tailwind utilities;",
+        }).ctx
+        : createCtx(signed.publicKeyPem);
+      ctx.config ??= {};
+      // Same shape as a hosted runtime started without the project-code grant.
+      Object.assign(ctx.adapter.fs, {
+        isMultiProjectMode: () => true,
+        isContextualMode: () => false,
+        isFixedProjectMode: () => false,
+        runWithContext: (_slug: string, _token: string, run: () => Promise<unknown>) => run(),
+      });
+      ctx.proxyToken = "test-token";
+      assertEquals(requiresIsolatedProjectRuntime(ctx), true);
+
+      const result = await withMockFetch(
+        (async (input, init) => {
+          const url = String(input instanceof Request ? input.url : input);
+          if (target === "task:style-artifact-build") return styleRecorder.fetch(input, init);
+          if (url.startsWith("https://esm.sh/")) {
+            return new Response("export const ready = true;", {
+              status: 200,
+              headers: { "Content-Type": "text/javascript" },
+            });
+          }
+          if (url.endsWith("/asset-manifest/builds")) {
+            return json({ id: "build-1", manifest_version: 1, state: "building" });
+          }
+          if (url.includes("/releases/release-1/files?")) {
+            return json({
+              data: Object.entries(sources).map(([path, content], index) => ({
+                id: `file-${index}`,
+                version_id: `version-${index}`,
+                path,
+                content,
+                type: "page",
+                size: content.length,
+                updated_at: "2026-09-30T00:00:00.000Z",
+              })),
+              page_info: { self: null, first: null, next: null, prev: null },
+              release_id: "release-1",
+              release_version: "1",
+            });
+          }
+          if (url.includes("/assets")) return json({ stored: true, existed: false });
+          if (url.endsWith("/asset-manifest")) return json({ state: "ready", manifest_version: 1 });
+          if (url.endsWith("/result")) return json({ accepted: true, state: "ready" });
+          return new Response("Not found", { status: 404 });
+        }) as typeof fetch,
+        async () =>
+          await withEnv(
+            { VF_CACHE_BACKEND: "memory" },
+            async () => await new ProjectRunExecuteHandler().handle(signed.request, ctx),
+          ),
+      );
+
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, true, `${target}: ${payload.error}`);
+      assertEquals(globals[marker], undefined, `${target} ran project code`);
+    }
+    assertEquals(styleRecorder.upserts.at(-1)?.status, "ready");
   });
 
   it("aborts an in-flight release asset upload and never publishes the manifest", async () => {
@@ -6011,6 +6177,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         return await createDeps().findEvalById(evalId, options);
       },
       runEval: async (definition, options) => {
+        assertEquals(options.recordTimeoutMs, undefined);
         receivedRepetitions = definition.repetitions;
         options.onProgress?.({
           type: "record-finished",
@@ -6455,6 +6622,282 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 400);
     assertStringIncludes(await result.response.text(), "task:eval");
+  });
+
+  for (const runtimeTargetKind of ["preview_branch", "main_branch"] as const) {
+    it(`uploads the eval report to the signed ${runtimeTargetKind} target`, async () => {
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: runTaskDefinition,
+        uploadEvalReport: uploadEvalReportToProjectFiles,
+      }));
+      const runId = "run_eval_branch";
+      const eventToken = createProjectRunEventToken({
+        runId,
+        projectId: "proj-1",
+        canonicalRunId: "88888888-8888-4888-8888-888888888888",
+      });
+      const { request, publicKeyPem } = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        {
+          runId,
+          kind: "task",
+          target: "task:eval",
+          projectId: "proj-1",
+          runtimeTargetKind,
+          runtimeTargetBranchId: runtimeTargetKind === "preview_branch" ? "preview-1" : null,
+          config: { eval_id: "eval:deep-research", branch_id: "config-hint" },
+          input: { branch_id: "input-hint" },
+        },
+        { "x-token": "runtime-token", "x-veryfront-run-event-token": eventToken },
+      );
+      const branches: string[][] = [];
+      const result = await withMockFetch((url, init) => {
+        const options = observeFetchRequestInit(init);
+        assertEquals(options.method, "PUT");
+        assertEquals(new Headers(options.headers).get("x-veryfront-run-event-token"), eventToken);
+        branches.push(new URL(String(url)).searchParams.getAll("branch_id"));
+        return Promise.resolve(Response.json({ path: "evals/reports/deep-research/report.json" }));
+      }, () => handler.handle(request, createCtx(publicKeyPem)));
+      assertEquals(branches, [runtimeTargetKind === "preview_branch" ? ["preview-1"] : []]);
+      assertExists(result.response);
+      assertEquals((await result.response.json()).success, true);
+    });
+  }
+
+  describe("task:eval tool targets", () => {
+    async function runToolEval(
+      target: string,
+      mapped = false,
+      oversized: false | "output" | "error" = false,
+      requiresKey = false,
+      firstCall?: (signal: AbortSignal) => Promise<string>,
+    ) {
+      const discovery = createEmptyDiscoveryResult();
+      const calls: unknown[] = [];
+      const runId = "run_eval_shout";
+      discovery.tools.set(
+        "shout",
+        tool({
+          id: "shout",
+          ...(requiresKey
+            ? { env: [{ name: "WEATHER_API_KEY", required: true, secret: true }] }
+            : {}),
+          description: "Uppercase text",
+          inputSchema: defineSchema((v) => v.object({ text: v.string() }))(),
+          execute: ({ text }, context) => {
+            calls.push({
+              text,
+              runId: context?.runId,
+              projectId: context?.projectId,
+              hasToken: "authToken" in (context ?? {}),
+              hasSignal: context?.abortSignal instanceof AbortSignal,
+            });
+            if (firstCall && text === "one") {
+              assertExists(context?.abortSignal);
+              return firstCall(context.abortSignal);
+            }
+            if (oversized === "error" && text === "one") {
+              throw new Error("\n".repeat(524_288));
+            }
+            return Promise.resolve(
+              oversized && text === "one" ? "x".repeat(1_048_576) : text.toUpperCase(),
+            );
+          },
+        }),
+      );
+      let recordTimeoutMs: number | undefined;
+      const reports: EvalReport[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: runTaskDefinition,
+        ensureProjectDiscovery: async () => discovery,
+        findEvalById: async (id) => ({
+          id,
+          name: "Shout",
+          filePath: "evals/shout-tool.eval.ts",
+          exportName: "default",
+          definition: evalTool({
+            id,
+            target,
+            dataset: datasets.inline(["one", "two", "three"].map((text) => ({
+              id: text,
+              input: mapped ? text : { text },
+              reference: text === "three" ? "wrong" : text.toUpperCase(),
+            }))),
+            ...(mapped ? { input: (example) => ({ text: example.input }) } : {}),
+            metrics: [metrics.answer.jsonMatch().gate()],
+          }),
+        }),
+        createEvalAgentAdapter: () => {
+          throw new Error("Unexpected agent adapter");
+        },
+        runEval: (definition, options) => {
+          recordTimeoutMs = options.recordTimeoutMs;
+          return runHostedEval(definition, {
+            ...options,
+            ...(firstCall ? { recordTimeoutMs: 50 } : {}),
+          });
+        },
+        uploadEvalReport: async ({ report, reportPath }) => {
+          reports.push(report);
+          return reportPath;
+        },
+      }));
+      const { request, publicKeyPem } = await signedRequest(
+        `/api/control-plane/runs/${runId}/execute`,
+        {
+          runId,
+          kind: "task",
+          target: "task:eval",
+          projectId: "proj-1",
+          config: { eval_id: "eval:shout-tool" },
+        },
+        { "x-token": "runtime-token" },
+      );
+      const result = await handler.handle(request, createCtx(publicKeyPem));
+      assertExists(result.response);
+      assertEquals(result.response.status, 200);
+      return { payload: await result.response.json(), calls, reports, recordTimeoutMs };
+    }
+
+    it("bounds each hosted tool example independently of the task deadline", async () => {
+      const { recordTimeoutMs } = await runToolEval("shout");
+      assertEquals(recordTimeoutMs, 25_000);
+    });
+
+    it("runs every later case after the cancelled tool finishes async cleanup", async () => {
+      let cleanedUp = false;
+      const { payload, calls, reports } = await runToolEval(
+        "shout",
+        true,
+        false,
+        false,
+        async (signal) => {
+          try {
+            return await new Promise<string>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+            });
+          } finally {
+            await Promise.resolve();
+            cleanedUp = true;
+          }
+        },
+      );
+      assertEquals(cleanedUp, true);
+      assertEquals(calls.length, 3);
+      assertEquals(payload.result.passed, 1);
+      assertEquals(payload.result.failed, 2);
+      const records = reports[0]!.records;
+      assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+      assertEquals(records.map((record) => record.output), [undefined, "TWO", "THREE"]);
+      assertEquals(records.slice(1).map((record) => record.trace.toolCalls.length), [1, 1]);
+    });
+
+    it("reports later cases as failed while a timed-out tool still runs", async () => {
+      const first = Promise.withResolvers<string>();
+      try {
+        const { payload, calls, reports } = await runToolEval(
+          "shout",
+          true,
+          false,
+          false,
+          () => first.promise,
+        );
+        assertEquals(calls.length, 1);
+        assertEquals(payload.success, false);
+        assertEquals(payload.result.failed, 3);
+        const records = reports[0]!.records;
+        assertEquals(records.map((record) => record.exampleId), ["one", "two", "three"]);
+        assertStringIncludes(records[0]!.error ?? "", "did not finish within");
+        assertEquals(records[0]!.executionInput, { text: "one" });
+        for (const record of records.slice(1)) {
+          assertEquals(record.completed, false);
+          assertStringIncludes(record.error ?? "", "still running");
+          assertEquals(record.executionInput, undefined);
+          assertEquals(record.trace.toolCalls, []);
+          assertEquals(record.metrics, []);
+          assertEquals(record.checks, []);
+        }
+      } finally {
+        first.resolve("ONE");
+      }
+    });
+
+    for (const target of ["tool:shout", "shout"]) {
+      it(`executes ${target} once per example without an agent`, async () => {
+        const { payload, calls, reports } = await runToolEval(target, target === "tool:shout");
+        assertEquals(payload.result.passed, 2);
+        assertEquals(payload.result.failed, 1);
+        assertEquals(payload.success, false);
+        assertEquals(payload.error, "1 eval record failed");
+        assertEquals(
+          calls,
+          ["one", "two", "three"].map((text) => ({
+            text,
+            runId: "run_eval_shout",
+            projectId: "proj-1",
+            hasToken: false,
+            hasSignal: true,
+          })),
+        );
+        assertEquals(reports.length, 1);
+        const [report] = reports;
+        assertExists(report);
+        assertEquals(report.targetKind, "tool");
+        assertEquals(report.records.map((r) => r.output), ["ONE", "TWO", "THREE"]);
+        for (const record of report.records) {
+          assertEquals(record.trace.toolCalls.length, 1);
+          const [call] = record.trace.toolCalls;
+          assertExists(call);
+          assertExists(call.id);
+          assertEquals(call.name, "shout");
+          assertEquals(call.input, { text: record.exampleId });
+          assertEquals(call.output, record.output);
+          assertEquals(call.status, "ok");
+          assertEquals(typeof call.metadata?.durationMs, "number");
+        }
+      });
+    }
+
+    it("refuses a missing required project variable before running any example", async () => {
+      const { payload, calls } = await runWithProjectEnv(
+        {},
+        () => runToolEval("shout", false, false, true),
+      );
+      assertEquals(calls, []);
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, "WEATHER_API_KEY isn't set in");
+    });
+
+    it("fails oversized tool results before grading and report upload", async () => {
+      const { payload, reports } = await runToolEval("shout", false, "output");
+      assertEquals(payload.result.failed, 2);
+      const record = reports[0]?.records[0];
+      assertExists(record);
+      assertStringIncludes(record.error ?? "", "over the limit");
+      assertEquals(record.output, undefined);
+      assertEquals(record.trace.toolCalls[0]?.status, "error");
+    });
+
+    it("bounds thrown tool errors in the uploaded report and trace", async () => {
+      const { payload, reports } = await runToolEval("shout", false, "error");
+      assertEquals(payload.result.failed, 2);
+      const record = reports[0]?.records[0];
+      assertExists(record);
+      assertEquals(record.error?.includes("1048578 bytes, over the limit"), true);
+      assertExists(record.trace.toolCalls[0]?.id);
+      assertEquals(typeof record.trace.toolCalls[0]?.metadata?.durationMs, "number");
+      assertEquals(record.trace.toolCalls[0]?.error, record.error);
+      assertEquals(record.outcome, undefined);
+      assertEquals(reports[0]?.records[1]?.output, "TWO");
+    });
+
+    it("fails before grading a tool absent from project discovery", async () => {
+      const { payload, calls, reports } = await runToolEval("tool:missing");
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, 'Tool "missing" not found');
+      assertEquals(calls, []);
+      assertEquals(reports, []);
+    });
   });
 
   it("reports task:eval as cancelled and does not begin another case", async () => {
@@ -9460,7 +9903,11 @@ describe("server/handlers/request/project-run-execute.handler", () => {
       success: true,
       status: "waiting",
       waiting_reason: "approval",
-      waiting: { pending_approvals: ["review"], resume_at: "2026-09-29T21:00:00.000Z" },
+      waiting: {
+        pending_approvals: ["review"],
+        approval_approvers: [{ node_id: "review", approvers: [] }],
+        resume_at: "2026-09-29T21:00:00.000Z",
+      },
       duration_ms: 0,
       logs: null,
     });
@@ -9513,6 +9960,7 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(payload.waiting_reason, "approval");
     assertEquals(withoutWaitId(payload.waiting), {
       pending_approvals: ["review"],
+      approval_approvers: [{ node_id: "review", approvers: [] }],
       event: "invoice.received",
       events: ["invoice.received"],
     });
@@ -9826,6 +10274,8 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     assertEquals(reported["manager-approval"].type, "object");
     assertEquals(reported["manager-approval"].properties.amount.type, "number");
     assertEquals(reported["manager-approval"].required, ["amount"]);
+    // The runtime would strip an unknown key unseen, so the control plane refuses one.
+    assertEquals(reported["manager-approval"].additionalProperties, false);
     // The input the runtime accepts: any value, marked with the type it coerces to.
     assertEquals(reported["coerced-approval"].properties.units, { "x-veryfront-coerce": "number" });
     // A coercion may accept a missing value, so the report leaves the key to the runtime.
@@ -9836,6 +10286,64 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     // A failing resolver withholds that node's schema instead of failing the pause.
     assertEquals(reported["failing-approval"], null);
     assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, null);
+  });
+
+  // veryfront-issue-inbox#5671: the approver's Approval card reads the step's message and payload.
+  it("reports each pending approval's message and payload, withholding a payload past its bound", async () => {
+    const listing = { title: "Senior Engineer", flags: ["remote"] };
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      createWorkflowClient: () => ({
+        statePersistence: "durable",
+        register: () => {},
+        cancel: () => Promise.resolve(),
+        start: (_id, _input, options) =>
+          Promise.resolve({ runId: options!.runId!, settled: () => Promise.resolve() }),
+        getRun: () =>
+          Promise.resolve({
+            status: "waiting",
+            pendingApprovals: [
+              {
+                id: "a1",
+                nodeId: "review",
+                message: "Publish this job listing?",
+                payload: listing,
+                approvers: ["list:finance", "role:admin"],
+              },
+              { id: "a2", nodeId: "huge", message: "Big", payload: { blob: "x".repeat(70_000) } },
+              { id: "a3", nodeId: "__proto__", message: "Proto", payload: 1 },
+              { id: "a4", nodeId: "silent" },
+            ],
+          }),
+        getPendingEventWaits: () => Promise.resolve([]),
+        getApprovalManager: () => ({
+          checkExpiredApprovals: () => Promise.resolve(),
+          getResponseSchema: () => Promise.resolve(undefined),
+        }),
+        destroy: () => Promise.resolve(),
+      }),
+    }));
+    const runId = "run_approval_requests";
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    const payload = await result.response.json();
+    assertEquals(payload.waiting.approval_approvers, [
+      { node_id: "review", approvers: ["list:finance", "role:admin"] },
+      { node_id: "huge", approvers: [] },
+      { node_id: "__proto__", approvers: [] },
+      { node_id: "silent", approvers: [] },
+    ]);
+    const reported = payload.waiting.approval_requests;
+    assertEquals(reported.review, { message: "Publish this job listing?", payload: listing });
+    assertEquals(reported.huge, { message: "Big" });
+    assertEquals(Object.getOwnPropertyDescriptor(reported, "__proto__")?.value, {
+      message: "Proto",
+      payload: 1,
+    });
+    assertEquals(Object.hasOwn(reported, "silent"), false);
   });
 
   it("reports an empty map when no pending approval declares a responseSchema", async () => {
@@ -10132,6 +10640,120 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     assertEquals(calls, [["approve", runId, "apr_1", "user:u1", undefined, { amount: 120 }]]);
+  });
+
+  // veryfront-issue-inbox#5586: an answer that does not match the responseSchema must not end the run.
+  it("keeps the run waiting on an approval whose answer does not match its responseSchema", async () => {
+    const { client, calls } = resumableClient(waitingOnReview);
+    const approve = client.approve;
+    client.approve = async (runId, approvalId, approver, comment, data) => {
+      if ((data as { amount?: unknown } | undefined)?.amount === "lots") {
+        calls.push(["approve-refused"]);
+        throw createApprovalDataMismatch(
+          approvalId,
+          'amount: Expected number, received "lots"',
+          "invalid_type",
+          [{ path: ["amount"], message: "Wrong type" }],
+        );
+      }
+      return await approve(runId, approvalId, approver, comment, data);
+    };
+    const warnings: Array<{ message: string; context?: Record<string, unknown> }> = [];
+    const events: Record<string, unknown>[] = [];
+    const runId = "run_27714e62-7b05-466e-809e-0d8f1cdf1e62";
+    const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const handler = new ProjectRunExecuteHandler(
+      createDeps({ createWorkflowClient: () => client }),
+    );
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      {
+        runId,
+        canonicalRunId,
+        kind: "workflow",
+        target: "workflow:publish",
+        projectId,
+        resume: {
+          type: "approval",
+          node_id: "manager-review",
+          approved: true,
+          approver: "user:u1",
+          data: { amount: "lots" },
+        },
+      },
+      {
+        "X-Veryfront-Inference-Token": "inference-token",
+        "x-veryfront-run-event-token": createProjectRunEventToken({
+          runId,
+          projectId,
+          canonicalRunId,
+        }),
+      },
+    );
+    const ctx = createCtx(publicKeyPem);
+    ctx.projectId = projectId;
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => warnings.push(entry));
+    try {
+      const result = await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch((_url, init) => {
+            const batch = requestJsonBody(init);
+            assert(Array.isArray(batch?.events));
+            events.push(...(batch.events as Record<string, unknown>[]));
+            return Promise.resolve(Response.json({
+              run_id: canonicalRunId,
+              latest_event_id: events.length + 1,
+              appended_count: batch.events.length,
+            }));
+          }, () => handler.handle(request, ctx)),
+      );
+      assertExists(result.response);
+      const refused = await result.response.json();
+      assertEquals(refused.success, true, JSON.stringify(refused));
+      assertEquals(refused.status, "waiting");
+      assertEquals(refused.waiting_reason, "approval");
+      assertEquals(refused.waiting.pending_approvals, ["manager-review"]);
+      // The refusal is on the run, so the approver can see why the run still waits.
+      assertEquals(
+        events.filter((event) => event.kind === "workflow_approval_answer_refused"),
+        [{
+          type: "RUNTIME_EVENT_RECORDED",
+          runtime: "veryfront",
+          kind: "workflow_approval_answer_refused",
+          value: {
+            node_id: "manager-review",
+            // The validator's own message can quote the answer, so only the issue code reaches the run.
+            reason: "invalid_type",
+            // veryfront-issue-inbox#5601: each refused field, by its declared path.
+            errors: [{ path: ["amount"], message: "Wrong type" }],
+          },
+        }],
+      );
+      const logged = warnings.find((entry) =>
+        entry.message === "[project-run-execute] Approval answer refused; the approval stays open"
+      );
+      assertExists(logged);
+      assertEquals(logged.context?.nodeId, "manager-review");
+      assertEquals(logged.context?.reason, "invalid_type");
+      assertEquals(Object.hasOwn(logged.context ?? {}, "errors"), false);
+      assertEquals(JSON.stringify([events, warnings]).includes("lots"), false);
+    } finally {
+      unsubscribe();
+    }
+
+    // The approver answers again, and the run moves on.
+    const { payload } = await executeResume(client, {
+      type: "approval",
+      node_id: "manager-review",
+      approved: true,
+      approver: "user:u1",
+      data: { amount: 120 },
+    });
+    assertEquals(calls.map(([name]) => name), ["approve-refused", "approve"]);
+    assertEquals(payload.success, true);
+    assertEquals(payload.result, { stage: "paid" });
   });
 
   it("applies a rejection and reports the run as failed", async () => {
@@ -10993,7 +11615,10 @@ describe("server/handlers/request/project-run-execute.handler", () => {
     });
 
     assertEquals(payload.status, "waiting");
-    assertEquals(withoutWaitId(payload.waiting), { pending_approvals: ["finance-review"] });
+    assertEquals(withoutWaitId(payload.waiting), {
+      pending_approvals: ["finance-review"],
+      approval_approvers: [{ node_id: "finance-review", approvers: [] }],
+    });
   });
 
   it("keeps polling while the decided approval has left the pending set but the run still reads waiting", async () => {
@@ -11203,6 +11828,42 @@ describe("server/handlers/request/project-run-execute.handler", () => {
         inputSchema: defineSchema((v) => v.object({}).passthrough())(),
         execute: () => Promise.resolve({ finalized: true }),
       },
+    });
+
+    it("refuses a resolution for different selectors on the same step", async () => {
+      const parked = await parkRun([waitForApproval("review", { approvers: [role("admin")] })]);
+      // Closing the dispatch client clears its memory backend. Observe the durable wait first.
+      let pending: string[] = [];
+      const destroy = parked.backend.destroy.bind(parked.backend);
+      parked.backend.destroy = async () => {
+        pending = (await parked.backend.getPendingApprovals(runId)).map((item) => item.nodeId);
+        await destroy();
+      };
+      const payload = await dispatchResume(parked, {
+        type: "approval",
+        node_id: "review",
+        approved: true,
+        approver: "user:alice",
+        resolved_approvers: ["list:finance"],
+      });
+      assertEquals(payload.success, false);
+      assertEquals(pending, ["review"]);
+    });
+
+    it("resumes a named wait with a control-plane decision and retains the actual person", async () => {
+      const parked = await parkRun([
+        waitForApproval("review", { approvers: [list("finance"), role("admin")] }),
+        dependsOn(finalize, "review"),
+      ], (context) => context.review);
+      const payload = await dispatchResume(parked, {
+        type: "approval",
+        node_id: "review",
+        approved: true,
+        approver: "user:alice",
+        resolved_approvers: ["list:finance", "role:admin"],
+      });
+      assertEquals(payload.success, true);
+      assertEquals(payload.result.approver, "user:alice");
     });
 
     it("continues an approved run to completion through a second client", async () => {
@@ -12184,6 +12845,70 @@ describe("project run inference credential header", () => {
       }
     });
   }
+
+  it("reports deadline timing and refuses execution when the mandatory receipt body stalls", async () => {
+    const canonicalRunId = "12121212-1212-4121-8121-121212121212";
+    const projectId = "23232323-2323-4232-8232-232323232323";
+    const body = { ...taskBody, canonicalRunId, projectId };
+    const token = createProjectRunEventToken(body);
+    const signed = await signedRequest(taskPath, body, {
+      "X-Veryfront-Inference-Token": INFERENCE_TOKEN,
+      "x-veryfront-run-event-token": token,
+    });
+    const ctx = createCtx(signed.publicKeyPem);
+    ctx.projectId = projectId;
+    let executions = 0;
+    const handler = new ProjectRunExecuteHandler(createDeps({
+      runTask: async () => {
+        executions++;
+        return { success: true, result: "done", durationMs: 0 };
+      },
+    }));
+    // The emitter is process-wide. Other executions can reach their own deadlines here.
+    const scope = new AsyncLocalStorage<boolean>();
+    const records: Record<string, unknown>[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => {
+      if (
+        scope.getStore() && entry.message === "Project run observation deadline reached" &&
+        entry.context
+      ) {
+        records.push(entry.context);
+      }
+    });
+    try {
+      const result = await withEnv(
+        { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
+        () =>
+          withMockFetch(() =>
+            Promise.resolve(
+              new Response(
+                new ReadableStream({
+                  start(controller) {
+                    controller.enqueue(new TextEncoder().encode('{"run_id":"private-receipt'));
+                  },
+                }),
+              ),
+            ), () => scope.run(true, () => handler.handle(signed.request, ctx))),
+      );
+      assertExists(result.response);
+      const payload = await result.response.json();
+      assertEquals(payload.success, false);
+      assertStringIncludes(payload.error, "Project run observation append timed out");
+      assertEquals(executions, 0);
+      assertEquals(records.length, 1);
+      const record = records[0]!;
+      assertEquals(record.phase, "body");
+      assertEquals(record.operation, "events");
+      assertEquals(record.attempt, 1);
+      assertEquals(typeof record.deadlineLagMs, "number");
+      for (const secret of [token, INFERENCE_TOKEN, "private-receipt", canonicalRunId]) {
+        assertEquals(JSON.stringify(records).includes(secret), false);
+      }
+    } finally {
+      unsubscribe();
+      scope.disable();
+    }
+  });
 
   it("replays the full execution entry after a lost receipt without duplicating the attempt", async () => {
     const runId = "run_entry_receipt_redelivery";
@@ -18936,6 +19661,203 @@ describe("server/handlers/request/project-run-execute.handler cancellation", () 
     assertEquals(callback.init.body, "{}");
   });
 
+  function observableStopHeaders() {
+    return {
+      "x-veryfront-run-stop-token": `header.${
+        btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 60 }))
+      }.signature`,
+    };
+  }
+
+  for (const kind of ["task", "tool"] as const) {
+    it(`preserves a ${kind} failure when the deadline passes during the settlement check`, async () => {
+      const clock = manualTaskDeadlineClock();
+      const checking = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      let failed = false;
+      const handler = new ProjectRunExecuteHandler(
+        createDeps({
+          ensureProjectDiscovery: async (ctx) => {
+            const discovery = await createDeps().ensureProjectDiscovery(ctx);
+            discovery.tools.set(
+              "sync",
+              tool({
+                id: "sync",
+                description: "Sync",
+                inputSchema: defineSchema((v) => v.object({}))(),
+                execute: async () => ({}),
+              }),
+            );
+            return discovery;
+          },
+          runTask: async () => {
+            failed = true;
+            if (kind === "tool") throw new Error("Sync failed");
+            return { success: false, error: "Sync failed", durationMs: 1 };
+          },
+        }),
+        clock,
+      );
+      const signed = await signedRequest("/api/control-plane/runs/run_sync_failure/execute", {
+        runId: "run_sync_failure",
+        kind,
+        target: kind === "task" ? "task:sync-calendar-events" : "tool:sync",
+        projectId: "proj-1",
+        deadlineAt: new Date(clock.now() + 25).toISOString(),
+      }, observableStopHeaders());
+      await withMockFetch(async (input) => {
+        assertStringIncludes(String(input), "/cancellation-status");
+        if (failed) {
+          checking.resolve();
+          await reply.promise;
+        }
+        return Response.json({ stop_requested: false });
+      }, async () => {
+        const pending = handler.handle(signed.request, createCtx(signed.publicKeyPem));
+        try {
+          await waitForBarrier(checking.promise, "missing settlement check");
+          clock.advance(25);
+        } finally {
+          reply.resolve();
+        }
+        const { response } = await pending;
+        assertExists(response);
+        const body = await response.json();
+        assertEquals(body.error, "Sync failed", JSON.stringify(body));
+      });
+    });
+  }
+
+  for (
+    const scenario of [
+      "expired task",
+      "failed workflow",
+      "unowned workflow",
+      "completed workflow",
+    ] as const
+  ) {
+    it(`checks for cancellation after local failure only: ${scenario}`, async () => {
+      const expired = scenario === "expired task";
+      const confirmed = expired || scenario === "failed workflow";
+      const acknowledged = Promise.withResolvers<void>();
+      let starts = 0;
+      const reads: AbortSignal[] = [];
+      let callbacks = 0;
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          starts++;
+          return { success: true, durationMs: 0 };
+        },
+        createWorkflowClient: () => ({
+          register: () => {},
+          start: async () => ({ runId: "run_local_stop", settled: async () => {} }),
+          getRun: async () => ({
+            status: scenario === "completed workflow" ? "completed" : "failed",
+          }),
+          cancel: async () => {},
+          waitForExecutionStopped: async () => scenario !== "unowned workflow",
+          destroy: async () => {},
+        }),
+      }));
+      const signed = await signedRequest("/api/control-plane/runs/run_local_stop/execute", {
+        runId: "run_local_stop",
+        kind: expired ? "task" : "workflow",
+        target: expired ? "task:sync-calendar-events" : "workflow:publish",
+        projectId: "proj-1",
+        ...(expired ? { deadlineAt: "2000-01-01T00:00:00Z" } : {}),
+      }, observableStopHeaders());
+      await withMockFetch(async (input, init) => {
+        if (String(input).endsWith("/cancellation-status")) {
+          const signal = observeFetchRequestInit(init).signal;
+          assertExists(signal);
+          reads.push(signal);
+          return Response.json({ stop_requested: expired || reads.length > 1 });
+        }
+        assertStringIncludes(String(input), "/cancellation-ack");
+        callbacks++;
+        acknowledged.resolve();
+        return Response.json({ acknowledged: true });
+      }, async () => {
+        const { response } = await handler.handle(signed.request, createCtx(signed.publicKeyPem));
+        assertExists(response);
+        const body = await response.json();
+        if (expired) assertEquals(body.error_code, "RUN_TIMEOUT");
+        else assertEquals(body.success, scenario === "completed workflow");
+        // An expired task can retire the initial poll before it reaches the transport.
+        // Only a fresh settlement read can still have a live signal.
+        assertEquals(reads.filter((signal) => !signal.aborted).length, confirmed ? 1 : 0);
+        if (!expired) assertEquals(reads.length, confirmed ? 2 : 1);
+        if (confirmed) await waitForBarrier(acknowledged.promise, "no stop acknowledgement");
+      });
+      assertEquals(starts, 0);
+      assertEquals(callbacks, confirmed ? 1 : 0);
+    });
+  }
+
+  for (
+    const cancellation of [false, true, "refused", "malformed", "oversized", "unavailable"] as const
+  ) {
+    it(`rechecks canonical cancellation after task settlement without transport abort (${cancellation})`, async () => {
+      const started = Promise.withResolvers<void>();
+      const settled = Promise.withResolvers<void>();
+      const firstStatus = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      let stopRequested = false;
+      let statusReads = 0;
+      let executionSettled = false;
+      const acknowledgements: boolean[] = [];
+      const handler = new ProjectRunExecuteHandler(createDeps({
+        runTask: async () => {
+          started.resolve();
+          await settled.promise;
+          executionSettled = true;
+          return { success: false, error: "Task child cancelled", durationMs: 1 };
+        },
+      }));
+      const signed = await signedRequest("/api/control-plane/runs/run_settled_cancel/execute", {
+        runId: "run_settled_cancel",
+        kind: "task",
+        target: "task:sync-calendar-events",
+        projectId: "proj-1",
+      }, observableStopHeaders());
+      await withMockFetch(async (input, init) => {
+        if (String(input).endsWith("/cancellation-status")) {
+          statusReads++;
+          const requested = stopRequested;
+          firstStatus.resolve();
+          if (executionSettled) {
+            if (cancellation === "unavailable") throw new Error("Status unavailable");
+            if (cancellation === "refused") {
+              return Response.json({ stop_requested: true }, { status: 403 });
+            }
+            if (cancellation === "oversized") {
+              return new Response('{"stop_requested":true}' + " ".repeat(256));
+            }
+            if (cancellation === "malformed") return Response.json({ stop_requested: "true" });
+          }
+          return Response.json({ stop_requested: requested });
+        }
+        assertStringIncludes(String(input), "/cancellation-ack");
+        assertEquals(observeFetchRequestInit(init).signal?.aborted, false);
+        acknowledgements.push(executionSettled);
+        return Response.json({ acknowledged: true });
+      }, async () => {
+        const pending = handler.handle(
+          new Request(signed.request, { signal: controller.signal }),
+          createCtx(signed.publicKeyPem),
+        );
+        await Promise.all([started.promise, firstStatus.promise]);
+        assertEquals(acknowledgements, [], "a running task cannot acknowledge settlement");
+        stopRequested = cancellation === true;
+        settled.resolve();
+        await pending;
+      });
+      assertEquals(controller.signal.aborted, false, "the API transport has not observed cancel");
+      assertEquals(acknowledgements, cancellation === true ? [true] : []);
+      assertEquals(statusReads, 2, "settlement must independently re-read committed cancellation");
+    });
+  }
+
   for (const cancelled of [false, true]) {
     it(`waits for every knowledge download after a sibling rejects (cancelled: ${cancelled})`, async () => {
       const controller = new AbortController();
@@ -20807,9 +21729,16 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
     const calls: string[] = [];
     const controller = new AbortController();
     const reply = Promise.withResolvers<Response>();
-    const watchdog = setTimeout(() => controller.abort(), 1_000);
+    let decisionSignal: AbortSignal | undefined;
+    const watchdog = setTimeout(() => {
+      controller.abort();
+      reply.resolve(Response.json({ stop: false }));
+    }, 1_000);
     try {
-      await withMockFetch(() => reply.promise, async () => {
+      await withMockFetch((_input, init) => {
+        decisionSignal = observeFetchRequestInit(init).signal ?? undefined;
+        return reply.promise;
+      }, async () => {
         const pending = dispatch(
           createHandler(backend, threeSteps(calls), {
             workflowPauseDecisionTimeoutMs: 20,
@@ -20817,19 +21746,17 @@ describe("server/handlers/request/project-run-execute.handler manual pause (#258
           undefined,
           controller.signal,
         );
-        // The old implementation needs a reply to end its unbounded wait.
-        const lateReply = setTimeout(() => reply.resolve(Response.json({ stop: false })), 200);
-        try {
-          const held = await pending;
-          assertEquals(held.status, "waiting");
-          assertEquals(held.waiting_reason, "manual_pause");
-          reply.resolve(Response.json({ stop: false }));
-          await delay(30);
-          assertEquals(calls, ["first"]);
-          assertEquals((await backend.getRun(runId))?.status, "waiting");
-        } finally {
-          clearTimeout(lateReply);
-        }
+        // Dispatch can take longer than the decision deadline. Release the reply
+        // only after the actual pause request expired and the boundary was held.
+        const held = await pending;
+        assertEquals(controller.signal.aborted, false);
+        assertEquals(decisionSignal?.aborted, true);
+        assertEquals(held.status, "waiting");
+        assertEquals(held.waiting_reason, "manual_pause");
+        reply.resolve(Response.json({ stop: false }));
+        await delay(30);
+        assertEquals(calls, ["first"]);
+        assertEquals((await backend.getRun(runId))?.status, "waiting");
       });
     } finally {
       clearTimeout(watchdog);
@@ -22522,10 +23449,94 @@ describe("captured project runs never downgrade to ambient host execution", () =
   }
 });
 
+function pairedStopChannel(
+  binding: { allocationId: string; invocationId: string; generation: number },
+  expiry: number | null,
+  calls: string[],
+  entered: Promise<void>,
+) {
+  const forward = new TransformStream<Uint8Array, Uint8Array>();
+  const backward = new TransformStream<Uint8Array, Uint8Array>();
+  const executor = createExecutorChannel({
+    binding,
+    transport: { readable: backward.readable, writable: forward.writable },
+  });
+  const host = createExecutorChannel({
+    binding,
+    transport: { readable: forward.readable, writable: backward.writable },
+    operations: new Map([["vf.egress", {
+      mode: "stream",
+      async *handle(value: JsonValue): AsyncGenerator<JsonValue> {
+        const { routeId } = value as { routeId: string };
+        calls.push(routeId);
+        if (routeId === "run.cancellation-status") await entered;
+        yield { type: "head", status: 200, contentType: "application/json" };
+        const decision = routeId === "run.cancellation-status"
+          ? { stop_requested: true }
+          : { stop: true };
+        yield { type: "data", base64: btoa(JSON.stringify(decision)) };
+      },
+    }]]),
+  });
+  return {
+    transport: createExecutorRunStopTransport(executor, expiry),
+    async close() {
+      executor.close();
+      host.close();
+      await Promise.all([executor.settled, host.settled]);
+    },
+  };
+}
+
+function capturedPauseWorkflow(calls: string[]): Partial<ProjectRunExecuteHandlerDeps> {
+  const record = (id: string) =>
+    step(id, {
+      tool: tool({
+        id: id + "-tool",
+        description: "Record " + id,
+        inputSchema: defineSchema((v) => v.object({}).passthrough())(),
+        execute: async () => {
+          calls.push(id);
+          return { done: true };
+        },
+      }),
+    });
+  const definition = workflow({
+    id: "publish",
+    steps: [record("first"), dependsOn(record("second"), "first")],
+  }).definition as unknown as WorkflowDefinition;
+  return {
+    findWorkflowById: async () => ({
+      id: "publish",
+      filePath: "workflows/publish.ts",
+      exportName: "default",
+      definition,
+    }),
+    createWorkflowClient: (config) => {
+      const client = createWorkflowClient({ ...config, backend: new MemoryBackend() });
+      const start = client.start.bind(client);
+      return Object.assign(client, {
+        statePersistence: "durable" as const,
+        start: async (...args: Parameters<typeof start>) => {
+          const handle = await start(...args);
+          await handle.settled();
+          return handle;
+        },
+      });
+    },
+  };
+}
+
 describe("installed captured framework task execution", () => {
   for (
     const scenario of [
       "accepted",
+      "host-events",
+      "host-child",
+      "host-admission",
+      "host-unavailable",
+      "cancel-task",
+      "pause-workflow",
       "internal-task",
       "schema-refused",
       "missing-writer",
@@ -22537,7 +23548,14 @@ describe("installed captured framework task execution", () => {
   ) {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
-      const accepted = scenario === "accepted" || internal;
+      const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
+      const admission = scenario === "host-admission";
+      const child = scenario === "host-child" || admission;
+      const hosted = child || scenario === "host-events" || scenario === "host-unavailable";
+      const accepted = child || scenario === "accepted" || internal || cancel || pause ||
+        scenario === "host-events";
+      const calls: string[] = [];
+      const entered = Promise.withResolvers<void>();
       const projectId = "10000000-1000-4000-8000-100000000001",
         environmentId = "20000000-2000-4000-8000-200000000002",
         releaseId = "30000000-3000-4000-8000-300000000003";
@@ -22561,13 +23579,14 @@ describe("installed captured framework task execution", () => {
         configurationId: reference.configurationId,
         variables: { SETTING: "A" },
       };
+      const taskTarget = internal ? "task:knowledge-ingest" : "task:captured-example";
       const runId = `run_captured_real_task_${scenario}`;
       const body = {
         runId,
         canonicalRunId,
         executionAttemptId: attemptId,
-        kind: "task",
-        target: internal ? "task:knowledge-ingest" : "task:captured-example",
+        kind: pause ? "workflow" : "task",
+        target: pause ? "workflow:publish" : taskTarget,
         projectId,
         runtimeTargetKind: "environment",
         runtimeTargetEnvironmentId: environmentId,
@@ -22576,6 +23595,7 @@ describe("installed captured framework task execution", () => {
       };
       const rawBody = JSON.stringify(body),
         binding = { allocationId: "allocation", invocationId: "invocation", generation: 1 };
+      const hostStopExpiresAt = cancel ? Date.now() + 60_000 : null;
       const installation = parseExecutorInstallation(getExecutorProjectRunInstallSchema(), {
         version: 1,
         owner: { scopeKind: "project", projectId },
@@ -22586,14 +23606,20 @@ describe("installed captured framework task execution", () => {
         runId,
         canonicalRunId,
         attemptId,
-        kind: "task",
+        kind: body.kind,
+        ...(cancel || pause ? { hostStopExpiresAt } : {}),
+        ...(hosted ? { hostEvents: true } : {}),
         target: body.target,
         runtimeConfiguration: reference,
         requestSha256: hashCapturedTaskBody("sha256").update(rawBody).digest("hex"),
       });
       let executions = 0, schemaAcks = 0, cursor = 0;
+      const stop = cancel || pause
+        ? pairedStopChannel(binding, hostStopExpiresAt, calls, entered.promise)
+        : undefined;
       const handler = new ProjectRunExecuteHandler(
         createDeps({
+          ...(pause ? capturedPauseWorkflow(calls) : {}),
           executeKnowledgeIngest: async () => {
             executions++;
             assertEquals(schemaAcks, 0);
@@ -22603,13 +23629,45 @@ describe("installed captured framework task execution", () => {
             const discovery = createEmptyDiscoveryResult();
             discovery.tasks.set("captured-example", {
               name: "Captured example",
-              run: (context) => {
+              run: async (context) => {
                 executions++;
                 assertEquals(schemaAcks, 1);
                 assert(
                   cursor > 0,
                   "execution entry must be acknowledged before authored task code",
                 );
+                if (child) {
+                  assertExists(context.runChild);
+                  const runChild = context.runChild;
+                  await assertRejects(
+                    () =>
+                      runChild({
+                        target: { type: "task", id: "child" },
+                        idempotencyKey: "child-step",
+                      }),
+                    Error,
+                    admission
+                      ? "Task child admission failed (403)"
+                      : "Task child start failed (409)",
+                  );
+                }
+                if (cancel) {
+                  assertExists(context.signal);
+                  const aborted = Promise.withResolvers<void>();
+                  context.signal.addEventListener("abort", () => aborted.resolve(), { once: true });
+                  entered.resolve();
+                  const deadline = setTimeout(
+                    () => aborted.reject(new Error("Missing host cancellation")),
+                    5000,
+                  );
+                  try {
+                    await aborted.promise;
+                  } finally {
+                    clearTimeout(deadline);
+                  }
+                  calls.push("settled");
+                  context.signal.throwIfAborted();
+                }
                 return { setting: context.env.SETTING, hostPathVisible: "PATH" in context.env };
               },
             });
@@ -22620,6 +23678,42 @@ describe("installed captured framework task execution", () => {
         undefined,
         undefined,
         installation,
+        stop?.transport,
+        hosted
+          ? async (endpoint, text, _signal, digest, stepKind) => {
+            calls.push(endpoint);
+            if (scenario === "host-unavailable") throw new Error("Missing host");
+            if (stepKind !== undefined) {
+              assertEquals(stepKind, "task-child-start");
+              assertEquals(digest, await computeHash(`${canonicalRunId}:${attemptId}:child-step`));
+              calls.push(stepKind);
+              return { status: admission ? 204 : 409, body: null };
+            }
+            if (endpoint === "task-child") {
+              assertEquals(digest, await computeHash(`${canonicalRunId}:child-step`));
+              return { status: 403, body: null };
+            }
+            const payload = JSON.parse(text);
+            if (payload.schema_snapshot) {
+              assertEquals(digest, undefined);
+              schemaAcks++;
+            } else {
+              assert(/^[a-f0-9]{64}$/.test(digest ?? ""));
+              cursor += payload.events.length;
+            }
+            return {
+              status: 200,
+              body: Response.json({
+                run_id: canonicalRunId,
+                latest_event_id: cursor,
+                appended_count: payload.events.length,
+                ...(payload.schema_snapshot
+                  ? { schema_snapshot_ack: { version: 1, outcome: "stored" } }
+                  : {}),
+              }).body,
+            };
+          }
+          : undefined,
       );
       const eventToken = createProjectRunEventToken({
         runId,
@@ -22681,8 +23775,10 @@ describe("installed captured framework task execution", () => {
       try {
         const operation = runtime.operations.get("project.run.execute");
         assert(operation?.mode === "stream");
+        let direct = 0;
         const response = await withMockFetch(
           async (url, init) => {
+            if (hosted) direct++;
             assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
             const payload = requestJsonBody(init);
             if (payload?.schema_snapshot) {
@@ -22711,6 +23807,24 @@ describe("installed captured framework task execution", () => {
               deadline: Date.now() + 10000,
             })),
         );
+        if (hosted) {
+          assertEquals(direct, 0);
+          assertEquals(calls[0], "events");
+          if (accepted) assert(calls.length >= 2);
+          if (admission) assertEquals(calls.filter((call) => call === "task-child").length, 1);
+          if (child) assertEquals(calls.filter((call) => call === "task-child-start").length, 1);
+        }
+        if (cancel) {
+          assertEquals(executions, 1);
+          assertEquals(calls, ["run.cancellation-status", "settled", "run.cancellation-ack"]);
+          assertEquals((response as { success: boolean }).success, false);
+          return;
+        }
+        if (pause) {
+          assertEquals(calls, ["first", "run.pause-ack"]);
+          assertEquals((response as { status: string }).status, "waiting");
+          return;
+        }
         assertEquals(executions, accepted ? 1 : 0);
         const output = response as { success: boolean; result?: unknown };
         assertEquals(output.success === true, accepted);
@@ -22721,6 +23835,7 @@ describe("installed captured framework task execution", () => {
           );
         }
       } finally {
+        await stop?.close();
         await runtime.close();
         await runtime.settled;
       }
@@ -23111,6 +24226,7 @@ describe("workflow code steps on the run", () => {
   }) {
     const events: Record<string, unknown>[] = [];
     let refused = 0;
+    const integrationCalls: string[] = [];
     const definition = workflow({
       id: "publish",
       steps: input.steps(events),
@@ -23150,6 +24266,13 @@ describe("workflow code steps on the run", () => {
       { VERYFRONT_API_BASE_URL: "https://api.veryfront.com" },
       () =>
         withMockFetch((url, init) => {
+          if (String(url).includes("/integration-tools/")) {
+            integrationCalls.push(String(url));
+            return Promise.resolve(Response.json({
+              content: [],
+              structuredContent: { ts: "1734300000.000100" },
+            }));
+          }
           assertEquals(String(url), `https://api.veryfront.com/runs/${canonicalRunId}/events`);
           const batch = requestJsonBody(init);
           assert(Array.isArray(batch?.events));
@@ -23171,6 +24294,8 @@ describe("workflow code steps on the run", () => {
       response: await result.response.json(),
       steps: events.filter(isStepEvent),
       refused,
+      events,
+      integrationCalls,
     };
   }
 
@@ -23183,6 +24308,41 @@ describe("workflow code steps on the run", () => {
         execute: () => Promise.resolve(execute()),
       }),
     });
+
+  it("records an integration call made by step code as a tool call inside its step", async () => {
+    const { response, events, integrationCalls } = await runCodeStepWorkflow({
+      runId: "run_workflow_code_integration_call",
+      steps: () => [
+        codeStep(
+          "post",
+          () =>
+            runRemoteIntegrationTool(
+              "slack__send_message",
+              { channel: "C1", text: "Weekly update" },
+              { authToken: "unit-integration-token" },
+            ),
+        ),
+      ],
+    });
+
+    assertEquals(response.success, true, JSON.stringify(response));
+    assertEquals(integrationCalls.length, 1);
+    const recorded = events
+      .filter((event) => isStepEvent(event) || String(event.type).startsWith("TOOL_CALL_"))
+      .map(({ toolCallId: _id, ...event }) => event);
+    assertEquals(recorded, [
+      { type: "STEP_STARTED", stepId: "post", stepName: "post" },
+      { type: "TOOL_CALL_START", toolCallName: "slack__send_message" },
+      { type: "TOOL_CALL_ARGS", delta: '{"channel":"C1","text":"Weekly update"}' },
+      { type: "TOOL_CALL_END" },
+      {
+        type: "TOOL_CALL_RESULT",
+        content: { ts: "1734300000.000100" },
+        isError: false,
+      },
+      { type: "STEP_FINISHED", stepId: "post", stepName: "post", status: "completed" },
+    ]);
+  });
 
   it("records each code step's start before it runs and its finish after", async () => {
     const seenByPost: unknown[] = [];
@@ -23271,5 +24431,508 @@ describe("workflow code steps on the run", () => {
     assertEquals(steps, []);
     // The first refusal closes the advisory lane; later step events are not retried.
     assertEquals(refused, 1);
+  });
+});
+
+/** Execute a workflow run whose client reports it failed with `error`, and return the response body. */
+async function executeFailedWorkflow(
+  error: { message: string; code?: string },
+  runId: string,
+): Promise<Record<string, unknown> & { error: string }> {
+  const handler = new ProjectRunExecuteHandler(createDeps({
+    createWorkflowClient: () => failedWorkflowClient(error),
+  }));
+  const { request, publicKeyPem } = await signedRequest(
+    `/api/control-plane/runs/${runId}/execute`,
+    { runId, kind: "workflow", target: "workflow:publish", projectId: "proj-1" },
+  );
+  const result = await handler.handle(request, createCtx(publicKeyPem));
+  assertExists(result.response);
+  return await result.response.json();
+}
+
+function failedWorkflowClient(error: { message: string; code?: string }) {
+  return {
+    statePersistence: "durable" as const,
+    register: () => {},
+    start: (_workflowId: string, _input: unknown, options?: { runId?: string }) =>
+      Promise.resolve({ runId: options?.runId ?? "workflow-run" }),
+    getRun: () =>
+      Promise.resolve({ status: "failed", nodeStates: {}, pendingApprovals: [], error }),
+    getPendingEventWaits: () => Promise.resolve([]),
+    cancel: () => Promise.resolve(),
+    destroy: () => Promise.resolve(),
+  };
+}
+
+/**
+ * One project source tool, run once on the input given, with no model and no agent
+ * (veryfront-issue-inbox#6076).
+ */
+describe("project run tool target", () => {
+  /** A handler whose project discovers exactly `tools`, running them through the real task runner. */
+  function toolHandler(tools: Record<string, Tool>): ProjectRunExecuteHandler {
+    return new ProjectRunExecuteHandler(createDeps({
+      ensureProjectDiscovery: async () => {
+        const discovery = createEmptyDiscoveryResult();
+        for (const [id, definition] of Object.entries(tools)) discovery.tools.set(id, definition);
+        return discovery;
+      },
+      runTask: (options) => runTask(options, createInMemoryHostRuntime()),
+    }));
+  }
+
+  /** Execute one tool target and return the handler's response body. */
+  async function executeToolRun(
+    handler: ProjectRunExecuteHandler,
+    runId: string,
+    body: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      { runId, projectId: "proj-1", ...body },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    return await result.response.json() as Record<string, unknown>;
+  }
+
+  const transferFunds = (
+    execute: (input: { amount: number }) => unknown,
+    approval?: ToolApproval,
+  ) =>
+    tool({
+      id: "transfer-funds",
+      description: "Move money between accounts",
+      inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+      ...(approval === undefined ? {} : { approval }),
+      execute: (input: { amount: number }) => Promise.resolve(execute(input)),
+    });
+
+  it("runs the named source tool once and answers with its output", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      "transfer-funds": transferFunds((input) => {
+        calls.push(input);
+        return { transferred: input.amount };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_ok", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { transferred: 12 });
+    assertEquals(calls, [{ amount: 12 }]);
+  });
+
+  for (const kind of ["tool", "dynamicTool"]) {
+    it(`executes ${kind} with exactly one stateful input transform`, async () => {
+      let parses = 0;
+      const config = {
+        id: "transfer",
+        description: "Apply the schema transform once",
+        inputSchema: defineSchema((v) =>
+          v.object({ amount: v.number().transform((amount) => amount + ++parses) })
+        )(),
+        execute: (input: unknown) => input,
+      };
+      const handler = toolHandler({
+        transfer: kind === "tool" ? tool(config) : dynamicTool(config),
+      });
+      const body = await executeToolRun(handler, "run_tool_transform", {
+        kind: "tool",
+        target: "tool:transfer",
+        input: { amount: 10 },
+      });
+      assertEquals(body.success, true, JSON.stringify(body));
+      assertEquals(body.result, { amount: 11 });
+      assertEquals(parses, 1);
+    });
+  }
+
+  it("checks a dynamic tool's JSON-only input schema before execution", async () => {
+    let calls = 0;
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: undefined,
+        inputSchemaJson: {
+          type: "object",
+          properties: { amount: { type: "number" } },
+          required: ["amount"],
+        },
+        execute: () => ++calls,
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_json", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: { amount: "ten" },
+    });
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(calls, 0);
+  });
+
+  it("calls a tool whose schema admits null with the null the caller supplied", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      "clear-desk": tool({
+        id: "clear-desk",
+        description: "Clear the desk",
+        inputSchema: defineSchema((v) => v.object({ amount: v.number() }).nullable())(),
+        execute: (input: unknown) => {
+          calls.push(input);
+          return { cleared: input === null };
+        },
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_null_input", {
+      kind: "tool",
+      target: "tool:clear-desk",
+      input: null,
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { cleared: true });
+    // Not the empty object an omitted input stands for: a supplied null is an argument.
+    assertEquals(calls, [null]);
+  });
+
+  it("refuses a supplied null the tool's schema rejects, rather than substituting an object", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_null_rejected", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: null,
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(entered, 0);
+  });
+
+  // A permissive declaration the runner can compile is not the execute's own parser: `{}` admits
+  // null and primitives that `dynamicTool` refuses. Handing the runner's result over would skip
+  // that refusal and call project code with arguments a normal tool call rejects.
+  for (
+    const [slug, label, input] of [["null", "null", null], ["prim", "a primitive", "ten"]] as const
+  ) {
+    it(`keeps a permissively declared dynamic tool's own parse, refusing ${label}`, async () => {
+      let entered = 0;
+      const handler = toolHandler({
+        transfer: dynamicTool({
+          id: "transfer",
+          description: "Transfer funds",
+          inputSchema: {},
+          execute: (received: unknown) => {
+            entered++;
+            return received;
+          },
+        }),
+      });
+      const body = await executeToolRun(handler, `run_tool_permissive_${slug}`, {
+        kind: "tool",
+        target: "tool:transfer",
+        input,
+      });
+      assertEquals(body.success, false, JSON.stringify(body));
+      assertStringIncludes(String(body.error), "input must be a non-null object");
+      assertEquals(entered, 0);
+    });
+  }
+
+  it("runs a permissively declared dynamic tool on the arguments it admits", async () => {
+    const calls: unknown[] = [];
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: {},
+        execute: (received: unknown) => {
+          calls.push(received);
+          return { transferred: true };
+        },
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_permissive_ok", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    assertEquals(body.result, { transferred: true });
+    assertEquals(calls, [{ amount: 12 }]);
+  });
+
+  it("reports a dynamic tool's JSON-only output schema and records its violation", async () => {
+    const handler = toolHandler({
+      transfer: dynamicTool({
+        id: "transfer",
+        description: "Transfer funds",
+        inputSchema: undefined,
+        inputSchemaJson: { type: "object", properties: {} },
+        outputSchemaJson: {
+          type: "object",
+          properties: { ok: { type: "boolean" } },
+          required: ["ok"],
+        },
+        execute: () => ({ ok: "yes" }),
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_output_json", {
+      kind: "tool",
+      target: "tool:transfer",
+      input: {},
+    });
+    assertEquals(body.success, true, JSON.stringify(body));
+    // The declared contract lives only in outputSchemaJson, so without the fallback the run
+    // reported no output schema identity and no violation at all.
+    assertExists(body.output_schema_sha256);
+    const violation = body.schema_violation as { phase?: string; reason?: string };
+    assertEquals(violation?.phase, "output");
+    assertEquals(violation?.reason, "invalid");
+  });
+
+  it("refuses input the tool's own inputSchema rejects, before the tool runs", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_invalid", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: "twelve" },
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertStringIncludes(String(body.error), 'Tool "transfer-funds" input failed');
+    assertExists((body.error_detail as { errors?: unknown[] }).errors);
+    assertEquals(entered, 0);
+  });
+
+  it("refuses a tool whose approval gates every call, and names whom it asks", async () => {
+    let entered = 0;
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        entered++;
+        return { transferred: 0 };
+      }, { approvers: [{ kind: "list", name: "finance" }], quorum: 2 }),
+    });
+    const body = await executeToolRun(handler, "run_tool_approval", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, false);
+    assertEquals(body.error_code, "TOOL_APPROVAL_REQUIRED");
+    assertEquals(body.error_detail, {
+      approval: { approvers: [{ kind: "list", name: "finance" }], quorum: 2 },
+    });
+    assertEquals(entered, 0);
+  });
+
+  it("checks omitted arguments as an empty object, ignoring task configuration", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_missing_input", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      config: { amount: 12 },
+    });
+    assertEquals(body.error_code, "INPUT_VALIDATION_FAILED");
+    assertEquals(calls, 0);
+  });
+
+  it("refuses per-call approval without invoking the policy or tool", async () => {
+    const calls: string[] = [];
+    const handler = toolHandler({
+      guarded: tool({
+        id: "guarded",
+        description: "Check per-call approval",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        approval: () => {
+          calls.push("policy");
+          return "not-required" as const;
+        },
+        execute: async () => calls.push("execute"),
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_policy", {
+      kind: "tool",
+      target: "tool:guarded",
+    });
+    assertEquals(body.error_code, "TOOL_APPROVAL_REQUIRED");
+    assertEquals(body.error_detail, { approval: { perCall: true } });
+    assertEquals(calls, []);
+  });
+
+  it("reports an expired tool deadline without entering the tool", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_deadline", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+      deadlineAt: "2000-01-01T00:00:00.000Z",
+    });
+    assertEquals(body.error_code, "RUN_TIMEOUT");
+    assertStringIncludes(String(body.error), "Tool exceeded its execution deadline");
+    assertEquals(calls, 0);
+  });
+
+  it("rejects schema capture for tools before execution", async () => {
+    let calls = 0;
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ++calls) });
+    const body = await executeToolRun(handler, "run_tool_snapshot", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+      schema_snapshot_protocol: 1,
+    });
+    assertEquals(body.error, "Schema snapshot protocol is unavailable for tool runs");
+    assertEquals(calls, 0);
+  });
+
+  it("acknowledges cancellation after the tool sees its abort signal and settles", async () => {
+    const controller = new AbortController();
+    const order: string[] = [];
+    const handler = toolHandler({
+      cancellable: tool({
+        id: "cancellable",
+        description: "Cancel this run",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: async (_input, ctx) => {
+          controller.abort(new Error("Run cancelled"));
+          assertEquals(ctx?.abortSignal?.aborted, true);
+          order.push("settled");
+        },
+      }),
+    });
+    const signed = await signedRequest("/api/control-plane/runs/run_tool_stop/execute", {
+      runId: "run_tool_stop",
+      kind: "tool",
+      projectId: "proj-1",
+      target: "tool:cancellable",
+    }, { "x-veryfront-run-stop-token": "opaque-stop-capability" });
+    await withMockFetch(async () => {
+      order.push("acknowledged");
+      return Response.json({ acknowledged: true });
+    }, () =>
+      handler.handle(
+        new Request(signed.request, { signal: controller.signal }),
+        createCtx(signed.publicKeyPem),
+      ));
+    assertEquals(order, ["settled", "acknowledged"]);
+  });
+
+  it("records the tool step around execution with its own status and name", async () => {
+    const runId = "run_tool_observed";
+    const canonicalRunId = "11111111-1111-4111-8111-111111111111";
+    const projectId = "22222222-2222-4222-8222-222222222222";
+    const events: Record<string, unknown>[] = [];
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        assertEquals(events.filter((e) => e.type === "STEP_STARTED").length, 1);
+        assertEquals(events.some((e) => e.type === "STEP_FINISHED"), false);
+        return { ok: true };
+      }),
+    });
+    const { request, publicKeyPem } = await signedRequest(
+      `/api/control-plane/runs/${runId}/execute`,
+      {
+        runId,
+        canonicalRunId,
+        projectId,
+        kind: "tool",
+        target: "tool:transfer-funds",
+        input: { amount: 12 },
+      },
+      {
+        "X-Veryfront-Inference-Token": "observation-fixture",
+        "x-veryfront-run-event-token": createProjectRunEventToken({
+          runId,
+          projectId,
+          canonicalRunId,
+        }),
+      },
+    );
+    const ctx = createCtx(publicKeyPem);
+    ctx.projectId = projectId;
+    const result = await withMockFetch(async (_url, init) => {
+      const batch = requestJsonBody(init);
+      assertExists(batch);
+      assert(Array.isArray(batch.events));
+      events.push(...batch.events);
+      return Response.json({
+        run_id: canonicalRunId,
+        latest_event_id: events.length + 1,
+        appended_count: batch.events.length,
+      });
+    }, () => handler.handle(request, ctx));
+    assertExists(result.response);
+    assertEquals((await result.response.json()).success, true);
+    const steps = events.filter((e) => e.type === "STEP_STARTED" || e.type === "STEP_FINISHED");
+    assertEquals(steps.map((e) => [e.type, e.stepName]), [["STEP_STARTED", "tool"], [
+      "STEP_FINISHED",
+      "tool",
+    ]]);
+    assertEquals(steps[1]?.status, "completed");
+  });
+
+  it("reports a tool that throws as a failed run", async () => {
+    const handler = toolHandler({
+      "transfer-funds": transferFunds(() => {
+        throw new Error("Ledger refused the transfer");
+      }),
+    });
+    const body = await executeToolRun(handler, "run_tool_threw", {
+      kind: "tool",
+      target: "tool:transfer-funds",
+      input: { amount: 12 },
+    });
+    assertEquals(body.success, false);
+    assertStringIncludes(String(body.error), "Ledger refused the transfer");
+  });
+
+  it("answers for an unknown tool, and for another agent's owned tool, that it does not exist", async () => {
+    const owned = transferFunds(() => ({ transferred: 0 }));
+    owned.ownerAgentId = "desk-agent";
+    const handler = toolHandler({ "transfer-funds": owned });
+    for (const target of ["tool:missing", "tool:transfer-funds"]) {
+      const body = await executeToolRun(handler, "run_tool_absent", {
+        kind: "tool",
+        target,
+        input: { amount: 12 },
+      });
+      assertEquals(body.success, false);
+      assertStringIncludes(String(body.error), "Tool not found");
+    }
+  });
+
+  it("refuses a tool run whose target names no tool", async () => {
+    const handler = toolHandler({ "transfer-funds": transferFunds(() => ({ transferred: 0 })) });
+    const { request, publicKeyPem } = await signedRequest(
+      "/api/control-plane/runs/run_tool_prefix/execute",
+      {
+        runId: "run_tool_prefix",
+        projectId: "proj-1",
+        kind: "tool",
+        target: "task:transfer-funds",
+      },
+    );
+    const result = await handler.handle(request, createCtx(publicKeyPem));
+    assertExists(result.response);
+    assertEquals(result.response.status, 400);
+    assertEquals(await result.response.json(), { error: "Invalid tool target" });
   });
 });

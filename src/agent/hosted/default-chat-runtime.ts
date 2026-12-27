@@ -1,5 +1,6 @@
 import {
   getHostedToolApprovalRunId,
+  hasHostedToolRunAuthorization,
   inheritHostedToolRunAuthorization,
 } from "./tool-run-authorization.ts";
 import {
@@ -51,6 +52,7 @@ import {
   revokeRuntimeObservationWriterCapability,
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
 import { getHostedAgentPauseCreationOptions } from "./manual-pause-credential.ts";
+import { hostedProjectIdOrNull } from "./hosted-project-id.ts";
 import {
   inheritRuntimeProviderSchemaHiddenTool,
   markRuntimeLocalTool,
@@ -280,6 +282,7 @@ export type CreateDefaultHostedChatRuntimeOptions = {
     PrepareHostedChatRuntimeToolAssemblyInput["projectScopedRemoteToolOptions"];
   createRemoteToolSource?: (config: RemoteMCPToolSourceConfig) => RemoteToolSource;
   traceLocalTools?: PrepareHostedChatRuntimeToolAssemblyInput["traceLocalTools"];
+  traceRemoteTools?: PrepareHostedChatRuntimeToolAssemblyInput["traceRemoteTools"];
   preloadLatestConversationUserText?: boolean;
   logger?: DefaultHostedChatRuntimeLogger;
 };
@@ -330,11 +333,23 @@ async function buildToolAssembly(
   const delegatedProjectSwitch = input.delegatedProjectSwitch;
   const runtimeObservationWriterCapability = input.options.runtimeObservationWriterCapability;
   attachRuntimeObservationWriterLiveness(runtimeObservationWriterCapability, () => {
-    if (input.taskContext.projectId !== input.options.projectId) {
+    // An account chat's task context says "" where its options say null.
+    if (
+      hostedProjectIdOrNull(input.taskContext.projectId) !==
+        hostedProjectIdOrNull(input.options.projectId)
+    ) {
       throw new Error("Runtime observation writer project scope is no longer active");
     }
   });
   const localTools = await input.buildLocalTools(input.taskContext);
+  // Match the stream adapter's catalog scope so the first step can reuse discovery.
+  // Only private admission can bind the run to tool authorization.
+  const catalogRunContext = input.taskContext.runId
+    ? {
+      runId: input.taskContext.runId,
+      runIdBindsToolAuthorization: hasHostedToolRunAuthorization(input.options, input.taskContext),
+    }
+    : undefined;
   const toolAssembly = await prepareConfigDerivedHostedChatRuntimeToolAssembly({
     taskContext: input.taskContext,
     instructions: input.options.instructions,
@@ -361,6 +376,7 @@ async function buildToolAssembly(
     // Studio skips its own lookup exactly when the host resolves the reference
     // as the person, which is when the run holds a delegated grant.
     ...(delegatedProjectSwitch ? { studioProjectReferencesResolved: true } : {}),
+    ...(input.options.studioTabs ? { studioTabs: input.options.studioTabs } : {}),
     mcpServers: input.config.mcpServers,
     conversationId: input.options.conversationId,
     allowedToolNames: input.options.allowedTools ?? null,
@@ -386,6 +402,7 @@ async function buildToolAssembly(
     projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
     createRemoteToolSource: input.createRemoteToolSource,
     traceLocalTools: input.traceLocalTools,
+    traceRemoteTools: Object.hasOwn(input, "traceRemoteTools") ? input.traceRemoteTools : undefined,
     preloadLatestConversationUserText: input.preloadLatestConversationUserText,
     sourceIntegrationPolicy: input.sourceIntegrationPolicy,
     prepareRemoteToolInput: ({ toolName, toolInput, context }) => {
@@ -432,7 +449,7 @@ async function buildToolAssembly(
         incrementSteeringRevision(input.taskContext);
       }
     },
-  });
+  }, catalogRunContext);
   input.retainRemoteToolSourceCleanup(toolAssembly.closeRemoteToolSources);
   return {
     ...toolAssembly,
@@ -498,6 +515,9 @@ function createRuntimeAgentConfig(input: PreparedHostedRuntimeAgentOptions): Age
     ...(input.options.knowledge !== undefined ? { knowledge: input.options.knowledge } : {}),
     ...(input.options.knowledgeSearchFirst !== undefined
       ? { knowledgeSearchFirst: input.options.knowledgeSearchFirst }
+      : {}),
+    ...(input.options.toolApproval !== undefined
+      ? { toolApproval: input.options.toolApproval }
       : {}),
     providerTools: input.toolAssembly.providerToolNames,
     __vfToolBootstrapNames: input.toolAssembly.modelVisibleToolNames,
@@ -755,7 +775,8 @@ export async function createDefaultHostedChatRuntime(
         : createDefaultTaskContext({ options: input.options, modelId, taskInput });
       inheritHostedChildInferenceAuthority(taskContext, input.options);
       const approvalRunId = getHostedToolApprovalRunId(input.options, {
-        projectId: taskContext.projectId,
+        // The task context names an absent project as "", as an account chat has none.
+        projectId: taskContext.projectId || null,
         runId: input.options.runId,
       });
       if (

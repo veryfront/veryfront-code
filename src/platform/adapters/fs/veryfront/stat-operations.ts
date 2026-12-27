@@ -1,3 +1,15 @@
+import {
+  drainSharedInitialization,
+  isSharedInitializationAborted,
+  joinSharedInitialization,
+  onSharedInitializationSettled,
+  type SharedInitialization,
+  startSharedInitialization,
+} from "#veryfront/platform/adapters/shared-initialization.ts";
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isFrameworkSourcePath } from "#veryfront/utils/path-utils.ts";
 import type { FileInfo, ResolveFileOptions } from "../../base.ts";
@@ -132,7 +144,7 @@ function isFileNotFoundError(error: unknown): boolean {
 export class StatOperations extends VeryfrontOperationsBase {
   private fileIndex: Map<string, ProjectFile> | null = null;
   private directoryIndex: Set<string> | null = null;
-  private buildingIndex: Promise<StatIndexSnapshot> | null = null;
+  private buildingIndex: SharedInitialization<StatIndexSnapshot> | null = null;
   private buildingIndexScopeKey: string | null = null;
   private buildingIndexGeneration: number | null = null;
   private buildingIndexFresh = false;
@@ -390,6 +402,7 @@ export class StatOperations extends VeryfrontOperationsBase {
             };
           }
         } catch (error) {
+          resolveRequestSignal(undefined)?.throwIfAborted();
           reportSearchFailure(error);
         }
       }
@@ -410,7 +423,13 @@ export class StatOperations extends VeryfrontOperationsBase {
     rebuildsLeft = 1,
     forceRefresh = false,
   ): Promise<StatIndexSnapshot> {
+    const signal = resolveRequestSignal(undefined);
+    signal?.throwIfAborted();
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(contentContext));
+    if (this.buildingIndex && isSharedInitializationAborted(this.buildingIndex)) {
+      await drainSharedInitialization(this.buildingIndex, signal);
+      return await this.ensureIndexBuilt(contentContext, rebuildsLeft, forceRefresh);
+    }
     if (
       forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
       this.refreshFailure.generation === this.indexGeneration &&
@@ -445,8 +464,9 @@ export class StatOperations extends VeryfrontOperationsBase {
       const buildingFresh = this.buildingIndexFresh;
       let snapshot: StatIndexSnapshot;
       try {
-        snapshot = await building;
+        snapshot = await joinSharedInitialization(building, signal);
       } catch (error) {
+        signal?.throwIfAborted();
         if (buildingScopeKey !== scopeKey || buildingGeneration !== this.indexGeneration) {
           return await this.ensureIndexBuilt(contentContext, rebuildsLeft, forceRefresh);
         }
@@ -471,36 +491,48 @@ export class StatOperations extends VeryfrontOperationsBase {
     }
 
     const generation = this.indexGeneration;
-    const building = this.buildIndex(generation, contentContext, scopeKey, forceRefresh);
+    const building = startSharedInitialization((sharedSignal) =>
+      runWithAmbientAbortSignal(sharedSignal, async () => {
+        try {
+          const snapshot = await this.buildIndex(
+            generation,
+            contentContext,
+            scopeKey,
+            forceRefresh,
+          );
+          if (
+            forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
+            this.refreshFailure.generation === generation
+          ) {
+            this.refreshFailure = null;
+          }
+          return snapshot;
+        } catch (error) {
+          if (forceRefresh && generation === this.indexGeneration && !sharedSignal.aborted) {
+            this.refreshFailure = {
+              scopeKey,
+              generation,
+              error,
+              retryAt: Date.now() + API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS,
+            };
+          }
+          throw error;
+        }
+      })
+    );
     this.buildingIndex = building;
     this.buildingIndexScopeKey = scopeKey;
     this.buildingIndexGeneration = generation;
     this.buildingIndexFresh = forceRefresh;
-    let snapshot: StatIndexSnapshot;
-    try {
-      snapshot = await building;
-      if (
-        forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
-        this.refreshFailure.generation === generation
-      ) {
-        this.refreshFailure = null;
+    onSharedInitializationSettled(building, () => {
+      if (this.buildingIndex === building) {
+        this.buildingIndex = null;
+        this.buildingIndexScopeKey = null;
+        this.buildingIndexGeneration = null;
+        this.buildingIndexFresh = false;
       }
-    } catch (error) {
-      if (forceRefresh && generation === this.indexGeneration) {
-        this.refreshFailure = {
-          scopeKey,
-          generation,
-          error,
-          retryAt: Date.now() + API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS,
-        };
-      }
-      throw error;
-    } finally {
-      this.buildingIndex = null;
-      this.buildingIndexScopeKey = null;
-      this.buildingIndexGeneration = null;
-      this.buildingIndexFresh = false;
-    }
+    });
+    const snapshot = await joinSharedInitialization(building, signal);
 
     // A warmup that publishes the very listing this build asked for bumps the
     // index generation while the fetch is open, so `buildIndex` discards its
@@ -989,6 +1021,7 @@ export class StatOperations extends VeryfrontOperationsBase {
           pattern,
           searchContext(),
         );
+        resolveRequestSignal(undefined)?.throwIfAborted();
         sawSuccessfulSearch = true;
         this.apiSearchCircuitBreaker.recordSuccess();
 
@@ -997,6 +1030,7 @@ export class StatOperations extends VeryfrontOperationsBase {
         if (selected.found) return selected.path;
         if (selected.exact) continue;
       } catch (error) {
+        resolveRequestSignal(undefined)?.throwIfAborted();
         if (reportSearchFailure(error, pattern)) return undefined;
       }
 

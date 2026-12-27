@@ -1,5 +1,5 @@
 import { runCommand } from "#cli/process-command";
-import { getOsType } from "veryfront/platform";
+import { getOsType } from "veryfront/internal/platform";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 
 function getOpenCommand(): { cmd: string; args: string[] } {

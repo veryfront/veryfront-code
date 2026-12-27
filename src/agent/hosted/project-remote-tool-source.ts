@@ -1,3 +1,16 @@
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
+import {
+  inheritRemoteCallPreparation,
+  prepareInnerRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
+import type { HostToolTraceRunner } from "#veryfront/tool/tracing.ts";
+import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
+import {
+  currentPlatformToolName,
+  renamedPlatformToolNameCounterpart,
+  resolveCalledPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import {
   createLivePlatformMcpSource,
   platformMcpLegacyName,
@@ -9,11 +22,14 @@ import {
   markTrustedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
 import {
-  createProjectScopedRemoteToolCatalog,
+  assertPreparedRemoteToolCall,
+  createScopedCatalogWithVisibility,
   isProjectNavigationRemoteTool,
   type ProjectScopedRemoteToolCatalogOptions,
   type ProjectScopedRemoteToolDefaultProjectId,
   type ProjectScopedRemoteToolOptions,
+  withActiveProjectContext,
+  withProjectNameReader,
 } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import {
   createRemoteMCPToolSource,
@@ -30,6 +46,7 @@ import {
   createAgentServiceRemoteMcpConfig,
   defaultAgentServiceMcpServers,
 } from "../service/mcp-server-config.ts";
+import type { StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 import type { AgentMcpToolPolicy } from "../types.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
 import { CONFIG_INVALID, PERMISSION_DENIED, VeryfrontError } from "#veryfront/errors";
@@ -49,7 +66,7 @@ import {
   type ProjectSteeringPaths,
 } from "../project/steering-mutation.ts";
 import {
-  createCachedVeryfrontApiToolAccessFilter,
+  createCachedVeryfrontApiToolVisibility,
   resolveVeryfrontApiToolAccessProfileToolName,
 } from "./veryfront-api-tool-access.ts";
 import { serverLogger } from "#veryfront/utils";
@@ -133,6 +150,8 @@ function forwardDispose(source: RemoteToolSource): Pick<RemoteToolSource, "dispo
 }
 
 type RunCachedRemoteToolSourceOptions = {
+  /** Keep one private array identity per fetch for the API schema snapshot. */
+  stableCatalog?: boolean;
   getActiveBranchId?: () => string | null | undefined;
   /** The project the wrapped source addresses on its own, such as its endpoint's project. */
   getSourceProjectId?: () => string | null | undefined;
@@ -159,7 +178,8 @@ type RunCachedRemoteToolSource = {
  */
 function createRunCachedRemoteToolSource(
   source: RemoteToolSource,
-  options: RunCachedRemoteToolSourceOptions = {},
+  options: RunCachedRemoteToolSourceOptions,
+  trace?: HostToolTraceRunner,
 ): RunCachedRemoteToolSource {
   let cached: CachedRemoteToolCatalog | undefined;
   let inFlight: InFlightRemoteToolCatalog | undefined;
@@ -167,6 +187,10 @@ function createRunCachedRemoteToolSource(
   function reset(): void {
     cached = undefined;
     inFlight = undefined;
+  }
+
+  function listing(definitions: ToolDefinition[]): ToolDefinition[] {
+    return options.stableCatalog ? definitions : [...definitions];
   }
 
   function startFetch(
@@ -177,11 +201,14 @@ function createRunCachedRemoteToolSource(
     inFlight = entry;
     entry.promise = (async () => {
       try {
-        const definitions = [...await source.listTools(context)];
+        const fetchCatalog = () => source.listTools(context);
+        const definitions = [
+          ...await (trace ? trace("chat.fetchRemoteCatalog", fetchCatalog) : fetchCatalog()),
+        ];
         // A newer fetch or an invalidation superseded this one: return its
         // answer to its own callers without caching it.
         if (inFlight === entry) cached = { scope, definitions, stale: false, reused: false };
-        return [...definitions];
+        return listing(definitions);
       } catch (error) {
         const previous = cached && isSameRemoteToolCatalogScope(cached.scope, scope)
           ? cached
@@ -191,7 +218,7 @@ function createRunCachedRemoteToolSource(
             sourceId: source.id,
             errorName: error instanceof Error ? error.name : typeof error,
           });
-          return [...previous.definitions];
+          return listing(previous.definitions);
         }
         if (previous && !isTransientRemoteToolCatalogError(error)) cached = undefined;
         throw error;
@@ -211,7 +238,7 @@ function createRunCachedRemoteToolSource(
     for (let attempt = 0;; attempt++) {
       if (cached && !cached.stale && isSameRemoteToolCatalogScope(cached.scope, scope)) {
         cached.reused = true;
-        return [...cached.definitions];
+        return listing(cached.definitions);
       }
       const entry = inFlight && isSameRemoteToolCatalogScope(inFlight.scope, scope)
         ? inFlight
@@ -412,6 +439,8 @@ export function createHostedProjectRemoteToolSource(
 function createRunCachedHostedProjectRemoteToolSource(
   input: CreateHostedProjectRemoteToolSourceInput,
   cacheOptions: Pick<RunCachedRemoteToolSourceOptions, "getSourceProjectId"> = {},
+  trace?: HostToolTraceRunner,
+  resolveVisibility?: Parameters<typeof createScopedCatalogWithVisibility>[1],
 ): RemoteToolSource {
   // `activatedRemoteToolNames` is the gate whenever the property is present,
   // including when it is `null`, which disables name filtering entirely. Only
@@ -419,11 +448,15 @@ function createRunCachedHostedProjectRemoteToolSource(
   const catalogAllowedToolNames = input.activatedRemoteToolNames !== undefined
     ? input.activatedRemoteToolNames
     : input.allowedToolNames;
+  // Only the API source uses the private, name-only visibility selector.
+  // A custom filter can call the source itself and must never see its cache.
+  const stableCatalog = !!resolveVisibility && !input.filterToolDefinitions;
   const cachedCatalog = createRunCachedRemoteToolSource(input.source, {
+    stableCatalog,
     ...(input.getActiveBranchId ? { getActiveBranchId: input.getActiveBranchId } : {}),
     ...cacheOptions,
-  });
-  const catalogSource = cachedCatalog.source;
+  }, trace);
+  const catalogSource = inheritTrustedPlatformSource(input.source, cachedCatalog.source);
   const catalogOptions: ProjectScopedRemoteToolCatalogOptions = {
     source: catalogSource,
     defaultProjectId: input.defaultProjectId,
@@ -433,7 +466,12 @@ function createRunCachedHostedProjectRemoteToolSource(
     refreshToolDefinitions: () => cachedCatalog.invalidate({ onlyIfReused: true }),
   };
   objectSetPrototypeOf(catalogOptions, null);
-  const toolCatalog = createProjectScopedRemoteToolCatalog(catalogOptions);
+  const toolCatalog = createScopedCatalogWithVisibility(
+    catalogOptions,
+    resolveVisibility,
+    trace,
+    stableCatalog,
+  );
   const configuredRetryToolName = input.retryToolName ?? "update_file";
   const retryToolName =
     hasTrustedPlatformSource(input.source) && !configuredRetryToolName.includes("__")
@@ -471,17 +509,13 @@ function createRunCachedHostedProjectRemoteToolSource(
   async function executeWithRetry(inputExecution: {
     toolName: string;
     toolInput: Record<string, unknown>;
-    executeContext?: ToolExecutionContext;
     activeProjectId: string | null;
     activeBranchId: string | null;
     context?: ToolExecutionContext;
+    send: () => Promise<unknown>;
   }): Promise<unknown> {
     try {
-      return await input.source.executeTool(
-        inputExecution.toolName,
-        inputExecution.toolInput,
-        inputExecution.executeContext,
-      );
+      return await inputExecution.send();
     } catch (error) {
       if (
         input.shouldRetryWithTool?.({
@@ -492,7 +526,7 @@ function createRunCachedHostedProjectRemoteToolSource(
           activeProjectId: inputExecution.activeProjectId,
           activeBranchId: inputExecution.activeBranchId,
           error,
-        })
+        }) && await accountRulesAllowFallback(inputExecution.context, retryToolName)
       ) {
         return await executeRetryTool(inputExecution);
       }
@@ -501,119 +535,205 @@ function createRunCachedHostedProjectRemoteToolSource(
     }
   }
 
-  return inheritTrustedPlatformSource(input.source, {
-    id: input.source.id,
-    ...forwardDispose(catalogSource),
-    listTools: (context) => toolCatalog.listTools(context),
-    async executeTool(toolName, args, context) {
-      const normalizedToolInput = (input.prepareToolInput
-        ? await input.prepareToolInput({
-          toolName: hasTrustedPlatformSource(input.source)
-            ? platformMcpLegacyName(toolName)
-            : toolName,
-          toolInput: toChildRunToolInputRecord(args),
-          context,
-        })
-        : undefined) ?? toChildRunToolInputRecord(args);
-      const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
-      const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
-      const {
-        activeProjectId,
-        toolInput: hydratedToolInput,
-        executeContext,
-      } = await toolCatalog.prepareExecution({
+  /** Everything that decides what is sent: the tool's listed name, its arguments and its project. */
+  async function prepareCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) {
+    if (currentPlatformToolName(toolName) !== toolName) {
+      // A call under the previous name of a renamed platform tool.
+      toolName = await resolveCalledPlatformToolName(
+        toolName,
+        hasTrustedPlatformSource(input.source),
+        () => toolCatalog.listTools(context),
+      );
+    }
+    const normalizedToolInput = (input.prepareToolInput
+      ? await input.prepareToolInput({
+        toolName: hasTrustedPlatformSource(input.source)
+          ? platformMcpLegacyName(toolName)
+          : toolName,
+        toolInput: toChildRunToolInputRecord(args),
+        context,
+      })
+      : undefined) ?? toChildRunToolInputRecord(args);
+    const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
+    const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
+    const prepare = () =>
+      toolCatalog.prepareExecution({
         toolName,
         toolInput: trustedToolInput,
         context,
       });
-      const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
-      let result: unknown;
-      try {
-        result = await executeWithRetry({
+    const {
+      activeProjectId,
+      toolInput: hydratedToolInput,
+      executeContext,
+    } = await (trace ? trace("chat.prepareRemoteTool", prepare) : prepare());
+    return {
+      toolName,
+      hostResolvedProject,
+      trustedToolInput,
+      activeProjectId,
+      hydratedToolInput,
+      executeContext,
+    };
+  }
+
+  type PreparedCall = Omit<Awaited<ReturnType<typeof prepareCall>>, "executeContext">;
+
+  /** Send a prepared call, or the retry tool in its place when the policy asks for it. */
+  async function sendCall(
+    call: PreparedCall,
+    activeBranchId: string | null,
+    context: ToolExecutionContext | undefined,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const { toolName, trustedToolInput, activeProjectId, hydratedToolInput } = call;
+    let result: unknown;
+    try {
+      const execute = () =>
+        executeWithRetry({
           toolName,
           toolInput: hydratedToolInput,
-          executeContext,
           activeProjectId,
           activeBranchId,
           context,
+          send,
         });
-      } catch (error) {
-        if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
-        throw error;
-      }
-      // The server no longer serves a tool the cached catalog advertised:
-      // the next listing refetches the catalog.
-      if (isUnknownRemoteToolAnswer(result)) cachedCatalog.invalidate();
+      result = await (trace ? trace("chat.executeRemoteTool", execute) : execute());
+    } catch (error) {
+      if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
+      throw error;
+    }
+    // The server no longer serves a tool the cached catalog advertised:
+    // the next listing refetches the catalog.
+    if (isUnknownRemoteToolAnswer(result)) cachedCatalog.invalidate();
 
-      if (
-        input.shouldRetryWithTool?.({
-          toolName: hasTrustedPlatformSource(input.source)
-            ? platformMcpLegacyName(toolName)
-            : toolName,
-          toolInput: hydratedToolInput,
-          activeProjectId,
-          activeBranchId,
-          error: result,
-        })
-      ) {
-        result = await executeRetryTool({
-          toolInput: trustedToolInput,
-          context,
-        });
-      }
-
-      if (!isSuccessfulProjectSteeringMutationResult(result)) {
-        return result;
-      }
-
-      if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
-        const requestedProjectReference = trustedToolInput.project_reference;
-        // A project the host resolved itself is confirmed against that
-        // resolution alone: Studio only has to open it, may answer without
-        // naming it, and cannot retarget the run by naming another one.
-        const confirmedProject = hostResolvedProject
-          ? getProjectContextSwitchConfirmedByResolution(result, hostResolvedProject)
-          : typeof requestedProjectReference === "string"
-          ? getConfirmedProjectContextSwitch(result, requestedProjectReference)
-          : null;
-
-        if (confirmedProject) {
-          await input.onProjectSwitch?.(confirmedProject.projectId, confirmedProject);
-          return result;
-        }
-
-        return isClaimedSuccessfulProjectContextSwitchResult(result)
-          ? createUnconfirmedProjectContextSwitchResult()
-          : result;
-      }
-
-      if (hostResolvedProject) {
-        // Any other Studio call whose project the host resolved, such as
-        // studio_navigate, moved Studio to that project once it succeeded.
-        // Only a run with a delegated grant resolves projects, and its handler
-        // compares the target to the run's project and ends the turn when
-        // they differ. The resolution, not Studio's answer, names the target.
-        await input.onProjectSwitch?.(hostResolvedProject.projectId, hostResolvedProject);
-        return result;
-      }
-
-      const mutation = getProjectSteeringMutation({
+    if (
+      input.shouldRetryWithTool?.({
         toolName: hasTrustedPlatformSource(input.source)
           ? platformMcpLegacyName(toolName)
           : toolName,
         toolInput: hydratedToolInput,
         activeProjectId,
         activeBranchId,
-        steeringPaths: input.steeringPaths,
-      });
+        error: result,
+      }) && await accountRulesAllowFallback(context, retryToolName)
+    ) {
+      return await executeRetryTool({ toolInput: trustedToolInput, context });
+    }
+    return result;
+  }
 
-      if (mutation.instructionsChanged || mutation.skillsChanged) {
-        await input.onSteeringMutation?.(mutation);
+  /** The project a successful navigation call switched to, or null when its answer does not confirm one. */
+  function confirmedProjectSwitch(call: PreparedCall, result: unknown) {
+    // A project the host resolved itself is confirmed against that
+    // resolution alone: Studio only has to open it, may answer without
+    // naming it, and cannot retarget the run by naming another one.
+    if (call.hostResolvedProject) {
+      return getProjectContextSwitchConfirmedByResolution(result, call.hostResolvedProject);
+    }
+    const requested = call.trustedToolInput.project_reference;
+    return typeof requested === "string"
+      ? getConfirmedProjectContextSwitch(result, requested)
+      : null;
+  }
+
+  /** Send a prepared call and act on its result. */
+  async function runCall(
+    call: PreparedCall,
+    context: ToolExecutionContext | undefined,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const { toolName, hostResolvedProject, activeProjectId, hydratedToolInput } = call;
+    const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
+    const result = await sendCall(call, activeBranchId, context, send);
+
+    if (!isSuccessfulProjectSteeringMutationResult(result)) {
+      return result;
+    }
+
+    if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
+      const confirmedProject = confirmedProjectSwitch(call, result);
+      if (confirmedProject) {
+        await input.onProjectSwitch?.(confirmedProject.projectId, confirmedProject);
+        return result;
       }
 
+      return isClaimedSuccessfulProjectContextSwitchResult(result)
+        ? createUnconfirmedProjectContextSwitchResult()
+        : result;
+    }
+
+    if (hostResolvedProject) {
+      // Any other Studio call whose project the host resolved, such as
+      // studio_navigate, moved Studio to that project once it succeeded.
+      // Only a run with a delegated grant resolves projects, and its handler
+      // compares the target to the run's project and ends the turn when
+      // they differ. The resolution, not Studio's answer, names the target.
+      await input.onProjectSwitch?.(hostResolvedProject.projectId, hostResolvedProject);
       return result;
+    }
+
+    const mutation = getProjectSteeringMutation({
+      toolName: hasTrustedPlatformSource(input.source) ? platformMcpLegacyName(toolName) : toolName,
+      toolInput: hydratedToolInput,
+      activeProjectId,
+      activeBranchId,
+      steeringPaths: input.steeringPaths,
+    });
+
+    if (mutation.instructionsChanged || mutation.skillsChanged) {
+      await input.onSteeringMutation?.(mutation);
+    }
+
+    return result;
+  }
+
+  const hosted: RemoteToolSource = inheritTrustedPlatformSource(input.source, {
+    id: input.source.id,
+    ...forwardDispose(catalogSource),
+    listTools: (context) =>
+      trace
+        ? trace("chat.listRemoteTools", () => toolCatalog.listTools(context))
+        : toolCatalog.listTools(context),
+    async executeTool(toolName, args, context) {
+      const { executeContext, ...call } = await prepareCall(toolName, args, context);
+      return await runCall(
+        call,
+        context,
+        () => input.source.executeTool(call.toolName, call.hydratedToolInput, executeContext),
+      );
     },
   });
+  registerRemoteCallPreparation(hosted, async (calledName, args, context) => {
+    const { executeContext, ...call } = await prepareCall(calledName, args, context);
+    const inner = await prepareInnerRemoteToolCall(
+      input.source,
+      call.toolName,
+      call.hydratedToolInput,
+      executeContext,
+    );
+    return {
+      ...inner,
+      execute: async (current) => {
+        await assertPreparedRemoteToolCall(toolCatalog, call, current, input.defaultProjectId);
+        return await runCall(
+          call,
+          current,
+          () => inner.execute(withActiveProjectContext(current, call.activeProjectId)),
+        );
+      },
+    };
+  });
+  return withProjectNameReader(
+    toolCatalog,
+    inheritConfirmingSource(input.source, hosted),
+    (read) => (context) =>
+      trace ? trace("chat.listRemoteTools", () => read(context)) : read(context),
+  );
 }
 
 /** Input payload for create hosted project remote tool sources. */
@@ -625,6 +745,8 @@ export type CreateHostedProjectRemoteToolSourcesInput =
   & {
     authToken: string;
     apiMcpUrl: string;
+    /** Time remote discovery and execution without recording arguments or credentials. */
+    traceRemoteTools?: HostToolTraceRunner;
     studioMcpUrl?: string | null;
     mcpServers?: readonly AgentServiceMcpServerConfig[];
     clientProfile?: RuntimeClientProfile | null;
@@ -632,6 +754,8 @@ export type CreateHostedProjectRemoteToolSourcesInput =
     conversationId?: string;
     /** Studio may skip its own project lookup: the host resolves references. */
     studioProjectReferencesResolved?: boolean;
+    /** The workspace tabs the Studio chat request carried, for `studio_current_location`. */
+    studioTabs?: readonly StudioMcpTab[];
     createRemoteToolSource?: (
       config: RemoteMCPToolSourceConfig,
       server?: AgentServiceMcpServerConfig,
@@ -675,20 +799,23 @@ function createHostedProjectRemoteToolSourceFromConfig(
   const isPlatform = server.kind === "veryfront-api" || server.kind === "veryfront-studio";
   let accessProfileToolName = "veryfront__get_tool_access_profile";
   const discoverySource = server.kind === "veryfront-api"
-    ? inheritTrustedPlatformSource(source, {
-      id: source.id,
-      ...forwardDispose(source),
-      async listTools(context?: ToolExecutionContext) {
-        const definitions = await source.listTools(context);
-        accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
-        return definitions;
-      },
-      executeTool: (
-        name: string,
-        args: Record<string, unknown>,
-        context?: ToolExecutionContext,
-      ) => source.executeTool(name, args, context),
-    })
+    ? inheritRemoteCallPreparation(
+      source,
+      inheritTrustedPlatformSource(source, {
+        id: source.id,
+        ...forwardDispose(source),
+        async listTools(context?: ToolExecutionContext) {
+          const definitions = await source.listTools(context);
+          accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
+          return definitions;
+        },
+        executeTool: (
+          name: string,
+          args: Record<string, unknown>,
+          context?: ToolExecutionContext,
+        ) => source.executeTool(name, args, context),
+      }),
+    )
     : source;
   const wireSource = isPlatform ? createLivePlatformMcpSource(discoverySource) : source;
   const policySource = createHostedMcpToolPolicySource(
@@ -698,6 +825,16 @@ function createHostedProjectRemoteToolSourceFromConfig(
   const allowedNames = input.activatedRemoteToolNames !== undefined
     ? input.activatedRemoteToolNames
     : input.allowedToolNames;
+  // A selector for either name of a renamed platform tool admits that one tool.
+  const isAllowedName = (name: string): boolean => {
+    if (!allowedNames || allowedNames.has(name)) return true;
+    const renamed = isPlatform ? renamedPlatformToolNameCounterpart(name) : undefined;
+    return renamed !== undefined && allowedNames.has(renamed);
+  };
+  const assertAllowedName = (name: string): void => {
+    if (isAllowedName(name)) return;
+    throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not allowed for this run` });
+  };
   const runtimeHookOptions = () => ({
     ...(input.prepareToolInput !== undefined ? { prepareToolInput: input.prepareToolInput } : {}),
     ...(input.retryToolName !== undefined ? { retryToolName: input.retryToolName } : {}),
@@ -710,60 +847,59 @@ function createHostedProjectRemoteToolSourceFromConfig(
       : {}),
     ...(onProjectSwitch !== undefined ? { onProjectSwitch } : {}),
   });
-  const filterWithAccessProfile = server.kind === "veryfront-api"
-    ? createCachedVeryfrontApiToolAccessFilter()
+  const traceRemoteTools = Object.hasOwn(input, "traceRemoteTools")
+    ? input.traceRemoteTools
     : undefined;
-  const hostedSource = createRunCachedHostedProjectRemoteToolSource({
-    source: policySource,
-    ...(input.defaultProjectId !== undefined ? { defaultProjectId: input.defaultProjectId } : {}),
-    ...(input.getActiveBranchId !== undefined
-      ? { getActiveBranchId: input.getActiveBranchId }
-      : {}),
-    ...(!isPlatform && input.allowedToolNames !== undefined
-      ? { allowedToolNames: input.allowedToolNames }
-      : {}),
-    ...(!isPlatform && input.activatedRemoteToolNames !== undefined
-      ? { activatedRemoteToolNames: input.activatedRemoteToolNames }
-      : {}),
-    ...(input.projectScopedRemoteToolOptions !== undefined
-      ? { projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions }
-      : {}),
-    ...(filterWithAccessProfile
-      ? {
-        filterToolDefinitions: async ({ toolDefinitions, activeProjectId, context }) => {
-          const visible = await filterWithAccessProfile({
-            source,
-            toolDefinitions,
-            projectId: activeProjectId,
-            context,
-            profileToolName: accessProfileToolName,
-          });
-          return visible.filter(({ name }) =>
-            !allowedNames || allowedNames.has(name) ||
-            allowedNames.has(platformMcpLegacyName(name)) ||
-            allowedNames.has(`veryfront__${name}`)
-          );
-        },
-      }
-      : {}),
-    ...runtimeHookOptions(),
-  }, { getSourceProjectId: input.getProjectId });
+  const resolveVisibility = server.kind === "veryfront-api"
+    ? createCachedVeryfrontApiToolVisibility(traceRemoteTools)
+    : undefined;
+  const hostedSource = createRunCachedHostedProjectRemoteToolSource(
+    {
+      source: policySource,
+      ...(input.defaultProjectId !== undefined ? { defaultProjectId: input.defaultProjectId } : {}),
+      ...(input.getActiveBranchId !== undefined
+        ? { getActiveBranchId: input.getActiveBranchId }
+        : {}),
+      ...(!isPlatform && allowedNames !== undefined ? { allowedToolNames: allowedNames } : {}),
+      ...(input.projectScopedRemoteToolOptions !== undefined
+        ? { projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions }
+        : {}),
+      ...runtimeHookOptions(),
+    },
+    { getSourceProjectId: input.getProjectId },
+    traceRemoteTools,
+    resolveVisibility && (async (projectId, context, prepareCatalog) => {
+      const visible = await resolveVisibility({
+        source,
+        projectId,
+        context,
+        profileToolName: accessProfileToolName,
+      }, prepareCatalog);
+      return (name: string) =>
+        visible(name) && (
+          isAllowedName(name) || isAllowedName(platformMcpLegacyName(name)) ||
+          isAllowedName(`veryfront__${name}`)
+        );
+    }),
+  );
   if (!isPlatform) return hostedSource;
   const platformSource = createLivePlatformMcpSource(hostedSource);
-  return inheritTrustedPlatformSource(platformSource, {
+  const filtered: RemoteToolSource = inheritTrustedPlatformSource(platformSource, {
     id: platformSource.id,
     ...forwardDispose(platformSource),
     listTools: async (context) =>
-      (await platformSource.listTools(context)).filter(({ name }) =>
-        !allowedNames || allowedNames.has(name)
-      ),
+      (await platformSource.listTools(context)).filter(({ name }) => isAllowedName(name)),
     executeTool: (name, args, context) => {
-      if (allowedNames && !allowedNames.has(name)) {
-        throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not allowed for this run` });
-      }
+      assertAllowedName(name);
       return platformSource.executeTool(name, args, context);
     },
   });
+  inheritRemoteCallPreparation(platformSource, filtered, { check: assertAllowedName });
+  return withProjectNameReader(
+    platformSource,
+    inheritConfirmingSource(platformSource, filtered),
+    (read) => async (context) => (await read(context)).filter(({ name }) => isAllowedName(name)),
+  );
 }
 
 export function createHostedMcpToolPolicySource(
@@ -794,6 +930,7 @@ export function createHostedProjectRemoteToolSources(
       getProjectId: input.getProjectId,
       conversationId: input.conversationId,
       studioProjectReferencesResolved: input.studioProjectReferencesResolved === true,
+      ...(input.studioTabs ? { studioTabs: input.studioTabs } : {}),
     });
     if (!remoteConfig) {
       if (

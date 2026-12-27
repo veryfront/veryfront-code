@@ -1,6 +1,6 @@
 ---
 title: "Evals"
-description: "Define and run quality checks for agents and datasets."
+description: "Define and run quality checks for agents, tools, and datasets."
 order: 160
 ---
 
@@ -12,8 +12,10 @@ run every discovered eval, or `veryfront eval <eval-id>` to run one.
 - A dataset with stable example IDs.
 - For agent evals (`evalAgent`), a Veryfront project with an `agents/` directory
   and an agent target such as `agent:researcher`.
+- For tool evals (`evalTool`), a [project tool](./tools.md) such as `tool:shout`.
 
-Dataset evals (`evalDataset`) grade stored values directly and need neither. See
+Dataset evals (`evalDataset`) grade stored values directly without an agent or tool.
+See
 [Evals](../concepts/eval.md) for that shape.
 
 ## Quick start
@@ -170,6 +172,27 @@ export default evalTool({
 });
 ```
 
+A project run of `task:eval` resolves `tool:classify_support_case` and
+`classify_support_case` to the same tool in the project's source. It calls the
+tool directly once per example and repetition. It does not start an agent.
+If the tool is missing, the run fails before grading. The hosted runner limits
+each tool output, tool error, metric explanation, check error, and combined
+case error to 1 MiB when encoded as JSON. Exceeding a limit fails the case,
+even if the example expects an error. If adding a timeout message would
+exceed the limit, the case reports the timeout and keeps the tool error in
+the trace.
+
+Each hosted tool case has 25 seconds for input mapping, execution, and grading.
+If a case exceeds this limit, the runner marks it as failed and signals
+cancellation. A timeout during grading keeps the tool output.
+
+Before starting another case, the runner gives the cancelled case up to 100 ms
+to finish cleanup. If cleanup finishes in time, the next case gets its full
+25 seconds. Otherwise, the worker stops taking cases. If no workers remain,
+the runner marks the remaining cases as failed without mapping their inputs,
+calling the tool, or grading them. Code that ignores cancellation can continue
+running.
+
 When an `input` mapper is present, reports keep the original dataset example in
 `record.input` and write the actual tool input to `record.executionInput`.
 Direct tool execution is also recorded as a normalized entry in
@@ -241,13 +264,12 @@ threshold when measured, and improves cost, token use, or p95 latency. Otherwise
 the comparison keeps the baseline or asks for review.
 
 Gateway-backed runs add split input/output tokens, billable input/output tokens,
-credits, and cost source to the comparison report. The comparison Markdown
-renderer still includes legacy USD columns for historical reports; those columns
-are `not measured` for credits-only gateway usage.
+credits, and cost source to the comparison report. For rows with `costSource`
+set to `gateway`, `comparison.md` shows missing USD values as `-`.
 
-Its metered-USD note describes
-the preference when both reports contain USD measurements. When both reports
-contain only gateway credit measurements, the default comparison uses credits.
+The metered-USD note applies when both reports include metered USD charges.
+When both reports contain only gateway credit measurements, the default
+comparison uses credits.
 
 The framework keeps no pricing table and does not convert credits to currency.
 Direct local runs do not estimate prices in the framework.
@@ -613,6 +635,10 @@ replacing its configured tools with deterministic eval doubles. The agent still
 produces the answer and trace; `mockTools` only changes the request-scoped tool
 set passed to `agent.generate({ tools })`.
 
+Each mock tool can have its own input schema. Use `satisfies ToolSet` from
+`veryfront/tool` to check a reusable mock map while preserving each tool's inferred
+input and output types.
+
 ```ts
 import { datasets, evalAgent, metrics } from "veryfront/eval";
 import { defineSchema } from "veryfront/schemas";
@@ -768,18 +794,7 @@ sensitive error details. Use the fixed failure metadata when you need a safe
 diagnostic projection. Successful results and ordinary HTTP or AG-UI failures
 do not add this field.
 
-Live adapters and CLI helpers require a non-empty `VERYFRONT_TOKEN`. CLI case
-filters cannot opt into mutation: a requested write case still requires
-`AG_UI_EVAL_WRITE=1`, and an experimental write case requires both
-`AG_UI_EVAL_WRITE=1` and `AG_UI_EVAL_EXPERIMENTAL=1`. Unknown, duplicate, or
-disabled case selections fail before any case runs. A run with no passing case
-exits unsuccessfully instead of treating an all-skipped selection as evidence.
-
-Projects with existing live AG-UI suites can also import reusable CLI, API, and
-durable canary helpers from `veryfront/eval/agent-service`. Use those helpers
-for product-specific canaries that are not yet expressed as `evalAgent`
-definitions. Do not import from `veryfront/agent/testing`; that legacy testing path
-is intentionally absent.
+Use a token authorized for the project when calling a protected AG-UI endpoint. Start with a read-only eval before testing tools that change external data.
 
 ## Export reports
 
@@ -805,11 +820,14 @@ register(EvalReportExporterRegistryName, registry);
 registry.register({
   id: "custom-eval-platform",
   async export(report, context) {
-    await fetch("https://evals.example.com/reports", {
+    const response = await fetch("https://evals.example.com/reports", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ report, context }),
     });
+    if (!response.ok) {
+      throw new Error(`Eval report export failed with HTTP ${response.status}`);
+    }
   },
 });
 
@@ -919,10 +937,8 @@ OpenTelemetry export.
 
 The MLflow exporter is bundled with `veryfront`; no separate package installation is required.
 
-Use `veryfront/extensions/ext-eval-report-mlflow` when completed reports should become
-MLflow Tracking runs. The CLI path can be environment-only: set
-`MLFLOW_TRACKING_URI` to activate the extension and select the default `mlflow`
-exporter for the run.
+Set `MLFLOW_TRACKING_URI` to activate the bundled extension and select the
+default `mlflow` exporter for the run. No config import is required.
 
 ```bash
 MLFLOW_TRACKING_URI=http://localhost:5001 \
@@ -935,6 +951,11 @@ For authenticated MLflow Tracking servers, keep credentials out of
 OAuth client credentials are also supported through
 `MLFLOW_OAUTH_TOKEN_URL`, `MLFLOW_OAUTH_CLIENT_ID`,
 `MLFLOW_OAUTH_CLIENT_SECRET`, and an optional `MLFLOW_OAUTH_SCOPE`.
+
+For explicit settings, import the beta factory from
+`veryfront/extensions/ext-eval-report-mlflow` in `veryfront.config.ts`.
+Use the default ES module import shown below with the standalone CLI.
+Veryfront Cloud accepts the declaration but ignores its exporter settings.
 
 Programmatic transport overrides do not inherit host credentials. When an
 extension config sets `trackingUri`, `fetch`, or `oauthTokenUrl`, provide its
@@ -1105,11 +1126,11 @@ the eval capabilities required by the panel.
 
 Use `project.evals.read` for listing reports and definitions. Use
 `project.evals.write` for editing eval source definitions. Source documents that
-can start durable runs also include `project.evals.run`. Triggering an eval run
-through the durable run API records a canonical run with kind `task`, target
-`task:eval`, and the definition ID in `config.eval_id`. Existing kind `eval`
-runs remain readable, but new `kind: "eval"` requests are rejected with guidance
-to use `task:eval`.
+can start durable runs also include `project.evals.run`. Start a durable eval
+through `createEvalRun()`, which creates a task targeting `eval` with the
+definition ID in `config.eval_id`. The project runtime executes it as
+`task:eval`. Existing kind `eval` records remain readable, but new
+`kind: "eval"` execution requests are rejected with guidance to use `task:eval`.
 
 ## Verify it worked
 

@@ -126,6 +126,35 @@
           }
         }
       }
+    },
+    {
+      "id": "deepgram__get_project_usage",
+      "name": "Get Project Usage",
+      "description": "Get project usage",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.deepgram.com/v1/projects/{project_id}/usage",
+        "params": {
+          "project_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Project ID from List Projects",
+            "required": true
+          },
+          "start": {
+            "type": "string",
+            "in": "query",
+            "description": "Start date (YYYY-MM-DD)"
+          },
+          "end": {
+            "type": "string",
+            "in": "query",
+            "description": "End date (YYYY-MM-DD)"
+          }
+        }
+      }
     }
   ],
   "prompts": [

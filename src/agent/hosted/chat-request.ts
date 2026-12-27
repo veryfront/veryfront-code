@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import type { ChatRuntimeOverrides, DurableRootRunDescriptor } from "#veryfront/chat/types.ts";
 import {
   getChatRequestContextSchema,
@@ -23,6 +24,10 @@ export const getHostedDurableRootRunDescriptorSchema = defineSchema((v) =>
   v.object({
     runId: getDurableRootRunIdSchema(),
     messageId: v.string().uuid(),
+    // The project the run itself belongs to, for verifying the run's writer
+    // credentials when the request has no current project (an account chat).
+    // It never becomes the request's project.
+    projectId: v.string().uuid().optional(),
     latestEventId: v.number().int().nonnegative().optional(),
     latestExternalEventSequence: v.number().int().nonnegative().optional(),
     parentConversationId: v.string().uuid().optional(),
@@ -589,6 +594,7 @@ function normalizeHostedRuntimeInvocationMessagePart(part: unknown): unknown {
     ...(filename ? { filename } : {}),
     ...(uploadId ? { uploadId } : {}),
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   };
 }
 
@@ -670,6 +676,19 @@ export function buildHostedChatRequestInputFromRuntimeAgentInvocation(
   input: RuntimeAgentRunInvocation,
 ): HostedChatRequestInput {
   const environmentContext = getStudioRuntimeEnvironmentContext(input);
+  // Durable runs carry the original browser snapshot in signed context items.
+  // Read only the Studio item and validate its tab data with the chat contract.
+  const studioItem = input.context.find((item) =>
+    isRecord(item) && item.type === "json" && item.title === "studio_context"
+  );
+  const studioTabsContext = getChatRequestContextSchema().safeParse({
+    projectId: null,
+    branchId: null,
+    ...(studioItem?.type === "json" && isRecord(studioItem.data)
+      ? { tabs: studioItem.data.tabs }
+      : {}),
+  });
+  const tabs = studioTabsContext.success ? studioTabsContext.data.tabs : undefined;
   const runtimeTargetKind = getRuntimeTargetKind(input.run.project.runtimeTargetKind);
 
   return {
@@ -686,6 +705,7 @@ export function buildHostedChatRequestInputFromRuntimeAgentInvocation(
         ? { runtimeTargetEnvironmentId: input.run.project.runtimeTargetEnvironmentId ?? null }
         : {}),
       ...(environmentContext ? { environmentContext } : {}),
+      ...(tabs ? { tabs } : {}),
     },
     forwardedProps: buildHostedChatRequestForwardedPropsFromRuntimeAgentInvocation(input),
     ...(input.serverResolvedProviderReplayCheckpoints !== undefined

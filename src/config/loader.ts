@@ -52,6 +52,7 @@ import type { BundleOptions, BundleResult } from "#veryfront/extensions/bundler/
 import type { ModuleLexer } from "#veryfront/extensions/bundler/module-lexer.ts";
 import type { ASTNode } from "#veryfront/extensions/parser/index.ts";
 import { tryResolve as tryResolveContract } from "#veryfront/extensions/contracts.ts";
+import { MLFLOW_EXTENSION_IMPORT } from "#veryfront/extensions/first-party-defaults.ts";
 import { importFirstPartyExtensionModule } from "#veryfront/extensions/first-party-import.ts";
 import { ensureDefaultBundlerContracts } from "#veryfront/extensions/bundler/defaults.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
@@ -7222,6 +7223,14 @@ export async function bundleProjectConfigSourceForImport(
             return commonJsRequire
               ? bindExternalCommonJsRequire(args.path, args.importer)
               : { path: fileUrl.specifier, external: true };
+          }
+          // The compiled CLI already contains this exporter. Resolve the public
+          // subpath from the embedded framework before looking in the project.
+          if (
+            isDenoCompiled && !commonJsRequire &&
+            args.path === MLFLOW_EXTENSION_IMPORT
+          ) {
+            return { path: import.meta.resolve(args.path), external: true };
           }
           if (args.path === "veryfront" || keepsConfigImportSpecifier(args.path)) {
             return commonJsRequire

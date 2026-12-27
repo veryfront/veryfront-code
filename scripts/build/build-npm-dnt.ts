@@ -34,7 +34,10 @@ import {
 	patchDntDenoShim,
 } from "./dnt-polyfill.ts";
 import { NPM_DNT_COMPILER_OPTIONS } from "./dnt-compiler-options.ts";
+import { compactNpmIndentation } from "./npm-indentation.ts";
+import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeNpmPackageMetadata } from "./npm-package-metadata.ts";
+import { verifyNpmRealDenoPaths } from "./npm-real-deno-paths.ts";
 import { assertNpmRuntimeHelperContract } from "./npm-runtime-helper-contract.ts";
 import { normalizeEsmShReactNpmShims } from "./npm-react-shims.ts";
 import { NPM_NODE_ENGINE } from "./runtime-support.ts";
@@ -100,9 +103,10 @@ await build({
 
 	// ESM only (no CommonJS) - allows top-level await
 	scriptModule: false,
-	// dnt 0.42 enabled declaration maps by default. Preserve that published
-	// artifact contract after 0.43 changed the default to false.
-	declarationMap: true,
+	// No declaration maps: they point at ../src/*.ts sources the package does not
+	// ship, so they cannot resolve for a consumer, and they were 3,400 of the
+	// root package's 10,358 files. The registry's ingest time grows with that.
+	declarationMap: false,
 
 	// Skip type checking - runtime compatibility is verified by Deno's type checker
 	// dnt's Node type environment differs significantly from Deno's web-standard types
@@ -403,6 +407,8 @@ await build({
 		pkg.exports["./docs/*"] = "./docs/*";
 		addTypesExportEntries(pkg.exports);
 		normalizeNpmPackageMetadata(pkg);
+		prunePrivateDeclarations("./npm", pkg);
+		compactNpmIndentation("./npm/esm");
 		await Deno.writeTextFile(pkgPath, JSON.stringify(pkg, null, 2));
 	},
 });
@@ -415,6 +421,7 @@ await buildExtensionPackages({
 	license,
 });
 
+await verifyNpmRealDenoPaths("./npm/esm");
 await verifyNpmRootImportLifecycle();
 
 async function verifyNpmRootImportLifecycle(): Promise<void> {
@@ -471,12 +478,32 @@ if (typeof root.defineConfig !== "function") {
   throw new Error("defineConfig export missing");
 }
 
-const agent = await import("veryfront/agent");
+const agent = await import("veryfront/internal/agent");
 const metadata = agent.parseRuntimeSkillMetadata(
   "---\\nname: public-api\\ndescription: Public API\\n---\\nBody",
 );
 if (metadata?.name !== "public-api") {
-  throw new Error("public runtime Skill parser default unavailable");
+  throw new Error("runtime Skill parser default unavailable");
+}
+
+// Node hosts load these files for hosted projects, so the package must ship them.
+const { REMOVED_ENTRY_POINTS, resolveEarlierFrameworkImport } = await import(
+  "./node_modules/veryfront/esm/src/platform/compat/earlier-package-exports.js"
+);
+for (const specifier of REMOVED_ENTRY_POINTS) {
+  await import(resolveEarlierFrameworkImport(specifier));
+}
+for (const [specifier, name] of [
+  ["veryfront", "sanitizeData"],
+  ["veryfront/index.client", "sanitizeData"],
+  ["veryfront/agent", "createConversationRecord"],
+  ["veryfront/integrations", "executeRemoteIntegrationTool"],
+  ["veryfront/security", "validatePathSync"],
+  ["veryfront/task", "deriveTaskId"],
+]) {
+  if (!(name in await import(resolveEarlierFrameworkImport(specifier)))) {
+    throw new Error("earlier framework name missing: " + specifier + "#" + name);
+  }
 }
 
 const { createBuiltinExtensions, createEvalCliBuiltinExtensions } = await import(

@@ -3,6 +3,7 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd";
 import type { ChatMessage, ChatToolPart } from "#veryfront/agent/react";
 import { getWorkingStatus, WorkingStatus } from "./working-status.tsx";
+import { ChatRoot } from "../composition/chat-root.tsx";
 import { ChatMessageList } from "../composition/chat-message-list.tsx";
 
 const question = {
@@ -42,6 +43,22 @@ describe("WorkingStatus", () => {
 });
 
 describe("getWorkingStatus", () => {
+  it("follows a non-last streaming message and resumes after its text ends", () => {
+    const streaming = answer([{ type: "text", text: "Hello", state: "streaming" }]);
+    const later = { ...answer([searching]), id: "a-2" };
+    assertEquals(getWorkingStatus([question, streaming, later], streaming.id), null);
+    const finished = answer([{ type: "text", text: "Hello", state: "done" }]);
+    assertEquals(getWorkingStatus([question, finished, later], finished.id)?.phase, "quiet");
+  });
+
+  it("keeps last-message behavior without a matching streaming assistant", () => {
+    const turn = answer([searching]);
+    const messages = [question, turn];
+    for (const id of [undefined, null, "missing", question.id]) {
+      assertEquals(getWorkingStatus(messages, id), getWorkingStatus(messages));
+    }
+  });
+
   it("waits before the agent shows anything", () => {
     assertEquals(getWorkingStatus([question])?.phase, "waiting");
     assertEquals(
@@ -142,6 +159,17 @@ describe("getWorkingStatus", () => {
 });
 
 describe("ChatMessageList working status", () => {
+  it("uses the controlled session's streaming message id", () => {
+    const streaming = answer([{ type: "text", text: "Hello", state: "streaming" }]);
+    const messages = [question, streaming, { ...answer([searching]), id: "a-2" }];
+    const html = renderToString(
+      <ChatRoot messages={messages} isLoading streamingMessageId={streaming.id}>
+        <ChatMessageList messages={messages} isLoading />
+      </ChatRoot>,
+    );
+    assertEquals(html.includes("Still working..."), false);
+  });
+
   it("shows at the foot of the transcript while the chat works, and not after", () => {
     const working = renderToString(<ChatMessageList messages={[question]} isLoading />);
     assertStringIncludes(working, "Thinking...");

@@ -50,6 +50,7 @@ const ADMITTED_ROUTES: ReadonlyArray<{
   readonly path: string;
   readonly owner: string;
 }> = [
+  { method: "POST", path: "/api/control-plane/tools/run", owner: "ProjectToolRunHandler" },
   {
     method: "POST",
     path: "/api/control-plane/runtime/capabilities",
@@ -201,6 +202,7 @@ describe("signed-dispatch exemptions: handler ordering invariant", () => {
     // learns a new route, this catches the omission rather than leaving the new
     // route's ordering unchecked.
     const probes: ReadonlyArray<{ method: string; path: string }> = [
+      { method: "POST", path: "/api/control-plane/tools/run" },
       { method: "POST", path: "/api/control-plane/runtime/capabilities" },
       { method: "POST", path: "/api/control-plane/agents/list" },
       { method: "POST", path: `/api/control-plane/runs/${RUN_ID}/execute` },

@@ -197,6 +197,31 @@
       "name": "Describe Table",
       "description": "Describe table",
       "requiresWrite": false
+    },
+    {
+      "id": "neon__get_operation",
+      "name": "Get Operation",
+      "description": "Check project operation status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://console.neon.tech/api/v2/projects/{projectId}/operations/{operationId}",
+        "params": {
+          "projectId": {
+            "type": "string",
+            "in": "path",
+            "description": "Neon project ID",
+            "required": true
+          },
+          "operationId": {
+            "type": "string",
+            "in": "path",
+            "description": "Operation ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

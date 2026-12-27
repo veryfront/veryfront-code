@@ -330,7 +330,7 @@ export default workflow({
 });
 ```
 
-Shorthand helpers use the same flat node-output context. In this example, the
+Shorthand helpers use the same flat node-output context. Top-level steps use their IDs; nested steps use paths such as `route/then/billing`. In this example, the
 `classify` agent's output schema contains a `sensitive` boolean, read from
 its output envelope's `data`. The `cache` tool step returns the raw boolean
 `true` when the requested value is cached.
@@ -360,9 +360,11 @@ export const fetchUnlessCached = unless("is-cached", (ctx) => ctx.cache === true
 
 ## Human-in-the-loop
 
-Pause a workflow until a human approves or rejects:
+For a hosted workflow, name the people, account roles or approver groups who can
+decide the step. This example asks members of the finance group and account admins.
 
 ```ts
+import { list, role } from "veryfront/tool";
 import { step, waitForApproval, workflow } from "veryfront/workflow";
 
 export default workflow({
@@ -370,6 +372,7 @@ export default workflow({
   steps: [
     step("draft", { agent: "writer" }),
     waitForApproval("editor-review", {
+      approvers: [list("finance"), role("admin")],
       message: "Please review the draft before publishing.",
       timeout: "24h",
     }),
@@ -380,9 +383,17 @@ export default workflow({
 
 The workflow pauses at `waitForApproval` and resumes when an approver responds. If the timeout expires, the workflow fails.
 
+The Inbox uses account membership when the request opens. The person who started
+the run cannot decide it. Each group and role must have an eligible member, and a
+hosted step needs at least one approver. To name a person, import `user` from
+`veryfront/tool` and pass their user ID to `user()`. Existing `user:<id>` strings
+also work.
+
+Start the run with `startedBy` to keep its starter from approving it: `workflows.start("publish", input, { startedBy: userId })`. See [Self-hosted approvals](./approvals-self-hosted.md#approvals-inside-workflows).
+
 ### Structured approval responses
 
-Set `responseSchema` when the decision must carry structured data, such as a
+In a standalone workflow client, set `responseSchema` for structured data such as a
 selected option or an edited value:
 
 ```ts
@@ -527,30 +538,7 @@ Use `hasEventWaitSupport(backend)` to check a custom backend before relying on
 Use `waitForRuns` when a workflow starts or receives the IDs of independently durable runs and
 must continue only after every one of them reaches a terminal status:
 
-Every listed run must be a direct child of the waiting workflow run. When the child runs are
-created, set their `parentRunId` to that workflow run's ID and `nodeId` to
-the parent node that starts them. The request requires that parent's scoped
-execution credential; a project API token cannot assert parent authority.
-
-Run the following script only within the trusted parent execution. Its runtime
-must supply the current parent credential as `PARENT_WORKFLOW_EXECUTION_TOKEN`
-and replace the project and workflow-run placeholders. This application-defined
-environment variable is not a credential the SDK creates or discovers:
-
-```ts title="scripts/start-release-check.ts"
-import { createRunsClient } from "veryfront/runs";
-
-const parentToken = process.env.PARENT_WORKFLOW_EXECUTION_TOKEN;
-if (!parentToken) throw new Error("Set the current parent execution credential");
-const runs = createRunsClient({ authToken: parentToken });
-const workflowRunId = "<WORKFLOW_RUN_ID>"; // ID of the waiting parent workflow run
-const child = await runs.createTaskRun({
-  projectId: "<PROJECT_ID>",
-  parentRunId: workflowRunId,
-  nodeId: "start-children", // Must match the executing parent node
-  target: "task:release-check",
-});
-```
+Every listed run must be a direct child of the waiting workflow run. Start children through the hosted runtime; an unrelated run cannot satisfy this wait.
 
 ```ts title="workflows/batch-release.ts"
 import { dependsOn, step, waitForRuns, workflow } from "veryfront/workflow";

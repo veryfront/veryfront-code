@@ -75,6 +75,32 @@ describe("StaticDataFetcher", () => {
     });
   });
 
+  for (const cause of ["abort", "deadline"]) {
+    it(`stops getStaticData on ${cause} even if the handler ignores cancellation`, async () => {
+      using time = new FakeTime();
+      const owner = new AbortController();
+      const reason = new Error("render cancelled");
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const context = createContext({ signal: owner.signal });
+      const result = createFetcher().fetcher.fetch({
+        getStaticData: ({ signal }) => {
+          started.resolve(signal);
+          return new Promise<never>(() => {});
+        },
+      }, context);
+      const rejected = assertRejects(() => result);
+      const signal = await started.promise;
+      if (cause === "abort") owner.abort(reason);
+      await time.tickAsync(cause === "abort" ? 0 : DATA_FETCH_TIMEOUT_MS);
+      assertExists(signal);
+      assertEquals(signal.aborted, true);
+      const error = await rejected;
+      assertEquals(error === signal.reason, true);
+      if (cause === "abort") assertEquals(error === reason, true);
+      else assertEquals(error instanceof TimeoutError, true);
+    });
+  }
+
   describe("fetch", () => {
     it("should return empty props when getStaticData is not defined", async () => {
       const { fetcher } = createFetcher();
@@ -266,6 +292,34 @@ describe("StaticDataFetcher", () => {
       const result = await fetcher.fetch(pageModule, createContext());
 
       assertEquals((result.props as { sync: boolean }).sync, true);
+    });
+
+    it("keeps background revalidation independent of the triggering render", async () => {
+      using time = new FakeTime();
+      await withProductionContext(async () => {
+        const { cache, fetcher } = createFetcher();
+        const owner = new AbortController();
+        const context = createContext({ signal: owner.signal });
+        const key = cache.createCacheKey(context);
+        assertExists(key);
+        fetcher.store(context, { props: { version: 1 }, revalidate: 1 });
+        await time.tickAsync(1001);
+        const started = Promise.withResolvers<AbortSignal | undefined>();
+        const pending = Promise.withResolvers<{ props: { version: number } }>();
+        const stale = await fetcher.fetch({
+          getStaticData: ({ signal }) => {
+            started.resolve(signal);
+            return pending.promise;
+          },
+        }, context);
+        assertEquals(stale.props, { version: 1 });
+        const signal = await started.promise;
+        owner.abort();
+        pending.resolve({ props: { version: 2 } });
+        await time.tickAsync(0);
+        assertEquals(signal?.aborted, false);
+        assertEquals(cache.get(key)?.data.props, { version: 2 });
+      });
     });
 
     it("should cache with revalidate time in production mode", async () => {

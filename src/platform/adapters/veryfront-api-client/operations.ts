@@ -6,6 +6,8 @@ import {
   currentRequestContext,
   currentRuntimeRequestContext,
 } from "#veryfront/platform/request-context-access.ts";
+import { usesProjectBranchRoute } from "./project-branch-route.ts";
+import { resolveRequestSignal } from "./ambient-abort.ts";
 import { computeHashBytes, logger as baseLogger } from "#veryfront/utils";
 import type {
   DependencyArtifactBuildResultBody,
@@ -13,6 +15,7 @@ import type {
 } from "#veryfront/release-assets/dependency-artifact-contracts.ts";
 import {
   createCanonicalVeryfrontApiTransport,
+  readVeryfrontApiResponse,
   type TransportRequestInit,
   type TransportRetryConfig,
   type VeryfrontApiTransport,
@@ -307,7 +310,15 @@ function requireBoundedFileContentBytes(raw: unknown, maximumBytes: number): Uin
 
 export type TokenProvider = () => string;
 
+/** One request's validator. Only a consistent set of pages can supply a new tag. */
+export interface SourceRevision {
+  ifNoneMatch?: string;
+  etag?: string;
+  notModified?: boolean;
+}
+
 export interface ListFilesOptions {
+  sourceRevision?: SourceRevision;
   cursor?: string;
   limit?: number;
   path?: string;
@@ -660,8 +671,36 @@ export class VeryfrontAPIOperations {
           : { expected_declarations: input.expectedDeclarations }),
       }),
       signal: input.signal,
+      // A replay finds the pins already exact and leaves them unchanged.
+      replaySafe: true,
     });
     return parseDependencyResolutionResponse(raw);
+  }
+
+  // The branch endpoint honors include_server_functions for the renderer's
+  // project credential. The general files endpoint filters those routes out.
+  // Keep the same source selection for discovery, execution and bounded reads.
+  #branchFilesUrl(
+    projectRef: string,
+    branchRef: string,
+    pathOrId?: string,
+    options?: ListFilesOptions,
+  ): string {
+    const params = addRuntimeServerFunctionAccess(
+      options ? buildListParams(options) : new URLSearchParams(),
+    );
+    let base = "/projects/" + encodeURIComponent(projectRef);
+    if (usesProjectBranchRoute(this)) {
+      if (branchRef === "." || branchRef === "..") {
+        throw API_CLIENT_ERROR.create({ detail: "Invalid branch name", status: 400 });
+      }
+      base += "/branches/" + encodeURIComponent(branchRef || "main");
+    } else {
+      params.set("ref", branchFileRef(branchRef));
+    }
+    if (options?.withoutContent) params.set("fields", BRANCH_FILE_METADATA_FIELDS);
+    const suffix = pathOrId === undefined ? "" : "/" + encodeURIComponent(pathOrId);
+    return base + "/files" + suffix + "?" + params;
   }
 
   async listBranchFiles(
@@ -669,13 +708,47 @@ export class VeryfrontAPIOperations {
     branchRef = "main",
     options: ListFilesOptions = {},
   ): Promise<FileListResult> {
-    const params = addRuntimeServerFunctionAccess(buildListParams(options));
-    if (options.withoutContent) params.set("fields", BRANCH_FILE_METADATA_FIELDS);
-    params.set("ref", branchFileRef(branchRef));
-    const url = `/projects/${encodeURIComponent(projectRef)}/files?${params}`;
+    const url = this.#branchFilesUrl(projectRef, branchRef, undefined, options);
     logger.debug("listBranchFiles", { projectRef, branchRef, pattern: options.pattern });
 
-    const raw = await this.request(url, { signal: options.signal });
+    const revision = options.sourceRevision;
+    const conditional = !options.cursor && options.withoutContent
+      ? revision?.ifNoneMatch
+      : undefined;
+    let needsListing = false;
+    let raw = await this.request(url, {
+      signal: options.signal,
+      ...(revision && {
+        headers: {
+          "X-Veryfront-Source-Revision": "1",
+          ...(conditional && { "If-None-Match": conditional }),
+        },
+        onResponse: async (response, init, url, signal) => {
+          const tag = response.headers.get("etag");
+          const etag = tag && /^W\/"vf-source-v1-[a-f0-9]{64}"$/.test(tag) ? tag : undefined;
+          if (conditional && response.status === 304) {
+            // An intermediary may strip or rewrite the tag. A bodyless reply
+            // cannot be used as a listing or certify the previous snapshot.
+            needsListing = etag !== conditional;
+            revision.etag = needsListing ? undefined : etag;
+            revision.notModified = !needsListing;
+            return null;
+          }
+          const body = await readVeryfrontApiResponse(response, init, url, signal);
+          // A generic page ETag, a missing tag or a change between pages
+          // cannot certify this listing on a subsequent request.
+          revision.etag = !options.cursor || revision.etag === etag ? etag : undefined;
+          revision.notModified = false;
+          return body;
+        },
+      }),
+    });
+    if (needsListing) {
+      raw = await this.request(url, { signal: options.signal });
+    }
+    if (revision?.notModified) {
+      return { files: [], page_info: { self: null, first: null, next: null, prev: null } };
+    }
     const response = options.withoutContent
       ? getListBranchFileMetadataResponseSchema().parse(raw)
       : getListBranchFilesResponseSchema().parse(raw);
@@ -729,12 +802,7 @@ export class VeryfrontAPIOperations {
     return withSpan(
       SpanNames.API_GET_FILE,
       async () => {
-        const params = addRuntimeServerFunctionAccess(
-          new URLSearchParams({ ref: branchFileRef(branchRef) }),
-        );
-        const url = `/projects/${encodeURIComponent(projectRef)}/files/${
-          encodeURIComponent(pathOrId)
-        }?${params}`;
+        const url = this.#branchFilesUrl(projectRef, branchRef, pathOrId);
         logger.debug("getBranchFile", { projectRef, branchRef, pathOrId });
 
         const raw = await this.request(url, {
@@ -773,12 +841,7 @@ export class VeryfrontAPIOperations {
     return withSpan(
       SpanNames.API_GET_FILE,
       async () => {
-        const params = addRuntimeServerFunctionAccess(
-          new URLSearchParams({ ref: branchFileRef(branchRef) }),
-        );
-        const url = `/projects/${encodeURIComponent(projectRef)}/files/${
-          encodeURIComponent(pathOrId)
-        }?${params}`;
+        const url = this.#branchFilesUrl(projectRef, branchRef, pathOrId);
         const raw = await this.request(url, {
           expected404: options.expectedMissing === true,
           jsonStringFieldWithinLimit: { fieldName: "content", maximumBytes: admittedMaximum },
@@ -1116,6 +1179,8 @@ export class VeryfrontAPIOperations {
           release_id: input.releaseId,
           force: input.force ?? false,
         }),
+        // Without force the API reuses a ready or building artifact.
+        replaySafe: input.force !== true,
       }),
     );
   }
@@ -1236,6 +1301,8 @@ export class VeryfrontAPIOperations {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(result),
       signal,
+      // The attempt in the path fences the write: a replay cannot apply twice.
+      replaySafe: true,
     });
     return getDependencyArtifactBuildResultResponseSchema().parse(raw);
   }
@@ -1259,6 +1326,8 @@ export class VeryfrontAPIOperations {
       headers: { "Content-Type": "application/json" },
       body: "{}",
       signal,
+      // The API re-claims a begun build idempotently.
+      replaySafe: true,
     });
     return getReleaseAssetManifestBuildResponseSchema().parse(raw);
   }
@@ -1290,6 +1359,8 @@ export class VeryfrontAPIOperations {
       },
       body: bytes as BodyInit,
       signal,
+      // Content-addressed: the API acknowledges a duplicate hash as existing.
+      replaySafe: true,
     });
     return getReleaseAssetUploadResponseSchema().parse(raw);
   }
@@ -1336,6 +1407,8 @@ export class VeryfrontAPIOperations {
         ...(manifestVersion === undefined ? {} : { manifest_version: manifestVersion }),
       }),
       signal,
+      // Sets an absolute state, so a replay has the same effect.
+      replaySafe: true,
     });
     return getReleaseAssetManifestStateResponseSchema().parse(raw);
   }
@@ -1407,7 +1480,13 @@ export class VeryfrontAPIOperations {
   private request(endpoint: string, options: TransportRequestInit = {}): Promise<unknown> {
     return withSpan(
       SpanNames.API_REQUEST,
-      () => this.transport.request(`${this.apiBaseUrl}${endpoint}`, options),
+      () => {
+        const signal = resolveRequestSignal(options.signal);
+        return this.transport.request(
+          `${this.apiBaseUrl}${endpoint}`,
+          signal === options.signal ? options : { ...options, signal },
+        );
+      },
       { "api.endpoint": endpoint, "api.base_url": this.apiBaseUrl },
     );
   }

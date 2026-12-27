@@ -58,6 +58,15 @@ export function ErrorBanner(
   }: ErrorBannerProps,
 ): React.ReactElement {
   const inline = layout === "inline";
+  // A failure the hook could answer with setup rather than another press carries
+  // that setup as `guidance` (`UseChatError`): a run with no model credentials,
+  // above all, whose terminal banner is behind the browser the reader is looking
+  // at (issue-inbox#5914). Its first line leads in place of the runtime's own
+  // sentence, the rest sit under it, and no retry is drawn, because the next
+  // send reaches the same environment. Every other failure is untouched: no
+  // `guidance`, so its message and its retry stay as they were.
+  const guidance = (error as { guidance?: readonly string[] }).guidance;
+  const [lead, ...details] = guidance?.length ? guidance : [];
   const notice = (
     <Alert
       ref={inline ? ref : undefined}
@@ -67,8 +76,15 @@ export function ErrorBanner(
     >
       <AlertIcon>{icon ?? <AlertTriangleIcon className="size-4" />}</AlertIcon>
       <AlertContent>
-        {error.message}
-        {onRetry && (
+        {lead ?? error.message}
+        {details.map((line) => (
+          // A span, not a list item: AlertContent is a paragraph, and the lines
+          // read as the rest of the sentence rather than as a menu of choices.
+          <span key={line} className="mt-1 block">
+            {line}
+          </span>
+        ))}
+        {onRetry && !lead && (
           <>
             {" "}
             <Button

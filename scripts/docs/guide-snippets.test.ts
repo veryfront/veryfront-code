@@ -4,6 +4,7 @@ import {
   extractFences,
   extractGraphqlHeredocs,
   extractNodeFirstCall,
+  findPublicImports,
   findSecretLiterals,
   findUnknownIntegrationSubcommands,
   findUnquotedInlineCommands,
@@ -42,6 +43,31 @@ const schema: GraphqlSchemaSnapshot = {
   JSON: { kind: "SCALAR" },
   String: { kind: "SCALAR" },
 };
+
+describe("findPublicImports", () => {
+  it("lists the path, names and line of each veryfront import", () => {
+    const markdown = [
+      "Text",
+      "```ts",
+      "// comment",
+      'import { agent, type Agent as A } from "veryfront/agent";',
+      "import {",
+      "  tool,",
+      '} from "veryfront/tool";',
+      'import * as ui from "veryfront/ui";',
+      'import { z } from "zod";',
+      "```",
+      "```bash",
+      'echo import { no } from "veryfront"',
+      "```",
+    ].join("\n");
+    assertEquals(findPublicImports(markdown), [
+      { line: 4, specifier: "veryfront/agent", names: ["agent", "Agent"] },
+      { line: 5, specifier: "veryfront/tool", names: ["tool"] },
+      { line: 8, specifier: "veryfront/ui", names: [] },
+    ]);
+  });
+});
 
 describe("guide snippet checks", () => {
   it("extracts fences with language and opening line", () => {

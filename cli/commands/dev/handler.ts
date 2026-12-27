@@ -3,10 +3,9 @@
  */
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
-import { isAbsolute, join } from "veryfront/platform/path";
-import { cwd } from "veryfront/platform";
+import { isAbsolute, join } from "veryfront/internal/platform/path";
+import { createFileSystem, cwd } from "veryfront/internal/platform";
 import { type HostRuntime, liveHostRuntime } from "#cli/host-runtime";
-import { createFileSystem } from "veryfront/platform";
 import { setEnv } from "#cli/process-env";
 import { cliLogger, DEFAULT_DEV_SERVER_PORT, logWarning, showHeader } from "#cli/utils";
 import { refreshLoggerConfig } from "#cli/logger-config";
@@ -17,10 +16,12 @@ import type { ParsedArgs } from "#cli/shared/types";
 import { refreshEnvironmentConfig } from "#cli/environment-config";
 import { loadAdditionalEnv, supportsEnvFiles } from "veryfront/utils/env-loader";
 import { INVALID_ARGUMENT } from "veryfront/errors";
-import { isTruthyEnvValue } from "veryfront/utils";
+import { isTruthyEnvValue } from "veryfront/internal/utils";
 
 const getDevArgsSchema = defineSchema((v) =>
   v.object({
+    cloud: v.boolean().optional(),
+    noCloud: v.boolean().optional(),
     port: v.number().int().min(0).max(65535).default(DEFAULT_DEV_SERVER_PORT),
     project: v.string().optional(),
     env: v.string().min(1).optional(),
@@ -29,12 +30,14 @@ const getDevArgsSchema = defineSchema((v) =>
     noSync: v.boolean().default(false),
     open: v.boolean().default(false),
     debug: v.boolean().default(false),
-  })
+  }).refine((args) => !(args.cloud && args.noCloud), "Choose either --cloud or --no-cloud")
 );
 
 const DevArgsSchema = lazySchema(getDevArgsSchema);
 
 const parseDevArgsBase = createArgParser(DevArgsSchema, {
+  cloud: { keys: ["cloud"], type: "boolean" },
+  noCloud: { keys: ["no-cloud"], type: "boolean" },
   port: { keys: ["port", "p"], type: "number" },
   project: { keys: ["project"], type: "string" },
   env: { keys: ["env"], type: "string" },
@@ -64,6 +67,7 @@ export function parseDevArgs(
     success: true,
     data: {
       ...result.data,
+      cloud: result.data.noCloud ? false : result.data.cloud,
       port: args.port === undefined && args.p === undefined
         ? resolveEnvironmentPort(host, DEFAULT_DEV_SERVER_PORT)
         : result.data.port,
@@ -184,6 +188,7 @@ export async function handleDevCommand(args: ParsedArgs): Promise<void> {
     environment: opts.env,
     hmr: opts.hmr && !opts.noHmr,
     open: opts.open,
+    cloud: opts.cloud,
     noSync: opts.noSync,
     // Clear stale ESM caches to prevent module resolution issues from previous
     // runs. devCommand does this only once it has resolved the dev port and

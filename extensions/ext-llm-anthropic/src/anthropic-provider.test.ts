@@ -2,7 +2,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { FakeTime } from "#std/testing/time";
 
-import { ProviderOverloadedError, ProviderRequestError } from "veryfront/provider/shared";
+import { ProviderOverloadedError, ProviderRequestError } from "veryfront/internal/provider/shared";
 
 import { MAX_ANTHROPIC_RAW_ASSISTANT_METADATA_BYTES } from "./anthropic-native-content.ts";
 import { createAnthropicModelRuntime } from "./anthropic-provider.ts";

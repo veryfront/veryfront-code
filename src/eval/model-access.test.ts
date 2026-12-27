@@ -639,7 +639,7 @@ describe("eval/model-access", () => {
     // must not assume a linked project.
     assertEquals(
       error.suggestion,
-      "Veryfront Cloud refused the model request for billing or entitlement reasons, not authentication. Add AI credits or upgrade the plan at https://veryfront.com/settings/billing for the account that owns the linked project, or for your credential's account when no project is set, then run the eval again. See https://veryfront.com/docs/api/errors/insufficient-credits",
+      "Veryfront Cloud refused the model request for billing or entitlement reasons, not authentication. Add AI credits or upgrade the plan at https://veryfront.com/settings/billing for the account that owns the linked project, or for your credential's account when no project is set, then run the eval again. See https://veryfront.com/docs/cloud/billing",
     );
     assertEquals(isEvalModelAccessDeniedError(error), true);
     assertEquals(isEvalModelAccessDeniedError(cause), false);
@@ -786,6 +786,33 @@ describe("eval/model-access", () => {
       assertEquals(JSON.stringify(explained).includes("agentic-email-processing-outlok"), false);
       assertEquals(explained.cause, original);
       assertEquals(isEvalModelAccessDeniedError(explained), true);
+    });
+
+    it("keeps the refused call a judge's denial named", () => {
+      const judged = createEvalModelAccessDeniedError(
+        "eval:triage",
+        {
+          kind: "project-required",
+          code: "gateway_project_required",
+          message: "refused",
+        },
+        undefined,
+        'metric "Answer Correctness"',
+      );
+
+      const explained = explainConfiguredProjectDenial(judged, "configured-project");
+
+      if (!(explained instanceof VeryfrontError)) throw new Error("expected a VeryfrontError");
+      assertEquals(
+        explained.detail,
+        'Eval "eval:triage" stopped at its first refused model request (metric "Answer Correctness"): ' +
+          "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
+          "credential has no access to it",
+      );
+      assertEquals(
+        (explained.context as { refusedCall?: string } | undefined)?.refusedCall,
+        'metric "Answer Correctness"',
+      );
     });
 
     it("leaves the error alone without a slug or for other denials", () => {

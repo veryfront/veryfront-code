@@ -38,6 +38,54 @@ async function collectChunks(
 }
 
 describe("createChatUiMessageStreamFromDataStream", () => {
+  it("deduplicates admitted starts by occurrence and keeps each input separate", async () => {
+    const first = {
+      type: "tool-input-start",
+      toolCallId: "reused",
+      toolName: "reader",
+      privateToolCallOccurrenceId: crypto.randomUUID(),
+    };
+    const second = {
+      ...first,
+      toolName: "writer",
+      privateToolCallOccurrenceId: crypto.randomUUID(),
+    };
+    const events = [
+      first,
+      { type: "tool-input-available", toolCallId: "reused", toolName: "reader", input: { n: 1 } },
+      { type: "tool-output-available", toolCallId: "reused", output: "read" },
+      second,
+      { ...first, privateToolCallOccurrenceId: first.privateToolCallOccurrenceId.toUpperCase() },
+      { type: "tool-input-available", toolCallId: "reused", toolName: "writer", input: {} },
+    ];
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({ stream: createSseStream(events) }, {
+        privateToolCallAdmissions: true,
+        onFinish(value) {
+          finish = value;
+        },
+      }),
+    );
+    assertEquals(chunks.filter((chunk) => chunk.type === "tool-input-start"), [
+      { type: "tool-input-start", toolCallId: "reused", toolName: "reader" },
+      { type: "tool-input-start", toolCallId: "reused", toolName: "writer" },
+    ]);
+    assertEquals(chunks.filter((chunk) => chunk.type === "tool-input-available").at(-1)?.input, {});
+    assertEquals(finish?.responseMessage.parts, [{
+      type: "dynamic-tool",
+      toolCallId: "reused",
+      toolName: "writer",
+      input: {},
+      state: "input-available",
+    }]);
+
+    const shared = await collectChunks(
+      createChatUiMessageStreamFromDataStream({ stream: createSseStream(events) }),
+    );
+    assertEquals(shared.filter((chunk) => chunk.type === "tool-input-start").length, 1);
+  });
+
   it("keeps a denied terminal tool result in the finished response", async () => {
     let finish: ChatUiMessageStreamFinish | undefined;
     const chunks = await collectChunks(
@@ -1253,5 +1301,48 @@ describe("createChatUiMessageStreamFromDataStream", () => {
     assertEquals(finish?.responseMessage.parts, [
       { type: "data-veryfront.input_request.lifecycle", data: lifecycle },
     ]);
+  });
+  it("carries declared tool display labels to the chunk and the finished message", async () => {
+    let finish: ChatUiMessageStreamFinish | undefined;
+    const chunks = await collectChunks(
+      createChatUiMessageStreamFromDataStream({
+        stream: createSseStream([
+          { type: "message-start", messageId: "display-message" },
+          {
+            type: "tool-input-start",
+            toolCallId: "search-1",
+            toolName: "search",
+            display: { running: "Searching the book", done: "Searched the book" },
+          },
+          {
+            type: "tool-input-available",
+            toolCallId: "search-1",
+            toolName: "search",
+            input: { query: "pulpit" },
+          },
+          { type: "tool-output-available", toolCallId: "search-1", output: { hits: 2 } },
+          { type: "message-finish" },
+        ]),
+      }, {
+        onFinish(value) {
+          finish = value;
+        },
+      }),
+    );
+
+    const start = chunks.find((chunk) => chunk.type === "tool-input-start");
+    assertEquals(start && "display" in start ? start.display : undefined, {
+      running: "Searching the book",
+      done: "Searched the book",
+    });
+    assertEquals(finish?.responseMessage.parts, [{
+      type: "dynamic-tool",
+      toolCallId: "search-1",
+      toolName: "search",
+      input: { query: "pulpit" },
+      display: { running: "Searching the book", done: "Searched the book" },
+      state: "output-available",
+      output: { hits: 2 },
+    }]);
   });
 });

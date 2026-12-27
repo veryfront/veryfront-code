@@ -42,7 +42,7 @@ function getHashFromManifest(json: unknown): string | null {
  * decides otherwise. Throws if the flag cannot be resolved.
  */
 async function resolveRscEnabled(projectDir?: string): Promise<boolean> {
-  const { isRSCEnabled } = await import("veryfront/utils");
+  const { isRSCEnabled } = await import("veryfront/internal/utils");
   const config = projectDir ? await loadConfigOrNull(projectDir) : null;
   return isRSCEnabled(config ?? undefined);
 }

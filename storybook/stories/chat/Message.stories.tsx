@@ -16,7 +16,8 @@ const importCode = `import { Message } from "veryfront/chat"`;
 
 const compositionTree = `Message  <- render it: <Message message={msg} />
 Message.Root  <- or compose it: context (message, branch state)
-  +-- Message.Header  <- agent avatar + name + timestamp (assistant)
+  +-- Message.Header  <- agent avatar + name (assistant)
+  |     +-- Message.Header.Timestamp  <- optional: show the creation time
   +-- Message.Content  <- body; no children = default loop, or a function child
   |     +-- Message.Part  <- default rendering for one grouped part
   |     +-- Message.Text  <- typed sugar: render a text part

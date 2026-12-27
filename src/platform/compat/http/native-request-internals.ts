@@ -15,6 +15,7 @@
  * @module platform/compat/http/native-request-internals
  */
 
+import { primordialPrototypeChain, type PrototypeObject } from "../primordials/accessor.ts";
 import { isDeno } from "../runtime.ts";
 
 const ObjectDefineProperty = Object.defineProperty;
@@ -56,11 +57,30 @@ export function lockSymbolMembers(
  * Lock the internals once; later calls are no-ops. Deno only: that is the
  * runtime whose own accessors were shown to reach them, and Node's undici
  * and Bun keep their request state elsewhere, so nothing is changed there.
+ *
+ * Every prototype in each chain is locked, not only the one the global names.
+ * A host that installs `class extends Request {}` as the global (what
+ * `@hono/node-server`'s `serve()` does) makes `Request.prototype` the
+ * subclass's, which owns no internals: locking only that would leave the
+ * native members behind it configurable, and Deno reaches those through the
+ * live prototype on every read, captured accessor or not.
  */
 export function lockNativeRequestInternals(): void {
   if (locked) return;
   locked = true;
   if (!isDeno) return;
-  lockSymbolMembers(Request.prototype);
-  lockSymbolMembers(Headers.prototype);
+  lockChainSymbolMembers(Request.prototype);
+  lockChainSymbolMembers(Headers.prototype);
+}
+
+/**
+ * {@link lockSymbolMembers} for every prototype in `prototype`'s chain.
+ *
+ * @internal Exported for tests.
+ */
+export function lockChainSymbolMembers(prototype: PrototypeObject): void {
+  const chain = primordialPrototypeChain(prototype);
+  for (let index = 0; index < chain.length; index++) {
+    lockSymbolMembers(chain[index]! as Record<PropertyKey, unknown>);
+  }
 }

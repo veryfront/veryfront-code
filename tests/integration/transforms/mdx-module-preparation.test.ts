@@ -274,7 +274,7 @@ describe("MDX module preparation", () => {
         throw new Error("Logical compilation must not fetch modules");
       }, async () => {
         const code =
-          'export * from "./child.ts"; export { isProjectAgentKind } from "veryfront/agent/identity"; export * from "https://example.invalid/remote.mjs";';
+          'export * from "./child.ts"; export { isProjectAgentKind } from "veryfront/internal/agent/identity"; export * from "https://example.invalid/remote.mjs";';
         const options = {
           projectId: "graph-test",
           ssr: true,
@@ -311,7 +311,7 @@ describe("MDX module preparation", () => {
       await fs.mkdir(esmCacheDir, { recursive: true });
       await fs.writeTextFile(
         join(dir, "lib/entry.ts"),
-        'export const load = () => import("./child.ts"); export { isProjectAgentKind } from "veryfront/agent/identity";',
+        'export const load = () => import("./child.ts"); export { isProjectAgentKind } from "veryfront/internal/agent/identity";',
       );
       await fs.writeTextFile(join(dir, "lib/child.ts"), 'export const value = "original";');
       const context = {

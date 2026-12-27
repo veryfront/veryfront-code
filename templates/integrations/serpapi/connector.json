@@ -141,6 +141,25 @@
           }
         }
       }
+    },
+    {
+      "id": "serpapi__get_archived_search",
+      "name": "Get Archived Search",
+      "description": "Get archived search results",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://serpapi.com/searches/{search_id}",
+        "params": {
+          "search_id": {
+            "type": "string",
+            "in": "path",
+            "description": "Search ID from search_metadata.id of a previous result",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "SETUP_GUIDE": {

@@ -509,6 +509,38 @@ describe("integrations/remote-tools", () => {
     assertEquals(tools[1] !== undefined && "discovery" in tools[1], false);
   });
 
+  it("discovers registered MCP server tools beside catalog tools (#4640)", async () => {
+    setRemoteToolEnv({
+      VERYFRONT_API_BASE_URL: "https://api.test",
+      VERYFRONT_API_TOKEN: "env-token",
+    });
+    const schema = { type: "object", properties: { query: { type: "string" } } };
+    let requestedPath: string | undefined;
+    const result = await withMockFetch(
+      (input) => {
+        requestedPath = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        return Promise.resolve(Response.json({
+          tools: [
+            { name: "github__list_issues", description: "List issues", inputSchema: schema },
+            // The API serves a registered server's tools as `<slug>__<tool>`, with the
+            // tool name as the server lists it: mixed case and `__` included.
+            { name: "acme-crm__searchContacts", description: "Search", inputSchema: schema },
+            { name: "acme-crm__get__record", description: "Get", inputSchema: schema },
+          ],
+        }));
+      },
+      () => getRemoteIntegrationToolDiscovery(),
+    );
+
+    assertEquals(requestedPath, "/integration-tools");
+    assertEquals(result.status, "ok");
+    assertEquals(result.status === "ok" ? result.tools.map((tool) => tool.name) : [], [
+      "github__list_issues",
+      "acme-crm__searchContacts",
+      "acme-crm__get__record",
+    ]);
+  });
+
   it("shares one retry sequence across concurrent discovery callers", async () => {
     setRemoteToolEnv({
       VERYFRONT_API_BASE_URL: "https://api.test",
@@ -1794,7 +1826,10 @@ describe("integrations/remote-tools", () => {
     assertStrictEquals(isRemoteIntegrationTool("list_repos"), false);
     assertStrictEquals(isRemoteIntegrationTool("__start"), false);
     assertStrictEquals(isRemoteIntegrationTool("end__"), false);
-    assertStrictEquals(isRemoteIntegrationTool("middle__middle__name"), false);
+    assertStrictEquals(isRemoteIntegrationTool("github__list__repos"), false);
+    // A registered MCP server's tool keeps the server's own spelling after the first `__`.
+    assertStrictEquals(isRemoteIntegrationTool("middle__middle__name"), true);
+    assertStrictEquals(isRemoteIntegrationTool("acme-crm__searchContacts"), true);
     assertStrictEquals(isRemoteIntegrationTool(`github__${"a".repeat(121)}`), false);
   });
 
@@ -2373,6 +2408,119 @@ describe("runRemoteIntegrationTool from a workflow step", () => {
       assertEquals(error.message.startsWith("GitHub refused"), false);
       assertEquals(error.status, status);
     }
+  });
+
+  it("identifies native API permission refusals without exposing condition details", async () => {
+    useApiToken();
+    const lead = "The Veryfront API refused this workflow run's token for list_repos (GitHub); " +
+      "GitHub was not called";
+    for (const capability of ["project.integrations.read", "project.integrations.connect"]) {
+      const error = await refusalFor(() =>
+        Response.json({
+          isError: true,
+          content: [{
+            type: "text",
+            text: "Insufficient permissions to use this integration tool",
+          }],
+          structuredContent: { detail: "SECRET_PAYLOAD requires project.other.read" },
+          _meta: {
+            condition: {
+              slug: "authorization-denied",
+              status: 403,
+              retryable: false,
+              detail: `SECRET_DETAIL requires ${capability};SECRET_DETAIL`,
+            },
+          },
+        })
+      );
+      assertEquals(
+        error.message,
+        `${lead}: the token lacks ${capability}. The person or key that started the run, ` +
+          `or the schedule's writer, needs ${capability} in this project.`,
+      );
+      assertEquals(error.status, 403);
+      assertEquals(error.message.includes("SECRET"), false);
+      assertEquals(error.message.includes("project.other.read"), false);
+    }
+
+    const withoutCapability = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        _meta: { condition: { slug: "authorization-denied", status: 403, retryable: false } },
+      })
+    );
+    assertEquals(
+      withoutCapability.message,
+      `${lead}: the token lacks a permission this call needs (the API answered authorization-denied)`,
+    );
+
+    const unauthenticated = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        _meta: { condition: { slug: "authentication-required", status: 401, retryable: false } },
+      })
+    );
+    assertEquals(unauthenticated.message, `${lead}: the API answered 401`);
+    assertEquals(unauthenticated.status, 401);
+  });
+
+  it("does not attribute provider or malformed conditions to the API's token", async () => {
+    useApiToken();
+    for (
+      const condition of [
+        { slug: "integration-provider-permission-denied", status: 403, retryable: false },
+        { slug: "authorization-denied", status: 401, retryable: false },
+        { slug: "authentication-required", status: 403, retryable: false },
+        { slug: "authorization-denied", status: 403 },
+        undefined,
+      ]
+    ) {
+      const error = await refusalFor(() =>
+        Response.json({
+          isError: true,
+          content: [],
+          structuredContent: {
+            slug: "authorization-denied",
+            status: 403,
+            detail: "SECRET_DETAIL requires project.integrations.read",
+          },
+          _meta: { condition },
+        })
+      );
+      assertEquals(error.message.startsWith("GitHub refused"), true);
+      assertEquals(error.message.includes("SECRET_DETAIL"), false);
+      assertEquals(error.message.includes("project.integrations.read"), false);
+    }
+  });
+
+  it("keeps connection recovery ahead of a native API permission condition", async () => {
+    useApiToken();
+    const error = await refusalFor(() =>
+      Response.json({
+        isError: true,
+        content: [],
+        structuredContent: {
+          error: "reconnect_required",
+          connectUrl: "https://app.test/oauth/connect/github?session_token=ocs_secret",
+        },
+        _meta: {
+          condition: {
+            slug: "authorization-denied",
+            status: 403,
+            retryable: false,
+            detail: "Access denied: requires project.integrations.read",
+          },
+        },
+      })
+    );
+    assertEquals(
+      error.message,
+      "GitHub refused list_repos for this workflow run: GitHub needs to be reconnected for this project. " +
+        "Reconnect it in Veryfront Studio, then retry the run.",
+    );
+    assertEquals(error.message.includes("ocs_secret"), false);
   });
 
   it("uses the integration id when the catalog does not list the integration", async () => {

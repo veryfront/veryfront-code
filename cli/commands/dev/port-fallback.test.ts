@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  createNodePortProbe,
   findAvailablePort,
   isAddressFamilyUnavailableError,
   isPortAvailable,
@@ -49,6 +50,19 @@ function listenOn(hostname: string): Deno.Listener | null {
 }
 
 describe("cli/commands/dev/port-fallback", () => {
+  it("disconnects a readiness request that reaches the temporary port probe", async () => {
+    const { Socket } = await import("node:net");
+    const probe = await createNodePortProbe();
+    const client = new Socket();
+    try {
+      // Deliver the connection before close, without racing a real HTTP client.
+      probe.emit("connection", client);
+      assert(client.destroyed, "probe shutdown would wait for the readiness client");
+    } finally {
+      client.destroy();
+    }
+  });
+
   describe("findAvailablePort", () => {
     it("keeps the requested port when it is free", async () => {
       const { probe, probed } = probeBusyOn([]);

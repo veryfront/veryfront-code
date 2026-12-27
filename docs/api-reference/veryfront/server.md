@@ -1,8 +1,11 @@
 ---
 title: "veryfront/server"
 description: "Create and run Veryfront servers."
-order: 39
+order: 38
+status: beta
 ---
+
+**Beta:** this import path can change in a minor release.
 
 ## Import
 
@@ -115,69 +118,3 @@ await server.fetch(new Request("https://example.com/health"));
 | Name                                  | Description                                                                                 | Source                                                                                                       |
 | ------------------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `defaultDistributedCacheInitializers` | Default wiring of distributed-cache initializers, assembled at the server composition root. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/distributed-cache-initializers.ts) |
-
-## Deep imports
-
-These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
-
-### `veryfront/server/http-host`
-
-```ts
-import {
-  createHostedHttpComposition,
-  createRefreshingSourceRecordLookup,
-  detectHostedHttpRuntime,
-} from "veryfront/server/http-host";
-```
-
-#### Components
-
-| Name                        | Description                                                                                   | Source                                                                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `HOSTED_HTTP_ISOLATION_ENV` | Host flag that enables isolated hosted HTTP execution. Default off. Node.js 22 or newer only. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-flag.ts) |
-
-#### Functions
-
-| Name                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Source                                                                                                              |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `createHostedHttpComposition`        | Compose the hosted HTTP allocator client, TLS transport, broker, resolver and ingress from host configuration only. Node.js 22 or newer only: on any other runtime it refuses to start rather than serve without isolation. Refuses to start while the shared host-execution override is set. The broker token file is read on every allocator call so rotation applies. The source records file is read at startup and again at most once a minute, so a newly published release is refused for up to one minute and a broken file refuses every release. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `createRefreshingSourceRecordLookup` | Serve tenant-source records from a host file that is read again at most once per refresh interval. Until the first lookup after the interval, releases published since the last read are refused. A failed read or parse refuses every lookup until a later read succeeds; stale records are never served after a failed read.                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `detectHostedHttpRuntime`            | The allocator client and the TLS pre-shared-key transport need Node.js 22 or newer. Deno, including the compiled Deno binary, and Bun are unsupported.                                                                                                                                                                                                                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `isHostedHttpIsolationEnabled`       | Read the hosted HTTP isolation flag from the host environment, excluding project env files. Unset, `0`, `false`, `no` and `off` are off; `1`, `true`, `yes` and `on` are on. Any other value throws, so a misspelled flag never silently leaves isolation off.                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-flag.ts)        |
-| `readHostedHttpCompositionConfig`    | Read hosted HTTP settings from the host environment, excluding project env files. Returns undefined when the flag is unset or off. An unrecognized flag value or an incomplete configuration is a startup error, never a silent fallback.                                                                                                                                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `readHostFilePrefix`                 | Read at most `maxBytes + 1` bytes of a host file, so an oversized file is detected without loading it whole. The read buffer is wiped before the handle closes, and a failed or stalled close wipes the returned copy too, so no exit leaves the bytes behind.                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `settleWithin`                       | Settle with `work`, or reject when `signal` aborts or `timeoutMs` passes. On rejection `work` is detached, so a read that never settles cannot hold its caller.                                                                                                                                                                                                                                                                                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-
-#### Types
-
-| Name                          | Description                                                                      | Source                                                                                                              |
-| ----------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `HostedHttpComposition`       | Hosted HTTP ingress options and the owner of their executor broker.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `HostedHttpCompositionConfig` | Host-owned settings, read once from the host process environment.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-| `HostedHttpRuntimeSupport`    | Whether this process can run the hosted HTTP host, and how to name it in errors. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-composition.ts) |
-
-### `veryfront/server/http-resolver`
-
-```ts
-import {
-  buildHostedHttpGenerationBindingInput,
-  createHostedHttpResolver,
-  createHostedHttpSourceRecordLookup,
-} from "veryfront/server/http-resolver";
-```
-
-#### Functions
-
-| Name                                    | Description                                                                                                                                                                                                                                                                                                                                                                                                         | Source                                                                                                           |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `buildHostedHttpGenerationBindingInput` | Derive the authorized parts of a render generation binding from one resolved input. The digest-pinned tenant-source image is the source snapshot identity. Framework, runtime, dependency, artifact and execution-policy identities come from the image receipt and operator policy, which this resolver does not observe.                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |
-| `createHostedHttpResolver`              | Build the hosted HTTP `resolve()` callback. Each call authorizes the project, its slug, the named environment and its active release with the request's source token, binds the published tenant-source image to that exact project release, and then reads the authorized project environment. Any mismatch rejects; the ingress turns rejection into a non-cacheable unavailable response with no host execution. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |
-| `createHostedHttpSourceRecordLookup`    | Serve publication records produced by the tenant-source lookup from a host-owned snapshot. Records are indexed by exact project and release; differing records for one release are refused. The resolver binds `image` to the authorized project release, and the executor session refuses an allocation whose running image differs from that digest.                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |
-
-#### Types
-
-| Name                               | Description                                                                                     | Source                                                                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `HostedHttpGenerationBindingInput` | Immutable generation identity inputs known after authorization, for generation-bound executors. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |
-| `HostedHttpResolverApi`            | Veryfront API reads, each authenticated with the request's source token.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |
-| `HostedHttpResolverOptions`        |                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/server/isolated-http/hosted-http-resolver.ts) |

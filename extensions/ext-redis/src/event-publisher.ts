@@ -1,9 +1,9 @@
 import type {
   RedisEventPublisherConfig,
   RedisEventPublisherImplementation,
-} from "veryfront/extensions/distributed";
-import { logger as baseLogger } from "veryfront/utils/logger";
-import type { ClaudeCodeEvent, ClaudeCodeEventHandler } from "veryfront/workflow/claude-code/types";
+} from "veryfront/internal/extensions/distributed";
+import { logger as baseLogger } from "veryfront/internal/utils/logger";
+import type { ClaudeCodeEvent, ClaudeCodeEventHandler } from "veryfront/workflow/claude-code";
 import { requireRedisUrl } from "./connection-config.ts";
 
 const logger = baseLogger.component("redis-event-publisher");

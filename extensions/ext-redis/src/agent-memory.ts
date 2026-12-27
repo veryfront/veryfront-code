@@ -11,9 +11,9 @@ import {
   type MemoryConfigBase,
   type MemoryStats,
   type MinimalMessage,
-} from "veryfront/extensions/distributed/agent-memory-support";
-import { withSpan } from "veryfront/observability/otlp-setup";
-import { agentLogger } from "veryfront/utils/logger";
+} from "veryfront/internal/extensions/distributed/agent-memory-support";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
+import { agentLogger } from "veryfront/internal/utils/logger";
 
 /**
  * Redis client interface (compatible with ioredis and node-redis)

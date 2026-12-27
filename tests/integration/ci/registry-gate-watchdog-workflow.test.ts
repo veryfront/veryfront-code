@@ -75,5 +75,13 @@ describe("registry watchdog workflow contract", () => {
     assertStringIncludes(String(execute.run), "--allow-net=api.github.com");
     assertStringIncludes(String(execute.run), "--dry-run");
     assertStringIncludes(String(execute.run), "--run-id=$RUN_ID");
+    // An RC may give way in the npm queue only because this step publishes the
+    // newest one again after a failure.
+    const recover = steps.find((step) =>
+      step.name === "Publish the newest RC again after a failed publication"
+    )!;
+    assertEquals(recover.if, "${{ !cancelled() && inputs.run_id == '' }}");
+    assertStringIncludes(String(recover.run), "rc-publication-queue.ts recover");
+    assertStringIncludes(String(recover.run), "--dry-run");
   });
 });

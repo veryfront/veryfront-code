@@ -22,7 +22,9 @@ import {
   INGRESS_API_TOKEN_HEADER,
   INGRESS_AUTHORIZATION_HEADER,
   INGRESS_DELEGATED_USER_TOKEN_HEADER,
+  INGRESS_HELPER_TOKEN_HEADER,
   INGRESS_INFERENCE_TOKEN_HEADER,
+  INGRESS_PROJECT_TOKEN_HEADER,
   INGRESS_RUN_EVENT_TOKEN_HEADER,
   INGRESS_RUN_ROUTE_PREFIX,
   INGRESS_RUN_STOP_TOKEN_HEADER,
@@ -41,7 +43,8 @@ const API_TOKEN = "vf-proxy-token-a1b2c3";
 const INFERENCE_TOKEN = "vf-inference-token-d4e5f6";
 const RUN_EVENT_TOKEN = "vf-run-event-token-g7h8i9";
 const DELEGATED_USER_TOKEN = "vf-delegated-user-token-j1k2l3";
-const SECRETS = [API_TOKEN, INFERENCE_TOKEN, RUN_EVENT_TOKEN, DELEGATED_USER_TOKEN];
+const HELPER_TOKEN = "synthetic-helper-credential";
+const SECRETS = [API_TOKEN, INFERENCE_TOKEN, RUN_EVENT_TOKEN, DELEGATED_USER_TOKEN, HELPER_TOKEN];
 
 function credentialRequest(init: RequestInit = {}): Request {
   return new Request("https://project.example/api/control-plane/runs/run_1/execute", {
@@ -53,6 +56,7 @@ function credentialRequest(init: RequestInit = {}): Request {
       origin: "https://studio.example",
       "x-veryfront-control-plane-jws": "jws-value",
       "x-token": API_TOKEN,
+      "X-Veryfront-Helper-Token": HELPER_TOKEN,
       "X-Veryfront-Inference-Token": INFERENCE_TOKEN,
       "X-Veryfront-Run-Event-Token": RUN_EVENT_TOKEN,
       "X-Veryfront-Delegated-User-Token": DELEGATED_USER_TOKEN,
@@ -83,9 +87,20 @@ function readLikeFramework(request: Request): void {
 const DENO_INTERNALS = { ignore: !isDeno };
 
 describe("security/http/ingress-credentials", () => {
+  it("seals helper credentials before project code receives a request", () => {
+    const request = new Request("https://project.example/run", {
+      headers: { "x-veryfront-helper-token": "synthetic-helper-credential" },
+    });
+    const sealed = sealIngressCredentials(request);
+    assertEquals(sealed.headers.get("x-veryfront-helper-token"), null);
+    assertEquals(readIngressCredential(sealed, INGRESS_HELPER_TOKEN_HEADER), HELPER_TOKEN);
+  });
+
   for (
     const name of [
       INGRESS_API_TOKEN_HEADER,
+      INGRESS_PROJECT_TOKEN_HEADER,
+      INGRESS_HELPER_TOKEN_HEADER,
       INGRESS_INFERENCE_TOKEN_HEADER,
       INGRESS_SOURCE_TOKEN_HEADER,
       INGRESS_RUN_EVENT_TOKEN_HEADER,
@@ -148,7 +163,7 @@ describe("security/http/ingress-credentials", () => {
         assertEquals(intercepted.headers.get(name), null);
         assertEquals(
           readIngressCredential(intercepted, name),
-          replacement ?? "original-credential",
+          replacement ?? (name === INGRESS_PROJECT_TOKEN_HEADER ? null : "original-credential"),
         );
         assertEquals(readIngressCredential(source, name), "original-credential");
       });
@@ -231,6 +246,7 @@ describe("security/http/ingress-credentials", () => {
         assert((probes.calls[name] ?? 0) > 0, `${name} probe never ran`);
       }
       assertEquals(readIngressCredential(sealed, INGRESS_API_TOKEN_HEADER), API_TOKEN);
+      assertEquals(readIngressCredential(sealed, INGRESS_HELPER_TOKEN_HEADER), HELPER_TOKEN);
       assertEquals(readIngressCredential(sealed, INGRESS_INFERENCE_TOKEN_HEADER), INFERENCE_TOKEN);
       assertEquals(readIngressCredential(sealed, INGRESS_RUN_EVENT_TOKEN_HEADER), RUN_EVENT_TOKEN);
       assertEquals(
@@ -416,6 +432,18 @@ describe("security/http/ingress-credentials", () => {
     );
     // An interceptor that hands back its input unchanged changes nothing.
     assertStrictEquals(sealInterceptedRequest(source, source), source);
+  });
+
+  it("drops an arrival project token when the interceptor hands back its input", () => {
+    const source = sealIngressCredentials(
+      new Request("https://project.example/page", {
+        headers: { "x-token": API_TOKEN, [INGRESS_PROJECT_TOKEN_HEADER]: "client-supplied" },
+      }),
+    );
+    const intercepted = sealInterceptedRequest(source, source);
+
+    assertEquals(readIngressCredential(intercepted, INGRESS_PROJECT_TOKEN_HEADER), null);
+    assertEquals(readIngressCredential(intercepted, INGRESS_API_TOKEN_HEADER), API_TOKEN);
   });
 
   it("keeps the arrival x-token when the interceptor writes none", () => {

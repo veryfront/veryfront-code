@@ -30,6 +30,7 @@ import {
   WorkflowExecutor,
   type WorkflowExecutorConfig,
   type WorkflowHandle,
+  type WorkflowStartOptions,
 } from "../executor/workflow-executor.ts";
 import { ApprovalManager, type ApprovalManagerConfig } from "../runtime/approval-manager.ts";
 import {
@@ -265,13 +266,13 @@ export class WorkflowClient {
       ? getWaitResponseSchemaId(configured)
       : undefined;
     try {
-      await this.approvalManager.createApproval(
-        run,
-        nodeId,
-        waitConfig,
-        run.context,
-        responseSchemaId === undefined ? { notify: false } : { responseSchemaId, notify: false },
-      );
+      await this.approvalManager.createApproval(run, nodeId, waitConfig, run.context, {
+        notify: false,
+        ...(responseSchemaId === undefined ? {} : { responseSchemaId }),
+        // The run's starter never approves their own run. Runs with no recorded starter keep
+        // the approvers-only check.
+        ...(run.startedBy === undefined ? {} : { requestedBy: run.startedBy }),
+      });
       logger.debug("Created approval for node", { nodeId });
     } catch (error) {
       logger.error("Failed to create approval", error);
@@ -424,7 +425,7 @@ export class WorkflowClient {
   start<TInput, TOutput = unknown>(
     workflowId: string,
     input: TInput,
-    options?: { runId?: string; [CONTROL_PLANE_OWNED_START]?: true },
+    options?: WorkflowStartOptions & { [CONTROL_PLANE_OWNED_START]?: true },
   ): Promise<WorkflowHandle<TOutput>> {
     return this.executor.start<TInput, TOutput>(workflowId, input, options);
   }

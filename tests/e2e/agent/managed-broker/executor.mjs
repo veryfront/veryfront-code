@@ -3,7 +3,7 @@ import process from "node:process";
 import {
   initializeExecutorRuntimeContracts,
   startExecutorRuntimeEntrypoint,
-} from "veryfront/agent/executor-runtime";
+} from "veryfront/internal/agent/executor-runtime";
 
 await initializeExecutorRuntimeContracts();
 const executor = await startExecutorRuntimeEntrypoint({

@@ -91,6 +91,7 @@ export interface RunCreateBaseInput {
 }
 
 export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
   name?: string;
   target: `task:${string}`;
   batchId?: string;
@@ -103,6 +104,8 @@ export interface CreateTaskRunInput extends RunCreateBaseInput, RunRuntimeTarget
 }
 
 export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
+  name?: string;
   workflowId: string;
   target: `workflow:${string}`;
   /** Workflow input: any JSON value. */
@@ -112,6 +115,8 @@ export interface CreateWorkflowRunInput extends RunCreateBaseInput, RunRuntimeTa
 
 /** Input payload for creating an eval run. */
 export interface CreateEvalRunInput extends RunCreateBaseInput, RunRuntimeTargetOptions {
+  /** Optional display title, 1 to 255 characters. */
+  name?: string;
   target: `eval:${string}`;
   /** Eval run input: any JSON value. */
   input?: unknown;
@@ -146,6 +151,8 @@ export interface ActivatedSourceSchedule {
   sourceTriggerId: string;
   name: string;
   status: "active" | "paused" | "deleting";
+  /** True if the source list showed no stored schedule. Omitted if unknown. */
+  created?: boolean;
 }
 
 /** Cloud schedule metadata returned with an accepted source-triggered run. */
@@ -223,6 +230,7 @@ function runtimeTargetBody(input: RunRuntimeTargetOptions) {
 function compatibilityRun(run: RunsOutput<"getRun">): Run {
   return RunSchema.parse({
     run_id: run.id,
+    title: run.title,
     kind: run.target.type,
     status: run.status,
     owner: {
@@ -386,6 +394,7 @@ export class VeryfrontRunsClient {
     return this.createDefinitionRun(input, {
       project_id: input.projectId,
       target: { type: "workflow", id: input.target.slice("workflow:".length) },
+      title: input.name,
       parent_run_id: input.parentRunId,
       tool_call_id: input.toolCallId,
       node_id: input.nodeId,
@@ -398,6 +407,7 @@ export class VeryfrontRunsClient {
     return this.createDefinitionRun(input, {
       project_id: input.projectId,
       target: { type: "task", id: "eval" },
+      title: input.name,
       parent_run_id: input.parentRunId,
       tool_call_id: input.toolCallId,
       node_id: input.nodeId,
@@ -508,11 +518,13 @@ export class VeryfrontRunsClient {
         ScheduleReferenceResponseSchema,
         { method: "POST", body: sourceScheduleActivationBody(sourceSchedule) },
       );
+      const storedId = sourceSchedule.materialized_schedule_id;
       activated.push({
         scheduleId: schedule.id,
         sourceTriggerId: sourceSchedule.source_trigger_id,
         name: schedule.name,
         status: schedule.status,
+        ...(storedId === undefined ? {} : { created: storedId === null }),
       });
     }
     return activated;

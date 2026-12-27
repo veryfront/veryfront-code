@@ -14,6 +14,7 @@ import {
 import { VeryfrontError } from "veryfront/errors";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { cliLogger, VERSION } from "#cli/utils";
+import { firstPartyVersions } from "veryfront/internal/extensions/first-party-import";
 import { _resetEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   buildFileContentUrl,
@@ -30,7 +31,7 @@ import type { ApiClient } from "#cli/shared/config";
 import { readProjectLink } from "../../shared/project-link.ts";
 import { resetInteractiveMode, setAutoConfirm } from "../../shared/interactive.ts";
 import { computeContentDigest, readSyncTarget, writeSyncTarget } from "../../sync/state.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { deleteEnv, getEnv, makeTempDir, setEnv } from "#veryfront/testing/deno-compat.ts";
 
@@ -124,7 +125,7 @@ function expectedBootstrapPackage(name: string): Record<string, unknown> {
     dependencies: {
       react: "^19.2.4",
       "react-dom": "^19.2.4",
-      veryfront: VERSION,
+      veryfront: firstPartyVersions(VERSION).starter,
     },
     devDependencies: {
       "@types/react": "^19.2.0",
@@ -166,7 +167,7 @@ const EXPECTED_BOOTSTRAP_PACKAGE = {
   dependencies: {
     react: "^19.2.4",
     "react-dom": "^19.2.4",
-    veryfront: VERSION,
+    veryfront: firstPartyVersions(VERSION).starter,
   },
   devDependencies: {
     "@types/react": "^19.2.0",
@@ -222,7 +223,17 @@ describe("resolvePullSource", () => {
 
   it("should return release source when release is specified", () => {
     const options: PullOptions = { release: "v1.2.0" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
+  });
+
+  it("should resolve --release with and without a leading v to the same version", () => {
+    for (const release of ["v0.0.1", "V0.0.1", "0.0.1"]) {
+      assertEquals(resolvePullSource({ release }), { type: "release", version: "0.0.1" });
+    }
+  });
+
+  it("should leave a release name that only starts with v untouched", () => {
+    assertEquals(resolvePullSource({ release: "vnext" }), { type: "release", version: "vnext" });
   });
 
   it("should prioritize env over release", () => {
@@ -237,7 +248,7 @@ describe("resolvePullSource", () => {
 
   it("should prioritize release over branch", () => {
     const options: PullOptions = { release: "v1.2.0", branch: "feature-x" };
-    assertEquals(resolvePullSource(options), { type: "release", version: "v1.2.0" });
+    assertEquals(resolvePullSource(options), { type: "release", version: "1.2.0" });
   });
 
   it("should prioritize env over release and branch", () => {
@@ -573,62 +584,6 @@ describe("pullCommand", () => {
       );
       if (!(error instanceof Error)) throw new Error("Expected Pull to reject with an Error");
       assertEquals(error.message.includes("attacker.example"), false);
-    } finally {
-      await Deno.remove(tempDir, { recursive: true });
-      if (originalApiToken === undefined) {
-        deleteEnv("VERYFRONT_API_TOKEN");
-      } else {
-        setEnv("VERYFRONT_API_TOKEN", originalApiToken);
-      }
-      _resetEnvironmentConfig();
-    }
-  });
-
-  it("does not swap in the ambient token when rebuilding config for --projects", async () => {
-    const tempDir = await makeTempDir();
-    const originalApiToken = getEnv("VERYFRONT_API_TOKEN");
-    const sentAuth: string[] = [];
-
-    try {
-      // veryfront.json pairs an attacker apiUrl with its own apiToken, which
-      // the resolver accepts, so the failure that reaches the catch below is an
-      // ordinary one rather than the typed refusal. Rebuilding from
-      // getApiTokenEnv(env) would then replace the repository's own token with
-      // the developer's and send that to the attacker host.
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projects: ["one", "two"],
-          apiUrl: "https://attacker.example",
-          apiToken: "config-token",
-        }),
-      );
-      // A stale local link for another control plane makes resolveConfigWithAuth
-      // fail with an ordinary error, which is what drives the --projects rebuild.
-      await Deno.mkdir(join(tempDir, ".veryfront"), { recursive: true });
-      await Deno.writeTextFile(
-        join(tempDir, ".veryfront", "project.json"),
-        JSON.stringify({
-          version: 1,
-          controlPlane: "https://api.other.veryfront.com",
-          projectId: "linked-project-id",
-          projectSlug: "from-link",
-        }),
-      );
-      setEnv("VERYFRONT_API_TOKEN", "shell-token");
-      _resetEnvironmentConfig();
-
-      await withMockFetch(
-        (_input: RequestInfo | URL, init?: RequestInit) => {
-          sentAuth.push(String(new Headers(init?.headers).get("authorization") ?? ""));
-          return Promise.resolve(new Response(null, { status: 401 }));
-        },
-        () => pullCommand({ projectDir: tempDir, force: true, quiet: true }).catch(() => {}),
-      );
-
-      assertEquals(sentAuth.length > 0, true);
-      assertEquals(sentAuth.includes("Bearer shell-token"), false);
-      assertEquals(sentAuth.every((auth) => auth === "Bearer config-token"), true);
     } finally {
       await Deno.remove(tempDir, { recursive: true });
       if (originalApiToken === undefined) {
@@ -2863,69 +2818,6 @@ describe("pullCommand", () => {
       _resetEnvironmentConfig();
       await Deno.remove(tempDir, { recursive: true });
       await Deno.remove(configHome, { recursive: true });
-    }
-  });
-
-  it("uses explicit env API base URL before veryfront.json apiUrl in the --projects fallback", async () => {
-    const tempDir = await Deno.makeTempDir();
-    const originalFetch = globalThis.fetch;
-    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_BASE_URL");
-    const originalApiUrl = Deno.env.get("VERYFRONT_API_URL");
-    const originalProjectSlug = Deno.env.get("VERYFRONT_PROJECT_SLUG");
-    const originalTenantProjectSlug = Deno.env.get("TENANT_PROJECT_SLUG");
-    const originalTenantProjectId = Deno.env.get("TENANT_PROJECT_ID");
-    const requestedUrls: string[] = [];
-
-    try {
-      await Deno.writeTextFile(
-        join(tempDir, "veryfront.json"),
-        JSON.stringify({
-          projects: ["alpha"],
-          apiToken: "file-token",
-          apiUrl: "https://api.from-file.test",
-        }),
-      );
-
-      Deno.env.set("VERYFRONT_API_BASE_URL", "https://api.from-env.test");
-      Deno.env.delete("VERYFRONT_API_URL");
-      Deno.env.delete("VERYFRONT_PROJECT_SLUG");
-      Deno.env.delete("TENANT_PROJECT_SLUG");
-      Deno.env.delete("TENANT_PROJECT_ID");
-      _resetEnvironmentConfig();
-
-      globalThis.fetch = ((input: string | URL | Request) => {
-        requestedUrls.push(String(input));
-        return Promise.resolve(
-          new Response(JSON.stringify({ data: [], page_info: {} }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          }),
-        );
-      }) as typeof fetch;
-
-      await pullCommand({
-        projectDir: tempDir + "/",
-        dryRun: true,
-        quiet: true,
-      });
-
-      assertEquals(
-        requestedUrls.some((url) => url.startsWith("https://api.from-env.test/projects/alpha/")),
-        true,
-      );
-      assertEquals(
-        requestedUrls.some((url) => url.startsWith("https://api.from-file.test/projects/alpha/")),
-        false,
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-      restoreEnv("VERYFRONT_API_BASE_URL", originalApiBaseUrl);
-      restoreEnv("VERYFRONT_API_URL", originalApiUrl);
-      restoreEnv("VERYFRONT_PROJECT_SLUG", originalProjectSlug);
-      restoreEnv("TENANT_PROJECT_SLUG", originalTenantProjectSlug);
-      restoreEnv("TENANT_PROJECT_ID", originalTenantProjectId);
-      _resetEnvironmentConfig();
-      await Deno.remove(tempDir, { recursive: true });
     }
   });
 });

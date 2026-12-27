@@ -13,6 +13,7 @@ import type { AgentSystem, ResolvedRuntimeState } from "#veryfront/agent/types.t
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { evaluateSlashCommandArtifactPolicy } from "../artifacts/slash-command-artifact-policy.ts";
 import { SUBMITTED_FORM_INPUT_CONTEXT_KEY } from "../runtime/skill-policy-enforcement.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 /** Context for hosted runtime state resolver. */
 export type HostedRuntimeStateResolverContext = DefaultResearchArtifactContext & {
@@ -88,7 +89,7 @@ export function createHostedRuntimeStateResolver<
       currentBranchId !== lastAppliedBranchId;
 
     let nextSystem: AgentSystem = structuredSystem === undefined ? system : [...structuredSystem];
-    const nextContextRecord = { ...(context ?? {}) };
+    const nextContextRecord = inheritTerminalRunControl(context, { ...context });
     if (options.taskContext.submittedFormInputResult) {
       nextContextRecord[SUBMITTED_FORM_INPUT_CONTEXT_KEY] = true;
     }

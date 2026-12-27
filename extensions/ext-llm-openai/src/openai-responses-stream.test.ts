@@ -10,7 +10,7 @@ import {
   ProviderRateLimitError,
   ProviderRequestError,
   ProviderStreamProtocolError,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   extractOpenAIResponsesUsage,
   MAX_OPENAI_RESPONSES_STREAM_CONTENT_PARTS,
@@ -248,6 +248,29 @@ describe("ext-llm-openai/openai-responses-stream", () => {
         assertExists(causes);
         assert(!JSON.stringify(causes).includes("private"));
       }
+    }
+  });
+
+  it("preserves a provider error carried only by response.failed", async () => {
+    for (
+      const [code, ErrorClass, publicCode] of [
+        ["insufficient_quota", ProviderQuotaError, "AI_PROVIDER_BILLING_ERROR"],
+        ["invalid_request_error", ProviderRequestError, "EXTERNAL_SERVICE_ERROR"],
+      ] as const
+    ) {
+      const stream = streamFromText(data({
+        type: "response.failed",
+        response: {
+          status: "failed",
+          error: { code, message: "private provider diagnostic <TOKEN>", param: null },
+        },
+      }));
+      const error = await assertRejects(() => collectParts(stream), ErrorClass);
+      assert(error instanceof ProviderError);
+      assertEquals(error.retryable, false);
+      assertEquals(parseProviderError(error).code, publicCode);
+      assert(!error.message.includes("private"));
+      assertEquals(stream.locked, false);
     }
   });
 

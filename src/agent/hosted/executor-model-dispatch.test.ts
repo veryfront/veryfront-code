@@ -400,6 +400,55 @@ describe("hosted executor model dispatch", () => {
     }
   });
 
+  it("records and sends a no-tool choice under exact capture", async () => {
+    const dispatchedToolChoice = async (
+      toolChoice: unknown,
+      exact: boolean,
+      mode: "generate" | "stream",
+    ) => {
+      let dispatched: unknown = "not dispatched";
+      const recorded: unknown[] = [];
+      const channels = pair(createHostedBroker({
+        grant: grant(),
+        allowedModelIds,
+        scope: scope(),
+        projectId: "11111111-1111-4111-8111-111111111111",
+        ...(exact ? { modelCallCaptureReceipts: true as const } : {}),
+        resolveModelRuntime: () =>
+          model((options) =>
+            dispatched = Object.hasOwn(options, "toolChoice") ? options.toolChoice : "absent"
+          ),
+        runEventSink: (event) => {
+          assertModelCallContextEvent(event);
+          recorded.push(event.request?.toolChoice);
+          return exact ? receiptFor(event.modelCallId) : undefined;
+        },
+      }));
+      try {
+        const runtime = await proxy(channels);
+        const call = { prompt: [...prompt], toolChoice };
+        if (mode === "generate") await runtime.doGenerate(call);
+        else await Array.fromAsync((await runtime.doStream(call)).stream as AsyncIterable<unknown>);
+        return { dispatched, recorded };
+      } finally {
+        await channels.close();
+      }
+    };
+
+    for (const mode of ["generate", "stream"] as const) {
+      assertEquals(await dispatchedToolChoice("none", true, mode), {
+        dispatched: "none",
+        recorded: ["none"],
+      });
+      assertEquals((await dispatchedToolChoice("none", false, mode)).dispatched, "none");
+      // Capture still records no other kind, so a captured call drops it.
+      assertEquals(await dispatchedToolChoice("auto", true, mode), {
+        dispatched: "absent",
+        recorded: [undefined],
+      });
+    }
+  });
+
   it("rejects invalid assistant metadata before hosted capture or dispatch", async () => {
     for (
       const metadata of [null, [], "invalid", 0, { value: NaN }, { value: 1n }, {

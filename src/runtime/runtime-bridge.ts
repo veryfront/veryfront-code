@@ -872,7 +872,8 @@ function assertExactModelCallCaptureControlsSupported(
   directOptions: DirectModelOptions,
 ): void {
   const unsupportedControls: string[] = [];
-  // The capture records a tool choice that names one tool, and no other kind.
+  // The capture records "none" or a tool choice that names one tool, and no
+  // other kind.
   if (
     directOptions.toolChoice !== undefined &&
     readModelCallToolChoice(directOptions.toolChoice) === undefined

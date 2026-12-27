@@ -683,6 +683,40 @@ describe("observability/tracing/otlp-setup", () => {
     assertEquals(attributes["http.target"], "/items");
   });
 
+  it("startServerSpan names a run route by its template and keeps the run id on the target", async () => {
+    const { startServerSpan } = await import("./otlp-setup.ts");
+    const names: string[] = [];
+    const targets: AttributeValue[] = [];
+    const span = createTestSpan({
+      setAttribute(key, value) {
+        if (key === "http.target") targets.push(value);
+        return span;
+      },
+    });
+    setGlobalTracerProvider({
+      getTracer: () => ({
+        startSpan(name) {
+          names.push(name);
+          return span;
+        },
+        startActiveSpan: (() => span) as never,
+      }),
+    });
+
+    for (const runId of ["1a1c8daa-09a0-4d09-a561-dcc9660c9cbf", "run_2"]) {
+      startServerSpan("POST", `/api/control-plane/runs/${runId}/execute`);
+    }
+
+    // One name for every run, so the span metrics for the route stay bounded,
+    // while the resolved path is still readable on the span itself.
+    assertEquals(new Set(names).size, 1);
+    assertEquals(names[0], "POST /api/control-plane/runs/:runId/execute");
+    assertEquals(targets, [
+      "/api/control-plane/runs/1a1c8daa-09a0-4d09-a561-dcc9660c9cbf/execute",
+      "/api/control-plane/runs/run_2/execute",
+    ]);
+  });
+
   it("startServerSpan returns null when tracer setup fails", async () => {
     const { startServerSpan } = await import("./otlp-setup.ts");
     setGlobalTracerProvider({

@@ -510,7 +510,10 @@ describe("tested merge-queue run workflow", () => {
     ];
     const jobs = await readJobs();
     for (const name of observers) {
-      assertEquals(job(jobs, name).if, "${{ failure() && github.event_name == 'merge_group' }}");
+      assertEquals(
+        job(jobs, name).if,
+        "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+      );
     }
     const classified = [
       ...observers,

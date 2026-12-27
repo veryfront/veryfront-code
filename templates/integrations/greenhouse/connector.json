@@ -56,7 +56,7 @@
           "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Cursor from the rel=\"next\" Link of the previous jobs page. Send it as the only argument; filters and per_page go on the first request."
+            "description": "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request."
           },
           "created_at": {
             "type": "string",
@@ -70,6 +70,9 @@
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
             "description": "Only jobs by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at."
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -95,7 +98,7 @@
           "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Cursor from the rel=\"next\" Link of the previous candidates page. Send it as the only argument; filters and per_page go on the first request."
+            "description": "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request."
           },
           "created_at": {
             "type": "string",
@@ -109,6 +112,9 @@
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
             "description": "Only candidates by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at."
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -166,7 +172,7 @@
           "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Cursor from the rel=\"next\" Link of the previous applications page. Send it as the only argument; filters and per_page go on the first request."
+            "description": "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request."
           },
           "created_at": {
             "type": "string",
@@ -180,6 +186,9 @@
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
             "description": "Only applications by last activity: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z"
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -205,7 +214,7 @@
           "cursor": {
             "type": "string",
             "in": "query",
-            "description": "Cursor from the rel=\"next\" Link of the previous users page. Send it as the only argument; filters and per_page go on the first request."
+            "description": "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request."
           },
           "updated_at": {
             "type": "string",
@@ -213,6 +222,9 @@
             "pattern": "^(gte|lte|gt|lt)\\|[0-9TZ:.+-]+$",
             "description": "Only users by last update: an operator (gte, lte, gt, lt), a pipe and an ISO 8601 timestamp, e.g. gte|2026-01-01T00:00:00Z. Do not combine created_at and updated_at."
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },
@@ -230,14 +242,21 @@
             "in": "query",
             "queryName": "job_ids",
             "pattern": "^[0-9]+$",
-            "description": "The job's ID",
-            "required": true
+            "description": "Filter by job ID on the first request. Omit when continuing with cursor."
           },
           "per_page": {
             "type": "number",
             "in": "query",
             "description": "Number of stages per page (1-500, default 100)"
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Opaque cursor returned as cursor by the previous page. Send cursor alone; filters and per_page belong on the first request."
           }
+        },
+        "response": {
+          "linkCursor": "cursor"
         }
       }
     },

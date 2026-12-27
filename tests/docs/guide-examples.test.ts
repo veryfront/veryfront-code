@@ -412,7 +412,7 @@ describe("Guide: workflows.mdx", () => {
 
   it("sends parent execution authority and node correlation from the child-run script", async () => {
     const guide = await Deno.readTextFile(
-      new URL("../../docs/guides/workflows.md", import.meta.url),
+      new URL("../../docs/architecture/31-managed-executors.md", import.meta.url),
     );
     const snippet = /```ts title="scripts\/start-release-check\.ts"\n([\s\S]*?)\n```/.exec(guide)
       ?.[1];

@@ -18,7 +18,7 @@
  *
  * @example Create a project and store its files
  * ```ts
- * import { materializeScaffold } from "veryfront/scaffold";
+ * import { materializeScaffold } from "veryfront/internal/scaffold";
  *
  * const { files } = await materializeScaffold({
  *   template: "minimal",

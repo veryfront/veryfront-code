@@ -159,5 +159,14 @@ async function isProcessAlive(pid: number): Promise<boolean> {
     stdout: "null",
     stderr: "null",
   }).output();
-  return status.success;
+  if (!status.success) return false;
+  // Signal 0 also reaches a zombie: a process that has exited but that its new
+  // parent has not reaped yet. The process tree cleanup treats it as gone too.
+  const state = await new Deno.Command("ps", {
+    args: ["-o", "stat=", "-p", String(pid)],
+    stdout: "piped",
+    stderr: "null",
+  }).output();
+  const stat = new TextDecoder().decode(state.stdout).trim();
+  return stat !== "" && !stat.startsWith("Z");
 }

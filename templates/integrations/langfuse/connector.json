@@ -285,6 +285,36 @@
           }
         }
       }
+    },
+    {
+      "id": "langfuse__list_prompts",
+      "name": "List Prompts",
+      "description": "List prompt versions and labels",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.LANGFUSE_HOST}}/api/public/v2/prompts",
+        "params": {
+          "label": {
+            "type": "string",
+            "in": "query",
+            "description": "Filter by version label"
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number starting at one",
+            "default": 1
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Prompts per page (maximum 100)",
+            "default": 20
+          }
+        }
+      }
     }
   ],
   "prompts": [

@@ -1194,6 +1194,12 @@
             "description": "Message ID",
             "required": true
           }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks."
+          }
         }
       }
     },
@@ -1212,6 +1218,12 @@
             "description": "Message ID",
             "required": true
           }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks."
+          }
         }
       }
     },
@@ -1228,6 +1240,17 @@
             "type": "string",
             "in": "path",
             "description": "Message ID",
+            "required": true
+          }
+        },
+        "body": {
+          "comment": {
+            "type": "string",
+            "description": "Microsoft Graph inserts this HTML above the quoted message. Escape untrusted text and use <br> for line breaks."
+          },
+          "toRecipients": {
+            "type": "array",
+            "description": "Forward recipients, each with an emailAddress object containing address",
             "required": true
           }
         }

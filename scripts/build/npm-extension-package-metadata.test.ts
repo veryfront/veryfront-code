@@ -208,7 +208,7 @@ describe("createExtensionPackageSpec", () => {
     );
   });
 
-  it("externalizes every public Veryfront contract consumed by Redis", async () => {
+  it("externalizes every Veryfront contract consumed by Redis", async () => {
     const [manifest, actualRootConfig] = await Promise.all([
       Deno.readTextFile("extensions/ext-redis/deno.json").then((source) =>
         JSON.parse(source) as ExtensionManifest
@@ -233,19 +233,17 @@ describe("createExtensionPackageSpec", () => {
         .toSorted(),
       [
         "errors",
-        "errors/general",
-        "errors/module",
-        "extensions/distributed",
-        "extensions/distributed/agent-memory-support",
-        "extensions/distributed/cache-support",
-        "extensions/distributed/rate-limit-support",
-        "extensions/distributed/routing-invalidation-support",
-        "extensions/types",
+        "extensions",
+        "internal/extensions/distributed",
+        "internal/extensions/distributed/agent-memory-support",
+        "internal/extensions/distributed/cache-support",
+        "internal/extensions/distributed/rate-limit-support",
+        "internal/extensions/distributed/routing-invalidation-support",
+        "internal/observability/otlp-setup",
+        "internal/utils/logger",
         "observability",
-        "observability/otlp-setup",
         "platform/env",
-        "utils/logger",
-        "workflow/claude-code/types",
+        "workflow/claude-code",
       ],
     );
   });
@@ -302,7 +300,7 @@ describe("createExtensionPackageSpec", () => {
       "just-bash": "2.14.5",
     });
     assertEquals(spec.packageJson.peerDependencies, {
-      veryfront: "^0.1.985",
+      veryfront: "0.1.985",
     });
     assertEquals(spec.packageJson.veryfront, manifest.veryfront);
 
@@ -314,10 +312,10 @@ describe("createExtensionPackageSpec", () => {
         a.subPath!.localeCompare(b.subPath!)
       ),
       [
-        { name: "veryfront", version: "^0.1.985", subPath: "extensions" },
+        { name: "veryfront", version: "0.1.985", subPath: "extensions" },
         {
           name: "veryfront",
-          version: "^0.1.985",
+          version: "0.1.985",
           subPath: "extensions/sandbox",
         },
       ],
@@ -527,7 +525,7 @@ describe("createExtensionPackageSpec", () => {
       "./deno",
     ]);
     assertEquals(legacy.packageJson.peerDependencies, {
-      veryfront: "^0.1.985",
+      veryfront: "0.1.985",
     });
     assertEquals(legacy.packageJson.veryfront, manifest.veryfront);
     assertEquals(legacy.manifestDependencies, {
@@ -583,7 +581,7 @@ describe("createExtensionPackageSpec", () => {
 
     const mappings = Object.values(spec.dntMappings);
     assertEquals(mappings, [
-      { name: "veryfront", version: "^0.1.985", subPath: "extensions/content" },
+      { name: "veryfront", version: "0.1.985", subPath: "extensions/content" },
     ]);
     assertEquals(
       mappings.some((mapping) => mapping.subPath === "transforms/frontmatter"),
@@ -936,7 +934,7 @@ describe("normalizeExtensionPackageJson", () => {
     });
     assertEquals(normalized.dependencies, undefined);
     assertEquals(normalized.peerDependencies, {
-      veryfront: "^0.1.985",
+      veryfront: "0.1.985",
       react: "^19.2.4",
       "react-dom": "^19.2.4",
     });
@@ -991,7 +989,7 @@ describe("normalizeExtensionPackageJson", () => {
       "just-bash": "2.14.5",
     });
     assertEquals(normalized.peerDependencies, {
-      veryfront: "^0.1.985",
+      veryfront: "0.1.985",
     });
     assertEquals(normalized.type, "module");
     assertEquals(normalized.types, "./esm/index.d.ts");

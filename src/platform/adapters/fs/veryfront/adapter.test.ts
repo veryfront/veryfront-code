@@ -1,3 +1,7 @@
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { VERYFRONT_CONFIG_FILES } from "#veryfront/config/config-files.ts";
 import {
@@ -4750,11 +4754,23 @@ describe("VeryfrontFSAdapter", () => {
       assertEquals(cache.delete(cacheKey), true);
       (adapter as unknown as { clearRetainedFileList: () => void }).clearRetainedFileList();
 
-      await Promise.all([
-        adapter.getAllSourceFiles(),
-        adapter.getAllSourceFiles(),
-        adapter.getAllSourceFiles(),
-      ]);
+      const caller = new AbortController();
+      let warmupSignal: AbortSignal | undefined;
+      const originalList = client.listAllFiles;
+      client.listAllFiles = () => {
+        warmupSignal = resolveRequestSignal(undefined);
+        return originalList();
+      };
+      await runWithAmbientAbortSignal(caller.signal, async () => {
+        await Promise.all([
+          adapter.getAllSourceFiles(),
+          adapter.getAllSourceFiles(),
+          adapter.getAllSourceFiles(),
+        ]);
+        caller.abort();
+      });
+      assertExists(warmupSignal);
+      assertEquals(warmupSignal === caller.signal, false);
 
       await waitFor(async () => {
         const cached = await cache.getAsync<Array<{ path: string; content?: string }>>(cacheKey);
@@ -4762,6 +4778,41 @@ describe("VeryfrontFSAdapter", () => {
       });
 
       assertEquals(listAllFilesCalls, 2);
+
+      // A new caller must drain the abandoned physical flight rather than inherit its abort.
+      cache.delete(cacheKey);
+      (adapter as unknown as { clearRetainedFileList: () => void }).clearRetainedFileList();
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let attempts = 0;
+      client.listAllFiles = async () => {
+        if (++attempts === 1) {
+          const physical = resolveRequestSignal(undefined);
+          entered();
+          await gate;
+          physical?.throwIfAborted();
+        }
+        return files;
+      };
+      const abandoned = new AbortController();
+      const first = runWithAmbientAbortSignal(
+        abandoned.signal,
+        () => adapter.getAllSourceFiles({ waitForWarmup: true }),
+      );
+      const checked = first.catch((error: unknown) => error);
+      await started;
+      abandoned.abort();
+      await checked;
+      const next = adapter.getAllSourceFiles({ waitForWarmup: true });
+      release();
+      assertEquals((await next).length, 1);
+      assertEquals(attempts, 2);
     });
 
     it("evicts persistent derived caches when a warmup observes a changed listing", async () => {

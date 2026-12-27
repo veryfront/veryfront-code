@@ -1,4 +1,5 @@
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import {
   hasTrustedHostToolProvenance,
@@ -8,6 +9,8 @@ import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertInstanceOf,
+  assertRejects,
   assertStrictEquals,
   assertStringIncludes,
   assertThrows,
@@ -35,6 +38,7 @@ import { reset as resetExtensionContracts, tryResolve } from "#veryfront/extensi
 import { createSkillTestAdapter } from "#veryfront/skill/testing.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
 import { scriptedModel } from "./runtime/model-runtime.test-helpers.ts";
+import { parseDataStreamSseEvents } from "./streaming/data-stream.ts";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
 
@@ -278,7 +282,9 @@ describe("agent factory", () => {
       model: "hosted/late-knowledge",
       system: "Use scoped knowledge.",
       tools: true,
-      knowledge: { "knowledge/public/**": true },
+      // Dispatch is the subject here, so select every knowledge file: a path
+      // selector refuses in a checkout without a `knowledge/` directory.
+      knowledge: true,
       skills: [],
       resolveModelTransport: async () => ({
         model: {
@@ -401,7 +407,9 @@ describe("agent factory", () => {
       model: "hosted/late-stream-knowledge",
       system: "Use scoped knowledge.",
       tools: true,
-      knowledge: { "knowledge/public/**": true },
+      // Dispatch is the subject here, so select every knowledge file: a path
+      // selector refuses in a checkout without a `knowledge/` directory.
+      knowledge: true,
       skills: [],
       resolveModelTransport: async () => ({
         model: {
@@ -461,6 +469,15 @@ describe("agent factory", () => {
 
     assertEquals(unscopedCalls, 0);
     assertEquals(body.includes("unscoped"), false);
+    const start = parseDataStreamSseEvents(body).events.find((event) =>
+      event.type === "tool-input-start" && event.toolName === "veryfront__search_knowledge"
+    );
+    assertEquals(start?.display, {
+      running: "Searching documents",
+      done: "Searched documents",
+      failed: "Could not search documents",
+      stopped: "Document search stopped",
+    });
   });
 
   it("replaces explicit boolean knowledge bindings with the scoped framework tool", async () => {
@@ -499,9 +516,18 @@ describe("agent factory", () => {
     assertEquals(scopedKnowledgeTool === toolRegistry.get("veryfront__search_knowledge"), false);
     const definitions = await getAvailableTools(assistant.config.tools);
     assertEquals(definitions.map((definition) => definition.name), ["veryfront__search_knowledge"]);
-    const result = await scopedKnowledgeTool.execute({ query: "policy", limit: 1 });
+    // This checkout has no `knowledge/` directory, so the map's include matches
+    // no file. Only the agent's own scoped tool refuses by name, which is what
+    // proves the unscoped registry tool never served the call.
+    const error = await assertRejects(
+      () => scopedKnowledgeTool.execute({ query: "policy", limit: 1 }),
+      Error,
+      'Agent "map-scoped-knowledge" has knowledge entries that match no knowledge file: ' +
+        '"knowledge/public/**"',
+    );
     assertEquals(unscopedCalls, 0);
-    assertEquals(JSON.stringify(result).includes("unscoped"), false);
+    assertInstanceOf(error, Error);
+    assertEquals(error.message.includes("unscoped"), false);
   });
 
   it("accepts framework-owned knowledge tools when preserving a prevalidated catalog", () => {
@@ -1425,6 +1451,7 @@ description: Excluded skill
   });
 
   it("resolves an omitted model from hosted context attached after construction", async () => {
+    using _catalog = useServedCatalogForTests();
     let resolvedModel = "";
     const model: ModelRuntime<ModelRuntimeCallOptions> = {
       provider: "mistral",

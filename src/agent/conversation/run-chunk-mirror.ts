@@ -625,6 +625,21 @@ function recordHostedChunkMirrorStopped(input: {
     return;
   }
 
+  // The API fenced this worker's generation: the run parked, moved to a newer worker or is
+  // being cancelled. The run lives on, so this is a hand-off, not a credential failure.
+  if (input.flushAttempt.disableReason === "superseded_generation") {
+    input.instrumentation?.warn?.(
+      "Stopping durable run mirroring because the API no longer accepts this worker's execution generation",
+      {
+        conversationId: input.conversationId,
+        runId: input.runId,
+        latestEventId: input.flushAttempt.latestEventId,
+        latestExternalEventSequence: input.flushAttempt.latestExternalEventSequence,
+      },
+    );
+    return;
+  }
+
   // The run finished server-side before the mirror
   // drained. Nothing is lost that the runtime can still write, so this is a clean
   // stop, not a failure.

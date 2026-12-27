@@ -205,6 +205,7 @@ export class ProjectRunnerProcess {
   private started = false;
   private ended = false;
   private memoryBytes: number | undefined = undefined;
+  private baselineMemoryBytes: number | undefined = undefined;
   private cpuMicros: number | undefined = undefined;
   private memoryReportDueAt: number | null = null;
   private readonly memoryReportTimeoutMs: number;
@@ -227,6 +228,19 @@ export class ProjectRunnerProcess {
     this.startTimeoutMs = options.startTimeoutMs ?? PROJECT_RUNNER_START_TIMEOUT_MS;
     this.memoryReportTimeoutMs = options.memoryReportTimeoutMs ??
       PROJECT_RUNNER_MEMORY_REPORT_TIMEOUT_MS;
+  }
+
+  /**
+   * The private directory the runner's sockets live in, created on first use.
+   * Under a sandbox that restricts the runner's file view, this directory is
+   * the only place besides its allowed paths that the runner can reach, so
+   * anything the runner must connect to (the egress broker) is served here.
+   * It is removed with the runner.
+   */
+  reserveSocketDirectory(): string {
+    if (this.ended) throw new RunnerStartError("was stopped before its socket directory existed");
+    this.socketDirectory ??= Deno.makeTempDirSync({ prefix: "vf-runner-" });
+    return this.socketDirectory;
   }
 
   /**
@@ -305,6 +319,35 @@ export class ProjectRunnerProcess {
   }
 
   /**
+   * Resident memory the runner process has taken on since it connected, in
+   * bytes: its last report minus the first one, which it sends before it
+   * creates the worker. Returns undefined while there is no connected runner,
+   * and throws when a connected runner has stopped reporting, as
+   * {@link readMemoryBytes} does.
+   *
+   * A sandboxed runtime can account a process's resident memory differently
+   * from the host kernel, and charge the runner for its own start-up cost:
+   * serving one trivial route, the same runner image reports 123 MiB under
+   * runc and 677 MiB under gVisor's runsc, and under runsc the first report
+   * alone was already past a 512 MiB budget. Only the growth over the figure
+   * the runner itself started from is comparable across runtimes, so that is
+   * what a per-runner memory budget is applied to.
+   *
+   * The runner sends that first report as soon as it is told to start, which
+   * is before the worker module is loaded, so loading the framework worker
+   * counts as growth: about 64 MiB of a budget under runc. The alternative is
+   * a baseline taken once the worker has loaded, which needs the worker to say
+   * so; it is not worth a message of its own while the budget is 512 MiB.
+   */
+  readMemoryGrowthBytes(): number | undefined {
+    const bytes = this.readMemoryBytes();
+    if (bytes === undefined) return undefined;
+    // A report that is smaller than the baseline is memory given back, not
+    // growth; the budget is about what a runner has taken on beyond its start.
+    return Math.max(0, bytes - (this.baselineMemoryBytes ?? bytes));
+  }
+
+  /**
    * CPU time the runner process has used since it started, in milliseconds,
    * as the runner last reported it. Returns undefined while there is no
    * connected runner. Throws when a connected runner has stopped reporting.
@@ -330,6 +373,9 @@ export class ProjectRunnerProcess {
       return;
     }
     this.memoryBytes = bytes;
+    // The first report is the runner's own start-up cost, which the runtime
+    // decides; every later one is measured against it.
+    this.baselineMemoryBytes ??= bytes;
     this.cpuMicros = cpuMicros;
     this.memoryReportDueAt = Date.now() + this.memoryReportTimeoutMs;
   }
@@ -369,12 +415,8 @@ export class ProjectRunnerProcess {
       throw new RunnerStartError("this runtime cannot start processes");
     }
     const launcher = configuredRunnerLauncher();
-    const directory = await Deno.makeTempDir({ prefix: "vf-runner-" });
-    if (this.ended) {
-      await Deno.remove(directory, { recursive: true });
-      throw new RunnerStartError("was stopped while starting");
-    }
-    this.socketDirectory = directory;
+    if (this.ended) throw new RunnerStartError("was stopped while starting");
+    const directory = this.reserveSocketDirectory();
     const socketPath = `${directory}/control.sock`;
     const listener = Deno.listen({ transport: "unix", path: socketPath });
     this.listener = listener;
@@ -470,6 +512,14 @@ export class ProjectRunnerProcess {
     } catch {
       // Already closed.
     }
+    // The control socket is only needed to accept the runner's connection.
+    // The directory itself stays until the runner is released.
+    if (this.socketDirectory && !this.ended) {
+      Deno.remove(`${this.socketDirectory}/control.sock`).catch(() => {});
+    }
+  }
+
+  private removeSocketDirectory(): void {
     const directory = this.socketDirectory;
     this.socketDirectory = null;
     if (directory) {
@@ -496,6 +546,7 @@ export class ProjectRunnerProcess {
     }
     this.connection = null;
     this.closeListener();
+    this.removeSocketDirectory();
     try {
       this.controlPort?.close();
     } catch {

@@ -1,6 +1,7 @@
 /**
  * Sandbox category barrel.
  *
+ * @beta
  * @module extensions/sandbox
  */
 

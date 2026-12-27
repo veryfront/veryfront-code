@@ -475,6 +475,34 @@ Deno.test("discoverProjectAgentRuntime clears stale runtime registries before re
   });
 });
 
+Deno.test("project agent runtime imports evals only for a caller that reads them", async () => {
+  await withTempDir(async (rootDir) => {
+    const evalsDir = resolve(rootDir, "evals");
+    Deno.mkdirSync(evalsDir, { recursive: true });
+    const evalFile = resolve(evalsDir, "imported.eval.ts");
+    Deno.writeTextFileSync(
+      evalFile,
+      'throw new Error("agent runtime discovery imported an eval");\n',
+    );
+
+    const withEvals = await discoverProjectAgentRuntime({
+      projectDir: rootDir,
+      adapter: nodeAdapter,
+    });
+    assertEquals(withEvals.errors.map(({ file }) => file.endsWith("/evals/imported.eval.ts")), [
+      true,
+    ]);
+
+    const withoutEvals = await discoverProjectAgentRuntime({
+      projectDir: rootDir,
+      adapter: nodeAdapter,
+      discoverEvals: false,
+    });
+    assertEquals(withoutEvals.evals.size, 0);
+    assertEquals(withoutEvals.errors, []);
+  });
+});
+
 Deno.test("project runtime discovers local skills without an explicit adapter", async () => {
   await withTempDir(async (rootDir) => {
     const skillDir = resolve(rootDir, "skills", "extract-submission");

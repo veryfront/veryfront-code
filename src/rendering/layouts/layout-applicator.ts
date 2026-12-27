@@ -1,3 +1,4 @@
+import { COMPONENT_ERROR } from "#veryfront/errors";
 import type { LocalReactPeerSnapshot } from "#veryfront/platform/compat/react-paths.ts";
 import type { CapturedDependencyConfiguration } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { dirname, join } from "#veryfront/compat/path";
@@ -44,6 +45,12 @@ import type {
 
 const logger = rendererLogger.component("layout-applicator");
 
+/** The framework components that wrap every page. */
+export interface FrameworkProviders {
+  PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
+  RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
+}
+
 export interface LayoutApplicationOptions {
   reactPeers?: LocalReactPeerSnapshot;
   projectDir: string;
@@ -78,6 +85,8 @@ export interface LayoutApplicationOptions {
   isLocalProject?: boolean;
   /** Cooperative cancellation for request-scoped SSR module loads. */
   signal?: AbortSignal;
+  /** The providers, when `loadFrameworkProviders` already ran for this render. */
+  frameworkProviders?: FrameworkProviders;
 }
 
 interface LayoutApplicatorDependencies {
@@ -111,10 +120,8 @@ export class LayoutApplicator {
   private readonly signal?: AbortSignal;
   private readonly componentSourceLoader?: typeof loadComponentFromSource;
   private reactVersionPromise: Promise<string> | null = null;
-  private frameworkProviderModulesPromise?: Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }>;
+  private readonly frameworkProviders?: FrameworkProviders;
+  private frameworkProviderModulesPromise?: Promise<FrameworkProviders>;
 
   constructor(
     options: LayoutApplicationOptions,
@@ -144,6 +151,7 @@ export class LayoutApplicator {
     this.dependencyPinningSource = options.dependencyPinningSource;
     this.isLocalProject = options.isLocalProject === true;
     this.signal = options.signal;
+    this.frameworkProviders = options.frameworkProviders;
     this.componentSourceLoader = dependencies.loadComponentFromSource;
   }
 
@@ -360,10 +368,9 @@ export class LayoutApplicator {
     );
   }
 
-  private async loadFrameworkProviders(): Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }> {
+  /** Load the context and router providers that wrap every page. */
+  async loadFrameworkProviders(): Promise<FrameworkProviders> {
+    if (this.frameworkProviders) return this.frameworkProviders;
     if (!this.frameworkProviderModulesPromise) {
       this.frameworkProviderModulesPromise = this.loadFrameworkProvidersInternal();
     }
@@ -371,10 +378,7 @@ export class LayoutApplicator {
     return await awaitAbortable(this.frameworkProviderModulesPromise, this.signal);
   }
 
-  private async loadFrameworkProvidersInternal(): Promise<{
-    PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
-    RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
-  }> {
+  private async loadFrameworkProvidersInternal(): Promise<FrameworkProviders> {
     const prepared = getRuntimeModuleLoader(this.adapter);
     throwIfAborted(this.signal);
     const [contextModule, routerModule] = prepared
@@ -531,8 +535,11 @@ export class LayoutApplicator {
           return React.createElement(App, { children: pageElement }) as BundledReact.ReactElement;
         } catch (error) {
           throwIfAborted(this.signal);
-          logger.warn("Failed to load App component:", error);
-          return pageElement;
+          throw COMPONENT_ERROR.create({
+            detail: "App component could not be loaded",
+            cause: error,
+            context: { component: "app", phase: "server" },
+          });
         }
       },
       {
@@ -545,55 +552,49 @@ export class LayoutApplicator {
     source: string,
     appPath: string,
   ): Promise<BundledReact.ComponentType<Record<string, unknown>> | null> {
-    try {
-      const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
-      const body = extracted ? extracted.body : source;
+    const extracted = source.trim().startsWith("---") ? extract(source) : undefined;
+    const body = extracted ? extracted.body : source;
 
-      const processor = resolveContract<ContentProcessor>("ContentProcessor");
-      const compiled = await awaitAbortable(
-        processor.compileMdx({
-          projectDir: this.projectDir,
-          content: body,
-          // The YAML block is stripped above, so seed it for body expressions
-          // such as `{frontmatter.title}`.
-          frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
-          filePath: appPath,
-          mode: this.mode,
-          target: "server",
-        }),
-        this.signal,
-      );
+    const processor = resolveContract<ContentProcessor>("ContentProcessor");
+    const compiled = await awaitAbortable(
+      processor.compileMdx({
+        projectDir: this.projectDir,
+        content: body,
+        // The YAML block is stripped above, so seed it for body expressions
+        // such as `{frontmatter.title}`.
+        frontmatter: extracted?.attrs as Record<string, unknown> | undefined,
+        filePath: appPath,
+        mode: this.mode,
+        target: "server",
+      }),
+      this.signal,
+    );
 
-      const loadComponentFromSource = await this.getComponentSourceLoader();
+    const loadComponentFromSource = await this.getComponentSourceLoader();
 
-      return await loadComponentFromSource(
-        compiled.compiledCode,
-        appPath.replace(/\.mdx?$/, ".jsx"),
-        this.projectDir,
-        this.adapter,
-        {
-          projectId: this.projectId ?? this.projectDir,
-          projectSlug: this.projectSlug,
-          dev: this.mode === "development",
-          mode: this.environment,
-          moduleServerUrl: this.config?.dev?.moduleServerUrl,
-          moduleServerOrigin: this.requestUrl?.origin,
-          contentSourceId: this.contentSourceId,
-          reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
-          dependencyPinningCacheKey: this.dependencyPinningCacheKey,
-          dependencyPinningDependencies: this.dependencyPinningDependencies,
-          dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
-          reactPeers: this.reactPeers,
-          dependencyPinningSource: this.dependencyPinningSource,
-          serverExternalPackages: this.config?.build?.serverExternalPackages,
-          signal: this.signal,
-        },
-      );
-    } catch (error) {
-      throwIfAborted(this.signal);
-      logger.error("Failed to compile MDX app component:", error);
-      return null;
-    }
+    return await loadComponentFromSource(
+      compiled.compiledCode,
+      appPath.replace(/\.mdx?$/, ".jsx"),
+      this.projectDir,
+      this.adapter,
+      {
+        projectId: this.projectId ?? this.projectDir,
+        projectSlug: this.projectSlug,
+        dev: this.mode === "development",
+        mode: this.environment,
+        moduleServerUrl: this.config?.dev?.moduleServerUrl,
+        moduleServerOrigin: this.requestUrl?.origin,
+        contentSourceId: this.contentSourceId,
+        reactVersion: await awaitAbortable(this.getReactVersion(), this.signal),
+        dependencyPinningCacheKey: this.dependencyPinningCacheKey,
+        dependencyPinningDependencies: this.dependencyPinningDependencies,
+        dependencyPinningConfiguredVersions: this.dependencyPinningConfiguredVersions,
+        reactPeers: this.reactPeers,
+        dependencyPinningSource: this.dependencyPinningSource,
+        serverExternalPackages: this.config?.build?.serverExternalPackages,
+        signal: this.signal,
+      },
+    );
   }
 
   private async wrapWithReservedComponents(

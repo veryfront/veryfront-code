@@ -1,3 +1,7 @@
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -2339,4 +2343,107 @@ describe("StatOperations", () => {
       }
     });
   });
+});
+
+Deno.test("shared StatOperations build does not inherit a caller abort", async () => {
+  const controller = new AbortController();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let seen: AbortSignal | undefined;
+  const client = {
+    getRequestBranch: () => "main",
+    listPublishedFiles: async () => {
+      seen = resolveRequestSignal(undefined);
+      entered();
+      await gate;
+      seen?.throwIfAborted();
+      return [];
+    },
+    listAllFiles: async () => {
+      seen = resolveRequestSignal(undefined);
+      entered();
+      await gate;
+      seen?.throwIfAborted();
+      return [];
+    },
+  } as any;
+  const ops = new StatOperations(
+    client,
+    new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+    new PathNormalizer(),
+  );
+  const first = runWithAmbientAbortSignal(
+    controller.signal,
+    () => (ops as any).ensureIndexBuilt(undefined),
+  );
+  const checkedFirst = first.catch((error: unknown) => error);
+  await started;
+  const second = (ops as any).ensureIndexBuilt(undefined);
+  const checkedSecond = second.catch((error: unknown) => error);
+  controller.abort(new DOMException("caller deadline", "TimeoutError"));
+  release();
+  await checkedFirst;
+  const result = await checkedSecond;
+  assertEquals(result instanceof Error, false, "joiner must survive the first caller cancellation");
+  assertExists(seen);
+  assertEquals(seen === controller.signal, false);
+});
+
+Deno.test("cancelled API search propagates after a successful empty pattern", async () => {
+  const controller = new AbortController();
+  const reason = new DOMException("deadline", "TimeoutError");
+  let calls = 0;
+  const ops = createStatOps(createMockClient({
+    searchFiles: () => {
+      if (++calls === 1) return Promise.resolve([]);
+      controller.abort(reason);
+      return Promise.reject(reason);
+    },
+  }));
+  await assertRejects(
+    () =>
+      runWithAmbientAbortSignal(
+        controller.signal,
+        () => (ops as any).tryResolveViaApiSearch("about", undefined),
+      ),
+    DOMException,
+    "deadline",
+  );
+});
+
+Deno.test("StatOperations cancels physical listing when its last waiter aborts", async () => {
+  const caller = new AbortController();
+  let entered!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let physical: AbortSignal | undefined;
+  const list = () => {
+    physical = resolveRequestSignal(undefined);
+    entered();
+    return new Promise<never>((_resolve, reject) => {
+      physical?.addEventListener("abort", () => reject(physical?.reason as Error), { once: true });
+    });
+  };
+  const ops = new StatOperations(
+    { getRequestBranch: () => "main", listAllFiles: list, listPublishedFiles: list } as any,
+    new FileCache({ enabled: true, ttl: 1000, maxSize: 100 }),
+    new PathNormalizer(),
+  );
+  const pending = runWithAmbientAbortSignal(
+    caller.signal,
+    () => (ops as any).ensureIndexBuilt(undefined),
+  );
+  const rejected = pending.catch((error: unknown) => error);
+  await started;
+  caller.abort(new DOMException("deadline", "TimeoutError"));
+  await rejected;
+  assertExists(physical);
+  assertEquals(physical.aborted, true);
 });

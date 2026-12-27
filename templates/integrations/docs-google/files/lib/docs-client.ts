@@ -332,6 +332,7 @@ export const docsOAuthProvider = {
   scopes: [
     "https://www.googleapis.com/auth/documents",
     "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
   ],
   callbackPath: "/api/auth/docs-google/callback",
 };
@@ -352,6 +353,7 @@ export function createDocsClient(userId: string): {
     replaceText: string,
     matchCase?: boolean,
   ): Promise<BatchUpdateResponse>;
+  trashDocument(documentId: string): Promise<{ trashed: true; documentId: string }>;
   searchDocuments(query: string, maxResults?: number): Promise<DocumentFile[]>;
   extractText(document: Document): string;
   createDocumentWithContent(title: string, content: string): Promise<Document>;
@@ -457,6 +459,20 @@ export function createDocsClient(userId: string): {
     });
   }
 
+  async function trashDocument(documentId: string): Promise<{ trashed: true; documentId: string }> {
+    const file = await driveApiRequest<{ mimeType?: string }>(
+      `/files/${encodeURIComponent(documentId)}?fields=mimeType`,
+    );
+    if (file.mimeType !== "application/vnd.google-apps.document") {
+      throw new Error(`${documentId} is not a Google Docs document`);
+    }
+    await driveApiRequest(`/files/${encodeURIComponent(documentId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ trashed: true }),
+    });
+    return { trashed: true, documentId };
+  }
+
   function updateDocument(documentId: string, requests: Request[]): Promise<BatchUpdateResponse> {
     return docsApiRequest<BatchUpdateResponse>(`/documents/${documentId}:batchUpdate`, {
       method: "POST",
@@ -518,6 +534,7 @@ export function createDocsClient(userId: string): {
     insertText,
     deleteContent,
     replaceAllText,
+    trashDocument,
     searchDocuments,
     extractText,
     createDocumentWithContent,

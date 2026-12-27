@@ -43,11 +43,9 @@ Compounds (e.g. `Dialog`) expose their parts as named exports, such as `Dialog`,
 
 ## Composition rules
 
-Every primitive follows the same contract, so customising is predictable:
+Check each component's props and rendered structure in Storybook before styling it:
 
-- **One node per part.** A part renders exactly one element (or zero + context) -
-  there is never a hidden wrapper you can't reach. You compose structure from
-  parts plus your own elements.
+- **Parts may render several elements.** For example, `DialogContent` renders an overlay and panel. Its `className` applies to the panel.
 - **`className` targets that node.** Your classes merge onto the part's node
   (consumer classes appended last). No `xxxClassName` bags.
 - **`{...props}` spread through.** Any `data-*`, `aria-*`, `id`, `onClick`, etc.
@@ -63,8 +61,7 @@ Every primitive follows the same contract, so customising is predictable:
   </PopoverTrigger>;
   ```
 
-- **State is exposed as `data-*`, not boolean styling props.** Style with CSS/
-  Tailwind variants (`data-[state=open]:…`, `data-active`, `data-disabled`).
+- **State attributes vary by component.** Use the documented `data-*` or ARIA attributes. Do not assume every part has `data-state`; a dialog can unmount its content when closed.
 
 ## Theming
 

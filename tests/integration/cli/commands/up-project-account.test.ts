@@ -10,7 +10,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { createTestEnvironmentConfig } from "#veryfront/config/environment-config.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { parseUpArgs, upCommand } from "../../../../cli/commands/up/index.ts";
 import { resetInteractiveMode, setNonInteractive } from "../../../../cli/shared/interactive.ts";
 import { stripAnsi } from "../../../../cli/ui/ansi.ts";
@@ -48,6 +48,7 @@ const LIVE_OUTCOME: DeployProjectOutcome = {
     environmentId: "environment-1",
     url: "https://preview.example.test",
     urlVerification: "responded",
+    sourceMatch: "unavailable",
     protected: false,
     commitSha: null,
     sourceDigest: "sha256:x",

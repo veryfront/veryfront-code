@@ -81,6 +81,22 @@ The `DataContext` provides:
 | `params`  | `Record<string, string \| string[]>` | Route parameters (e.g. `{ slug: "hello" }`) |
 | `query`   | `URLSearchParams`                    | Query string parameters                     |
 | `url`     | `URL`                                | Parsed request URL                          |
+| `signal`  | `AbortSignal` (optional)             | Cancellation for this data load             |
+
+### Stop work when rendering ends early
+
+Pass `context.signal` to cancellable operations such as
+`fetch(url, { signal: context.signal })`. Both `getServerData` and
+`getStaticData` receive this signal. Script pages can use `context.signal`
+in their render and metadata functions. Script rendering has a 20-second
+deadline. RSC content-component module loading has a 40-second deadline.
+
+On a disconnect or deadline, Veryfront stops waiting for the result.
+Host code that ignores the signal can keep running. In an isolated worker,
+Veryfront can terminate the worker without running abort listeners.
+Background revalidation and shared work such as CSS compilation can finish
+and populate caches. Synchronous rendering with `renderToString` runs to
+completion.
 
 ## Set response headers and cookies
 
@@ -142,31 +158,27 @@ requests. Use it for content that does not depend on request headers, cookies,
 or request bodies:
 
 ```tsx
-// app/blog/[slug]/page.tsx
-const posts = [
-  { slug: "hello", title: "Hello" },
-  { slug: "workflow", title: "Workflow notes" },
-];
+// app/blog/page.tsx
+type Post = { slug: string; title: string };
 
-export async function getStaticData({ params }: { params: { slug: string } }) {
-  const post = posts.find((item) => item.slug === params.slug);
-  return { props: { post } };
+export async function getStaticData() {
+  const posts: Post[] = [
+    { slug: "hello", title: "Hello" },
+    { slug: "workflow", title: "Workflow notes" },
+  ];
+  return { props: { posts } };
 }
 
-export async function getStaticPaths() {
-  return {
-    paths: posts.map((p) => ({ params: { slug: p.slug } })),
-  };
-}
-
-export default function BlogPost({ post }: { post: { title: string } }) {
-  return <article>{post.title}</article>;
+export default function Blog({ posts }: { posts: Post[] }) {
+  return <ul>{posts.map((post) => <li key={post.slug}>{post.title}</li>)}</ul>;
 }
 ```
 
-For dynamic routes, pair `getStaticData` with `getStaticPaths` to tell the framework which pages to generate.
+The static build skips dynamic route segments such as `[slug]`. Exporting
+`getStaticPaths` does not generate those routes. Use a fixed route for static
+output, or serve dynamic routes at request time with `getServerData`.
 
-`getStaticData` receives `params` and `url`. It does not receive `request`,
+`getStaticData` receives `params`, `url`, and the optional `signal`. It does not receive `request`,
 request headers, cookies, a body, or a separate `query` property. Read query
 parameters from `url.searchParams`; the complete URL, including the query
 string, participates in static cache identity.
@@ -260,7 +272,7 @@ To restrict redirects to the current request origin and selected external
 origins, configure an allowlist:
 
 ```ts
-import { defineConfig } from "veryfront/config";
+import { defineConfig } from "veryfront";
 
 export default defineConfig({
   security: {

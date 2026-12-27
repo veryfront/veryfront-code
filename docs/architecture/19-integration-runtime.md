@@ -115,3 +115,14 @@ child; handler-local tool-list rewriting is not an authorization boundary.
 ## Related reference
 
 - [`veryfront/integrations`](../api-reference/veryfront/integrations.md)
+
+## Link-header pagination
+
+A list endpoint can declare `response.linkCursor: "cursor"`. The executors
+extract that query parameter from a bounded `rel="next"` Link targeting the
+same endpoint and return `{ data: [...], cursor: "..." }`. They expose the
+opaque token, never follow the provider URL, and keep the bare array on the
+last page. Undeclared, foreign, ambiguous and oversized links are ignored.
+
+Greenhouse Harvest v3 list tools use this contract. Send the returned `cursor`
+alone for subsequent pages; filters and `per_page` belong on the first request.

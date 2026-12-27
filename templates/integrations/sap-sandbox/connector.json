@@ -1,0 +1,125 @@
+{
+  "name": "sap-sandbox",
+  "displayName": "SAP S/4HANA Sandbox",
+  "icon": "sap.svg",
+  "description": "Read sample supplier invoices in the SAP Business Accelerator Hub sandbox",
+  "category": "finance",
+  "auth": {
+    "type": "api-key",
+    "keyName": "SAP_SANDBOX_API_KEY",
+    "headerName": "APIKey",
+    "docsUrl": "https://help.sap.com/docs/business-accelerator-hub/sap-business-accelerator-hub/trying-out-apis-in-sandbox-environment",
+    "requiredApis": [
+      {
+        "name": "SAP Business Accelerator Hub sandbox",
+        "enableUrl": "https://api.sap.com/api/API_SUPPLIERINVOICE_PROCESS_SRV/overview"
+      }
+    ]
+  },
+  "envVars": [
+    {
+      "name": "SAP_SANDBOX_API_KEY",
+      "description": "Personal SAP Business Accelerator Hub sandbox API key",
+      "required": true,
+      "sensitive": true,
+      "docsUrl": "https://help.sap.com/docs/business-accelerator-hub/sap-business-accelerator-hub/trying-out-apis-in-sandbox-environment"
+    }
+  ],
+  "tools": [
+    {
+      "id": "sap-sandbox__list_supplier_invoices",
+      "name": "List Supplier Invoices",
+      "description": "List sandbox supplier invoices",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice",
+        "params": {
+          "$filter": {
+            "type": "string",
+            "in": "query",
+            "description": "OData filter expression"
+          },
+          "$top": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum invoices to return",
+            "default": 25
+          },
+          "$orderby": {
+            "type": "string",
+            "in": "query",
+            "description": "OData ordering expression",
+            "default": "PostingDate desc"
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    },
+    {
+      "id": "sap-sandbox__get_supplier_invoice",
+      "name": "Get Supplier Invoice",
+      "description": "Get sandbox supplier invoice",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://sandbox.api.sap.com/s4hanacloud/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')",
+        "params": {
+          "supplierInvoice": {
+            "type": "string",
+            "in": "path",
+            "description": "SAP supplier invoice number",
+            "required": true
+          },
+          "fiscalYear": {
+            "type": "string",
+            "in": "path",
+            "description": "Fiscal year",
+            "required": true
+          },
+          "$format": {
+            "type": "string",
+            "in": "query",
+            "description": "Response format",
+            "default": "json"
+          }
+        }
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "id": "review_samples",
+      "title": "Review sample invoices",
+      "prompt": "List five sample supplier invoices in the SAP sandbox and show their fiscal years and amounts.",
+      "category": "finance"
+    }
+  ],
+  "setupGuide": {
+    "title": "SAP S/4HANA Sandbox setup",
+    "steps": [
+      {
+        "step": 1,
+        "title": "Get a sandbox key",
+        "description": "Sign in to SAP Business Accelerator Hub. Open the Supplier Invoice API and select Show API Key.",
+        "url": "https://api.sap.com/api/API_SUPPLIERINVOICE_PROCESS_SRV/overview"
+      },
+      {
+        "step": 2,
+        "title": "Configure the sandbox",
+        "description": "Set SAP_SANDBOX_API_KEY to your personal API key. The connector sends the key in the APIKey header to sandbox.api.sap.com."
+      },
+      {
+        "step": 3,
+        "title": "Verify access",
+        "description": "Run List Supplier Invoices to read sample invoices. This connector only supports reads."
+      }
+    ],
+    "documentation": "https://help.sap.com/docs/business-accelerator-hub/sap-business-accelerator-hub/trying-out-apis-in-sandbox-environment"
+  }
+}

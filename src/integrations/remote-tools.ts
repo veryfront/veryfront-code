@@ -1,3 +1,7 @@
+import {
+  readRegisteredMcpServer,
+  registeredToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { forEachPrivateArray } from "#veryfront/security/private-array.ts";
 import { privateTextTrim } from "#veryfront/security/private-text.ts";
 /**
@@ -14,6 +18,8 @@ import { privateTextTrim } from "#veryfront/security/private-text.ts";
  */
 
 import { getApiBaseUrlEnv, getApiTokenEnv } from "#veryfront/config/env.ts";
+import { claimWorkerHelperReader } from "#veryfront/agent/runtime/worker-helper-credential.ts";
+import { resolveIntegrationCallToken } from "./verified-integration-helper-context.ts";
 import { getEnvironmentConfig } from "#veryfront/config/environment-config.ts";
 import {
   requireHostPrivateApiHttps,
@@ -41,6 +47,8 @@ import {
 } from "#veryfront/schemas/json-value.ts";
 import { logger } from "#veryfront/utils";
 import { resolveStudioOrigin } from "./studio-origin.ts";
+import { getActiveCodeToolCallEventWriter } from "#veryfront/runtime/code-tool-call-writer.ts";
+import { createCodeToolCallRecorder } from "./code-tool-call-events.ts";
 import {
   hasProjectIdentityControlCharacters,
   isCanonicalProjectSlug,
@@ -90,6 +98,7 @@ import {
 // ---------------------------------------------------------------------------
 
 interface RemoteToolDefinition {
+  registeredMcpServer?: ToolDefinition["registeredMcpServer"];
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -256,6 +265,15 @@ function snapshotToolExecutionContext(
 // Per-request token resolution
 // ---------------------------------------------------------------------------
 
+const resolveWorkerHelper = claimWorkerHelperReader("integrations");
+
+/**
+ * Which credential a framework integration request carries. `run` is the exact run
+ * credential project tools also receive; both helper kinds narrow it away from project
+ * code, and `host` is a single-project runtime's own credential.
+ */
+type IntegrationRequestCredentialKind = "run" | "worker-helper" | "scoped-helper" | "host";
+
 /**
  * Resolve the API token for the active runtime mode.
  * Proxy mode requires a valid request-scoped project token. Single-project
@@ -263,25 +281,37 @@ function snapshotToolExecutionContext(
  */
 function resolveRequestAuth(
   context: RemoteIntegrationExecutionContext,
-): { baseUrl: string; token: string | undefined } {
+): {
+  baseUrl: string;
+  token: string | undefined;
+  credentialKind?: IntegrationRequestCredentialKind;
+} {
+  const requestContext = context.hasExplicitCredential ? null : getRuntimeRequestContext();
   const baseUrl = getApiBaseUrlEnv();
-  if (context.hasExplicitCredential) {
-    return {
-      baseUrl,
-      token: isValidApiToken(context.authToken) ? context.authToken : undefined,
-    };
+  if (context.hasExplicitCredential || requestContext) {
+    const credential = context.hasExplicitCredential ? context.authToken : requestContext?.token;
+    if (!isValidApiToken(credential)) return { baseUrl, token: undefined };
+    const helper = resolveWorkerHelper(credential);
+    if (helper) return { ...helper, credentialKind: "worker-helper" };
+    const token = resolveIntegrationCallToken(credential);
+    const credentialKind: IntegrationRequestCredentialKind = token === credential
+      ? "run"
+      : "scoped-helper";
+    if (context.hasExplicitCredential) return { baseUrl, token, credentialKind };
+    // The request may carry the runtime's own host credential rather than a run
+    // credential, which is what sends it over the host-private API origin.
+    if (token === getHostSecret("VERYFRONT_API_TOKEN")) {
+      return {
+        baseUrl: requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl()),
+        token,
+        credentialKind: "host",
+      };
+    }
+    return { baseUrl, token, credentialKind };
   }
-
-  const requestContext = getRuntimeRequestContext();
-  if (requestContext) {
-    const token = isValidApiToken(requestContext.token) ? requestContext.token : undefined;
-    return {
-      baseUrl: token !== undefined && token === getHostSecret("VERYFRONT_API_TOKEN")
-        ? requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl())
-        : baseUrl,
-      token,
-    };
-  }
+  // A connected worker keeps its invocation token out of project tool contexts.
+  const worker = resolveWorkerHelper(undefined);
+  if (worker) return { ...worker, credentialKind: "worker-helper" };
   if (getEnvironmentConfig().proxyMode) return { baseUrl, token: undefined };
 
   // Single-project runtimes may also authenticate from a stored
@@ -294,13 +324,78 @@ function resolveRequestAuth(
   // An unusable exported value (blank, or otherwise not a valid token) must not
   // shadow the stored credential, so the snapshot only wins when it is valid.
   const environmentToken = getApiTokenEnv();
-  if (isValidApiToken(environmentToken)) return { baseUrl, token: environmentToken };
+  if (isValidApiToken(environmentToken)) {
+    return { baseUrl, token: environmentToken, credentialKind: "host" };
+  }
 
   const hostToken = getHostEnv("VERYFRONT_API_TOKEN");
   if (!isValidApiToken(hostToken)) return { baseUrl, token: undefined };
   return {
     baseUrl: requireHostPrivateApiHttps(resolveHostOwnedApiBaseUrl()),
     token: hostToken,
+    credentialKind: "host",
+  };
+}
+
+/**
+ * A receipt for the credential class one framework integration request carried, so
+ * runtime credential isolation stays readable on a live deployment
+ * (veryfront-issue-inbox#4019). Only the class and the request target are recorded;
+ * no credential value is ever logged.
+ *
+ * A narrowed credential is the isolation receipt, so it is readable without debug
+ * logging. The run credential keeps a debug receipt, so a request that fell back is
+ * still distinguishable from a request that was never made.
+ *
+ * Dispatch is marked from the transport's hook and recorded once the request settles,
+ * at most once: a receipt then counts requests that went out, not credentials that
+ * were selected. A cached discovery, a rejected argument snapshot and a pre-send
+ * origin failure send nothing, and a retried discovery is still one discovery.
+ *
+ * A cancelled request records nothing. The dev connection check runs a discovery that
+ * shutdown may interrupt, and every diagnostic on that path stays silent once the
+ * signal is aborted; a receipt is not the line that breaks that silence.
+ *
+ * The field is `requestAuthority`, not `credential`: log redaction masks every key
+ * containing `credential`, which would hide the class the receipt exists to report.
+ *
+ * The receipt is built from object literals only, and emitting it never changes the
+ * request: the logger facade forwards its arguments with an array spread, so project
+ * code that replaced the array iterator would otherwise turn a receipt into a failed
+ * discovery. A dropped receipt is the safe outcome; a broken integration call is not.
+ */
+function createIntegrationRequestCredentialReceipt(
+  credentialKind: IntegrationRequestCredentialKind | undefined,
+  phase: "discovery" | "call",
+  target: { projectSlug: string | undefined; integration: string | undefined },
+  abortSignal: AbortSignal | undefined,
+): { markDispatched: () => void; record: () => void } {
+  let dispatched = false;
+  let recorded = false;
+  return {
+    markDispatched: () => {
+      dispatched = true;
+    },
+    record: () => {
+      if (credentialKind === undefined || !dispatched || recorded) return;
+      recorded = true;
+      const receipt = {
+        requestAuthority: credentialKind,
+        phase,
+        ...(target.projectSlug === undefined ? {} : { projectSlug: target.projectSlug }),
+        ...(target.integration === undefined ? {} : { integration: target.integration }),
+      };
+      try {
+        if (abortSignal?.aborted) return;
+        if (credentialKind === "scoped-helper" || credentialKind === "worker-helper") {
+          logger.info("Framework integration request used a scoped helper credential", receipt);
+          return;
+        }
+        logger.debug("Framework integration request used its own runtime credential", receipt);
+      } catch {
+        // A hostile global replaced something the logger reaches; keep serving the request.
+      }
+    },
   };
 }
 
@@ -454,11 +549,13 @@ function parseRemoteToolDefinition(value: unknown): RemoteToolDefinition | undef
     return undefined;
   }
 
+  const registeredMcpServer = readRegisteredMcpServer(value);
   const discovery = readToolDiscoveryMetadata(value);
   return {
     name: value.name,
     description: value.description,
     inputSchema: schemaSnapshot.value,
+    ...(registeredMcpServer ? { registeredMcpServer } : {}),
     ...(discovery ? { discovery } : {}),
   };
 }
@@ -498,7 +595,7 @@ function snapshotRemoteToolArguments(
 function serializeCallRequest(
   args: Record<string, unknown>,
   context: RemoteIntegrationExecutionContext,
-): string {
+): { serialized: string; argumentsJson: string } {
   for (
     const [label, value] of [
       ["run id", context.runId],
@@ -523,8 +620,9 @@ function serializeCallRequest(
     }
   }
 
+  const snapshot = snapshotRemoteToolArguments(args);
   const body = {
-    arguments: snapshotRemoteToolArguments(args),
+    arguments: snapshot,
     ...(context.runId !== undefined ? { run_id: context.runId } : {}),
     ...(context.agentId !== undefined ? { agent_id: context.agentId } : {}),
   };
@@ -534,7 +632,7 @@ function serializeCallRequest(
       `Integration tool call request exceeds the ${MAX_INTEGRATION_CALL_REQUEST_BYTES}-byte limit`,
     );
   }
-  return serialized;
+  return { serialized, argumentsJson: JSON.stringify(snapshot) };
 }
 
 async function fetchToolListAttempt(
@@ -542,6 +640,7 @@ async function fetchToolListAttempt(
   token: string,
   projectSlug: string | undefined,
   signal: AbortSignal,
+  onRequestDispatched: () => void,
 ): Promise<RemoteToolDefinition[]> {
   const response = await dispatchIntegrationApiRequest({
     requestUrl: toolListUrl,
@@ -549,7 +648,10 @@ async function fetchToolListAttempt(
     projectSlug,
     signal,
     method: "GET",
+    onRequestDispatched,
   });
+  // A response proves the request was sent, whatever transport answered it.
+  onRequestDispatched();
 
   if (!response.ok) {
     // Throw so callers can distinguish a fetch failure from "no remote tools
@@ -588,6 +690,7 @@ async function fetchToolList(
   token: string,
   projectSlug: string | undefined,
   context: RemoteIntegrationExecutionContext,
+  onRequestDispatched: () => void,
 ): Promise<RemoteToolDefinition[]> {
   return await retryWithBackoff(
     async (signal) => {
@@ -595,7 +698,13 @@ async function fetchToolList(
         throw new Error("Integration tool discovery retry signal is unavailable");
       }
       try {
-        return await fetchToolListAttempt(toolListUrl, token, projectSlug, signal);
+        return await fetchToolListAttempt(
+          toolListUrl,
+          token,
+          projectSlug,
+          signal,
+          onRequestDispatched,
+        );
       } catch (error) {
         context.abortSignal?.throwIfAborted();
         if (signal.aborted && error === signal.reason) {
@@ -638,11 +747,12 @@ async function discoverRemoteIntegrationToolCatalog(
   token: string,
   projectSlug: string | undefined,
   context: RemoteIntegrationExecutionContext,
+  onRequestDispatched: () => void,
 ): Promise<RemoteIntegrationToolCatalogResult> {
   try {
     return {
       status: "ok",
-      tools: await fetchToolList(toolListUrl, token, projectSlug, context),
+      tools: await fetchToolList(toolListUrl, token, projectSlug, context, onRequestDispatched),
     };
   } catch (err) {
     context.abortSignal?.throwIfAborted();
@@ -673,6 +783,7 @@ function getRemoteIntegrationToolCatalog(
   token: string,
   projectSlug: string | undefined,
   context: RemoteIntegrationExecutionContext,
+  onRequestDispatched: () => void,
 ): Promise<RemoteIntegrationToolCatalogResult> {
   const scope = getRemoteIntegrationToolDiscoveryScope();
   const cached = scope?.entry;
@@ -681,10 +792,17 @@ function getRemoteIntegrationToolCatalog(
     cached.token === token &&
     cached.projectSlug === projectSlug
   ) {
+    // A cached catalog sends nothing, so it records no credential receipt.
     return cached.result;
   }
 
-  const result = discoverRemoteIntegrationToolCatalog(toolListUrl, token, projectSlug, context);
+  const result = discoverRemoteIntegrationToolCatalog(
+    toolListUrl,
+    token,
+    projectSlug,
+    context,
+    onRequestDispatched,
+  );
   if (scope) {
     const entry: RemoteIntegrationToolDiscoveryCacheEntry = {
       toolListUrl,
@@ -787,7 +905,7 @@ function readSafeRefusalReason(
 const API_CAPABILITY_PATTERN = /\brequires (project(?:\.[a-z][a-z_]{0,63}){2,3})\b/;
 
 /**
- * The capability the API's own refusal names, read from its Problem `detail`. Only a
+ * The capability the API's own refusal names, read from its Problem or native condition `detail`. Only a
  * capability name matching {@link API_CAPABILITY_PATTERN} is taken; no other text of
  * the detail reaches the message.
  */
@@ -797,23 +915,23 @@ function readRefusedCapability(apiProblem: unknown): string | undefined {
 }
 
 /**
- * The message when the API itself refused the run's token (401 or 403 on the call): the
+ * The message when the API itself refused the run's token (401 or 403, including native tool errors): the
  * integration was never called, so the provider is not named as the one that refused.
  */
 function apiTokenRefusalMessage(
   displayName: string,
   toolId: string,
-  provenance: { httpStatus: number; apiProblem?: unknown },
+  provenance: { status: number; apiProblem?: unknown },
 ): string {
   const lead =
     `The Veryfront API refused this workflow run's token for ${toolId} (${displayName}); ` +
     `${displayName} was not called`;
-  if (provenance.httpStatus === 401) return `${lead}: the API answered 401`;
+  if (provenance.status === 401) return `${lead}: the API answered 401`;
   const capability = readRefusedCapability(provenance.apiProblem);
   if (capability === undefined) {
     const slug = readIntegrationHttpProblem(provenance.apiProblem)?.slug;
     return `${lead}: the token lacks a permission this call needs (the API answered ${
-      slug ?? provenance.httpStatus
+      slug ?? provenance.status
     })`;
   }
   return `${lead}: the token lacks ${capability}. The person or key that started the run, ` +
@@ -889,7 +1007,7 @@ async function refuseIntegrationToolCall(
   context: RemoteIntegrationExecutionContext,
   /** Where the status may come from: the API's own HTTP refusal, or the call's
    * `_meta.condition` after validation. A payload's own fields never set it.
-   * `apiProblem` is the API's own non-2xx body, parsed. `rawPayloads` are the
+   * `apiProblem` is the API's own non-2xx body or native condition. `rawPayloads` are the
    * payloads as the API sent them, before decoding. */
   provenance: {
     httpStatus?: number;
@@ -912,13 +1030,29 @@ async function refuseIntegrationToolCall(
   ]);
   const reportedStatus = provenance.httpStatus ?? provenance.conditionStatus;
   const { httpStatus } = provenance;
+  // The integration API can refuse before calling the provider and still answer HTTP 200
+  // with an MCP error. Only its registered auth conditions identify that refusal.
+  let apiTokenStatus: number | undefined;
+  if (provenance.conditionSlug === undefined) {
+    apiTokenStatus = httpStatus;
+  } else if (
+    provenance.conditionSlug === "authorization-denied" && provenance.conditionStatus === 403
+  ) {
+    apiTokenStatus = 403;
+  } else if (
+    provenance.conditionSlug === "authentication-required" && provenance.conditionStatus === 401
+  ) {
+    apiTokenStatus = 401;
+  }
   if (
-    authentication === undefined && provenance.conditionSlug === undefined &&
-    (httpStatus === 401 || httpStatus === 403)
+    authentication === undefined && (apiTokenStatus === 401 || apiTokenStatus === 403)
   ) {
     throw INTEGRATION_TOOL_CALL_REFUSED.create({
-      message: apiTokenRefusalMessage(displayName, toolId, { ...provenance, httpStatus }),
-      status: httpStatus,
+      message: apiTokenRefusalMessage(displayName, toolId, {
+        status: apiTokenStatus,
+        apiProblem: provenance.apiProblem,
+      }),
+      status: apiTokenStatus,
     });
   }
   let reason: string;
@@ -969,31 +1103,53 @@ async function callRemoteTool(
   toolId: string,
   args: Record<string, unknown>,
   context: RemoteIntegrationExecutionContext,
+  credentialKind: IntegrationRequestCredentialKind | undefined,
+  onArguments?: (argumentsJson: string) => void,
+  catalogApproval = false,
 ): Promise<unknown> {
   const requestScope = createIntegrationRequestSignalScope(context.abortSignal);
   let dispatched = false;
+  // Recorded once the request has settled, so a cancelled call stays silent.
+  let credentialReceipt: ReturnType<typeof createIntegrationRequestCredentialReceipt> | undefined;
   try {
-    const serializedBody = serializeCallRequest(args, context);
+    const { serialized: serializedBody, argumentsJson } = serializeCallRequest(args, context);
+    // The arguments recorded on the run are the ones sent, read once from their snapshot.
+    // Recording is queued, never awaited here, so it cannot spend the request's deadline.
+    onArguments?.(argumentsJson);
     const projectSlug = resolveRequestProjectSlug(context);
+    credentialReceipt = createIntegrationRequestCredentialReceipt(
+      credentialKind,
+      "call",
+      { projectSlug, integration },
+      context.abortSignal,
+    );
     const resolveRequestUrl = createVeryfrontApiRequestUrlResolver(baseUrl);
     const remoteToolName = `${integration}__${toolId}`;
+    const approvedCall = registeredToolCall(remoteToolName);
     const requestUrl = resolveRequestUrl(
       `/integration-tools/${encodeURIComponent(remoteToolName)}/run`,
     );
-    const response = await dispatchIntegrationApiRequest({
+    const request = {
       requestUrl,
       token,
       serializedBody,
       projectSlug,
       signal: requestScope.signal,
-      // Set only once the transport sends: an origin, DNS or other pre-send
-      // failure never ran the tool, so the step may retry it.
       onRequestDispatched: () => {
         dispatched = true;
+        credentialReceipt?.markDispatched();
       },
-    });
+    };
+    const response = catalogApproval
+      ? await (await import("#veryfront/agent/hosted/child-run-event-writer-token.ts"))
+        .dispatchApprovedIntegrationCall(remoteToolName, request)
+      : await dispatchIntegrationApiRequest({
+        ...request,
+        ...(approvedCall ? { registeredToolCall: approvedCall } : {}),
+      });
     // A response proves the request was sent, whatever transport answered it.
     dispatched = true;
+    credentialReceipt?.markDispatched();
 
     if (!response.ok) {
       const { text } = await readResponseTextPrefix(
@@ -1031,19 +1187,22 @@ async function callRemoteTool(
     const result = resultSnapshot.value;
 
     const decoded = decodeRemoteToolResult(result);
-    const condition = isRecord(result) && isRecord(result._meta)
-      ? readRemoteFailureCondition(result._meta.condition)
+    const rawCondition = isRecord(result) && isRecord(result._meta)
+      ? result._meta.condition
       : undefined;
+    const condition = readRemoteFailureCondition(rawCondition);
     return isRecord(result) && result.isError === true
       ? await refuseIntegrationToolCall(integration, toolId, decoded, context, {
         conditionStatus: condition?.status,
         conditionSlug: condition?.slug,
+        apiProblem: rawCondition,
         rawPayloads: rawToolErrorPayloads(result, decoded),
       })
       : decoded;
   } catch (error) {
     throw await fenceDispatchedCallFailure(error, dispatched, integration, toolId, context);
   } finally {
+    credentialReceipt?.record();
     requestScope.dispose();
   }
 }
@@ -1126,19 +1285,27 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
 ): Promise<RemoteIntegrationToolDiscoveryResult> {
   const requestContext = snapshotToolExecutionContext(context, false);
   requestContext.abortSignal?.throwIfAborted();
-  const { baseUrl, token } = resolveRequestAuth(requestContext);
+  const { baseUrl, token, credentialKind } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) return { status: "ok", tools: [] };
 
   try {
     // No query parameters: the API then returns the complete list in one response.
     const toolListUrl = createVeryfrontApiRequestUrlResolver(baseUrl)("/integration-tools");
     const projectSlug = resolveRequestProjectSlug(requestContext);
+    const credentialReceipt = createIntegrationRequestCredentialReceipt(
+      credentialKind,
+      "discovery",
+      { projectSlug, integration: undefined },
+      requestContext.abortSignal,
+    );
     const catalog = await getRemoteIntegrationToolCatalog(
       toolListUrl,
       token,
       projectSlug,
       requestContext,
+      credentialReceipt.markDispatched,
     );
+    credentialReceipt.record();
     if (catalog.status === "unavailable") return catalog;
     options?.onCatalogDiscovered?.();
 
@@ -1156,6 +1323,7 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
         parameters: def.inputSchema && Object.keys(def.inputSchema).length > 0
           ? def.inputSchema
           : { type: "object", properties: {} },
+        ...(def.registeredMcpServer ? { registeredMcpServer: def.registeredMcpServer } : {}),
         ...(def.discovery ? { discovery: def.discovery } : {}),
       })),
     };
@@ -1193,7 +1361,9 @@ export function isRemoteIntegrationTool(toolName: string): boolean {
 
 /**
  * Run a remote integration tool via the API.
- * Called by the agent runtime when a tool isn't found in the local registry.
+ * Called by workflow and task code. When that code runs inside a run that
+ * records its tool calls, the call is recorded on the run as a tool call with
+ * its arguments and result; recording never changes the call's outcome.
  * The request, response, and caller-supplied cancellation signal remain
  * bounded for the complete network and response-body lifecycle.
  */
@@ -1201,6 +1371,36 @@ export async function runRemoteIntegrationTool(
   toolName: string,
   args: Record<string, unknown>,
   context?: ToolExecutionContext,
+): Promise<unknown> {
+  const write = typeof toolName === "string" && toolName.length > 0 &&
+      toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH
+    ? getActiveCodeToolCallEventWriter()
+    : undefined;
+  if (!write) return await runRemoteIntegrationToolForAgent(toolName, args, context);
+  // The recorder only queues its writes. The call starts in this same turn, so it
+  // snapshots its arguments and context before anything awaits, as it does unrecorded.
+  const recorder = createCodeToolCallRecorder(write, toolName);
+  let result: unknown;
+  try {
+    result = await runRemoteIntegrationToolForAgent(toolName, args, context, recorder.arguments);
+  } catch (error) {
+    await recorder.fail(error);
+    throw error;
+  }
+  await recorder.settle(result);
+  return result;
+}
+
+/**
+ * Run a remote integration tool via the API without recording it on the run.
+ * The agent runtime calls this: its own stream already records each tool call.
+ */
+export async function runRemoteIntegrationToolForAgent(
+  toolName: string,
+  args: Record<string, unknown>,
+  context?: ToolExecutionContext,
+  onArguments?: (argumentsJson: string) => void,
+  catalogApproval = false,
 ): Promise<unknown> {
   const requestContext = snapshotToolExecutionContext(context, true);
   requestContext.abortSignal?.throwIfAborted();
@@ -1230,7 +1430,7 @@ export async function runRemoteIntegrationTool(
     throw new Error(`Tool "${toolName}" is not allowed by the source integration policy`);
   }
 
-  const { baseUrl, token } = resolveRequestAuth(requestContext);
+  const { baseUrl, token, credentialKind } = resolveRequestAuth(requestContext);
   if (!baseUrl || !token) {
     if (requestContext.throwOnRefusal) {
       const { integrationDisplayName } = await import("./unconnected.ts");
@@ -1253,6 +1453,9 @@ export async function runRemoteIntegrationTool(
     identity.toolId,
     args,
     requestContext,
+    credentialKind,
+    onArguments,
+    catalogApproval,
   );
 }
 

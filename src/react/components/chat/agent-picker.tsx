@@ -152,7 +152,7 @@ function AgentPickerTrigger(
         data-invalid={invalid || undefined}
         className={cn(
           "flex w-full items-center gap-2.5 rounded-md border border-[var(--input-border)] bg-[var(--input-bg)] h-[50px] px-3 text-base text-[var(--foreground)]",
-          "data-[invalid=true]:border-[var(--status-error)]",
+          "data-[invalid=true]:border-[var(--status-error-graphic)]",
           className,
         )}
       >

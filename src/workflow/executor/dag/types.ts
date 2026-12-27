@@ -33,6 +33,10 @@ export interface ExecutionScope {
    * correlation and recovery persistence must both use it.
    */
   rootRunId: string;
+  /** One-based attempt of the nearest enclosing composite with a retry policy. */
+  traceAttempt?: number;
+  /** Zero-based iteration of the nearest enclosing loop. */
+  traceIteration?: number;
   /** Run id handed to step execution for run-scoped hooks. */
   executionRunId: string;
   /** Stable composite ancestry, including actual loop iteration identity. */

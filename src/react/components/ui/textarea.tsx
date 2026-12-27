@@ -17,7 +17,8 @@ const textareaVariants = cva(
     "disabled:cursor-not-allowed disabled:opacity-50",
     "resize-none",
     "rounded-md bg-[var(--input-bg)] border border-[var(--background)] dark:border-transparent",
-    "data-[invalid=true]:border-[var(--status-error)]",
+    // The 3:1 graphic hue - see `input.tsx`.
+    "data-[invalid=true]:border-[var(--status-error-graphic)]",
   ],
   {
     variants: {

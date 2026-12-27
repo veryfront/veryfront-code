@@ -6,6 +6,8 @@ import {
 import { agentRegistry, registerAgent } from "../../agent/composition/index.ts";
 import { ensureError } from "#veryfront/errors";
 import type { DiscoveryResult, FileDiscoveryContext } from "../types.ts";
+import { DiscoveryUnavailableError } from "../types.ts";
+import { recordAgentSource } from "../agent-sources.ts";
 import { trackAgentPath } from "../discovery-utils.ts";
 import {
   discoveryFileExists,
@@ -17,6 +19,7 @@ import {
   registerAgentColocatedSkills,
   registerAgentColocatedTools,
   sanitizeCapabilityNamespace,
+  type SkillDiscoveryTarget,
 } from "../agent-scoped-capabilities.ts";
 
 const MARKDOWN_AGENT_FILE_PATTERN = /^[A-Za-z0-9._-]+\.md$/;
@@ -71,15 +74,46 @@ async function getDirectoryAgentCandidate(
 /** Tracks sanitized capability namespaces to the agent that owns them. */
 type CapabilityNamespaceOwners = Map<string, string>;
 
+/** What skills-only discovery has already met in one project. */
+export interface SeenMarkdownAgents {
+  agentIds: Set<string>;
+  namespaceOwners: CapabilityNamespaceOwners;
+}
+
+/**
+ * Reserves an agent's capability namespace. Two distinct agent ids can sanitize
+ * to the same provider-safe namespace (e.g. "a.b" and "a_b" -> "a_b"), which
+ * would collide owned capability ids; that is reported and refused instead of
+ * silently overwriting.
+ */
+function claimCapabilityNamespace(
+  agentId: string,
+  rootPath: string,
+  result: SkillDiscoveryTarget,
+  namespaceOwners: CapabilityNamespaceOwners,
+): boolean {
+  const namespace = sanitizeCapabilityNamespace(agentId);
+  const existingOwner = namespaceOwners.get(namespace);
+  if (existingOwner !== undefined && existingOwner !== agentId) {
+    result.errors.push({
+      file: rootPath,
+      error: ensureError(
+        `Agent "${agentId}" shares the sanitized capability namespace ` +
+          `"${namespace}" with agent "${existingOwner}". Rename one to avoid ` +
+          `colliding colocated tool/skill ids.`,
+      ),
+    });
+    return false;
+  }
+  namespaceOwners.set(namespace, agentId);
+  return true;
+}
+
 /**
  * Registers a directory agent's colocated capabilities. This is PURE
  * REGISTRATION — binding (`skills:` / `tools:` selectors) happens at
  * invocation time via the owner-aware resolvers, identically for flat and
  * directory agents.
- *
- * Two distinct agent ids can sanitize to the same provider-safe namespace
- * (e.g. "a.b" and "a_b" -> "a_b"), which would collide owned capability ids;
- * detected and reported instead of silently overwriting.
  */
 async function registerColocatedCapabilities(
   definition: RuntimeAgentMarkdownDefinition,
@@ -88,26 +122,21 @@ async function registerColocatedCapabilities(
   context: FileDiscoveryContext,
   namespaceOwners: CapabilityNamespaceOwners,
 ): Promise<void> {
-  const namespace = sanitizeCapabilityNamespace(definition.id);
-  const existingOwner = namespaceOwners.get(namespace);
-  if (existingOwner !== undefined && existingOwner !== definition.id) {
-    result.errors.push({
-      file: rootPath,
-      error: ensureError(
-        `Agent "${definition.id}" shares the sanitized capability namespace ` +
-          `"${namespace}" with agent "${existingOwner}". Rename one to avoid ` +
-          `colliding colocated tool/skill ids.`,
-      ),
-    });
-    return;
-  }
-  namespaceOwners.set(namespace, definition.id);
+  if (!claimCapabilityNamespace(definition.id, rootPath, result, namespaceOwners)) return;
 
   // Skills and tools live in disjoint subtrees; register them concurrently.
   await Promise.all([
     registerAgentColocatedSkills({ agentId: definition.id, rootPath, context, result }),
     registerAgentColocatedTools({ agentId: definition.id, rootPath, context, result }),
   ]);
+}
+
+function duplicateAgentError(agentId: string): Error {
+  return ensureError(
+    `Duplicate agent id "${agentId}". An agent with this id was already ` +
+      `discovered (e.g. both a flat "${agentId}.md" and a "${agentId}/" ` +
+      `directory exist); keeping the first.`,
+  );
 }
 
 async function registerMarkdownAgent(
@@ -119,14 +148,7 @@ async function registerMarkdownAgent(
   namespaceOwners: CapabilityNamespaceOwners,
 ): Promise<void> {
   if (result.agents.has(definition.id)) {
-    result.errors.push({
-      file,
-      error: ensureError(
-        `Duplicate agent id "${definition.id}". An agent with this id was already ` +
-          `discovered (e.g. both a flat "${definition.id}.md" and a "${definition.id}/" ` +
-          `directory exist); keeping the first.`,
-      ),
-    });
+    result.errors.push({ file, error: duplicateAgentError(definition.id) });
     return;
   }
 
@@ -141,6 +163,7 @@ async function registerMarkdownAgent(
   registerAgent(definition.id, runtimeAgent);
   trackAgentPath(definition.id, file);
   result.agents.set(definition.id, runtimeAgent);
+  recordAgentSource(result, definition.id, file, context.baseDir ?? "");
 }
 
 async function discoverMarkdownAgentCandidate(
@@ -163,7 +186,23 @@ async function discoverMarkdownAgentCandidate(
       namespaceOwners,
     );
   } catch (error) {
+    if (error instanceof DiscoveryUnavailableError) throw error;
     result.errors.push({ file: candidate.file, error: ensureError(error) });
+  }
+}
+
+async function* listMarkdownAgentCandidates(
+  dir: string,
+  context: FileDiscoveryContext,
+): AsyncGenerator<MarkdownAgentCandidate> {
+  const entries = (await listDiscoveryDirectoryEntries(dir, context)).sort((left, right) =>
+    left.name.localeCompare(right.name)
+  );
+  for (const entry of entries) {
+    let candidate: MarkdownAgentCandidate | null = null;
+    if (entry.isDirectory) candidate = await getDirectoryAgentCandidate(dir, entry.name, context);
+    else if (entry.isFile) candidate = getFlatAgentCandidate(dir, entry.name);
+    if (candidate) yield candidate;
   }
 }
 
@@ -184,23 +223,46 @@ export async function discoverRuntimeAgentMarkdownDefinitions(
   result: DiscoveryResult,
   context: FileDiscoveryContext,
 ): Promise<void> {
-  const entries = (await listDiscoveryDirectoryEntries(dir, context)).sort((left, right) =>
-    left.name.localeCompare(right.name)
-  );
   const namespaceOwners: CapabilityNamespaceOwners = new Map();
-
-  for (const entry of entries) {
-    const candidate = entry.isDirectory
-      ? await getDirectoryAgentCandidate(dir, entry.name, context)
-      : entry.isFile
-      ? getFlatAgentCandidate(dir, entry.name)
-      : null;
-
-    if (!candidate) {
-      continue;
-    }
-
+  for await (const candidate of listMarkdownAgentCandidates(dir, context)) {
     await discoverMarkdownAgentCandidate(candidate, result, context, namespaceOwners);
+  }
+}
+
+/**
+ * Registers only the skills colocated with a directory's markdown agents.
+ *
+ * Reads markdown and nothing else: colocated tools are not loaded and the
+ * agents themselves are not registered. `seen` spans every agent directory of
+ * the project: the first definition of an id, and the first claim of a
+ * capability namespace, wins.
+ */
+export async function discoverRuntimeAgentMarkdownSkills(
+  dir: string,
+  result: SkillDiscoveryTarget,
+  context: FileDiscoveryContext,
+  seen: SeenMarkdownAgents,
+): Promise<void> {
+  for await (const { id, file, rootPath } of listMarkdownAgentCandidates(dir, context)) {
+    try {
+      const definition = parseRuntimeAgentMarkdownDefinition({
+        id,
+        content: await readDiscoveryTextFile(file, context),
+      });
+      if (seen.agentIds.has(definition.id)) {
+        result.errors.push({ file, error: duplicateAgentError(definition.id) });
+        continue;
+      }
+      seen.agentIds.add(definition.id);
+      if (
+        rootPath && claimCapabilityNamespace(definition.id, rootPath, result, seen.namespaceOwners)
+      ) {
+        await registerAgentColocatedSkills({ agentId: definition.id, rootPath, context, result });
+      }
+    } catch (error) {
+      if (error instanceof DiscoveryUnavailableError) throw error;
+      result.errors.push({ file, error: ensureError(error) });
+    }
   }
 }
 

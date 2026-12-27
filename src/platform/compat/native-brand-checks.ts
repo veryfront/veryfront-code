@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { isBun, isDeno, isNode } from "./runtime.ts";
 
 export interface NativeBrandChecks {
@@ -94,7 +95,7 @@ const headersHas = typeof Headers === "function"
   ? readOwnDataFunction(Headers.prototype, "has")
   : undefined;
 const requestUrlGet = typeof Request === "function"
-  ? getOwnPropertyDescriptor(Request.prototype, "url")?.get
+  ? (resolveInheritedGetter(Request.prototype, "url"))
   : undefined;
 const responseStatusGet = typeof Response === "function"
   ? getOwnPropertyDescriptor(Response.prototype, "status")?.get

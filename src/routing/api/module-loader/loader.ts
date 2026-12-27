@@ -1,3 +1,8 @@
+import {
+  createApiImportRejection,
+  isApiImportRejection,
+  wrapApiBuildError,
+} from "#veryfront/errors/api-import-rejection.ts";
 import type { CSSImportReference } from "#veryfront/modules/react-loader/css-import-collector.ts";
 import {
   computeCodeHash,
@@ -23,11 +28,8 @@ import {
   isPackageInstalled,
 } from "./dependency-store-plugin.ts";
 import { getDependencyStore } from "#veryfront/transforms/dependency-store/index.ts";
-import {
-  BUNDLED_FRAMEWORK_SPECIFIERS,
-  createIsolatedPageEntrySource,
-  createWorkerRenderPlugin,
-} from "./worker-render-plugin.ts";
+import { createIsolatedPageEntrySource } from "./isolated-page-entry.ts";
+import { BUNDLED_FRAMEWORK_SPECIFIERS, createWorkerRenderPlugin } from "./worker-render-plugin.ts";
 import {
   isSeparator,
   redactedErrorMessage,
@@ -73,6 +75,7 @@ import {
   NODE_BUILTINS,
   readProjectDependencies,
   resolveEsmUserDependencies,
+  rewriteCompiledBinaryVeryfrontImports,
   rewriteExternalImports,
 } from "./external-import-rewriter.ts";
 import {
@@ -170,12 +173,7 @@ export function loadHandlerModule(options: LoadHostModuleOptions): Promise<APIRo
           `Failed to load API handler ${projectModuleLabel(modulePath, projectDir)}:`,
           { reason: errorMsg },
         );
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to load API handler: ${errorMsg}`,
-          }),
-        );
+        throw wrapApiBuildError(`Failed to load API handler: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -229,6 +227,15 @@ export function prepareRenderModule(
     .then((module) => Object.freeze({ module, stylesheets: Object.freeze(stylesheets) }));
 }
 
+/**
+ * Build one component without layouts, such as a custom 404 page, for
+ * rendering in its project worker. Its stylesheets are not reported, so an
+ * unchanged component is built once per source snapshot.
+ */
+export function prepareComponentModule(options: LoadModuleOptions): Promise<PreparedWorkerModule> {
+  return prepareWorkerModule(options, "component");
+}
+
 /** A page render module and the stylesheets its module graph imports. */
 export interface PreparedRenderModule {
   readonly module: PreparedWorkerModule;
@@ -246,12 +253,14 @@ const PREPARED_MODULE_LABELS = {
   route: "API handler",
   data: "data module",
   render: "page render module",
+  component: "component render module",
 } as const;
 
 const PREPARED_MODULE_SPANS = {
   route: "api.prepareHandlerModule",
   data: "api.prepareDataModule",
   render: "api.prepareRenderModule",
+  component: "api.prepareComponentModule",
 } as const;
 
 function prepareWorkerModule(
@@ -290,8 +299,9 @@ function prepareWorkerModule(
               allowHostTypeScriptConfigReads: false,
               frameworkLinkage: "worker",
               inertComponentImports: kind === "data",
-              workerRender: kind === "render",
+              workerRender: kind === "render" || kind === "component",
               ...(kind === "render" ? { renderLayoutPaths, renderStylesheets } : {}),
+              ...(kind === "component" ? { renderLayoutPaths } : {}),
             }),
         );
         const bytes = new TextEncoder().encode(source);
@@ -313,12 +323,7 @@ function prepareWorkerModule(
           }: ${errorMsg}`,
           { reason: errorMsg },
         );
-        throw toError(
-          createError({
-            type: "api",
-            message: `Failed to prepare isolated ${label}: ${errorMsg}`,
-          }),
-        );
+        throw wrapApiBuildError(`Failed to prepare isolated ${label}: ${errorMsg}`, error);
       }
     },
     { "api.modulePath": options.modulePath, "api.projectDir": options.projectDir },
@@ -912,12 +917,7 @@ function inspectDirectMappedTarget(
   // An import map can hide a restricted runtime module behind an ordinary alias.
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(target)) {
     // Walk the mapped target so its graph is validated, but bundle: a direct
@@ -1452,7 +1452,12 @@ function createImportMapPlugin(options: {
           // a mapping onto a restricted runtime module must fail here.
           const restrictedReason = restrictedRuntimeModuleReason(resolvedPath);
           if (restrictedReason !== null) {
-            return { errors: [{ text: restrictedReason }] };
+            return {
+              errors: [{
+                text: restrictedReason,
+                detail: createApiImportRejection(restrictedReason),
+              }],
+            };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1462,7 +1467,7 @@ function createImportMapPlugin(options: {
             validateModuleSpecifierHosts([resolvedPath], allowedHosts);
           } catch (error) {
             const text = error instanceof Error ? error.message : String(error);
-            return { errors: [{ text }] };
+            return { errors: [{ text, detail: isApiImportRejection(error) ? error : undefined }] };
           }
           return { path: resolvedPath, external: true };
         }
@@ -1583,7 +1588,12 @@ function createNamespaceOnLoadHandler(options: {
         `Failed to load ${errorLabel}: ${projectModuleLabel(args.path, projectDir)}`,
         { reason: msg },
       );
-      return { errors: [{ text: `Failed to load: ${msg}` }] };
+      return {
+        errors: [{
+          text: `Failed to load: ${msg}`,
+          detail: isApiImportRejection(error) ? error : undefined,
+        }],
+      };
     }
   });
 }
@@ -1974,12 +1984,8 @@ async function validateBundledLocalWorkerEntries(options: {
     });
   }
   if (scan.localWorkerSpecifiers.length > 0) {
-    throw toError(
-      createError({
-        type: "api",
-        message:
-          "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
-      }),
+    throw createApiImportRejection(
+      "[API] handler build failed: local Worker modules are mutable after validation and cannot be started safely from an API route.",
     );
   }
 }
@@ -2081,12 +2087,7 @@ function validatedWorkerImportTarget(options: {
   const { originalSpecifier, target, filePath, projectDir, allowedHosts } = options;
   const restrictedReason = restrictedRuntimeModuleReason(target);
   if (restrictedReason !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${restrictedReason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${restrictedReason}.`);
   }
   if (pathHelper.isAbsolute(modulePathOfSpecifier(target))) {
     return resolveContainedLocalModule(projectDir, filePath, target);
@@ -2098,22 +2099,14 @@ function validatedWorkerImportTarget(options: {
 }
 
 function rejectRemoteWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker remote import cannot be validated transitively: ${specifier}`,
   );
 }
 
 function rejectUnvalidatedWorkerImport(specifier: string): never {
-  throw toError(
-    createError({
-      type: "api",
-      message:
-        `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
-    }),
+  throw createApiImportRejection(
+    `[API] handler build failed: Worker import cannot be validated against the remote import allow-list: ${specifier}`,
   );
 }
 
@@ -2309,7 +2302,10 @@ function createProjectBoundaryPlugin(
           }
           const message = error instanceof Error ? error.message : String(error);
           return {
-            errors: [{ text: `Failed to read authorized import: ${message}` }],
+            errors: [{
+              text: `Failed to read authorized import: ${message}`,
+              detail: isApiImportRejection(error) ? error : undefined,
+            }],
           };
         }
       });
@@ -2334,6 +2330,7 @@ function testPattern(pattern: RegExp, text: string): boolean {
 }
 
 interface BuildMessage {
+  detail?: unknown;
   text?: string;
   location?: { file?: string; line?: number; column?: number } | null;
 }
@@ -2362,14 +2359,13 @@ export function buildFailure(
       // esbuild columns are zero-based; editors count from one.
       `${first?.location?.line}:${(first?.location?.column ?? 0) + 1}: `
     : "";
-  return toError(
-    createError({
-      type: "api",
-      message: `[API] handler build failed: ${where}${
-        redactFreeText(first?.text || "unknown error")
-      }`,
-    }),
-  );
+  const text = first?.text ?? "";
+  const message = `[API] handler build failed: ${where}${
+    redactFreeText(text.length > 0 ? text : "unknown error")
+  }`;
+  return errors.length > 0 && errors.every((error) => isApiImportRejection(error.detail))
+    ? createApiImportRejection(message)
+    : toError(createError({ type: "api", message }));
 }
 
 async function loadAndTranspileModule(options: ModuleLoadOptions): Promise<APIRoute> {
@@ -2753,7 +2749,7 @@ function buildTranspiledModuleSourceUncached(options: {
       logger.debug(`transpiled size ${js.length} bytes`);
 
       return await rewriteExternalImports(js, projectDir, sourceSnapshot, userDeps, {
-        frameworkLinkage,
+        frameworkLinkage: frameworkLinkage === "host" ? "defer" : frameworkLinkage,
       });
     },
     { "api.modulePath": options.modulePath, "api.projectDir": projectDir },
@@ -2985,6 +2981,13 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   ]);
 }
 
+function reusedBuildKind(
+  options: { workerRender?: boolean; inertComponentImports?: boolean },
+): "component" | "data" | "route" {
+  if (options.workerRender) return "component";
+  return options.inertComponentImports ? "data" : "route";
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  */
@@ -2994,15 +2997,16 @@ function buildTranspiledModuleSource(
   // A render build also reports its stylesheets through `renderStylesheets`,
   // and resolved decorator options come from outside the source snapshot, so
   // neither is described by the reuse key.
-  const reusable = !options.workerRender && options.renderLayoutPaths === undefined &&
-    options.resolvedDecoratorOptions === undefined;
+  const reusable = options.renderStylesheets === undefined &&
+    options.resolvedDecoratorOptions === undefined &&
+    (options.renderLayoutPaths?.length ?? 0) === 0;
   const scope = reusable
     ? [
       buildProjectKey(options.projectDir),
       pathHelper.resolve(options.projectDir),
       pathHelper.resolve(options.modulePath),
       options.frameworkLinkage,
-      options.inertComponentImports ? "data" : "route",
+      reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
     ]
@@ -3175,42 +3179,18 @@ async function importModuleFromCode(
   const tempDir = await fs.makeTempDir({ prefix: "vf-api-" });
   const tempFile = pathHelper.join(tempDir, "handler.mjs");
 
-  const transformedCode = code;
-
-  // In compiled Deno binaries, external modules loaded from temp files cannot
-  // resolve "veryfront" since the source is embedded in the binary's virtual FS.
-  // Write runtime shims: a root shim for `from "veryfront"` and per-subpath shims
-  // for `from "veryfront/xxx"` (e.g., middleware, workflow, tool).
-  if (isDeno && isCompiledBinary()) {
-    // Register the real public root module, then generate its shim from the
-    // namespace exports. This keeps compiled-binary routes aligned with the
-    // source barrel as exports are added or removed.
-    await registerVfModules(new Set([""]));
-    await fs.writeTextFile(
-      pathHelper.join(tempDir, "_vf_runtime.mjs"),
-      generateSubpathShim(""),
-    );
-
-    // Discover which veryfront/* subpaths the user code imports, register the
-    // real modules on globalThis, and write per-subpath shim files.
-    const subpaths = extractSubpathsFromCode(transformedCode);
-    if (subpaths.size > 0) {
-      await registerVfModules(subpaths);
-
-      for (const subpath of subpaths) {
-        const shimName = `_vf_${subpath.replace(/\//g, "_")}.mjs`;
-        const shimCode = generateSubpathShim(subpath);
-        await fs.writeTextFile(pathHelper.join(tempDir, shimName), shimCode);
+  try {
+    let transformedCode = code;
+    if (isDeno && isCompiledBinary()) {
+      const shims = new Map<string, string>();
+      transformedCode = await rewriteCompiledBinaryVeryfrontImports(code, shims);
+      await registerVfModules(shims.keys());
+      for (const [specifier, file] of shims) {
+        await fs.writeTextFile(pathHelper.join(tempDir, file), generateSubpathShim(specifier));
       }
     }
 
-    // Note: user npm dependencies are externalized and loaded at runtime via
-    // a custom CJS loader (see generateCompiledBinaryRequireShim), no shims needed.
-  }
-
-  await fs.writeTextFile(tempFile, transformedCode);
-
-  try {
+    await fs.writeTextFile(tempFile, transformedCode);
     return await import(`file://${tempFile}?v=${Date.now()}`);
   } catch (e: unknown) {
     // The message, not the stack: its frames name host-absolute paths.
@@ -3241,34 +3221,15 @@ function extractAPIRouteHandlers(module: unknown): APIRoute | null {
 }
 
 /**
- * Extract veryfront subpath references from transpiled code.
- * After rewriteExternalImports, subpath imports look like `./_vf_<name>.mjs`.
- */
-function extractSubpathsFromCode(code: string): Set<string> {
-  const subpaths = new Set<string>();
-
-  // Match _vf_<subpath>.mjs patterns (but not _vf_runtime.mjs which is the root)
-  const re = /_vf_([a-zA-Z0-9_]+)\.mjs/g;
-  let match;
-  while ((match = re.exec(code)) !== null) {
-    const shimName = match[1] ?? "";
-    if (shimName && shimName !== "runtime") {
-      subpaths.add(shimName.replace(/_/g, "/"));
-    }
-  }
-
-  return subpaths;
-}
-
-/**
  * Register veryfront modules on globalThis so per-subpath shims can delegate.
  * Imports are from embedded source (works in compiled binaries).
  */
-async function registerVfModules(subpaths: Set<string>): Promise<void> {
-  const modules = ((globalThis as Record<string, unknown>).__vfModules ?? {}) as Record<
-    string,
-    Record<string, unknown>
-  >;
+async function registerVfModules(specifiers: Iterable<string>): Promise<void> {
+  const globals = globalThis as typeof globalThis & {
+    __vfModules?: Record<string, Record<string, unknown>>;
+  };
+  globals.__vfModules ??= {};
+  const modules = globals.__vfModules;
 
   // __VERYFRONT_MODULES__ is populated by the discovery transpiler via hash
   // imports (#veryfront/...) which resolve correctly in compiled binaries.
@@ -3277,50 +3238,44 @@ async function registerVfModules(subpaths: Set<string>): Promise<void> {
     | Record<string, Record<string, unknown>>
     | undefined;
 
-  for (const subpath of subpaths) {
-    const moduleKey = subpath || "veryfront";
-    if (modules[moduleKey]) continue;
-
-    const specifier = subpath ? `veryfront/${subpath}` : "veryfront";
+  for (const specifier of specifiers) {
+    if (modules[specifier]) continue;
 
     const fromDiscovery = discoveryModules?.[specifier];
     if (fromDiscovery) {
-      modules[moduleKey] = fromDiscovery;
+      modules[specifier] = fromDiscovery;
       logger.debug(`[API] Registered module ${specifier} from discovery globals`);
       continue;
     }
 
     try {
-      modules[moduleKey] = await import(specifier) as Record<string, unknown>;
+      modules[specifier] = await import(specifier) as Record<string, unknown>;
       logger.debug(`[API] Registered module ${specifier} on globalThis`);
     } catch (e) {
       logger.warn(`[API] Failed to register ${specifier}: ${e}`);
     }
   }
-
-  (globalThis as Record<string, unknown>).__vfModules = modules;
 }
 
 /**
  * Generate an ESM shim for a specific veryfront subpath.
  * Named exports are discovered from the registered module.
  */
-function generateSubpathShim(subpath: string): string {
+function generateSubpathShim(specifier: string): string {
   const modules = (globalThis as Record<string, unknown>).__vfModules as
     | Record<string, Record<string, unknown>>
     | undefined;
-  const moduleKey = subpath || "veryfront";
-  const specifier = subpath ? `veryfront/${subpath}` : "veryfront";
-  const mod = modules?.[moduleKey];
+  const mod = modules?.[specifier];
 
   if (!mod) {
-    return `throw new Error("${specifier} runtime not registered in compiled binary context");`;
+    return `throw new Error(${
+      JSON.stringify(specifier + " runtime not registered in compiled binary context")
+    });`;
   }
 
   const exportNames = Object.keys(mod).filter((k) => k !== "default" && k !== "__esModule");
   const lines: string[] = [
-    `// Auto-generated shim for ${specifier}`,
-    `const _mod = globalThis.__vfModules["${moduleKey}"];`,
+    `const _mod = globalThis.__vfModules[${JSON.stringify(specifier)}];`,
   ];
 
   for (const name of exportNames) {

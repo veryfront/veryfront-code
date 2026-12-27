@@ -1,3 +1,4 @@
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import type { Tool, ToolExecutionContext } from "../../tool/types.ts";
@@ -8,6 +9,10 @@ import { type AgentToolInput, getAgentToolInputSchema } from "../schemas/index.t
 import { AGENT_DELEGATE_TOOL_PREFIX, isProviderSafeDelegateId } from "./agent-delegation-names.ts";
 import { markRuntimeLocalTool, markSkillDelegationOverridesUnsupported } from "./local-tool.ts";
 import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
+import {
+  CHILD_TASK_DESCRIPTION_HINT,
+  resolveChildTaskDescription,
+} from "../child-run/task-description.ts";
 
 export { AGENT_DELEGATE_TOOL_PREFIX, isProviderSafeDelegateId };
 
@@ -49,7 +54,7 @@ const getInvokeAgentInputSchema = defineSchema((v) =>
       // Local providers cannot compile the nonblank regex into a sampling grammar.
       .refine((value: string) => /\S/.test(value), "agent_id must not be blank")
       .describe("Built-in child agent type or user-defined agent id."),
-    description: v.string().describe("3-5 word task summary"),
+    description: v.string().optional().describe(CHILD_TASK_DESCRIPTION_HINT),
     prompt: v.string().describe("Detailed instructions for the task"),
     context: v.record(v.string(), getJsonValueSchema()).default({}).describe(
       "Structured data payload containing facts, records, ids, decisions, and values the child must act on.",
@@ -120,7 +125,7 @@ export function createInvokeAgentTool(input: CreateInvokeAgentToolInput = {}): T
           });
         }
 
-        return agentAsTool(target, toolInput.description, {
+        return agentAsTool(target, resolveChildTaskDescription(toolInput), {
           toolName: CANONICAL_INVOKE_AGENT_TOOL_ID,
           publishChildStream: true,
           toolInput,
@@ -146,8 +151,13 @@ export type BuildAgentDelegateToolsInput = {
   executeDelegate?: DelegateAgentExecutor;
 };
 
+const MAX_LOCAL_DELEGATION_DEPTH = 8;
+// Index zero is always the coordinator, even when its ID is unknown.
+const localDelegatePath = createPrivateAsyncLocalStorage<readonly (string | undefined)[]>();
+
 function createLazyDelegateTool(
   delegateId: string,
+  selfId: string | undefined,
   resolveAgent: DelegateAgentResolver,
   executeDelegate?: DelegateAgentExecutor,
 ): Tool {
@@ -176,7 +186,27 @@ function createLazyDelegateTool(
         });
       }
 
-      return agentAsTool(target, `Delegate to ${delegateId}`).execute(input, context);
+      // Each sibling inherits the same parent path and extends its own copy.
+      const path = localDelegatePath.getStore() ?? [selfId];
+      if (path.includes(delegateId)) {
+        return Promise.resolve({
+          text: `Delegation cycle detected for agent "${delegateId}".`,
+          toolCalls: 0,
+          status: "error",
+        });
+      }
+      if (path.length - 1 >= MAX_LOCAL_DELEGATION_DEPTH) {
+        return Promise.resolve({
+          text:
+            `Local delegation depth limit exceeded: maximum depth is ${MAX_LOCAL_DELEGATION_DEPTH}.`,
+          toolCalls: 0,
+          status: "error",
+        });
+      }
+      return localDelegatePath.run(
+        [...path, delegateId],
+        () => agentAsTool(target, `Delegate to ${delegateId}`).execute(input, context),
+      );
     },
   });
   markFrameworkTool(frameworkDelegateTools, tool);
@@ -194,9 +224,10 @@ function createLazyDelegateTool(
  * Returns an empty map when `delegates` is empty — i.e. an agent with no
  * `delegates` runs with no orchestration.
  *
- * Each delegated call has its own maxSteps budget. Validated stateful turns
- * reject cyclic queue dependencies before waiting; hosted invocation metadata
- * also enforces a depth cap. Keep delegate graphs acyclic.
+ * Each delegated call has its own maxSteps budget. Local delegate tools reject
+ * cycles and allow up to eight nested calls per branch. Hosted executors enforce
+ * their own depth limit through invocation metadata. Stateful turns also reject
+ * cyclic queue dependencies before waiting.
  */
 export function buildAgentDelegateTools(
   input: BuildAgentDelegateToolsInput,
@@ -218,6 +249,7 @@ export function buildAgentDelegateTools(
     seen.add(id);
     tools[`${AGENT_DELEGATE_TOOL_PREFIX}${id}`] = createLazyDelegateTool(
       id,
+      input.selfId,
       resolveAgent,
       input.executeDelegate,
     );

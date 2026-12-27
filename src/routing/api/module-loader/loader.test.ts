@@ -1,5 +1,6 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { validateHTTPImports } from "./http-validator.ts";
 import {
   assert,
   assertEquals,
@@ -27,7 +28,10 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareComponentModule,
+  prepareDataModule,
   prepareHandlerModule,
+  prepareRenderModule,
   readDenoImportMap,
   resolveEsmUserDependencies,
   rewriteCompiledBinaryUserDependencyImports,
@@ -57,6 +61,10 @@ import {
   LogLevel,
   setLogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { LoadModuleOptions } from "./types.ts";
@@ -1320,6 +1328,25 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       assertEquals(second.sha256, first.sha256);
     });
 
+    it("builds a component once, apart from the same file's route build", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-component" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const route = await prepareHandlerModule(options);
+      const first = await prepareComponentModule(options);
+      const readsAfterFirst = reads(modulePath);
+      const second = await prepareComponentModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+      assertEquals(route.sha256 === first.sha256, false);
+    });
+
     it("shares one build between concurrent requests for the same module", async () => {
       __clearTranspiledModuleSourceCacheForTests();
       const projectDir = await makeTempDir();
@@ -2314,7 +2341,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertMatch(rewritten, /from "file:\/\/.*node_modules\/my-lib\/dist\/index\.js" with/);
   });
 
-  it("rewrites compiled-binary veryfront root and subpath imports to local shims", () => {
+  it("links static imports to local shims and lazy imports to embedded modules", async () => {
     const source = [
       'import { defineConfig } from "veryfront";',
       'const runtime = import("veryfront");',
@@ -2322,12 +2349,17 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       'const tool = import("veryfront/tool");',
     ].join("\n");
 
-    const rewritten = rewriteCompiledBinaryVeryfrontImports(source);
+    const rewritten = await rewriteCompiledBinaryVeryfrontImports(source);
 
-    assertMatch(rewritten, /from "\.\/_vf_runtime\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_runtime\.mjs"\)/);
-    assertMatch(rewritten, /from "\.\/_vf_agent\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_tool\.mjs"\)/);
+    assertEquals(
+      rewritten,
+      [
+        'import { defineConfig } from "./_vf_runtime.mjs";',
+        `const runtime = import("${import.meta.resolve("veryfront")}");`,
+        'import { createAgent } from "./_vf_agent.mjs";',
+        `const tool = import("${import.meta.resolve("veryfront/tool")}");`,
+      ].join("\n"),
+    );
   });
 
   it("leaves compiled-binary CommonJS dependency imports to the native-require bundle", () => {
@@ -5911,6 +5943,121 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         "helpedx",
         `the raw ${suffix} suffix must survive after the encoded path segment is decoded`,
       );
+    }
+  });
+
+  // A build the remote import allow-list refuses is a user fault: the user still
+  // gets the VeryfrontError[api] with its remediation text, but it must not be
+  // captured as a server error. Nested here so these bundler-backed cases share
+  // the suite's sanitizer settings and its pool/bundler teardown rather than
+  // adding opt-outs of their own.
+  describe("isolated module rejection reporting", () => {
+    it("captures parser failures and generic or mixed diagnostics despite rejection-like text", async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const refusal = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = (acc, key) => acc[key];`,
+            [],
+          )
+        );
+        const parserFailure = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = 1;`,
+            [],
+            { analyze: () => Promise.resolve(null) },
+          )
+        );
+        const diagnostic = { text: (refusal as Error).message, detail: refusal };
+        const pure = buildFailure([diagnostic], "/project", "/project");
+        captureApplicationError(pure, { boundary: "api.modulePath" });
+        assertEquals(captures, []);
+        const generic = buildFailure([{ text: diagnostic.text }], "/project", "/project");
+        const mixed = buildFailure(
+          [diagnostic, { text: "storage unavailable" }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [parserFailure, generic, mixed]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault));
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          [
+            `export const getServerData = (acc: Record<string, unknown>, key: string) => acc[key];`,
+            `export default function Page() { return null; }`,
+          ].join("\n"),
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () =>
+              prepare({
+                projectDir,
+                modulePath,
+                adapter,
+                config: undefined,
+              }),
+            Error,
+            "Use a Map, or a literal key",
+          );
+          assertEquals((error as Error).name, "VeryfrontError[api]");
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "a deliberate allow-list rejection is a user fault");
+
+          const serverFailure = new Error("storage unavailable");
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile() {
+                throw serverFailure;
+              },
+            },
+          };
+          const fault = await assertRejects(() =>
+            prepare({
+              projectDir,
+              modulePath,
+              adapter: brokenAdapter,
+              config: undefined,
+            })
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
     }
   });
 });

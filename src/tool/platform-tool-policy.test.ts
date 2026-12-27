@@ -1,4 +1,7 @@
-import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
+import {
+  isCanonicalFileMutationTool,
+  isToolAllowedBySourcePolicy,
+} from "./platform-tool-policy.ts";
 import { markTrustedPlatformSource } from "./platform-source-provenance.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import type { RemoteToolSource } from "./types.ts";
@@ -41,4 +44,21 @@ describe("isToolAllowedBySourcePolicy", () => {
     assertEquals(isToolAllowedBySourcePolicy("gmail__send", denyAll!), false);
     assertEquals(isToolAllowedBySourcePolicy("local_tool", denyAll!), true);
   });
+});
+
+describe("isCanonicalFileMutationTool", () => {
+  for (
+    const [previous, current] of [
+      ["update_project_file_draft", "upsert_file_draft"],
+      ["delete_project_file_draft", "delete_file_draft"],
+      ["publish_project_files", "commit_files"],
+    ] as const
+  ) {
+    it(`routes ${current} like ${previous}`, () => {
+      for (const name of [previous, current]) {
+        assertEquals(isCanonicalFileMutationTool(name), true);
+        assertEquals(isCanonicalFileMutationTool(`veryfront__${name}`), true);
+      }
+    });
+  }
 });

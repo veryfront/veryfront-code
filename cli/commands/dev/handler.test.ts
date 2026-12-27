@@ -246,3 +246,14 @@ describe("dev --no-sync", () => {
     assertEquals(noSync(["dev"], { VERYFRONT_DEV_NO_SYNC: "" }), false);
   });
 });
+
+describe("headless model selection", () => {
+  it("accepts either choice without consuming a value and rejects conflicting choices", () => {
+    for (const flag of ["--cloud", "--no-cloud"]) {
+      const result = parseDevArgs(parseCliArgs(["dev", flag]));
+      assertEquals(result.success && result.data.cloud, flag === "--cloud");
+      assertEquals(result.success, true);
+    }
+    assertEquals(parseDevArgs(parseCliArgs(["dev", "--cloud", "--no-cloud"])).success, false);
+  });
+});

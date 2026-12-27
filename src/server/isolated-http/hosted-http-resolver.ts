@@ -17,10 +17,10 @@ import type {
   HostedHttpIngressOptions,
   HostedHttpRequestAuthority,
 } from "#veryfront/server/isolated-http/hosted-http-ingress.ts";
+import { buildAuthorizedHttpInput, isHttpSourceToken } from "./authorized-http-input.ts";
 
 const PROJECT_LOOKUP_TIMEOUT_MS = 5_000;
 const PROJECT_RESPONSE_MAX_BYTES = 64 * 1024;
-const MAX_SOURCE_TOKEN_CHARS = 8192;
 const MAX_SOURCE_RECORDS = 4096;
 const MAX_SOURCE_RECORD_BYTES = 16 * 1024;
 const DEFAULT_PREPARE_TIMEOUT_MS = 60_000;
@@ -549,7 +549,7 @@ export function createHostedHttpResolver(
     // resolution that finishes late cannot pass for a newer authorization.
     const requestedAt = Date.now();
     const token = authority.sourceToken;
-    if (typeof token !== "string" || !token || token.length > MAX_SOURCE_TOKEN_CHARS) {
+    if (!isHttpSourceToken(token)) {
       throw refuse("A source credential is required");
     }
     if (!isProjectBoundServiceCredential(token, authority.projectId, serviceAccountId)) {
@@ -605,34 +605,16 @@ export function createHostedHttpResolver(
     const configurationId = await deriveConfigurationId(configurationKey, identity, variables);
     signal.throwIfAborted();
 
-    const owner = { scopeKind: "project" as const, projectId: identity.projectId };
-    const source = { type: "release" as const, releaseId: identity.releaseId };
-    const now = Date.now();
     return {
-      session: {
-        ...session,
-        expectedImage: image,
-        request: {
-          allocationId: crypto.randomUUID(),
-          invocationId: crypto.randomUUID(),
-          owner,
-          source,
-          executionProfile: "http" as const,
-          requestedAt,
-          prepareDeadlineAt: now + prepareMs,
-          hardDeadlineAt: now + hardMs,
-        },
-      },
-      installation: {
-        version: 1 as const,
-        mode: "http" as const,
-        owner,
-        source,
-        root: "project" as const,
-        environmentId: identity.environmentId,
-        configurationId,
-      },
-      configuration: { ...identity, configurationId, variables },
+      ...buildAuthorizedHttpInput({
+        binding: identity,
+        image,
+        configuration: { ...identity, configurationId, variables },
+        session,
+        requestedAt,
+        prepareMs,
+        lifetimeMs: hardMs,
+      }),
       projectTracing,
     };
   }

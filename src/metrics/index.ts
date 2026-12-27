@@ -19,9 +19,18 @@ import {
   type Histogram,
   type ObservableGauge,
 } from "#veryfront/observability";
+import {
+  type ExecutorMetricKind,
+  type ExecutorMetricSample,
+  getExecutorMetricsSink,
+} from "./executor-sink.ts";
 import { getGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
 import { getRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
-import { getEnv, getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  getEnv,
+  getHostApiOriginExcludingEnvFile,
+  getHostEnv,
+} from "#veryfront/platform/compat/process.ts";
 import { getDenoRuntime } from "#veryfront/platform/compat/runtime.ts";
 import {
   getTrustedProjectEnvIdentity,
@@ -407,7 +416,9 @@ function resolveOtlpMetricsUrl(): string | null {
 
 function resolveInternalMetricsUrl(): string | null {
   if (readHostEnv("OTEL_METRICS_ENABLED") !== "true") return null;
-  const apiBaseUrl = readHostEnv("VERYFRONT_API_BASE_URL") ?? readHostEnv("VERYFRONT_API_URL");
+  // The same origin as the other internal requests: the internal one when the host names it.
+  const apiBaseUrl = getHostApiOriginExcludingEnvFile("VERYFRONT_API_INTERNAL_URL") ??
+    readHostEnv("VERYFRONT_API_BASE_URL") ?? readHostEnv("VERYFRONT_API_URL");
   const username = readHostEnv("VERYFRONT_API_INTERNAL_USER");
   const password = readHostEnv("VERYFRONT_API_INTERNAL_PASS");
   if (!apiBaseUrl || !username || !password) return null;
@@ -499,11 +510,15 @@ function resolveDirectCapacityScope(): string {
 // makes the sample the project's too.
 function hasTenantMetricsScope(): boolean {
   const context = getRuntimeRequestContext();
-  return getTrustedProjectEnvIdentity() !== undefined || isProjectEnvActive() ||
+  return getExecutorMetricsSink() !== undefined || getTrustedProjectEnvIdentity() !== undefined ||
+    isProjectEnvActive() ||
     (nonEmptyIdentity(context?.projectId) ?? nonEmptyIdentity(context?.projectSlug)) !== undefined;
 }
 
 function resolveDirectMetricsTarget(): DirectMetricsTarget | null {
+  // An executor never exports directly, even when project configuration names an endpoint:
+  // the host admits, attributes and bounds every sample it sends.
+  if (getExecutorMetricsSink() !== undefined) return null;
   const projectOtlpUrl = resolveProjectOtlpMetricsUrl();
   if (isDedicatedRuntime() && projectOtlpUrl) {
     return {
@@ -1289,6 +1304,35 @@ function isReservedProjectMetric(name: string): boolean {
   return true;
 }
 
+// An executor pod has no export target and no internal credential, so its
+// samples go to the host over the run's channel. The host files them under the
+// admitted run's project and applies the name, label and series limits again.
+function sendViaExecutorSink(
+  kind: ExecutorMetricKind,
+  name: string,
+  value: number,
+  attributes: Record<string, AttributeValue>,
+): boolean {
+  const sink = getExecutorMetricsSink();
+  if (sink === undefined) return false;
+  const own: ExecutorMetricSample["attributes"] = apply(objectCreate, Object, [null]);
+  const entries = apply(objectEntries, Object, [attributes]) as Array<[string, AttributeValue]>;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry === undefined) continue;
+    const attribute = entry[1];
+    if (
+      typeof attribute === "string" || typeof attribute === "number" ||
+      typeof attribute === "boolean"
+    ) {
+      if (apply(arrayIncludes, PROJECT_LABEL_KEYS, [entry[0]])) continue;
+      apply(objectDefineProperty, Object, [own, entry[0], dataPropertyDescriptor(attribute)]);
+    }
+  }
+  sink({ kind, name, value, attributes: own });
+  return true;
+}
+
 export function counter(
   name: string,
   value = 1,
@@ -1298,6 +1342,7 @@ export function counter(
   if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
+    if (sendViaExecutorSink("counter", name, value, normalizedAttributes)) return;
     getCounter(name, options)?.add(value, normalizedAttributes);
     return;
   }
@@ -1313,6 +1358,7 @@ export function histogram(
   if (isReservedProjectMetric(name)) return;
   const normalizedAttributes = normalizeAttributes(attributes);
   if (resolveDirectMetricsTarget() === null) {
+    if (sendViaExecutorSink("histogram", name, value, normalizedAttributes)) return;
     getHistogram(name, options)?.record(value, normalizedAttributes);
     return;
   }
@@ -1331,6 +1377,7 @@ export function gauge(
     enqueueDirectMetric("gauge", name, value, normalizedAttributes);
     return;
   }
+  if (sendViaExecutorSink("gauge", name, value, normalizedAttributes)) return;
   const target = getGauge(name, options);
   if (!target) return;
 

@@ -4,7 +4,7 @@ import { it } from "#veryfront/testing/bdd.ts";
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { trace } from "veryfront/observability";
-import { createHostedHttpBroker } from "veryfront/server/http-broker";
+import { createHostedHttpBroker } from "veryfront/internal/server/http-broker";
 import { createHostedExecutorSession } from "#veryfront/agent/hosted/executor-session.ts";
 import { resolveProjectTraceConfig } from "#veryfront/server/project-env/telemetry-config.ts";
 import {

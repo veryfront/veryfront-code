@@ -1,3 +1,5 @@
+import { SOURCE_SNAPSHOT_HEADER } from "#veryfront/platform/adapters/fs/veryfront/source-snapshot-header.ts";
+
 const STICKY_COOKIE_NAME = "lb";
 const MAX_CACHE_CONTROL_CODE_UNITS = 16 * 1024;
 const HTTP_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/u;
@@ -163,6 +165,23 @@ export function removeStickyCookieFromPublicCacheableResponse(response: Response
     if (!isStickyCookie(setCookie)) headers.append("Set-Cookie", setCookie);
   }
 
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * Strip `x-veryfront-source-snapshot` unless the request passed a protected
+ * Preview environment's access gate. The renderer sets it on every non-production
+ * page response; only a verified member of a protected Preview may read it.
+ */
+export function withSourceSnapshotDisclosure(response: Response, disclose: boolean): Response {
+  if (disclose || !response.headers.has(SOURCE_SNAPSHOT_HEADER)) return response;
+
+  const headers = new Headers(response.headers);
+  headers.delete(SOURCE_SNAPSHOT_HEADER);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,

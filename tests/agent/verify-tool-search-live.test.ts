@@ -59,13 +59,15 @@ function scriptedFallbackModel(provider = "openai"): ModelRuntime {
   };
 }
 
-function validSearchResult(): Record<string, unknown> {
+const markerMatch = {
+  name: "read_release_marker",
+  description: TARGET_DESCRIPTION,
+  status: "loaded",
+};
+
+function validSearchResult() {
   return {
-    matches: [{
-      name: "read_release_marker",
-      description: TARGET_DESCRIPTION,
-      status: "loaded",
-    }],
+    matches: [{ ...markerMatch, signature: "()" }],
     resultCount: 1,
     loadedCount: 1,
     miss: false,
@@ -235,28 +237,19 @@ it("extracts a proof only from exact fallback evidence", () => {
   });
 });
 
+it("requires the exact zero-argument signature for the release marker", () => {
+  for (const match of [markerMatch, { ...markerMatch, signature: "(id: string)" }]) {
+    assertThrows(() => extract({ ...validSearchResult(), matches: [match] }), Error, "match");
+  }
+});
+
 it("rejects schema-shaped search output from otherwise completed responses", () => {
+  const valid = validSearchResult();
   const cases = [
-    { ...validSearchResult(), properties: {} },
-    {
-      ...validSearchResult(),
-      matches: [{
-        name: "read_release_marker",
-        description: TARGET_DESCRIPTION,
-        status: "loaded",
-        type: "object",
-      }],
-    },
-    {
-      ...validSearchResult(),
-      matches: [{
-        name: "read_release_marker",
-        description: TARGET_DESCRIPTION,
-        status: "loaded",
-        input_schema: { type: "object" },
-      }],
-    },
-    { ...validSearchResult(), schema: true },
+    { ...valid, properties: {} },
+    { ...valid, matches: [{ ...valid.matches[0], type: "object" }] },
+    { ...valid, matches: [{ ...valid.matches[0], input_schema: { type: "object" } }] },
+    { ...valid, schema: true },
   ];
   for (const result of cases) {
     assertThrows(() => extract(result), Error, "schema-free ToolSearchResult");

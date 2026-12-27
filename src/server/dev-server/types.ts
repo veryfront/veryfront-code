@@ -20,6 +20,12 @@ export interface DevServerOptions {
   enableFastRefresh?: boolean;
   fileWatcherDebounceMs?: number;
   signal?: AbortSignal;
+  /** Open consent on the dev host and resolve true only after verifying a fresh connection. */
+  onIntegrationConnect?: (
+    integration: string,
+    scope: "user" | "project",
+    signal: AbortSignal,
+  ) => Promise<boolean>;
   /** Observe the effective bootstrap configuration before project agents execute. */
   onConfigResolved?: (config: VeryfrontConfig | undefined) => void;
   /**

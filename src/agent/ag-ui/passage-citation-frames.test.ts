@@ -143,7 +143,23 @@ function readAnswer(frames: Frame[]): { text: string; citations: Record<string, 
   };
 }
 
-/** A deployed app's `app/api/ag-ui/route.ts`: `createAgUiHandler` over the agent. */
+const HANDLER_RUN_ID = "run_citations_handler";
+
+/** The id of the answer, which on the handler is hosted chat's `<runId>:assistant`. */
+function withAnswerMessageId(
+  answer: ReturnType<typeof readAnswer>,
+  messageId: string,
+): ReturnType<typeof readAnswer> {
+  return {
+    ...answer,
+    citations: answer.citations.map((citation) => ({ ...citation, parentMessageId: messageId })),
+  };
+}
+
+/**
+ * A deployed app's `app/api/ag-ui/route.ts`: `createAgUiHandler` over the agent.
+ * It streams through hosted chat's message stream, so it cites as the hosted path does.
+ */
 async function runAgUiHandler(events: RuntimeEvent[]): Promise<Frame[]> {
   const handler = createAgUiHandler({ agent: createAgent(events) });
   const response = await handler(
@@ -151,6 +167,7 @@ async function runAgUiHandler(events: RuntimeEvent[]): Promise<Frame[]> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
+        runId: HANDLER_RUN_ID,
         messages: [{ id: "user-1", role: "user", parts: [{ type: "text", text: "How?" }] }],
       }),
     }),
@@ -210,7 +227,7 @@ describe("agent/ag-ui passage citations", () => {
       title: "Moby-Dick",
       page: 52,
       passage: CITED_PASSAGE,
-      parentMessageId: "assistant-msg-1",
+      parentMessageId: `${HANDLER_RUN_ID}:assistant`,
     };
     assertEquals({ ...citation, sourceId: "<opaque>" }, expected);
     assertEquals(JSON.stringify(citation).includes("knowledge/"), false);
@@ -220,7 +237,10 @@ describe("agent/ag-ui passage citations", () => {
     const hosted = readAnswer(await runHostedPath(QUOTING_RUN));
 
     assertEquals(hosted.citations.length, 1);
-    assertEquals(readAnswer(await runAgUiHandler(QUOTING_RUN)), hosted);
+    assertEquals(
+      withAnswerMessageId(readAnswer(await runAgUiHandler(QUOTING_RUN)), "assistant-msg-1"),
+      hosted,
+    );
     assertEquals(readAnswer(await runAgUiRuntimeHandler(QUOTING_RUN)), hosted);
     assertEquals(readAnswer(runMappedRuntimeEvents(QUOTING_RUN)), hosted);
   });
@@ -271,14 +291,15 @@ describe("agent/ag-ui passage citations", () => {
   });
   const tool = { toolCallId: "tool-2", toolName: "get_time" };
 
-  /** The frames of both raw runtime paths for one run. */
+  /** The frames of the raw runtime path for one run. */
+  // deno-lint-ignore require-await
   async function runRawPaths(run: RuntimeEvent[]): Promise<Frame[][]> {
-    return [runMappedRuntimeEvents(run), await runAgUiHandler(run)];
+    return [runMappedRuntimeEvents(run)];
   }
 
-  /** The frames of both raw runtime paths and the hosted path for one run. */
+  /** The frames of the raw runtime path, the deployed handler and the hosted path for one run. */
   async function runAllPaths(run: RuntimeEvent[]): Promise<Frame[][]> {
-    return [...await runRawPaths(run), await runHostedPath(run)];
+    return [...await runRawPaths(run), await runAgUiHandler(run), await runHostedPath(run)];
   }
 
   /**

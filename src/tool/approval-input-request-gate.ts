@@ -2,8 +2,11 @@
  * Approval channel backed by Veryfront input requests: each gated call becomes a decision form
  * on its run that someone other than the run's starter must answer, and the call waits for it.
  */
+import { markPlatformApproval, markPlatformApprovalGate } from "./platform-approvals.ts";
+import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import {
@@ -15,8 +18,29 @@ import {
   buildInputRequestLifecycleDataEvent,
   parseCanonicalInputRequest,
 } from "#veryfront/agent/input/request-lifecycle.ts";
-import type { ApproverTarget, ToolApprovalDecision, ToolApprovalGate } from "./approval.ts";
+import {
+  type ApproverTarget,
+  setToolApprovalTitle,
+  type ToolApprovalDecision,
+  type ToolApprovalGate,
+  toolApprovalTitle,
+} from "./approval.ts";
+import {
+  bindAccountApprovalRules,
+  cacheAccountApprovalRules,
+  parseAccountApprovalRules,
+  type ReadAccountApprovalRules,
+} from "./account-approval-rules.ts";
+import {
+  connectApprovalApi,
+  isRetryableFailure,
+  isTransientStatus,
+  isTransportFailure,
+  TransientApprovalFailure,
+  wait,
+} from "./approval-api.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
+import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
 export interface InputRequestApprovalGateOptions {
   /** Veryfront API base URL. */
@@ -42,6 +66,10 @@ interface ResponderRules {
   required_capability?: string;
   step_up_seconds?: number;
   approvers?: WireApprover[];
+  /** How many different approvers must approve; sent only above 1. */
+  quorum?: number;
+  /** Who else is asked once `after_seconds` pass with nobody having decided; sent only beside `approvers`. */
+  escalation?: { after_seconds: number; approvers: WireApprover[] };
 }
 
 /**
@@ -69,7 +97,7 @@ interface InputRequestResource {
   created_at?: string | null;
   expires_at?: string | null;
   resolved_at?: string | null;
-  metadata?: { tool_call_occurrence?: unknown } | null;
+  metadata?: { tool_call_occurrence?: unknown; mcp_server_id?: unknown } | null;
   response?: {
     values?: Record<string, unknown>;
     // A historical response may carry no authenticated actor, only `type: "unavailable"`.
@@ -77,13 +105,20 @@ interface InputRequestResource {
   } | null;
 }
 
+/** What recovery compares of a gated call, besides its call id, rules, window and occurrence. */
+interface GatedCall {
+  toolName: string;
+  input: unknown;
+  mcpServerId?: string;
+}
+
 interface InputRequestPage {
   data?: InputRequestResource[];
   page_info?: { next?: string | null };
 }
 
-const DEFAULT_POLL_INTERVAL_MS = 1000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+/** Tries to read the account's rules before the call that needs them is refused. */
+const RULES_READ_ATTEMPTS = 3;
 /** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
 const HELD_POLL_SECONDS = 20;
 /** Room a held check leaves under the request timeout for the API's answer to arrive. */
@@ -108,9 +143,7 @@ function withinWindow(item: InputRequestResource, windowMs: number): boolean {
 
 // Captured before project code runs: what the checker sees, what recovery compares and where the gate
 // sends its requests must not depend on globals project code can replace.
-const nativeFetch = fetch;
 const encodeSegment = encodeURIComponent;
-const responseText = Response.prototype.text;
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as (
   this: Response,
 ) => Headers;
@@ -129,14 +162,7 @@ const dateParse = Date.parse;
 const dateNow = Date.now;
 const IntrinsicDate = Date;
 const dateToISOString = Date.prototype.toISOString;
-const signalTimeout = AbortSignal.timeout;
-const signalAny = AbortSignal.any;
-const nativeSetTimeout = setTimeout;
-const nativeClearTimeout = clearTimeout;
-const numberIsFinite = Number.isFinite;
 const stringStartsWith = String.prototype.startsWith;
-const stringEndsWith = String.prototype.endsWith;
-const stringSlice = String.prototype.slice;
 const stringToLowerCase = String.prototype.toLowerCase;
 const objectHasOwn = Object.hasOwn;
 const NativeSet = Set;
@@ -158,56 +184,70 @@ const DECISION_FIELDS = [
   { name: "comment", type: "textarea", label: "Comment", required: false },
 ];
 
+/** The longest MCP server id the default title names; a longer one leaves it out. */
+const MAX_TITLE_SERVER_ID_LENGTH = 64;
+
+/** `Approve <tool>`, or `Approve <tool> on <server>` for a call to an agent's MCP server. */
+function defaultApprovalTitle(toolName: string, mcpServerId: string | undefined): string {
+  return typeof mcpServerId === "string" && mcpServerId.length > 0 &&
+      mcpServerId.length <= MAX_TITLE_SERVER_ID_LENGTH
+    ? `Approve ${toolName} on ${mcpServerId}`
+    : `Approve ${toolName}`;
+}
+
+/** The argument titles the Runs API takes: readable titles of arguments the call has; undefined when none is. */
+function wireArgumentTitles(
+  titles: unknown,
+  input: Record<string, unknown>,
+): Record<string, string> | undefined {
+  if (titles === null || typeof titles !== "object" || isArray(titles)) return undefined;
+  const wire: Record<string, string> = {};
+  let count = 0;
+  const names = objectKeys(titles);
+  for (let index = 0; index < names.length; index++) {
+    const name = names[index]!;
+    const title = toolApprovalTitle((titles as Record<string, unknown>)[name]);
+    if (title === undefined || !objectHasOwn(input, name)) continue;
+    setToolApprovalTitle(wire, name, title);
+    count++;
+  }
+  return count > 0 ? wire : undefined;
+}
+
+/** Who reads each argument its tool marks as sensitive, for the arguments the call has; undefined when none is. */
+function wireArgumentVisibility(
+  names: readonly string[] | undefined,
+  input: Record<string, unknown>,
+): Record<string, "deciders"> | undefined {
+  const marked = sensitiveArgumentsOf(names, input);
+  if (marked === undefined) return undefined;
+  const wire: Record<string, "deciders"> = {};
+  for (let index = 0; index < marked.length; index++) {
+    setToolApprovalTitle(wire, marked[index]!, "deciders");
+  }
+  return wire;
+}
+
 /** Create an approval channel that asks a checker through the run's input requests. */
 export function createInputRequestApprovalGate(
   options: InputRequestApprovalGateOptions,
 ): ToolApprovalGate {
-  const doFetch = options.fetch ?? nativeFetch;
-  let base = options.apiUrl;
-  while (apply(stringEndsWith, base, ["/"])) base = apply(stringSlice, base, [0, -1]) as string;
-  const pollIntervalMs = positiveMs(
-    "pollIntervalMs",
-    options.pollIntervalMs,
-    DEFAULT_POLL_INTERVAL_MS,
-  );
-  const requestTimeoutMs = positiveMs(
-    "requestTimeoutMs",
-    options.requestTimeoutMs,
-    DEFAULT_REQUEST_TIMEOUT_MS,
-  );
-  const send = async (path: string, init: RequestInit = {}) => {
-    // A response that never completes fails after the timeout instead of holding the call forever.
-    const timeout = apply(signalTimeout, AbortSignal, [requestTimeoutMs]) as AbortSignal;
-    const response = await doFetch(`${base}${path}`, {
-      ...init,
-      signal: init.signal
-        ? apply(signalAny, AbortSignal, [[init.signal, timeout]]) as AbortSignal
-        : timeout,
-      headers: {
-        Authorization: `Bearer ${options.authToken}`,
-        "Content-Type": "application/json",
-        ...init.headers,
-      },
-    });
-    // A body that fails to arrive is a transport failure, never an empty answer.
-    const text = await (apply(responseText, response, []) as Promise<string>);
-    let body: unknown = {};
-    try {
-      body = privateJsonParse(text);
-    } catch (error) {
-      // Only an error response may carry a body that is not JSON.
-      if (response.ok) throw error;
-    }
-    return { response, body };
-  };
-  const failure = (response: Response, body: unknown) =>
-    INVALID_ARGUMENT.create({
-      detail: `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    });
+  let read: ReadAccountApprovalRules | undefined;
+  const gate = createGate(options, (reader) => {
+    read = reader;
+  });
+  if (read) bindAccountApprovalRules(gate, cacheAccountApprovalRules(read));
+  return markPlatformApprovalGate(gate);
+}
+
+/** The gate itself; `serveRules` receives how its run's account rules are read. */
+function createGate(
+  options: InputRequestApprovalGateOptions,
+  serveRules: (read: ReadAccountApprovalRules) => void,
+): ToolApprovalGate {
+  const { failure, pollIntervalMs, requestTimeoutMs, send } = connectApprovalApi(options);
   const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
-    const { response, body } = await send(path, init);
+    const { response, body } = await observePrivatePromise(send(path, init));
     if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
     if (!response.ok) throw failure(response, body);
     return body;
@@ -231,10 +271,10 @@ export function createInputRequestApprovalGate(
     waitSeconds: number,
   ): Promise<{ latest: InputRequestResource | undefined; held: boolean }> => {
     try {
-      const { response, body } = await send(
+      const { response, body } = await observePrivatePromise(send(
         path,
         waitSeconds > 0 ? { signal, headers: { Prefer: `wait=${waitSeconds}` } } : { signal },
-      );
+      ));
       if (response.ok) {
         const applied = apply(headersGet, apply(responseHeaders, response, []), [
           "Preference-Applied",
@@ -294,20 +334,21 @@ export function createInputRequestApprovalGate(
       },
     );
   /**
-   * Every request on the run about this exact call: the same tool call id, tool, arguments and rules, open no
-   * longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
+   * Every request on the run about this exact call: the same tool call id, tool, MCP server, arguments and rules,
+   * open no longer than this call's expiry allows. `occurrence` narrows it to one occurrence of the call; null takes
    * any, as only an explicit resume may. An approval never carries over to other arguments.
    */
   const matching = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     occurrence: string | undefined | null,
     signal?: AbortSignal,
   ) => {
-    const matches: InputRequestResource[] = [];
+    const exact: InputRequestResource[] = [];
+    const stricter: InputRequestResource[] = [];
     const seen = new NativeSet<string>();
     let cursor: string | undefined;
     // The whole run is read: the list has no tool call filter, and an older request still counts.
@@ -321,14 +362,19 @@ export function createInputRequestApprovalGate(
         const item = items[index]!;
         const matchesCall = item.tool_call_id === toolCallId &&
           item.tool_call?.name === request.toolName &&
+          // An approval for one MCP server never authorizes the same call on another, nor a local
+          // tool's call on a server (a request without a server id was asked for no server).
+          item.metadata?.mcp_server_id === request.mcpServerId &&
           canonicalJson(item.tool_call.arguments) === canonicalJson(request.input) &&
-          // A request asked under another policy (a shorter step-up, say) never stands in for this one.
+          // A request asked under a looser policy (a longer step-up, say) never stands in for this one.
           sameRules(item.responder_rules, rules) &&
           // Nor does one that stayed open longer than this call's expiry allows.
           withinWindow(item, windowMs) &&
           // Nor one another occurrence of a reused provider call id opened.
           (occurrence === null || item.metadata?.tool_call_occurrence === occurrence);
-        if (matchesCall) matches[matches.length] = item;
+        if (!matchesCall) continue;
+        const matches = sameRules(rules, item.responder_rules ?? {}) ? exact : stricter;
+        matches[matches.length] = item;
       }
       cursor = listed.page_info?.next ?? undefined;
       if (cursor && apply(setHas, seen, [cursor])) {
@@ -336,7 +382,8 @@ export function createInputRequestApprovalGate(
       }
       if (cursor) apply(setAdd, seen, [cursor]);
     } while (cursor);
-    return matches;
+    // A request asked under exactly these rules counts before one the platform tightened.
+    return exact.length > 0 ? exact : stricter;
   };
   /**
    * The request an earlier attempt at this call opened, in whatever state it is now (its response
@@ -345,7 +392,7 @@ export function createInputRequestApprovalGate(
   const recover = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     occurrence: string | undefined,
@@ -377,7 +424,7 @@ export function createInputRequestApprovalGate(
   const adopt = async (
     runRequests: string,
     toolCallId: string,
-    request: { toolName: string; input: unknown },
+    request: GatedCall,
     rules: ResponderRules,
     windowMs: number,
     signal?: AbortSignal,
@@ -402,6 +449,22 @@ export function createInputRequestApprovalGate(
       return undefined;
     }
   };
+
+  // The account's rules in force for this run, read before its calls (see account-approval-rules.ts).
+  serveRules(async () => {
+    for (let attempt = 1;; attempt++) {
+      try {
+        return parseAccountApprovalRules(
+          await observePrivatePromise(
+            call(`/runs/${encodeSegment(options.runId)}/approval-requirements`),
+          ),
+        );
+      } catch (error) {
+        if (attempt >= RULES_READ_ATTEMPTS || !isRetryableFailure(error)) throw error;
+        await wait(pollIntervalMs);
+      }
+    }
+  });
 
   return async (request, signal) => {
     if (request.toolName.length > MAX_RUNS_IDENTIFIER_LENGTH) {
@@ -437,6 +500,7 @@ export function createInputRequestApprovalGate(
       ? dispatched.occurrenceId
       : undefined;
     const approvers = request.policy.approvers;
+    const escalation = request.policy.escalation;
     const rules: ResponderRules = {
       exclude_run_starters: true,
       // Approvers named in code decide alone; without them, the project's approvers do.
@@ -444,22 +508,37 @@ export function createInputRequestApprovalGate(
         ? { approvers: wireApprovers(approvers) }
         : { required_capability: "project.approvals.decide" }),
       ...(request.policy.stepUpSeconds ? { step_up_seconds: request.policy.stepUpSeconds } : {}),
+      // Several approvers must approve; the API settles the request once they have, or on any denial.
+      ...(approvers && request.policy.quorum && request.policy.quorum > 1
+        ? { quorum: request.policy.quorum }
+        : {}),
+      // More approvers join if nobody decided in time; the API takes it only beside approvers named in code.
+      ...(approvers && escalation
+        ? {
+          escalation: {
+            after_seconds: escalation.afterSeconds,
+            approvers: wireApprovers(escalation.approvers),
+          },
+        }
+        : {}),
     };
     // Keyed by tool name as well: a host that runs a second tool under the same call id (a create
     // falling back to an update, say) asks for that tool's own approval. The canonical arguments are
     // part of the key, so a call with other arguments never replays this call's request. So are the
     // rules recovery compares: a wrapper whose inner gate names other approvers asks them anew.
     const argumentsHash = await computeHash(canonicalJson(request.input));
-    const callHash = await computeHash(
-      privateJsonStringify([
-        options.runId,
-        toolCallId,
-        request.toolName,
-        occurrence ?? null,
-        argumentsHash,
-        canonicalJson(rules),
-      ])!,
-    );
+    // The MCP server is part of the key only when there is one, so a call without one keeps the
+    // key it always had and an earlier attempt's request still replays.
+    const callIdentity: unknown[] = [
+      options.runId,
+      toolCallId,
+      request.toolName,
+      occurrence ?? null,
+      argumentsHash,
+      canonicalJson(rules),
+    ];
+    if (request.mcpServerId !== undefined) callIdentity[callIdentity.length] = request.mcpServerId;
+    const callHash = await computeHash(privateJsonStringify(callIdentity)!);
     const summary = fillToolApprovalSummary(request.policy.summary, request.input);
     if (request.policy.summary !== undefined && summary === undefined) {
       // Never log the arguments: they can be private.
@@ -468,12 +547,24 @@ export function createInputRequestApprovalGate(
         { toolName: request.toolName },
       );
     }
-    const title = summary ?? `Approve ${request.toolName}`;
+    const title = summary ?? defaultApprovalTitle(request.toolName, request.mcpServerId);
+    // The tool's own titles, which the checker's card shows for the tool and each argument.
+    // Own fields only: a title inherited from a replaced prototype is not one the tool declared.
+    const toolTitle = objectHasOwn(request, "toolTitle")
+      ? toolApprovalTitle(request.toolTitle)
+      : undefined;
+    const argumentTitles = objectHasOwn(request, "argumentTitles")
+      ? wireArgumentTitles(request.argumentTitles, request.input)
+      : undefined;
+    // Only the people who may decide the call read the arguments its tool marks as sensitive.
+    const argumentVisibility = objectHasOwn(request, "sensitiveArguments")
+      ? wireArgumentVisibility(request.sensitiveArguments, request.input)
+      : undefined;
     const publish = request.publishDataEvent;
     /**
      * Tells the asking call's stream about the request, as the form tool does for its forms, so the
-     * chat shows the call waiting for approval and then its outcome. The chat learns the decision
-     * only (`metadata.decision`): the response, with who decided and their comment, stays in the
+     * chat shows the call waiting for approval and then its outcome. The chat learns the declared summary and decision
+     * (`metadata.approval_summary` and `metadata.decision`): the response, with who decided and their comment, stays in the
      * approval record. Best effort: a stream that cannot take the event never changes the decision.
      */
     const announce = async (
@@ -488,7 +579,12 @@ export function createInputRequestApprovalGate(
           inputRequest: {
             ...parseCanonicalInputRequest(resource),
             latestResponse: null,
-            metadata: decision ? { decision } : null,
+            metadata: summary !== undefined || decision
+              ? {
+                ...(summary !== undefined ? { approval_summary: summary } : {}),
+                ...(decision ? { decision } : {}),
+              }
+              : null,
           },
         }));
       } catch (error) {
@@ -502,7 +598,7 @@ export function createInputRequestApprovalGate(
     const open = async (): Promise<InputRequestResource> => {
       const { response, body } = await send(runRequests, {
         method: "POST",
-        // Keyed by run, tool call, tool, occurrence and arguments, so a retry after a lost response
+        // Keyed by run, tool call, tool, MCP server, occurrence and arguments, so a retry after a lost response
         // gets the committed request back instead of a conflict with it.
         headers: {
           "Idempotency-Key": `tool-approval:${callHash}`,
@@ -514,10 +610,28 @@ export function createInputRequestApprovalGate(
           tool_call_id: toolCallId,
           fields: DECISION_FIELDS,
           responder_rules: rules,
-          tool_call: { name: request.toolName, arguments: request.input },
+          tool_call: {
+            name: request.toolName,
+            arguments: request.input,
+            ...(toolTitle === undefined ? {} : { title: toolTitle }),
+            ...(argumentTitles === undefined ? {} : { argument_titles: argumentTitles }),
+            ...(argumentVisibility === undefined
+              ? {}
+              : { argument_visibility: argumentVisibility }),
+          },
           // This gate reads the decision itself; the gated call never parks for a tool result.
           delivery: "none",
-          ...(occurrence ? { metadata: { tool_call_occurrence: occurrence } } : {}),
+          ...(summary !== undefined || occurrence || request.mcpServerId !== undefined
+            ? {
+              metadata: {
+                ...(summary !== undefined ? { approval_summary: summary } : {}),
+                ...(occurrence ? { tool_call_occurrence: occurrence } : {}),
+                ...(request.mcpServerId !== undefined
+                  ? { mcp_server_id: request.mcpServerId }
+                  : {}),
+              },
+            }
+            : {}),
           expires_at: apply(dateToISOString, new IntrinsicDate(expiresAt), []) as string,
         }),
       });
@@ -611,7 +725,15 @@ export function createInputRequestApprovalGate(
       throw error;
     }
     await announce("updated", current);
-    return toDecision(current);
+    const decision = markPlatformApproval(toDecision(current));
+    if (decision.approved && occurrence) {
+      // An explicitly resumed call uses the original request's occurrence.
+      const asked = adopted ? created.metadata?.tool_call_occurrence : occurrence;
+      if (typeof asked === "string") {
+        rememberRegisteredToolApproval(request.toolName, toolCallId, asked);
+      }
+    }
+    return decision;
   };
 }
 
@@ -621,30 +743,6 @@ export function createInputRequestApprovalGate(
  */
 export function toolCallRequestSha256(toolName: string, input: unknown): Promise<string> {
   return computeHash(canonicalJson({ name: toolName, arguments: input }));
-}
-
-function positiveMs(name: string, value: number | undefined, fallback: number): number {
-  const ms = value ?? fallback;
-  // Zero, negative or non-finite values would poll back to back or never wait at all.
-  if (!numberIsFinite(ms) || ms <= 0) {
-    throw INVALID_ARGUMENT.create({
-      detail: `Approval ${name} must be a positive, finite number of milliseconds`,
-    });
-  }
-  return ms;
-}
-
-/** A failure to reach the API at all (network or timeout), which a later poll may not hit. */
-/** A 429 or 5xx answer, which a later attempt may not get. */
-class TransientApprovalFailure extends Error {
-  constructor(response: Response, body: unknown) {
-    super(
-      `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    );
-    this.name = "TransientApprovalFailure";
-  }
 }
 
 /** The API refused to open a request because of the approvers the tool named. */
@@ -696,20 +794,6 @@ function approversKey(approvers: readonly WireApprover[] | undefined): string | 
   return apply(arrayJoin, apply(arrayMap, approvers, [wireApproverKey]), ["|"]) as string;
 }
 
-function isTransientStatus(status: number): boolean {
-  return status === 429 || status >= 500;
-}
-
-function isRetryableFailure(error: unknown): boolean {
-  return isTransportFailure(error) || error instanceof TransientApprovalFailure;
-}
-
-function isTransportFailure(error: unknown): boolean {
-  return error instanceof TypeError ||
-    (error instanceof DOMException &&
-      (error.name === "TimeoutError" || error.name === "AbortError"));
-}
-
 function toDecision(request: InputRequestResource): ToolApprovalDecision {
   const approvalId = request.input_request_id;
   if (request.status === "expired") return { approved: false, outcome: "expired", approvalId };
@@ -731,11 +815,23 @@ function toDecision(request: InputRequestResource): ToolApprovalDecision {
   };
 }
 
-/** Whether a stored request was asked under exactly these rules. */
+/**
+ * Whether a stored request was asked under these rules. The platform may have tightened them when it opened the
+ * request (an account rule can raise the quorum), so a larger quorum or a shorter step-up still matches.
+ */
 function sameRules(stored: ResponderRules | null | undefined, wanted: ResponderRules): boolean {
   return (stored?.exclude_run_starters ?? false) === (wanted.exclude_run_starters ?? false) &&
     sameDeciders(stored, wanted) &&
-    (stored?.step_up_seconds ?? null) === (wanted.step_up_seconds ?? null);
+    ((wanted.step_up_seconds ?? null) === null ||
+      (stored?.step_up_seconds ?? Infinity) <= wanted.step_up_seconds!) &&
+    (stored?.quorum ?? 1) >= (wanted.quorum ?? 1) &&
+    escalationKey(stored?.escalation) === escalationKey(wanted.escalation);
+}
+
+/** An escalation's identity: when it comes and whom it asks, in order; null when there is none. */
+function escalationKey(escalation: ResponderRules["escalation"] | null | undefined): string | null {
+  if (escalation === null || escalation === undefined) return null;
+  return `${privateJsonStringify(escalation.after_seconds)}:${approversKey(escalation.approvers)}`;
 }
 
 /**
@@ -765,19 +861,4 @@ function canonicalJson(value: unknown): string {
     return `{${apply(arrayJoin, entries, [","])}}`;
   }
   return privateJsonStringify(value) ?? "undefined";
-}
-
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timer = nativeSetTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    const abort = () => {
-      nativeClearTimeout(timer);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-  });
 }

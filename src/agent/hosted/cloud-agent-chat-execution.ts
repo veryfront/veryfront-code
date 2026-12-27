@@ -1,3 +1,5 @@
+import { preloadHostedCatalog } from "./hosted-catalog-preload.ts";
+import { VERYFRONT_CLOUD_MODEL_PREFIX } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
 import { inheritHostedToolRunAuthorization } from "./tool-run-authorization.ts";
 import { fetchHostedProjectAgentDefinition } from "./project-agent-definition-resolver.ts";
 import {
@@ -280,6 +282,7 @@ export async function createAgentRuntime(
   options: DefaultHostedChatRuntimeCreationOptions,
   runtimeOptions?: AgentRuntimeInternalOptions,
   terminalRequest?: ParsedHostedChatRequest,
+  preload?: ReturnType<typeof preloadHostedCatalog>,
 ): Promise<HostedChatRuntimeCreationResult> {
   const config = context.infrastructure.getConfig();
   // Validate host model budgets before any cleanup-owning resource is created.
@@ -291,7 +294,7 @@ export async function createAgentRuntime(
     (message, metadata) => context.infrastructure.logger.warn(message, metadata),
   );
   // Delegated child runtimes inherit the same budgets through private authority.
-  bindHostedChildModelStreamTimeouts(options, hostedRuntimeOptions?.modelStreamTimeouts);
+  bindHostedChildModelStreamTimeouts(options, hostedRuntimeOptions.modelStreamTimeouts);
   // The delegated user grant of this run, if the control plane sent one. The
   // client is the grant's only reader and stops with the run: cleanup aborts
   // it, and each tool call also follows the run's own abort signal.
@@ -458,7 +461,16 @@ export async function createAgentRuntime(
               terminalRequest
                 ? () => hostedPlatformDependencyCredential(terminalRequest)
                 : undefined,
+              preload && ((actual, server) =>
+                preload.take(
+                  options,
+                  config.VERYFRONT_MCP_URL,
+                  getRemoteToolSourceFactory(context),
+                  actual,
+                  server,
+                )),
             ),
+            traceRemoteTools: context.trace,
             traceLocalTools: {
               trace: (spanName, operation) =>
                 context.infrastructure.tracer.trace(spanName, operation),
@@ -493,7 +505,8 @@ function setPrepareChatExecutionStartAttributes(
   });
 }
 
-function setPrepareChatExecutionResultAttributes(
+/** Records a prepared run on the active span and logs the model it uses. */
+export function recordPreparedChatExecution(
   context: NodeVeryfrontCloudAgentServiceContext,
   input: {
     conversationId?: string;
@@ -538,6 +551,21 @@ function setPrepareChatExecutionResultAttributes(
     "agent.runtime.kind": input.runtimeKind,
     ...input.projectServiceTraceAttributes,
     ...scheduleTraceAttributes,
+  });
+  context.infrastructure.logger.info("Prepared agent run", {
+    ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+    ...(input.runId ? { runId: input.runId } : {}),
+    ...(input.upstreamParentRunId ? { parentRunId: input.upstreamParentRunId } : {}),
+    projectId: input.projectId,
+    agentId: input.agentId,
+    // Without the gateway prefix, so the value matches the child fork log line.
+    ...(input.modelId
+      ? {
+        model: input.modelId.startsWith(VERYFRONT_CLOUD_MODEL_PREFIX)
+          ? input.modelId.slice(VERYFRONT_CLOUD_MODEL_PREFIX.length)
+          : input.modelId,
+      }
+      : {}),
   });
 }
 
@@ -611,6 +639,7 @@ export async function prepareChatExecutionWithinProjectRuntime(
   // veryfront-api is the trusted caller for request-scoped project-agent config.
   const agentConfig = req.agentConfig ?? await resolveAgentConfig(context, requestedAgentId);
   const preparationSignal = resolveHostedRequestPreparationSignal();
+  let preload: ReturnType<typeof preloadHostedCatalog>;
   const {
     effectiveMessages,
     rootRunContext,
@@ -647,7 +676,20 @@ export async function prepareChatExecutionWithinProjectRuntime(
         error: (message, metadata) => context.infrastructure.logger.error(message, metadata),
       },
     },
-    fetchSteering: (steeringInput) => fetchProjectSteering(context, steeringInput),
+    fetchSteering: (steeringInput) => {
+      if (req.durableRootRun && req.projectId) {
+        preload = preloadHostedCatalog({
+          request: req,
+          branchId: steeringInput.branchId,
+          server: resolveMcpServers(context.options, agentConfig)[0],
+          apiMcpUrl: config.VERYFRONT_MCP_URL,
+          factory: getRemoteToolSourceFactory(context),
+          signal: preparationSignal,
+          trace: context.trace,
+        });
+      }
+      return fetchProjectSteering(context, steeringInput);
+    },
     buildInstructions: buildInteractiveVeryfrontCloudRuntimeInstructions,
     contextBudget: createHostedChatContextBudgetOptions(
       context,
@@ -665,11 +707,22 @@ export async function prepareChatExecutionWithinProjectRuntime(
           options,
           resolveModelRuntime ? { resolveModelRuntime } : undefined,
           req,
+          preload,
         );
       }),
+  }).then(async (result) => {
+    await preload?.finish().catch(logReleaseFailure);
+    return result;
+  }, async (error) => {
+    await preload?.abandon().catch(logReleaseFailure);
+    throw error;
   });
 
-  setPrepareChatExecutionResultAttributes(context, {
+  function logReleaseFailure() {
+    context.infrastructure.logger.warn("Failed to release unused API catalog source");
+  }
+
+  recordPreparedChatExecution(context, {
     conversationId,
     projectId,
     userId,
@@ -784,8 +837,10 @@ export async function createControlPlaneRegistrationLifecycle(
   }
 
   try {
+    const model = getResolvedAgentConfig(context).model;
     const lifecycle = await createAgentServiceRegistrationLifecycle({
       ...registrationInput,
+      ...(model && model.length <= 256 ? { agentModel: model } : {}),
       logger: context.infrastructure.logger,
     });
     return {

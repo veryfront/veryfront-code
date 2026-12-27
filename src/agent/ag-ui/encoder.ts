@@ -7,6 +7,7 @@ import {
 import {
   primordialArrayFilter,
   primordialArrayFlatMap,
+  primordialArrayIndexOf,
   primordialArrayMap,
   primordialArrayPush,
   primordialArrayValues,
@@ -28,10 +29,16 @@ import {
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import type { AgentResponse } from "../types.ts";
-import { buildNativeRunEventFrame, buildRuntimeEventRecordedEvent } from "./native-run-events.ts";
+import {
+  buildNativeRunEventFrame,
+  buildRuntimeEventRecordedEvent,
+  DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME,
+} from "./native-run-events.ts";
 import { isToolResultErrorOutput } from "#veryfront/tool/result.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { getStepIdentity } from "../streaming/step-identity.ts";
 import { readStructuredAgentOutput } from "../output-schema.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 
 // Project code can replace globals before runtime observations are stamped.
 // Keep the timing path on load-time captures.
@@ -1626,6 +1633,23 @@ export function mapRuntimeStreamEventToAgUiEvents(
  */
 export const AG_UI_EVENT_TIMING_STAMP_FIELDS = ["elapsedMs", "emittedAt"] as const;
 
+/**
+ * The two frames that end a run. These, and only these, also carry AG-UI's
+ * protocol-level `timestamp` in epoch milliseconds, because when the run
+ * finished is the one reading a consumer cannot reconstruct: the platform
+ * records a run's runtime completion from that field (falling back to
+ * `emittedAt`, then to its own receive time), so without it the stream backlog
+ * between the runtime's terminal frame and the executor reading it is counted
+ * as runtime time. Every other frame keeps `elapsedMs`/`emittedAt` alone rather
+ * than paying a third stamp on every text delta.
+ */
+export const AG_UI_TERMINAL_EVENT_NAMES = ["RunFinished", "RunError"] as const;
+
+/** Return whether this event name is one of the frames that ends a run. */
+export function isAgUiTerminalEventName(event: string): boolean {
+  return primordialArrayIndexOf<string>(AG_UI_TERMINAL_EVENT_NAMES, event) !== -1;
+}
+
 export function stampAgUiEventTiming(
   state: AgUiEncoderState,
   events: AgUiEncodedEvent[],
@@ -1641,9 +1665,16 @@ export function stampAgUiEventTiming(
   // wall-clock traces and logs, and turns ingest lag into `created_at -
   // emittedAt`. Both are stamped because wall clocks can step backwards and
   // the monotonic reading cannot.
-  for (const { payload } of primordialArrayValues(events)) {
+  let needsTerminalTimestamp = false;
+  for (const { event, payload } of primordialArrayValues(events)) {
     if (objectHasOwn(payload, "elapsedMs")) assertValidElapsedMs(payload.elapsedMs);
     if (objectHasOwn(payload, "emittedAt")) assertValidEmittedAt(payload.emittedAt);
+    if (!isAgUiTerminalEventName(event)) continue;
+    if (objectHasOwn(payload, "timestamp")) {
+      assertValidEventTimestamp(payload.timestamp);
+    } else if (objectHasOwn(payload, "emittedAt")) {
+      needsTerminalTimestamp = true;
+    }
   }
 
   const needsElapsedMs =
@@ -1656,22 +1687,28 @@ export function stampAgUiEventTiming(
   const emittedAt = needsEmittedAt && state.epochMs ? mathRound(state.epochMs()) : undefined;
   if (elapsedMs !== undefined) assertValidElapsedMs(elapsedMs);
   if (emittedAt !== undefined) assertValidEmittedAt(emittedAt);
-  if (elapsedMs === undefined && emittedAt === undefined) {
+  if (elapsedMs === undefined && emittedAt === undefined && !needsTerminalTimestamp) {
     return events;
   }
 
-  return primordialArrayMap(events, (entry) => ({
-    ...entry,
-    payload: {
-      ...entry.payload,
-      ...(elapsedMs !== undefined && !objectHasOwn(entry.payload, "elapsedMs")
-        ? { elapsedMs }
-        : {}),
-      ...(emittedAt !== undefined && !objectHasOwn(entry.payload, "emittedAt")
-        ? { emittedAt }
-        : {}),
-    },
-  }));
+  return primordialArrayMap(events, (entry) => {
+    const payload = { ...entry.payload };
+    if (elapsedMs !== undefined && !objectHasOwn(payload, "elapsedMs")) {
+      payload.elapsedMs = elapsedMs;
+    }
+    if (emittedAt !== undefined && !objectHasOwn(payload, "emittedAt")) {
+      payload.emittedAt = emittedAt;
+    }
+    // Forwarded frames may already carry their original emit time. Use that
+    // frame's clock reading even when newer events share this batch.
+    if (
+      isAgUiTerminalEventName(entry.event) && !objectHasOwn(payload, "timestamp") &&
+      objectHasOwn(payload, "emittedAt")
+    ) {
+      payload.timestamp = payload.emittedAt;
+    }
+    return { ...entry, payload };
+  });
 }
 
 function assertValidElapsedMs(value: unknown): asserts value is number {
@@ -1683,6 +1720,12 @@ function assertValidElapsedMs(value: unknown): asserts value is number {
 function assertValidEmittedAt(value: unknown): asserts value is number {
   if (typeof value !== "number" || !numberIsInteger(value) || value < 0) {
     throw new TypeError("emittedAt must be a non-negative integer");
+  }
+}
+
+function assertValidEventTimestamp(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !numberIsInteger(value) || value < 0) {
+    throw new TypeError("timestamp must be a non-negative integer");
   }
 }
 
@@ -1799,11 +1842,16 @@ function mapToolInputStartEvent(
     state.openToolCallIds ??= createPrivateSet<string>();
     state.openToolCallIds.add(event.toolCallId);
   }
+  // The declared labels only exist server-side, so an AG-UI client that is not
+  // given them here has no second place to look and falls back to the inferred
+  // verb table for every call.
+  const display = normalizeToolDisplay(event.display);
   appendEncodedEvents(events, [{
     event: "ToolCallStart",
     payload: {
       toolCallId: event.toolCallId,
       toolCallName: event.toolName,
+      ...(display ? { display } : {}),
       ...(state.messageId ? { parentMessageId: state.messageId } : {}),
     },
   }]);
@@ -1889,6 +1937,16 @@ function mapToolOutputAvailableEvent(
   ]);
 }
 
+/** Read a runtime error event's credit limit kind, as a fresh object. */
+function readRuntimeStreamEventCreditLimit(
+  event: AgUiRuntimeStreamEvent,
+): { limit?: CreditLimit } {
+  const limit = event.limit;
+  if (typeof limit !== "object" || limit === null) return {};
+  const kind = (limit as { kind?: unknown }).kind;
+  return isCreditLimitKind(kind) ? { limit: { kind } } : {};
+}
+
 function mapErrorEvent(
   state: AgUiEncoderState,
   event: AgUiRuntimeStreamEvent,
@@ -1903,6 +1961,11 @@ function mapErrorEvent(
         payload: {
           ...(typeof event.code === "string" && event.code.length > 0 ? { code: event.code } : {}),
           message: typeof event.error === "string" ? event.error : "Agent run failed",
+          // A gateway credit error can name the limit that blocked the
+          // request. Only the kind is copied, and only when it is one of the
+          // three registered values, so nothing else on a provider-controlled
+          // `limit` reaches the durable RunError.
+          ...readRuntimeStreamEventCreditLimit(event),
         },
       },
     ],
@@ -1923,7 +1986,9 @@ function mapRuntimeStreamEventToAgUiEventsUnstamped(
       return [];
     }
 
-    if (name !== "veryfront.runtime_context") state.sawVisibleOutput = true;
+    if (name !== "veryfront.runtime_context" && name !== DELEGATED_APPROVAL_PARK_DATA_EVENT_NAME) {
+      state.sawVisibleOutput = true;
+    }
     const value = "data" in event ? event.data : null;
     const native = buildNativeRunEventFrame({
       name,

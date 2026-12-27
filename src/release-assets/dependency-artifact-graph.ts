@@ -294,6 +294,22 @@ async function materializeModuleGraph(
   };
 }
 
+/** Materialize every entry in a strict graph with one shared set of content hashes. */
+export async function materializeDependencyArtifactEntries(
+  input: Pick<
+    MaterializeModuleGraphInput,
+    "modules" | "entryIds" | "maxAssetBytes" | "resolveImport"
+  >,
+) {
+  return await materializeModuleGraph({
+    modules: input.modules,
+    entryIds: input.entryIds,
+    maxAssetBytes: input.maxAssetBytes,
+    resolveImport: input.resolveImport,
+    validateCompleteGraph: true,
+  });
+}
+
 export async function materializeDependencyArtifactGraph(input: {
   modules: ReadonlyMap<string, DependencyArtifactSourceModule>;
   rootId: string;
@@ -307,10 +323,9 @@ export async function materializeDependencyArtifactGraph(input: {
   rootContentHash: string;
   remainingExternalImportCount: number;
 }> {
-  const result = await materializeModuleGraph({
+  const result = await materializeDependencyArtifactEntries({
     ...input,
     entryIds: [input.rootId],
-    validateCompleteGraph: true,
   });
   const root = result.assets.find((asset) => asset.sourceId === input.rootId);
   if (!root || root.contentType !== "text/javascript") {

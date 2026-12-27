@@ -4,8 +4,8 @@
  * Shared path resolution utilities for CLI commands.
  */
 
-import { cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 
 /**
  * Resolve a path relative to cwd if not absolute

@@ -19,12 +19,65 @@ it ready. Failed-source results retain the canonical publication receipt so you
 can inspect the persisted document and retry. A source is successful only after
 its complete index commits on the destination branch.
 
-Atomic indexing accepts at most 500 chunks and a 32 MiB request. Which limit
-applies first depends on the embedding dimension. With the default 3,072-dimension
-model, the chunk cap applies first, at about 450 pages of prose. Wider embeddings
-reach the byte limit sooner. Larger indexes fail with a useful error; split the
-source into smaller documents and retry.
+Atomic indexing accepts at most 750 chunks and a 32 MiB request. With the
+default 3,072-dimension model a document near 750 chunks can reach the byte limit first; wider embeddings reach it sooner.
 Content is never truncated to fit the limit.
+
+Ingest reserves space for full-precision vectors up to the largest supported
+embedding dimension, text and repeated document metadata. A source that exceeds
+that byte allowance or the chunk cap is ingested as several part documents.
+Smaller embeddings can therefore produce parts below the request limits.
+Part 1 keeps the document name the source would have taken, and each later part takes a `-part-N` name next to it. Every
+part is an ordinary canonical document: it indexes on its own, keeps the page
+markers of its span, and searches like any other knowledge document. Each part
+is reported in the `ingested` list of `--json` output with its `part` and
+`partCount`, so `ingested_count` counts documents and not requested sources.
+Parts split at a page boundary when the source carries page markers, so no page
+spans two documents. A source that would need more than 100 parts fails with a
+useful error.
+
+One canonical document belongs to one source identity, so each later part takes
+a resource of its own: the source's resource with a `#part-N` fragment. Part 1
+keeps the source's resource unchanged. Ingesting the same source again finds
+each part by its own identity and updates it in place.
+
+Ingesting a shorter version of a split source retires the parts it no longer
+needs. Once the last part publishes, ingest looks up the next position by its
+`#part-N` identity and deletes every part beyond the ones the new version fills,
+including all of them when the source fits in one document again. Each retired
+document is reported as `Retired knowledge/<name>-part-3.md (source now needs 2
+parts)`, and in `--json` output under `retired` on the source's last entry. A
+document is retired only when it carries the part's own resource and source key,
+so a file you wrote by hand that happens to be named `<name>-part-3.md` is left
+alone. After finding all obsolete parts, ingest checks that the first document
+still matches the version it published. If another run replaced that document,
+cleanup stops before deleting any parts. Each delete also checks the part's
+version to protect later updates. A conflict or failed delete fails that
+source's ingest. Published documents stay in place. Ingest the source again
+to retry.
+
+Before writing each later part, ingest checks that the first document still
+belongs to this run. If another run replaced it, ingest stops the older
+publication and reports an upload error. If a new part was already being
+created, ingest checks again before indexing and removes only the version
+it just created. Updates require the previous part to still exist at the
+expected version.
+
+For a local source, later ingests keep the resource recorded in its canonical
+document, including when you change whether originals are uploaded. Part
+identities stay stable, so a shorter version can retire the previous parts.
+
+Finding the parts to retire relies on a split having no hole in it, so a part
+whose original upload, publication or indexing fails stops that source at that
+position: its later
+parts are not published, the source is reported as failed, and the other sources
+of the run are ingested as usual. Without that, a part published past the failed
+one would be invisible to the next, shorter ingest, which stops looking at the
+first position the source has no document for. Ingest the source again to
+publish the parts the failure left out.
+
+An OKF bundle document and a binary asset keep the exact document they publish,
+so a bundle document over the chunk cap still fails. Split it by hand and retry.
 
 Ingest one uploaded file:
 
@@ -39,8 +92,7 @@ veryfront knowledge ingest uploads/contracts/a.pdf uploads/contracts/b.pdf uploa
 ```
 
 Studio knowledge-ingest runs write generated files to their admitted preview branch.
-Main-branch runs keep writing to main. The destination comes from the signed run
-target, not ingestion task configuration. Select main or a preview branch for
+Main-branch runs keep writing to main. Select main or a preview branch for
 knowledge ingestion. Environment-target runs fail before ingestion starts.
 
 ## Select the destination branch
@@ -127,7 +179,7 @@ Project pull writes referenced UTF-8 companions returned for a branch proof with
 Referenced non-text binary companions use immutable raw-byte asset storage. Each asset is limited to 8 MiB.
 Publication resolves the selected branch name or UUID, then sends a SHA-256 digest and an absent-file precondition.
 A retry reuses an existing binary asset only after verifying its exact scoped path, immutable version, digest and bytes. Different content produces a conflict; ingestion does not overwrite it or blindly repeat an ambiguous write.
-Asset edits require the expected current version UUID. This capability requires a compatible API release.
+Asset edits require the expected current version UUID.
 Referenced Markdown companions preserve their bytes even when their contents resemble
 malformed YAML frontmatter. Successfully parsed OKF type or version declarations and reserved index/log
 files retain document validation and classification. Unreferenced Markdown remains subject to document
@@ -239,7 +291,8 @@ the reservation in place.
 ## What the JSON output looks like
 
 With `--json`, the command returns a machine-readable run result with
-`ingested`, `skipped`, and `failed` arrays:
+`ingested`, `skipped`, and `failed` arrays. This excerpt shows the fields used
+to inspect imported documents; additional status fields can be present:
 
 ```json
 {
@@ -249,8 +302,7 @@ With `--json`, the command returns a machine-readable run result with
     "requested_count": 1,
     "source_mode": "explicit_sources",
     "knowledge_path": "knowledge",
-    "okf_bundle": false,
-    "pending_acceptance": []
+    "okf_bundle": false
   },
   "summary": {
     "requested_count": 1,
@@ -279,8 +331,7 @@ With `--json`, the command returns a machine-readable run result with
 }
 ```
 
-The exact `stats` shape varies by source type, but the top-level result fields
-are stable.
+The exact `stats` shape varies by source type.
 
 The command exits `1` when `failed` has at least one entry, with or without
 `--json`, including when other sources in the same run were ingested. It prints
@@ -288,12 +339,7 @@ the result first, so the output still names every source. Skipped sources do not
 change the exit code. A failed entry with a `published` receipt means the
 document was written before a later step failed.
 
-`metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is
-`false`. `metadata.pending_acceptance` lists acceptance checks that the command
-does not verify. It is empty for ordinary ingestion. In bundle mode, it contains
-`job_retry_idempotence`, `derived_link_index`, `provider_file_flow`, and
-`full_okf_import_export_roundtrip`. A successful ingestion result does not prove
-that those checks passed.
+`metadata.okf_bundle` is `true` when you use `--okf-bundle`; otherwise it is `false`.
 
 ## Path rules
 
@@ -316,6 +362,8 @@ download step, while local paths skip it.
 - `csv`
 - `tsv`
 - `docx`
+- `epub`
+- `rtf`
 - `xlsx`
 - `xls`
 - `pptx`

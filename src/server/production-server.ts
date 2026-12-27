@@ -1,3 +1,4 @@
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import type { ManagedAgentBrokerIngressOptions } from "#veryfront/agent/service/managed-broker-ingress.ts";
 import type { HostedHttpIngressOptions } from "./isolated-http/hosted-http-ingress.ts";
 import {
@@ -47,21 +48,30 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
   HOST_DEDICATED_PROJECT_ENV,
+  HOST_LINKED_ENVIRONMENTS_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
   readHostDedicatedProjectId,
+  readHostProjectAssignment,
   resolveHostSharedAccountAgents,
 } from "#veryfront/security/host-execution-policy.ts";
+import { installModuleLoadGuard } from "#veryfront/security/module-load-guard.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { requireProjectProcess } from "#veryfront/security/project-process-requirement.ts";
 import { getIsolationPosture } from "#veryfront/security/sandbox/worker-pool.ts";
 import { runStartupDiscovery } from "./startup-discovery.ts";
+import { prepareStarterModules } from "./starter-module-preparation.ts";
 import { runRequestInterceptor } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import {
   awaitBeforeDeadline,
   runProductionProcessOwner,
 } from "./production-shutdown-coordinator.ts";
 import { isServerShuttingDown } from "./shutdown-state.ts";
+import {
+  hostedWorkflowRetentionRedisUrl,
+  startWorkflowRetentionTimer,
+} from "./handlers/request/workflow-run-retention.ts";
 import {
   sealIngressCredentials,
   sealInterceptedRequest,
@@ -235,13 +245,18 @@ interface StartProductionServerDependencies {
   bootstrap: typeof bootstrapProd;
   /** Whether the CLI's local `start` command set this process up; defaults to the env marker. */
   isLocalCliProxyMode?: () => boolean;
+  /** Compiles the starter's shared modules before a hosted server reports ready. */
+  prepareStarterModules?: typeof prepareStarterModules;
 }
 
 /** Starts production server. */
 export function startProductionServer(
   options: StartProductionServerOptions,
 ): Promise<ServerHandle> {
-  return startProductionServerWithDependencies(options, { bootstrap: bootstrapProd });
+  return startProductionServerWithDependencies(options, {
+    bootstrap: bootstrapProd,
+    prepareStarterModules,
+  });
 }
 
 /** @internal Starts a production server with explicit lifecycle dependencies. */
@@ -249,6 +264,8 @@ export function startProductionServerWithDependencies(
   options: StartProductionServerOptions,
   dependencies: StartProductionServerDependencies,
 ): Promise<ServerHandle> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const suppliedBootstrap = options.bootstrapResult;
   let runtimeOwnsProjectRuns = false;
   let projectRunRetirement: Promise<void> | undefined;
@@ -414,12 +431,25 @@ export function startProductionServerWithDependencies(
         const operatorGrant = isHostProjectExecutionOverrideEnabled();
         // Read before discovery can run project code, then fixed for the process.
         const dedicatedProjectId = readHostDedicatedProjectId();
+        const projectAssignment = readHostProjectAssignment(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
         const allowHostProjectCodeExecution = isolatedRuntimeGrant || operatorGrant;
         const sharedAccountAgentsPosture = resolveHostSharedAccountAgents(
           allowHostProjectCodeExecution,
           !isolatedRuntimeGrant,
         );
         const sharedAccountAgents = sharedAccountAgentsPosture === "enabled";
+
+        const serverRunsProjectCode = isolatedRuntimeGrant || operatorGrant;
+        // Resolving the isolation flags here also puts them in the startup log,
+        // including the warning for a master switch that enables no surface.
+        requireProjectProcess({
+          serverRunsProjectCode,
+          isolationInForce: getIsolationPosture().inForce,
+        });
+        // Config and extensions are loaded, so only release modules remain.
+        await installModuleLoadGuard(serverRunsProjectCode);
 
         // Run primitive discovery before serving (registries must be populated before first request)
         if (discoveryConfig) {
@@ -448,12 +478,6 @@ export function startProductionServerWithDependencies(
 
         logger.info("Starting production server", { projectDir, port, bindAddress });
 
-        // Resolve the isolation flags here rather than leaving them to the
-        // first request, so the posture (including the warning for a master
-        // switch that enables no surface) lands in the startup log where an
-        // operator looks for it.
-        getIsolationPosture();
-
         if (operatorGrant && !isolatedRuntimeGrant) {
           logger.warn("Shared runtime is executing tenant project code by operator grant", {
             overrideEnv: HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
@@ -473,10 +497,18 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (projectAssignment?.ignoredEnvironments) {
+          logger.warn("Ignoring malformed entries in the list of linked environments", {
+            linkedEnvironmentsEnv: HOST_LINKED_ENVIRONMENTS_ENV,
+            ignored: projectAssignment.ignoredEnvironments,
+          });
+        }
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,
             dedicatedProjectEnv: HOST_DEDICATED_PROJECT_ENV,
+            refusesOtherProjects: projectAssignment !== undefined,
+            linkedEnvironments: projectAssignment?.environmentIds.length,
             proxyMode: bootstrap.config.fs?.veryfront?.proxyMode === true,
           });
         }
@@ -492,6 +524,7 @@ export function startProductionServerWithDependencies(
           localProjects,
           allowHostProjectCodeExecution,
           dedicatedProjectId,
+          projectAssignment,
           sharedAccountAgents,
           hostedHttp: options.hostedHttp,
           managedAgents: options.managedAgents,
@@ -536,8 +569,25 @@ export function startProductionServerWithDependencies(
           resolveListenReady = resolve;
         });
 
+        // Only a hosted server renders new projects. Health checks answer while
+        // this runs; a failure or timeout resolves too, so it cannot keep the
+        // server from becoming ready.
+        const preparationStop = new AbortController();
+        const starterModulesReady =
+          bootstrap.config.fs?.veryfront?.proxyMode === true && !localCliProxyMode
+            ? dependencies.prepareStarterModules?.({
+              projectDir,
+              config: bootstrap.config,
+              signal: preparationStop.signal,
+            })
+            : undefined;
+
         const ready = (async () => {
-          await Promise.all([listenReady, handler.ready ?? Promise.resolve()]);
+          await Promise.all([
+            listenReady,
+            handler.ready ?? Promise.resolve(),
+            starterModulesReady,
+          ]);
           // Readiness can settle after a signal or memory-pressure shutdown has
           // already entered lame-duck mode. Never publish ready again then.
           if (!signal?.aborted && !isServerShuttingDown()) {
@@ -556,12 +606,22 @@ export function startProductionServerWithDependencies(
           },
         });
 
+        // Idle servers must still delete finished workflow runs from the shared store.
+        const retentionRedisUrl = hostedWorkflowRetentionRedisUrl(
+          bootstrap.config.fs?.veryfront?.proxyMode === true,
+        );
+        const workflowRetention = retentionRedisUrl
+          ? startWorkflowRetentionTimer(retentionRedisUrl)
+          : undefined;
+
         let stopping: Promise<void> | undefined;
         const stop = (): Promise<void> =>
           stopping ??= (async () => {
             setServerInitialized(false);
+            preparationStop.abort();
             if (ownsMemoryMonitoring) stopMemoryMonitoring();
             eventLoopStallDetector.stop();
+            workflowRetention?.stop();
             rejectionGuard?.dispose();
             // Stop managed admission and join detached work as well as HTTP requests.
             const results = await Promise.allSettled([

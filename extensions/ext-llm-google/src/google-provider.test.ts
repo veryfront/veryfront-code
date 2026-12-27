@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
 import { assertEquals, assertRejects } from "@std/assert";
 
 import {
+  type ModelRuntimeCallOptions,
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
   ProviderRequestError,
   readRecord,
-} from "veryfront/provider/shared";
-import type { ModelRuntimeCallOptions } from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
 
 import { createGoogleEmbeddingRuntime, createGoogleModelRuntime } from "./google-provider.ts";

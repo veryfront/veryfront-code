@@ -10,6 +10,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { withEnv } from "#veryfront/testing";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import {
   agent,
   ConversationRunEventEncoder,
@@ -109,6 +110,8 @@ const EXISTING_GUIDE_EXAMPLE_SUITE = [
 ] as const;
 
 const THIS_GUIDE_EXAMPLE_SUITE = [
+  "approvals-self-hosted.md",
+  "api-sdk.md",
   "csrf-requests.md",
   "eval-comparison.md",
   "eval-reporting.md",
@@ -254,7 +257,7 @@ describe("Guide: agent-events.md", () => {
 
     assertEquals(event.type, "com.veryfront.run.started");
     assertEquals(event.runid, "run-docs");
-    assertEquals(EVENT_TYPES.length, 36);
+    assertEquals(EVENT_TYPES.length, 37);
     assertEquals(EVENT_SCHEMA_BY_TYPE[event.type], event.dataschema);
   });
 
@@ -440,7 +443,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("lists models from the neutral model list and names the project for account keys", async () => {
+  it("lists models from the neutral model list and names the project for personal keys", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const models = section(guide, "## Choose a model");
 
@@ -459,7 +462,22 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
   });
 
-  it("gives every request snippet an account-key form", async () => {
+  it("distinguishes gateway credentials from account resource keys", async () => {
+    const guide = await readGuide("ai-gateway-quickstart.md");
+    const keys = section(guide, "## Base URLs and key types");
+    assertStringIncludes(keys, "Project key");
+    assertStringIncludes(keys, "Personal key");
+    assertStringIncludes(keys, "Account resource API keys");
+    assertStringIncludes(keys, "403");
+    assertStringIncludes(keys, "account_key_gateway_not_supported");
+    assertStringIncludes(
+      section(guide, "## Verify it worked"),
+      "account_key_gateway_not_supported",
+    );
+    assertEquals(/account(?:\s+api)?\s+key/i.test(guide), false);
+  });
+
+  it("gives every request snippet a personal-key form", async () => {
     const guide = await readGuide("ai-gateway-quickstart.md");
     const header = "x-veryfront-project-slug";
 
@@ -480,7 +498,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
       );
       assert(
         forms.some((curl) => curl.includes(`-H "${header}: <PROJECT_SLUG>"`)),
-        `${url} has an account-key form`,
+        `${url} has a personal-key form`,
       );
     }
 
@@ -491,6 +509,7 @@ describe("Guide: ai-gateway-quickstart.md", () => {
     );
     assertEquals(snippets.length, 7);
     for (const snippet of snippets) {
+      assertStringIncludes(snippet, "personal key");
       assertStringIncludes(snippet, `"${header}": "<PROJECT_SLUG>"`);
     }
 
@@ -1921,12 +1940,14 @@ describe("Guide: self-hosting.md", () => {
 });
 
 describe("Guide: cloud-environment-access.md", () => {
-  it("probes a concrete route and documents both sign-in apexes", async () => {
+  it("probes a concrete route and follows the returned sign-in address", async () => {
     const guide = await readGuide("cloud-environment-access.md");
 
     assertStringIncludes(guide, "<environment-url>/<route>");
     assertStringIncludes(guide, "https://veryfront.com/sign-in");
-    assertStringIncludes(guide, "https://veryfront.org/sign-in");
+    assertStringIncludes(guide, "Follow the actual `redirect_url`");
+    assertStringIncludes(guide, "rather than substituting another host");
+    assertEquals(guide.includes("veryfront.org"), false);
   });
 });
 
@@ -2025,6 +2046,33 @@ describe("Guide: tasks.md", () => {
   });
 });
 
+describe("Eval report export examples", () => {
+  for (const filename of ["evals.md", "eval-reporting.md"]) {
+    it(`${filename} rejects failed exports without exposing the response body`, async () => {
+      const guide = await readGuide(filename);
+      const example = /registry\.register\((\{\s*id: "custom-eval-platform"[\s\S]*?\n\})\);/.exec(
+        guide,
+      );
+      assertExists(example);
+      const source = `export default ${example[1]};`;
+      const { default: exporter } = await import(
+        `data:application/typescript,${encodeURIComponent(source)}`
+      );
+      const send = () => exporter.export({}, {});
+      await withMockFetch(() => Promise.resolve(new Response(null, { status: 204 })), send);
+      for (const status of [401, 429, 500]) {
+        await withMockFetch(
+          () => Promise.resolve(new Response("private details", { status })),
+          async () => {
+            const error = await assertRejects(send, Error, `HTTP ${status}`);
+            assertEquals(error.message.includes("private details"), false);
+          },
+        );
+      }
+    });
+  }
+});
+
 describe("Guide: evals.md", () => {
   it("defines and runs a portable eval without a provider call", async () => {
     const deepResearchEval = evalAgent({
@@ -2085,5 +2133,140 @@ describe("Guide: evals.md", () => {
       report.records[0]?.output,
       "Hello, I checked the duplicate charge and started a refund.",
     );
+  });
+});
+
+describe("Guide: api-sdk.md", () => {
+  it("executes both project reads and handles only the documented missing agent problem", async () => {
+    const guide = await readGuide("api-sdk.md");
+    const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
+    assertEquals(fences.length, 3);
+    const calls: { path: string; init?: Record<string, unknown> }[] = [];
+    const project = { id: "example" };
+    const config = {
+      transport: {
+        request(path: string, init?: Record<string, unknown>) {
+          calls.push({ path, init });
+          return Promise.resolve(project);
+        },
+      },
+    };
+    const load = async (source: string) => {
+      const rewritten = source
+        .replaceAll(
+          "veryfront/api/client",
+          new URL("../../src/api/client.ts", import.meta.url).href,
+        )
+        .replaceAll(
+          "veryfront/api/agents",
+          new URL("../../src/api/agents.generated.ts", import.meta.url).href,
+        )
+        .replaceAll(
+          "veryfront/api/projects",
+          new URL("../../src/api/projects.generated.ts", import.meta.url).href,
+        );
+      return await import(`data:application/typescript;base64,${btoa(rewritten)}`);
+    };
+    const first = await load(fences[0]![1]!);
+    const configured = first.configureApi("https://api.veryfront.org", () => "example");
+    assertEquals(typeof configured.transport.request, "function");
+    assertEquals(typeof configured.responseTransport.request, "function");
+    assertEquals(await first.readProject(config, "example/project"), project);
+    assertEquals(calls[0]?.path, "/projects/example%2Fproject");
+    assertEquals(calls[0]?.init?.method, "GET");
+    const second = await load(fences[1]![1]!);
+    const signal = new AbortController().signal;
+    assertEquals(await second.readProjectWithCancellation(config, "example", signal), project);
+    assertEquals(calls[1]?.init?.signal, signal);
+    assertEquals(calls[1]?.init?.maxResponseBytes, 1024 * 1024);
+
+    const third = await load(fences[2]![1]!);
+    const lookup = () => third.findAgentSource(configured, "example", "agent-7");
+    for (const slug of ["resource-not-found", "route-not-found"]) {
+      await withMockFetch(
+        () => Promise.resolve(Response.json({ slug }, { status: 404 })),
+        async () => {
+          if (slug === "resource-not-found") assertEquals(await lookup(), undefined);
+          else await assertRejects(lookup, Error, "404");
+        },
+      );
+    }
+  });
+});
+
+describe("Guide: approvals-self-hosted.md", () => {
+  it("runs the guide's channel and refuses the requester while another approver decides", async () => {
+    const guide = await readGuide("approvals-self-hosted.md");
+    const fences = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)];
+    assertEquals(fences.length, 7);
+    const source = fences[0]![1]!
+      .replaceAll(
+        '"veryfront/schemas"',
+        JSON.stringify(new URL("../../src/schemas/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/tool"',
+        JSON.stringify(new URL("../../src/tool/index.ts", import.meta.url).href),
+      )
+      .replaceAll(
+        '"veryfront/workflow"',
+        JSON.stringify(new URL("../../src/workflow/index.ts", import.meta.url).href),
+      );
+    const { approvals, transferFunds } = await import(
+      `data:application/typescript;base64,${btoa(source)}`
+    );
+
+    const call = transferFunds.execute({ amount: 120 }, {
+      toolCallId: "call-1",
+      requestToolApproval: approvals.forRun({ requester: "alice@example.com" }),
+    });
+    let pending;
+    for (let attempt = 0; attempt < 2000 && !pending; attempt++) {
+      [pending] = await approvals.pending();
+      if (!pending) await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    assertExists(pending);
+    assertEquals(pending.message, "Transfer 120 EUR");
+    await assertRejects(() =>
+      approvals.decide({ ...pending, responder: "alice@example.com", approved: true })
+    );
+    await approvals.decide({ ...pending, responder: "bob@example.com", approved: true });
+    assertEquals(await call, { sent: 120 });
+  });
+
+  it("runs the guide's own-store gate: only an approver other than the requester is accepted", async () => {
+    const guide = await readGuide("approvals-self-hosted.md");
+    const fence = [...guide.matchAll(/```ts\n([\s\S]*?)\n```/g)]
+      .map((match) => match[1]!)
+      .find((code) => code.includes("createCallbackApprovalGate({"));
+    assertExists(fence);
+    // The app's store, answering every call as the person the call's input names.
+    const store = `const approvalStore = {
+      tickets: [],
+      create(ticket) { return "apr-" + this.tickets.push(ticket); },
+      waitForAnswer(id) {
+        const ticket = this.tickets[Number(id.slice(4)) - 1];
+        return Promise.resolve({ approved: true, responder: ticket.request.input.answeredBy });
+      },
+      close() {},
+    };`;
+    const source = fence
+      .replace('import { approvalStore } from "./approval-store.ts";', store)
+      .replaceAll(
+        '"veryfront/tool"',
+        JSON.stringify(new URL("../../src/tool/index.ts", import.meta.url).href),
+      );
+    const { approvalGateFor } = await import(
+      `data:application/typescript;base64,${btoa(source)}`
+    );
+    const ask = (answeredBy: string) =>
+      approvalGateFor("alice@example.com")({
+        toolName: "transfer_funds",
+        input: { answeredBy },
+        policy: { approvers: [{ kind: "list", name: "treasury" }] },
+      });
+    assertEquals((await ask("bob@example.com")).approved, true);
+    assertEquals((await ask("alice@example.com")).approved, false);
+    assertEquals((await ask("mallory@example.com")).approved, false);
   });
 });

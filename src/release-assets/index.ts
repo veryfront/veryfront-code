@@ -4,7 +4,7 @@
  *
  * @example Validate an API response before consuming its manifest body.
  * ```ts
- * import { parseReadyReleaseAssetManifestResponse } from "veryfront/release-assets";
+ * import { parseReadyReleaseAssetManifestResponse } from "veryfront/internal/release-assets";
  *
  * const expectedReleaseId = "release-123";
  * const response = await fetch(
@@ -22,7 +22,7 @@
  * @module release-assets
  * @example Build an immutable URL for a published JavaScript asset
  * ```ts
- * import { releaseAssetUrl } from "veryfront/release-assets";
+ * import { releaseAssetUrl } from "veryfront/internal/release-assets";
  *
  * const url = releaseAssetUrl("a".repeat(64), "js");
  * ```

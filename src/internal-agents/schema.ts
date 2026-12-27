@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "#veryfront/chat/message-part-parsing.ts";
 import { getRecoveryAdmissionSchema } from "./recovery-admission-schema.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
@@ -211,6 +212,7 @@ type RuntimeAttachment = {
   url: string;
   mediaType: string;
   uploadId?: string;
+  estimatedTokens?: number;
   uploadPath?: string;
   filename?: string;
 };
@@ -363,6 +365,7 @@ function getRuntimeAttachment(
     url,
     mediaType,
     ...(uploadId ? { uploadId } : {}),
+    ...attachmentTokenEstimate(part),
     ...(uploadPath ? { uploadPath } : {}),
     ...(filename ? { filename } : {}),
   };

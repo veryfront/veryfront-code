@@ -6,6 +6,7 @@ import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/run
 import { DebugContextHandler } from "./debug-context.handler.ts";
 import { DevFileHandler } from "./files/dev-file.handler.ts";
 import { ClientLogHandler } from "../monitoring/client-log.handler.ts";
+import { DevToolApprovalHandler } from "./dev-tool-approval.handler.ts";
 import { MemoryDebugHandler } from "../monitoring/memory.handler.ts";
 import { MetricsHandler } from "../monitoring/metrics.handler.ts";
 
@@ -43,6 +44,12 @@ const LOCAL_CONTROLS: readonly LocalControlCase[] = [
     name: "memory GC",
     createHandler: () => new MemoryDebugHandler(),
     url: "http://localhost/_debug/memory/gc",
+  },
+  {
+    name: "dev tool approval",
+    createHandler: () => new DevToolApprovalHandler(),
+    url: "http://localhost/_veryfront/dev/tool-approvals/6f1c2a52-6d36-4d0f-9f0f-6b5a1c0e2d11",
+    init: { method: "POST", body: '{"decision":"approve"}' },
   },
   {
     name: "client logging",

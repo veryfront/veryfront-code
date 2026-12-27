@@ -27,6 +27,11 @@ export type CreateNodeAgentServiceRuntimeInfrastructureOptions = {
   serviceName: string;
   env: AgentServiceConfigInput & NodeAgentServiceTelemetryEnv & NodeAgentServiceApplicationErrorEnv;
   telemetryLogger?: NodeAgentServiceTelemetryLogger;
+  /** Standalone service fallback when the host has not installed a tracer. */
+  nodeTracingAPI?: {
+    context: api.ContextAccessor;
+    trace: Pick<typeof api.trace, "getTracer" | "getSpan" | "setSpan">;
+  };
   processTarget?: NodeAgentServiceTelemetryProcessTarget;
 };
 
@@ -56,10 +61,21 @@ export function createNodeAgentServiceRuntimeInfrastructure(
     env: options.env,
     defaultServiceName: options.serviceName,
   });
+  // A host can install its tracer after service construction. Read the same
+  // API for span creation, attribute enrichment and log correlation.
+  const tracingAPI = () =>
+    telemetryConfig.tracesEnabled && options.nodeTracingAPI &&
+      !api.isGlobalTracerProviderInstalled()
+      ? options.nodeTracingAPI
+      : api;
   const serviceTracer = createOpenTelemetryServiceTracer({
     serviceName: telemetryConfig.serviceName,
-    context: api.context,
-    trace: api.trace,
+    get context() {
+      return tracingAPI().context;
+    },
+    get trace() {
+      return tracingAPI().trace;
+    },
     errorStatusCode: api.SpanStatusCode.ERROR,
   });
 

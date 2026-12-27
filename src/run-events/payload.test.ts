@@ -20,6 +20,7 @@ import {
 const CONTROL_PLANE_TYPES_WITH_FIELDS = new Set<string>([
   "AGENT_RUN_DETACHED_ACCEPTED",
   "AGENT_RUN_INTEGRATION_CONNECTION_REFUSED",
+  "AGENT_RUN_DELEGATION_UNAVAILABLE",
 ]);
 
 /**
@@ -296,6 +297,10 @@ const MINIMAL_PAYLOADS: Record<string, Record<string, unknown>> = {
     integration: "calendar",
     toolName: "list_events",
     message: "Connect the calendar integration to use this tool.",
+  },
+  AGENT_RUN_DELEGATION_UNAVAILABLE: {
+    reason: "no_covering_consent",
+    message: "This scheduled run could not act as you.",
   },
   RUN_STARTED: {},
   RUN_FINISHED: {},

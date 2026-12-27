@@ -1,8 +1,8 @@
 import { env } from "#cli/process-env";
-import { createFileSystem, getEnv } from "veryfront/platform";
+import { createFileSystem, getEnv } from "veryfront/internal/platform";
 import { runCommand } from "#cli/process-command";
 import { isNotFoundError, lstat, realPath } from "veryfront/fs";
-import { dirname, isAbsolute, join, relative } from "veryfront/platform/path";
+import { dirname, isAbsolute, join, relative } from "veryfront/internal/platform/path";
 import { DEPLOYMENT_ERROR, PUSH_BRANCH_MISMATCH } from "veryfront/errors";
 import type { ApiClient } from "./config.ts";
 
@@ -38,6 +38,18 @@ export interface PushReceipt {
    * loads and falls back to the Git observation.
    */
   localSourceDigest?: string;
+  /**
+   * {@link sourceDigest} over the same remote tree with the server-owned
+   * dependency lockfile set aside, present only when that tree held one.
+   *
+   * The API rewrites that file whenever a branch's declarations change, so the
+   * tree a later `veryfront up` lists differs from this receipt at exactly that
+   * path. Comparing this value with the same omission on the branch accepts the
+   * API's own write while every other difference stays a mismatch. Optional so
+   * a receipt written by an earlier CLI still loads; such a receipt names only
+   * the full tree, and a rewrite against it stays drift.
+   */
+  serverOwnedOmittedSourceDigest?: string;
   /** Repo-relative source paths included in the local file set for this push. */
   localPaths?: string[];
   clean: boolean;
@@ -158,6 +170,9 @@ function isPushReceipt(value: unknown): value is PushReceipt {
     (receipt.localSourceDigest === undefined ||
       (typeof receipt.localSourceDigest === "string" &&
         SOURCE_DIGEST_PATTERN.test(receipt.localSourceDigest))) &&
+    (receipt.serverOwnedOmittedSourceDigest === undefined ||
+      (typeof receipt.serverOwnedOmittedSourceDigest === "string" &&
+        SOURCE_DIGEST_PATTERN.test(receipt.serverOwnedOmittedSourceDigest))) &&
     (receipt.localPaths === undefined ||
       (Array.isArray(receipt.localPaths) &&
         receipt.localPaths.every((path) => typeof path === "string" && path.length > 0) &&

@@ -232,9 +232,9 @@ export function createEphemeralHostedExecutorModelBroker(
 }
 
 /**
- * Exact capture records only a tool choice that names one tool, so a captured
- * call drops any other kind: the provider then receives the request the
- * capture records.
+ * Exact capture records only `"none"` or a tool choice that names one tool, so
+ * a captured call drops any other kind: the provider then receives the request
+ * the capture records.
  */
 function withoutUncapturedToolChoice<T extends { toolChoice?: unknown }>(
   options: T,

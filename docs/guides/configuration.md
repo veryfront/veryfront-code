@@ -63,10 +63,12 @@ config. It is a pass-through for type safety.
 ```ts
 defineConfig({
   projectSlug: "my-app", // Project identifier
-  title: "My App", // Default page title
-  description: "A great app", // Default meta description
+  title: "My App", // Project metadata
+  description: "A great app", // Project metadata
 });
 ```
+
+Set page titles and descriptions with [page metadata](./head-and-seo.md).
 
 ### Directories
 
@@ -453,15 +455,6 @@ tell it apart from a Google model with the same id.
 The SDK no longer supports `VERYFRONT_CLOUD_GATEWAY_ROUTES=vendor`; the
 variable is ignored.
 
-The API announced the vendor-scoped routes with a
-`Sunset: 2026-12-31` deprecation contract. An API deployment may still serve
-the routes during its deprecation window, but this SDK will not select them.
-
-An API deployment that has removed the vendor-scoped inference paths returns
-`410 Gone` and names the neutral replacement. The separate
-`/ai/gateway/billing/finalize` endpoint is not a vendor inference route and
-remains available.
-
 ## SSR transform cache
 
 Veryfront compiles every page and its local import tree before it can render on
@@ -488,6 +481,11 @@ Set `VERYFRONT_CACHE_DIR` to keep the cache somewhere else. Set
 `VF_CACHE_BACKEND=memory` to turn disk persistence off and keep the cache in
 memory for the life of the process.
 
+On a deployed runtime, `VF_CACHE_BACKEND=memory` also stops sharing compiled
+code, generated CSS and project files with other instances, even when Redis or
+the Veryfront Cloud cache is available. Do not set it on several instances that
+serve the same pages: one instance can link to CSS that another does not have.
+
 ### Deployed runtimes
 
 Set `REDIS_URL` to back the SSR transform cache with Redis. Runtime instances
@@ -496,43 +494,6 @@ recompiling every route. Veryfront Cloud provides this cache for you, so
 `REDIS_URL` matters only for self-hosted deployments. Self-hosting adds no
 local dev requirement: `REDIS_URL` is unset by default and dev uses the disk
 cache.
-
-## Release file cache tier
-
-A deployed runtime reaches the distributed file cache once per key per request.
-Immutable release assets are held in a small process-local tier in front of it,
-so a warm asset costs no round trip at all. Only release-scoped keys are held.
-Branch-scoped content changes on every save and always reaches the backend.
-
-These variables tune that tier. The defaults are chosen to be safe, and every
-one of them is a bound rather than a performance dial, so raise them
-deliberately.
-
-| Variable                                  | Default    | What it bounds                                                                 |
-| ----------------------------------------- | ---------- | ------------------------------------------------------------------------------ |
-| `VERYFRONT_FILE_CACHE_L1_TTL_MS`          | `5000`     | How long a held entry is served without consulting the backend, up to `60000`. |
-| `VERYFRONT_FILE_CACHE_L1_MAX_ENTRIES`     | `2000`     | How many entries the tier holds.                                               |
-| `VERYFRONT_FILE_CACHE_L1_MAX_VALUE_BYTES` | `524288`   | The largest single value the tier holds.                                       |
-| `VERYFRONT_FILE_CACHE_L1_MAX_TOTAL_BYTES` | `67108864` | Total bytes held across every project and credential.                          |
-
-Set any of them to `0` to turn the tier off. `VERYFRONT_FILE_CACHE_L1_TTL_MS=0`
-disables it outright; a zero byte or entry ceiling means nothing is ever
-admitted. Values above `60000` for `VERYFRONT_FILE_CACHE_L1_TTL_MS` are clamped
-to `60000`.
-
-The TTL is worth understanding before you raise it, because it bounds two
-different things:
-
-- **Credential revocation.** A held entry is served without asking the backend,
-  which is where authorization is decided. So the TTL is the longest a
-  credential revoked mid-flight can keep reading release assets of a project it
-  was already authorized for.
-- **Cross-pod publish visibility.** A publish invalidates this tier on the
-  runtime instance that received the notification, and only that one. Every
-  other instance keeps serving what it already holds until those entries
-  expire. So the TTL is also the longest a publish can take to become visible
-  everywhere. Raising it delays publishes on instances that did not handle the
-  notification.
 
 ## Environment-based config
 

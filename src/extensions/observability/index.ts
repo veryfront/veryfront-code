@@ -1,6 +1,7 @@
 /**
  * Observability category barrel: tracing and Node telemetry contracts.
  *
+ * @beta
  * @module extensions/observability
  */
 

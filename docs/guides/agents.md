@@ -57,25 +57,25 @@ The file path provides the agent id. For example, `agents/support.md` registers
 `support` and can be invoked through the same project runtime and control-plane
 surfaces as `agents/support.ts`.
 
-### Visibility and sub-agents
+### Account publication and sub-agents
 
-`visibility` says where the agent is offered once it is deployed to production.
-`"account"` (the default) makes it available in the account; `"project"` keeps it
-in its source project. Who gets an account agent is still set by sharing.
+Use the account publication API to publish or withdraw an agent. A published
+agent follows the deployed production release. Deploying a release never
+publishes an agent or withdraws its publication. Sharing sets who can use it.
 
-`listed: false` marks a sub-agent that people do not pick directly: `GET /api/agents`
-and the chat agent picker leave it out. It stays callable as a delegate. The
-default is `true`.
+`visibility` is deprecated and ignored. Existing definitions with `"account"` or
+`"project"` still load.
+
+Set `listed: false` for a sub-agent. You can call it as a delegate. You cannot
+publish or share it. `GET /api/agents` and the chat agent picker leave it out.
+The default is `true`.
 
 ```md
 ---
 name: Case Ingest
-visibility: project
 listed: false
 ---
 ```
-
-Any other value fails the agent definition with a configuration error.
 
 ## Per-agent skills and tools
 
@@ -167,7 +167,14 @@ for models that reject generic sampling parameters or require mode-specific
 values.
 
 `maxSteps` limits how many tool-call iterations the agent can perform per
-request. See [Tools](./tools.md) for how to define `getWeather`.
+request. When `maxSteps` is greater than 1, the last step may call no tool: the
+model answers from the tool results it already has, so a run that keeps calling
+tools still ends with an answer. With `maxSteps: 1` the only step keeps its
+tools. Forks and child agents follow the same rule for the last step of their
+own budget (`maxSteps` plus any continuation steps). A continuation step the host
+asks for keeps its tools even at the end of that budget; if it calls a tool, the
+fork ends on that call without a final answer. See [Tools](./tools.md) for how to
+define `getWeather`.
 
 Set `parallelToolCalls: false` to request one tool call at a time from providers
 that support this control. Markdown agents accept `parallel-tool-calls: false`
@@ -198,14 +205,64 @@ The `tools` selector controls both authorization and initial schema exposure:
 - Use `tools: true` to authorize every tool in the current scope while initially
   exposing only bootstrap tools and `veryfront__tool_search`.
 
-A successful search makes matching authorized schemas visible on the next model
-step.
+Use `query` to load matching authorized tools for the next model step. Use
+`search` to preview matches without loading any new tools.
 
 Set `toolLoading: "deferred"` to use the same lookup flow with an explicit tool
 map. Authorization stays limited to the selected tools; lookup cannot enable a
 denied tool. Set `toolLoading: "eager"` to load schemas upfront. Omission preserves
-the existing defaults above. Deferred inventories show up to 20 descriptions;
-`veryfront__tool_search` also finds authorized tools omitted from that initial inventory.
+the existing defaults above.
+
+With `tools: true`, standalone agents receive the group map for deferred tools
+when `veryfront__tool_search` is available. The map updates after each search.
+
+In hosted chats, the startup inventory also lists each deferred tool with its
+description when you defer up to 20 tools. For larger catalogs, it reserves
+up to 20 individual summaries for tools whose namespace or resource query is
+missing from the map. Use `veryfront__tool_search` to find authorized tools
+omitted from the inventory.
+
+The startup inventory lists connected-app namespace groups such as `outlook__` and
+platform resource groups such as `veryfront__identity-access__users__`, using the catalog's
+discovery domain and resource. A shared subgroup label such as `Project members`
+helps you find the right resource. Copy the listed prefix exactly as `query` to
+`veryfront__tool_search` to load up to ten authorized group members. A `remaining`
+count reports members still deferred; repeat the group query on the next model
+step to load the next batch. Tools without resource metadata keep their namespace
+group. Group discovery never changes tool authorization.
+
+With more than 20 platform resources, the map uses short queries. For example,
+`@identity-access/users (2, Project members)` lists two tools. Pass
+`@identity-access/users` as `query`. The full `veryfront__identity-access__users__`
+query still works, even if the map changes between turns.
+
+For a listing, look for a `list only` name beside the group. For example,
+pass `veryfront__list_evals` as `query` to load just the listing tool. The
+map shows this shortcut when the exact resource listing is deferred alongside
+other tools and space remains after listing the groups.
+
+When a group lookup misses, `query` and `search` can return a `suggestedGroup`.
+For example, `veryfront__identity-access__usres__` can suggest
+`veryfront__identity-access__users__`. The hint requires a single typo with
+one possible correction among authorized groups. A miss loads nothing.
+Pass the suggested group as `query` to load its tools. Range endpoints and
+exact tool names stay literal.
+
+For platform resources with ten or more deferred tools, look for a range
+after the resource prefix, such as
+`veryfront__projects__files__#veryfront__get_file..veryfront__list_files`.
+The short form is `@projects/files#get_file..list_files`. Ranges with a local
+tool at either end keep the full form. Copy the entire query to load up to
+nine deferred tools in that resource.
+The endpoints are inclusive and case-sensitive. If the inventory omits a
+range, use the whole resource prefix. The model's schema limit still applies.
+
+When an app has ten or more deferred tools, the inventory also lists smaller
+queries such as `outlook__#calendar`. Each covers up to nine deferred tools.
+The runtime groups names by their last word and splits large groups into
+alphabetical ranges. Copy the entire listed query, including any range, to
+load that group. Use the app namespace if the inventory omits a group. The
+model's schema limit still applies.
 
 Tool schema compatibility follows the model backend as well as its wire protocol. Veryfront Cloud
 Mistral models retain root `oneOf` tool schemas, including each variant's required fields and
@@ -214,13 +271,20 @@ Mistral models retain root `oneOf` tool schemas, including each variant's requir
 ### Expose a startup tool set
 
 To expose a small startup set while leaving the rest of the catalog deferred,
-set `bootstrapTools` to up to 16 exact executable tool names. The selection does
+set `eagerTools` to up to 16 exact executable tool names. The selection does
 not grant access or replace the trusted skill loader. The runtime rejects names
 outside the authorized catalog, `veryfront__tool_search`, and selections that exceed the
 model's schema limit. Per-step skill and execution restrictions still apply, so
 a startup tool removed by those restrictions is unavailable on that step. Other
-authorized tools remain discoverable. Omit `bootstrapTools` to keep the default
+authorized tools remain discoverable. Omit `eagerTools` to keep the default
 startup set.
+
+In a deferred catalog, the model gets compact definitions for supported Veryfront
+startup tools that work with files, agents, runs, members, uploads, knowledge and
+integrations. These definitions omit deprecated aliases. Use `file_path` for
+`veryfront__get_file` and `veryfront__update_file`, and `path` for
+`veryfront__create_file`. The runtime keeps the full catalog for schema lookup and
+execution. Project tools and tools loaded through search keep their original definitions.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -237,35 +301,57 @@ export default agent({
   system: "Use recorded tool results to answer questions.",
   tools: { read_marker: readMarker },
   toolLoading: "deferred",
-  bootstrapTools: ["read_marker"],
+  eagerTools: ["read_marker"],
 });
 ```
 
-In Markdown agent definitions, use `bootstrap-tools` with the same list. In
+In Markdown agent definitions, use `eager-tools` with the same list. In
 eager mode, all selected tools are already exposed; the startup selection does
 not make that mode deferred.
 
 ### Expose optional startup schemas
 
-Use `optionalBootstrapTools` for capabilities that may be absent from a run's
-final authorized catalog. Unlike required `bootstrapTools`, missing or denied
+Use `optionalEagerTools` for capabilities that may be absent from a run's
+final authorized catalog. Unlike required `eagerTools`, missing or denied
 optional tools are skipped, so a read-only run can start without a write tool.
 Authorized optional schemas are exposed initially when the model's tool limit
-has room; required bootstrap schemas and discovery capacity take precedence.
+has room; required `eagerTools` schemas and discovery capacity take precedence.
 This setting never grants access. Per-step restrictions still apply.
 
+In Veryfront Cloud, use the canonical names of the platform tools. This
+example requires project read access and loads the file creation schema
+only when the run can create files.
+
 ```ts
+import { agent } from "veryfront/agent";
+
 export default agent({
   system: "Use the available project tools.",
   tools: true,
-  bootstrapTools: ["read_project"],
-  optionalBootstrapTools: ["create_file"],
+  eagerTools: ["veryfront__get_project"],
+  optionalEagerTools: ["veryfront__create_file"],
 });
 ```
 
 Each list accepts up to 16 exact executable names. In Markdown, use
-`optional-bootstrap-tools`. Both startup selections apply to root runs;
+`optional-eager-tools`. Both startup selections apply to root runs;
 hosted child runs do not inherit them.
+
+### Choose startup tools by chat level
+
+If you run a hosted chat service, set `hostToolPolicy.optionalEagerToolsByScope`
+in the service options. Use `account` for chats without a current project and
+`project` for chats with one. Each list accepts up to 16 exact tool names.
+For example, put the account roster in `account` and the file list in `project`.
+Keep tools you need in both chats in the agent's `optionalEagerTools`.
+
+The service checks both lists at startup. Use only `account` and `project`
+as keys. Hosted child runs do not inherit the parent chat's selection.
+
+The runtime selects the list for deferred chats with `tools: true`
+and no explicit tool list. It adds authorized tools after the shared startup
+tools and knowledge search, subject to the model's tool limit. A missing list
+adds no tools. The selection preserves the service and run permissions.
 
 ### Child transcripts in chat
 
@@ -284,7 +370,7 @@ with a 4 KiB preview; the framework supplies `veryfront__get_tool_result` for re
 16 KiB per section. The result identifies its total size and next cursor.
 
 ```ts
-import { agent } from "veryfront";
+import { agent } from "veryfront/agent";
 
 export default agent({
   system: "Use tools to answer the user's questions.",
@@ -301,29 +387,10 @@ Persisted messages, result events, and callbacks retain the original data. Small
 results remain inline. Skill instructions, schema lookup results, and retrieved
 sections remain visible rather than being wrapped in another reference.
 
-For `invoke_agent` and `veryfront__invoke_agent`, provider replay includes identical
-child response text once while preserving summary metadata and the original
-durable result envelope.
-Both chat replay and text-generation requests use this normalization, including
-JSON-encoded persisted child results. A completed child with accepted structured
-`output` sends that value and lifecycle metadata to the provider, including JSON
-scalars and `null`. Its original
-prose stays in durable history, so intermediate trace descriptions cannot
-conflict with the accepted result. Completed child results keep root response
-hint instructions and metadata while omitting their suggested prose when accepted
-output or child response text is present. Successful local child summaries use
-the same hint cleanup. Both aliases require framework-owned result provenance;
-project-owned or unmarked historical results retain their original fields. Runtime-written ownership metadata restores unique child results on replay.
-Child projection runs before result-reference previews and sections are built;
-the original result remains in durable history.
-Failed children retain diagnostic prose.
-Distinct textual summaries and outputs retain their existing behavior.
+Delegated child results use the accepted child output in model context. Original messages and events remain available in run history.
+
 Result references limit inline payloads, not child generation or the total
 conversation size; reading every section can still grow model context.
-JSON-encoded child envelopes matching the projection rules above are decoded
-before replay; other encoded results retain their string representation. Raw
-output already contained in annotated response text is omitted from the provider
-projection.
 When storage is full, later oversized results become bounded preview-only
 payloads with `complete: false`, no reference, and
 `retrievalUnavailable.reason: "capacity_exceeded"`. Existing references remain
@@ -348,22 +415,21 @@ model supports. Provider-native entries contain only a name and description
 until a search loads them. The runtime attaches the provider's native schema on
 the next model step.
 
-Search ranks an exact tool name first, followed by normalized substrings in the
-tool name, description, and input parameter descriptions. It returns at most
-five names and descriptions. Results never include schemas, and `veryfront__tool_search`
-has no pagination options.
+Search ranks an exact tool name first, then an exact action after a namespace.
+For example, `get run` ranks `veryfront__get_run` ahead of
+`veryfront__get_run_event`. A phrase query returns
+up to five matches. A group query returns up to ten. The `search`, `query`
+and `names` modes include a compact signature when the runtime can summarize
+the inputs. For example, `(user_id: string, project_reference?: string)`
+means you must supply `user_id` and can omit `project_reference`. Use the loaded
+tool definition on the next step for the full input constraints.
 
 Loading a schema never authorizes a tool. The runtime rechecks authorization
 before execution. It also filters restored loaded-tool state against the
 currently authorized catalog.
 
 You can use deferred loading with a direct provider and its API key without
-Veryfront Cloud. Hosted durable runs additionally require the Veryfront API
-durable run-event contract. The hosted runtime stores loaded-tool state in a
-private checkpoint and waits for that checkpoint before continuing. Private
-checkpoint data does not appear in public messages or replay. Configured,
-supported provider-native tools use the same private exposure checkpoint.
-Provider replay is not part of this feature.
+Veryfront Cloud. In hosted runs, loaded tools remain subject to project access and integration policy.
 
 See [Tools](./tools.md#how-agents-use-tools) for the search and execution flow.
 
@@ -448,6 +514,82 @@ export default agent({
 });
 ```
 
+### Require approval for MCP tools
+
+Set `toolPolicy.approval` to make a server's tool calls wait for a person to
+approve them: `"always"` gates every tool of the server, and
+`{ tools: ["delete_contact"] }` gates only the named tools. The default,
+`"never"`, gates nothing. A gating `approval` names its approvers in
+`approvalPolicy`; there is no default approver. `deny` and `allow` still decide
+first, and listing is unchanged.
+
+```ts
+// agents/crm.ts
+import { agent } from "veryfront/agent";
+import { role } from "veryfront/tool";
+
+export default agent({
+  id: "crm",
+  system: "Help with customer records.",
+  tools: { search_contacts: true, delete_contact: true },
+  mcpServers: [{
+    id: "crm",
+    transport: { type: "http", url: "https://crm.example.com/mcp" },
+    toolPolicy: {
+      allow: ["search_contacts", "delete_contact"],
+      approval: { tools: ["delete_contact"] },
+      approvalPolicy: { approvers: [role("admin")] },
+    },
+  }],
+});
+```
+
+Markdown agents accept the same `toolPolicy` on `veryfront-api` and
+`veryfront-studio` entries in `mcp-servers`. A gated call runs only after a
+checker approves it. A host without an approval channel refuses the call, and
+the call never reaches the MCP server. See
+[Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls)
+for `approvalPolicy` and standalone behavior.
+
+### MCP servers registered on the project
+
+A project can register its own or a third-party MCP server in Veryfront. The
+Veryfront API stores the server's credentials and serves each of its tools as
+`<slug>__<tool>`, where `<slug>` is the slug the server was registered with.
+To use such a tool, name it in `tools`. You do not add an `mcpServers` entry:
+
+```ts
+export default agent({
+  id: "crm",
+  system: "Look up contacts in the CRM.",
+  tools: { "acme-crm__searchContacts": true },
+});
+```
+
+Markdown agents list the same name under `tools:`. The tool part keeps the
+spelling the server uses, including capital letters and underscores. The
+runtime lists and calls these tools through the Veryfront API, in the same way
+as integration tools. The model and the runtime never receive the server's
+credentials.
+
+The agent needs a connected Veryfront project. In Veryfront Cloud, the run
+provides it. To run locally, set `VERYFRONT_API_KEY` or run `veryfront login`,
+then link the project with `veryfront link <slug>`. Without credentials, the
+agent does not start, and the error names each unresolved tool.
+
+The API decides which tools are available:
+
+- The API serves a tool only when its full name `<slug>__<tool>` has 64
+  characters or fewer. The runtime does not resolve a longer name as a tool of
+  a registered server.
+- A tool that the server's allowed tools leave out, or that the server stopped
+  listing, returns the API's reason to the model as a tool error, if the API
+  lists other tools of the same server.
+- A disabled server lists no tools. A name whose slug is neither an integration
+  nor a server that lists tools stops the agent with `Unknown tool reference`.
+- A server that is disabled during a run returns the API's reason as a tool
+  error.
+
 ### MCP servers on a private network
 
 Veryfront blocks requests to hosts that resolve to loopback or private
@@ -502,15 +644,15 @@ Local and project runtimes also expose `veryfront__load_skill_reference` and
 `veryfront__load_skill({ reference: { skillId, file } })` and does not execute skill
 scripts directly.
 
-For essential guidance at startup, set `bootstrapSkill` to one authorized skill
-ID. The framework loads that skill's root through its trusted skill loader before
+For essential guidance at startup, set `eagerSkills` to a list with one authorized
+skill ID. The list accepts at most one skill. The framework loads that skill's root through its trusted skill loader before
 the first model call and records the load in the run history. This does not grant
 skill or tool permissions, and reference bodies remain deferred. The serialized
 root response, including its reference index, must fit within 16 KiB; an
 oversized root fails the run instead of being truncated. Keep the root focused on
 navigation and process, and put detailed guidance in references. The run fails
 before any model call when the agent has no authorized framework skill loader or
-the skill is not authorized. Omit `bootstrapSkill` to start without a preloaded
+the skill is not authorized. Omit `eagerSkills` to start without a preloaded
 skill. Use an exact skill ID or the agent's own short name, not a selector pattern.
 Hosted children load only the target agent's own configured startup skill.
 The parent's startup skill is not inherited. Loading runs once before the child's
@@ -520,7 +662,12 @@ root, without loading it again. If that root cannot survive the existing context
 budget, preparation fails before inference. A fresh fork authorizes its own load;
 serialized history does not grant skill activation. Later steps fail before inference
 if that original authenticated result becomes missing, ambiguous or changed. In Markdown agent definitions,
-use `bootstrap-skill`.
+use `eager-skills`.
+
+`bootstrapSkill`, `bootstrapTools` and `optionalBootstrapTools` are legacy names
+for `eagerSkills`, `eagerTools` and `optionalEagerTools`. They still work. Use the
+`eager` names in new agents. The agent fails to load when a field and its legacy
+name hold different values.
 
 ```ts
 import { agent } from "veryfront/agent";
@@ -529,7 +676,7 @@ export default agent({
   id: "planner",
   system: "Plan the requested work.",
   skills: ["planning"],
-  bootstrapSkill: "planning",
+  eagerSkills: ["planning"],
 });
 ```
 
@@ -718,7 +865,10 @@ successful parse sets `response.data` and its `response.object` compatibility al
 while a parse or validation failure sets
 `response.metadata.outputSchemaError` next to the max-steps warning so the
 failure stays visible. A hosted run is stricter: without a structured result,
-its AG-UI stream ends with `RunError` code `MAX_STEPS_REACHED` and the run fails.
+the run fails. The agent's own AG-UI stream ends with `RunError` code
+`MAX_STEPS_REACHED`. The Runs API stores the failure as
+`error.code: "agent-step-budget-exhausted"` and its run event stream ends with a
+`RUN_ERROR` event of that code, whichever side stopped the run.
 
 When the hosted runtime runs an agent, its SDK AG-UI SSE stream reports a JSON snapshot
 of the parsed value as `result` on the `RunFinished` event, and the Runs API
@@ -891,8 +1041,9 @@ export default agent({
 });
 ```
 
-The reference names a prompt in `prompts/` by its id. Discovery derives the id
-from the file name in camelCase, so `prompts/triage-ticket.ts` registers as
+The reference names a prompt in `prompts/` by its id. A prompt that declares an
+`id` registers under that id. Without one, discovery derives the id from the
+file name in camelCase, so `prompts/triage-ticket.ts` registers as
 `triageTicket`:
 
 ```ts
@@ -923,33 +1074,33 @@ The agent's other starters still show.
 
 ## Agent configuration
 
-| Property                 | Type                                                                                                   | Description                                                                                                                                       |
-| ------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                     | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                          |
-| `name`                   | `string`                                                                                               | Human-readable display name for listings                                                                                                          |
-| `description`            | `string`                                                                                               | Optional summary for listings                                                                                                                     |
-| `visibility`             | `"account" \| "project"`                                                                               | Where production offers the agent: the account (default) or only its source project                                                               |
-| `listed`                 | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                        |
-| `model`                  | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                      |
-| `system`                 | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                            |
-| `resolveRuntimeState`    | `(request: RuntimeStateRequest) => ResolvedRuntimeState \| Promise<ResolvedRuntimeState \| undefined>` | Refresh system/context before later model steps in the same run                                                                                   |
-| `tools`                  | `true \| Record<string, boolean \| Tool>`                                                              | Omit for no project tools, use `true` for deferred scoped discovery, or select eager tools explicitly                                             |
-| `delegates`              | `string[]`                                                                                             | Exact agent ids exposed as scoped `agent_<id>` tools                                                                                              |
-| `providerTools`          | `string[]`                                                                                             | Provider-executed tools such as `web_search`. Not on Veryfront-hosted models: see [Web search and web fetch](./tools.md#web-search-and-web-fetch) |
-| `mcpServers`             | `AgentMcpServerConfig[]`                                                                               | Remote MCP-compatible tool servers                                                                                                                |
-| `skills`                 | `true \| string[]`                                                                                     | Advertise all visible skills (`true` or omitted), selected IDs, or none (`[]`)                                                                    |
-| `bootstrapTools`         | `string[]`                                                                                             | Up to 16 exact authorized tool names exposed immediately in deferred mode                                                                         |
-| `optionalBootstrapTools` | `string[]`                                                                                             | Up to 16 exact tool names exposed initially only when already authorized and provider capacity permits; missing or denied tools are skipped       |
-| `bootstrapSkill`         | `string`                                                                                               | One authorized skill whose root loads before the first model call                                                                                 |
-| `outputSchema`           | `Schema<T> \| JsonSchema`                                                                              | Constrain responses to a schema and expose the parsed value as `response.data` (`response.object` remains an alias)                               |
-| `temperature`            | `number`                                                                                               | Sampling temperature for model generation (default: `0`)                                                                                          |
-| `maxSteps`               | `number`                                                                                               | Max tool-call iterations per request                                                                                                              |
-| `parallelToolCalls`      | `boolean`                                                                                              | Optional provider tool-call batching control; omission preserves the provider default                                                             |
-| `memory`                 | `MemoryConfig`                                                                                         | Conversation memory settings                                                                                                                      |
-| `streaming`              | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                                |
-| `middleware`             | `AgentMiddleware[]`                                                                                    | Execution middleware                                                                                                                              |
-| `allowedModels`          | `string[]`                                                                                             | Restrict runtime model overrides to these `provider/model` strings                                                                                |
-| `suggestions`            | `SuggestionsConfig`                                                                                    | Chat starters: inline text, `{ title, prompt }`, or `{ type: "prompt", id }` (see [Chat starters](#chat-starters))                                |
+| Property              | Type                                                                                                   | Description                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                  | `string`                                                                                               | Unique identifier used with `getAgent()`                                                                                                          |
+| `name`                | `string`                                                                                               | Human-readable display name for listings                                                                                                          |
+| `description`         | `string`                                                                                               | Optional summary for listings                                                                                                                     |
+| `visibility`          | `"account" \| "project"`                                                                               | Deprecated and ignored. Use the account publication API.                                                                                          |
+| `listed`              | `boolean`                                                                                              | Set `false` for a sub-agent people do not pick directly; it stays callable as a delegate (default: `true`)                                        |
+| `model`               | `string`                                                                                               | Optional provider/model override. Omit for the [inference-path default](./providers.md); use `"auto"` for runtime selection.                      |
+| `system`              | `AgentSystem \| () => AgentSystem \| Promise<AgentSystem>`                                             | Text or structured system instructions                                                                                                            |
+| `resolveRuntimeState` | `(request: RuntimeStateRequest) => ResolvedRuntimeState \| Promise<ResolvedRuntimeState \| undefined>` | Refresh system/context before later model steps in the same run                                                                                   |
+| `tools`               | `true \| Record<string, boolean \| Tool>`                                                              | Omit for no project tools, use `true` for deferred scoped discovery, or select eager tools explicitly                                             |
+| `delegates`           | `string[]`                                                                                             | Exact agent ids exposed as scoped `agent_<id>` tools                                                                                              |
+| `providerTools`       | `string[]`                                                                                             | Provider-executed tools such as `web_search`. Not on Veryfront-hosted models: see [Web search and web fetch](./tools.md#web-search-and-web-fetch) |
+| `mcpServers`          | `AgentMcpServerConfig[]`                                                                               | Remote MCP-compatible tool servers                                                                                                                |
+| `skills`              | `true \| string[]`                                                                                     | Advertise all visible skills (`true` or omitted), selected IDs, or none (`[]`)                                                                    |
+| `eagerTools`          | `string[]`                                                                                             | Up to 16 exact authorized tool names exposed immediately in deferred mode                                                                         |
+| `optionalEagerTools`  | `string[]`                                                                                             | Up to 16 exact tool names exposed initially only when already authorized and provider capacity permits; missing or denied tools are skipped       |
+| `eagerSkills`         | `string[]`                                                                                             | At most one authorized skill whose root loads before the first model call                                                                         |
+| `outputSchema`        | `Schema<T> \| JsonSchema`                                                                              | Constrain responses to a schema and expose the parsed value as `response.data` (`response.object` remains an alias)                               |
+| `temperature`         | `number`                                                                                               | Sampling temperature for model generation (default: `0`)                                                                                          |
+| `maxSteps`            | `number`                                                                                               | Max tool-call iterations per request                                                                                                              |
+| `parallelToolCalls`   | `boolean`                                                                                              | Optional provider tool-call batching control; omission preserves the provider default                                                             |
+| `memory`              | `MemoryConfig`                                                                                         | Conversation memory settings                                                                                                                      |
+| `streaming`           | `boolean`                                                                                              | Enable streaming (default: `true`)                                                                                                                |
+| `middleware`          | `AgentMiddleware[]`                                                                                    | Execution middleware                                                                                                                              |
+| `allowedModels`       | `string[]`                                                                                             | Restrict runtime model overrides to these `provider/model` strings                                                                                |
+| `suggestions`         | `SuggestionsConfig`                                                                                    | Chat starters: inline text, `{ title, prompt }`, or `{ type: "prompt", id }` (see [Chat starters](#chat-starters))                                |
 
 Each agent middleware invocation receives a single-use `next()` continuation.
 Its lifecycle is:
@@ -972,26 +1123,6 @@ Its lifecycle is:
   not diagnosed by the chain.
 - Re-entrant `next()` calls made by Promise species or other framework-internal
   result-observation hooks are rejected; they are not middleware-body calls.
-
-Middleware can replace or edit messages, but changing a platform control result
-removes its trusted ownership. Internal clones preserve that ownership only when
-the tool call ID, tool name, `providerExecuted` and data-only result still match the original result.
-Caller-supplied result shapes never grant platform control authority.
-
-Child handoffs retain copied tool telemetry when the complete result fits the JSON
-resource limits. If telemetry exceeds those limits, the handoff replaces telemetry
-values with explicit truncation markers. If the trace entries still exceed the
-limits, `toolTelemetryOmitted` reports the number of omitted calls and results
-when that metadata fits. Otherwise, the handoff retains the admitted response
-without copied telemetry; raw child events retain the full trace.
-The accepted child response and raw child events remain unchanged. An oversized
-accepted response does not gain trusted ownership by dropping telemetry.
-
-For hosted replay, set `serverResolvedTrustedHostedHistoryMessageIds` only after
-matching the replayed platform result contents against immutable canonical run or
-input-response evidence, or an original host-authored content digest retained
-before edits. Mutable row IDs, roles, senders, tool names and editable parts alone
-do not prove origin. Edited replacements lose the grant. Ensure trusted replay works with the deployed API, runtime and Studio versions.
 
 ## Verify it worked
 

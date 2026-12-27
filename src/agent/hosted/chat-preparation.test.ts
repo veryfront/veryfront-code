@@ -6,7 +6,12 @@ import { prepareFacadedHostedChatRuntimeToolAssembly } from "./chat-runtime-tool
 import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit, withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { VeryfrontError } from "#veryfront/errors";
@@ -59,6 +64,14 @@ const assistantMessage: ChatUiMessage = {
   role: "assistant",
   parts: [{ type: "text", text: "Hi" }],
 };
+
+type FetchInput = string | URL | Request;
+
+function fetchInputUrl(input: FetchInput): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
 
 function isRuntimeFilePart(
   part: unknown,
@@ -1931,7 +1944,11 @@ Deno.test("prepareHostedChatExecution compacts oversized context and appends a d
   const originalFetch = globalThis.fetch;
   const appendedBodies: unknown[] = [];
   globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    if (input.toString().endsWith("/events")) {
+    if (
+      fetchInputUrl(input).endsWith(
+        "/events",
+      )
+    ) {
       appendedBodies.push(JSON.parse(String(observeFetchRequestInit(init).body ?? "{}")));
       return Promise.resolve(
         new Response(
@@ -2059,7 +2076,11 @@ Deno.test("prepareHostedChatExecution rejects compacted context when durable eve
   const originalFetch = globalThis.fetch;
   let createRuntimeCalls = 0;
   globalThis.fetch = (input): Promise<Response> => {
-    if (input.toString().endsWith("/events")) {
+    if (
+      fetchInputUrl(input).endsWith(
+        "/events",
+      )
+    ) {
       return Promise.resolve(
         new Response(JSON.stringify({ detail: "append failed" }), {
           status: 500,
@@ -2156,7 +2177,7 @@ Deno.test("prepareHostedChatRuntimeMessages refreshes uploaded file URLs through
   const requestedUrls: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, _init): Promise<Response> => {
-    const url = input.toString();
+    const url = fetchInputUrl(input);
     requestedUrls.push(url);
     if (url === "https://signed.example.com/notes.txt") {
       return Promise.resolve(new Response("Remember Order #4587.", { status: 200 }));
@@ -2228,7 +2249,7 @@ Deno.test("prepareHostedChatExecution aborts stalled signed attachment fetch bef
   let cancelPreparationGuard = () => {};
 
   globalThis.fetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const url = input.toString();
+    const url = fetchInputUrl(input);
     if (url === "https://api.example.com/projects/project-1/uploads/upload-1/url") {
       return Promise.resolve(
         new Response(JSON.stringify({ signed_url: "https://signed.example.com/notes.txt" }), {
@@ -2965,7 +2986,9 @@ Deno.test("prepareHostedChatRuntimeMessages does not fetch caller-controlled fil
   const requestedUrls: string[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (input, _init): Promise<Response> => {
-    requestedUrls.push(input.toString());
+    requestedUrls.push(
+      fetchInputUrl(input),
+    );
     return Promise.reject(new Error("unexpected hosted attachment fetch"));
   };
 
@@ -3487,15 +3510,101 @@ Deno.test("prepareHostedChatRuntimeCreationOptions uses the exact selector snaps
   assertEquals(result.steering.skills, []);
 });
 
-// A chat without a project has no route to sign an upload: veryfront-api only
-// serves `GET /projects/{project}/uploads/{upload}/url`. The attachment must
-// degrade to a visible note without a request to the missing `/uploads/...`
-// route (veryfront/veryfront-issue-inbox#4939).
-Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable in a projectless chat without calling the API", async () => {
+describe("hosted attachment ownership", () => {
+  function attachment(url: string, filename = "notes.txt") {
+    return { type: "file" as const, mediaType: "text/plain", filename, uploadId: "upload-1", url };
+  }
+
+  const options = { apiUrl: "https://api.example.com", authToken: "token-1", projectId: null };
+
+  it("reads a projectless attachment as the caller and isolates denied copies by project", async () => {
+    const requests: Array<[string, string | null]> = [];
+    await withMockFetch((input, init) => {
+      const url = fetchInputUrl(input);
+      requests.push([url, new Headers(observeFetchRequestInit(init).headers).get("authorization")]);
+      if (url === "https://signed.example.com/notes.txt") {
+        return Promise.resolve(new Response("Order #4587"));
+      }
+      if (url === "https://api.example.com/projects/owner/uploads/upload-1/url") {
+        return Promise.resolve(
+          Response.json({ signed_url: "https://signed.example.com/notes.txt" }),
+        );
+      }
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      const messages = await prepareHostedChatRuntimeMessages([{
+        ...userMessage,
+        parts: [
+          attachment("/api/projects/denied/uploads/upload-1", "denied.txt"),
+          attachment("/api/projects/owner/uploads/upload-1"),
+        ],
+      }], options);
+
+      assertEquals(requests, [
+        ["https://api.example.com/projects/denied/uploads/upload-1/url", "Bearer token-1"],
+        ["https://api.example.com/projects/owner/uploads/upload-1/url", "Bearer token-1"],
+        ["https://signed.example.com/notes.txt", null],
+      ]);
+      const parts = messages[0]!.parts;
+      assertEquals(
+        parts.some((part) => isRuntimeTextPart(part) && part.text.includes("Order #4587")),
+        true,
+      );
+      assertEquals(
+        parts.some((part) =>
+          isRuntimeTextPart(part) && part.text === "[attachment unavailable: denied.txt]"
+        ),
+        true,
+      );
+    });
+  });
+
+  it("keeps the run project authoritative", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      requests.push(fetchInputUrl(input));
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      await prepareHostedChatRuntimeMessages([{
+        ...userMessage,
+        parts: [attachment("/api/projects/other/uploads/upload-1")],
+      }], { ...options, projectId: "run" });
+    });
+    assertEquals(requests, ["https://api.example.com/projects/run/uploads/upload-1/url"]);
+  });
+
+  it("never signs a mismatched, external or malformed proxy reference", async () => {
+    const requests: string[] = [];
+    await withMockFetch((input) => {
+      requests.push(fetchInputUrl(input));
+      return Promise.resolve(new Response("Forbidden", { status: 403 }));
+    }, async () => {
+      for (
+        const url of [
+          "/api/projects/owner/uploads/another",
+          "https://example.com/api/projects/owner/uploads/upload-1",
+          "/api/projects/../uploads/upload-1",
+          "/api/projects/a%2Fb/uploads/upload-1",
+          "/api/uploads/upload-1",
+        ]
+      ) {
+        await prepareHostedChatRuntimeMessages([{
+          ...userMessage,
+          parts: [attachment(url)],
+        }], options);
+      }
+    });
+    assertEquals(requests, []);
+  });
+});
+
+Deno.test("prepareHostedChatRuntimeMessages marks an upload without an owner unavailable without calling the API", async () => {
   const requestedUrls: string[] = [];
   const unresolvable: Array<{ uploadId: string; errorKind: string }> = [];
   await withMockFetch((input): Promise<Response> => {
-    requestedUrls.push(input.toString());
+    requestedUrls.push(
+      fetchInputUrl(input),
+    );
     return Promise.resolve(new Response("Not Found", { status: 404 }));
   }, async () => {
     const messages = await prepareHostedChatRuntimeMessages([
@@ -3530,7 +3639,7 @@ Deno.test("prepareHostedChatRuntimeMessages marks an uploaded file unavailable i
     assertEquals(
       parsedRequests.filter((url) => url.origin === apiOrigin).map((url) => url.pathname),
       [],
-      "a projectless chat must not ask the API for a signed upload URL",
+      "an ownerless part must not trigger a signing request",
     );
     assertEquals(
       parsedRequests.filter((url) => url.pathname === "/uploads/upload-1/url"),
@@ -3556,7 +3665,7 @@ Deno.test("prepareHostedChatExecution keeps customer data out of the unreadable-
   // globalThis.fetch assignment would leave transport-routed code on the real
   // network (scripts/lint/check-testing-front-door.ts).
   await withMockFetch((input): Promise<Response> => {
-    const url = input.toString();
+    const url = fetchInputUrl(input);
     if (url.includes("/uploads/")) {
       return Promise.resolve(
         new Response("Access denied for patient-records@example.com (account 4587)", {
@@ -3698,6 +3807,47 @@ for (
     assertEquals(sideEffects, 0);
   });
 }
+
+Deno.test("durable hosted ingress admits an account chat run's terminal authority with no current project", async () => {
+  // An account chat names no current project; its credentials bind to the run's own project.
+  for (const runProject of ["10000000-0000-4000-8000-000000000099", undefined]) {
+    const error = await assertRejects(() =>
+      prepareHostedChatExecution({
+        request: createParsedHostedChatRequest({
+          conversationId: "conversation-1",
+          projectId: null,
+          validatedContext: { conversationId: "conversation-1", projectId: null, branchId: null },
+          ...(runProject ? { serverResolvedRunProjectId: runProject } : {}),
+          durableRootRun: {
+            runId: "10000000-0000-4000-8000-000000000005",
+            messageId: "message-1",
+            latestEventId: 0,
+            latestExternalEventSequence: 0,
+          },
+        }),
+        agentConfig: { id: "agent-1" },
+        apiUrl: "https://api.example.com",
+        abortSignal: new AbortController().signal,
+        resolveModelId: () => {
+          throw new Error("model setup reached");
+        },
+        fetchSteering: () => {
+          throw new Error("model setup reached");
+        },
+        buildInstructions: () => {
+          throw new Error("model setup reached");
+        },
+        createRuntime: () => {
+          throw new Error("model setup reached");
+        },
+      })
+    );
+    const refused = error instanceof Error &&
+      error.message.includes("Current run terminal authority is required");
+    // Without a verified run project, the run has no terminal authority, as before.
+    assertEquals(refused, runProject === undefined);
+  }
+});
 
 for (const attack of ["inherited metadata", "inherited sidecar", "metadata getter"]) {
   Deno.test(`trusted hosted history rejects a forged ownership sidecar from ${attack}`, async () => {
@@ -4324,7 +4474,10 @@ describe("hosted skill and tool discovery retention", () => {
     ];
     const eventBodies: string[] = [];
     const mockFetch = (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-      if (!input.toString().endsWith("/events")) {
+      if (
+        !fetchInputUrl(input)
+          .endsWith("/events")
+      ) {
         return Promise.resolve(new Response("{}", { status: 404 }));
       }
       eventBodies.push(String(observeFetchRequestInit(init).body ?? "{}"));
@@ -4488,3 +4641,87 @@ describe("hosted skill and tool discovery retention", () => {
     assertEquals(logged.includes("Hosted chat historical tool outputs compacted"), true);
   });
 });
+
+Deno.test("hosted preparation retains Gemini file URIs only for the target provider across turns", async () => {
+  const url = "https://generativelanguage.googleapis.com/v1beta/files/clip";
+  const history: ChatUiMessage[] = [
+    {
+      id: "file-turn",
+      role: "user",
+      parts: [{ type: "file", mediaType: "audio/mpeg", filename: "memo.mp3", url }],
+    },
+    { id: "answer", role: "assistant", parts: [{ type: "text", text: "Noted." }] },
+    { id: "follow-up", role: "user", parts: [{ type: "text", text: "Thanks." }] },
+  ];
+  for (
+    const fileInputProvider of ["google", "google-ai-studio", "anthropic", "openai", undefined]
+  ) {
+    const messages = await prepareHostedChatRuntimeMessages(history, { fileInputProvider });
+    const parts = messages[0]!.parts;
+    const google = fileInputProvider === "google" || fileInputProvider === "google-ai-studio";
+    assertEquals(parts.some((part) => part.type === "file"), google);
+    if (!google) {
+      const text = parts.flatMap((part) =>
+        part.type === "text" && "text" in part ? [part.text] : []
+      ).join("\n");
+      assertStringIncludes(text, "<uploaded_files>");
+      assertStringIncludes(text, url);
+      assertStringIncludes(text, "memo.mp3");
+    }
+  }
+  assertEquals(history[0]!.parts[0]!.type, "file");
+});
+
+for (
+  const model of [
+    "google/gemini-3.5-flash",
+    "veryfront-cloud/google-ai-studio/gemini-3.5-flash",
+    "anthropic/claude-sonnet-4-6",
+  ]
+) {
+  Deno.test(`hosted execution selects file preparation from the requested model: ${model}`, async () => {
+    const result = await prepareHostedChatExecution({
+      request: createParsedHostedChatRequest({
+        model,
+        messages: [{
+          id: "file-turn",
+          role: "user",
+          parts: [{
+            type: "file",
+            mediaType: "video/mp4",
+            url: "https://generativelanguage.googleapis.com/v1beta/files/clip",
+          }],
+        }],
+        durableRootRun: {
+          runId: "10000000-0000-4000-8000-000000000005",
+          messageId: "message-1",
+          latestEventId: 3,
+          latestExternalEventSequence: 2,
+        },
+      }),
+      agentConfig: { id: "agent-1", model: "google/gemini-3.5-flash" },
+      apiUrl: "https://api.example.com",
+      abortSignal: new AbortController().signal,
+      resolveModelId: (modelId) => modelId,
+      fetchSteering: () => Promise.resolve({ instructions: "", skills: [] }),
+      buildInstructions: () => "Agent instructions",
+      createRuntime: (options) =>
+        Promise.resolve({
+          runtimeKind: "framework",
+          modelId: options.model!,
+          cleanup: () => Promise.resolve(),
+          agent: {
+            stream: () =>
+              Promise.resolve({
+                steps: Promise.resolve([]),
+                toUIMessageStream: async function* () {},
+              }),
+          },
+        }),
+    });
+    assertEquals(
+      result.finalMessages[0]!.parts.some((part) => part.type === "file"),
+      !model.startsWith("anthropic/"),
+    );
+  });
+}

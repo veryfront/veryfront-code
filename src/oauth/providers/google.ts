@@ -76,6 +76,7 @@ export const docsGoogleConfig: OAuthServiceConfig = {
   defaultScopes: [
     "https://www.googleapis.com/auth/documents",
     "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
   ],
 };
 

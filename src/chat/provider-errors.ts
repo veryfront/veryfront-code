@@ -34,6 +34,7 @@ import {
   registeredProviderFailure,
   REQUEST_TOO_LARGE_ERROR,
 } from "./provider-error-registry.ts";
+import { type CreditLimit, isCreditLimitKind } from "./credit-limit.ts";
 export { safeJsonParse };
 export type { SafeJsonParseResult } from "#veryfront/utils/json.ts";
 
@@ -42,6 +43,25 @@ export interface ParsedProviderError {
   code: string;
   message: string;
   status?: number;
+  /** Which credit limit refused the request, when the gateway named one. */
+  limit?: CreditLimit;
+}
+
+// Re-exported from the dependency-free leaf so this module stays the one place
+// provider error consumers import from, while a client-bundled module can take
+// the kind set without pulling the provider HTTP loader in behind it.
+export { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
+export type { CreditLimit, CreditLimitKind } from "./credit-limit.ts";
+
+/**
+ * Reads `limit.kind` from a gateway problem body. Only a known kind is kept,
+ * as a fresh object, so no other provider-controlled field crosses over.
+ */
+function readCreditLimit(body: Record<string, unknown>): CreditLimit | undefined {
+  const limit = getOwnDataProperty(body, "limit");
+  if (!isErrorRecord(limit)) return undefined;
+  const kind = getOwnDataProperty(limit, "kind");
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 const DEFAULT_EXTERNAL_SERVICE_ERROR = {
@@ -258,10 +278,12 @@ function parseKnownProblemBodyInternal(
   const normalizedProblemText = `${error ?? ""} ${suggestion ?? ""}`.toLowerCase();
 
   if (normalizedProblemText.includes("ai provider spend limit")) {
-    return AI_PROVIDER_SPEND_LIMIT_ERROR;
+    const limit = readCreditLimit(body);
+    return limit ? { ...AI_PROVIDER_SPEND_LIMIT_ERROR, limit } : AI_PROVIDER_SPEND_LIMIT_ERROR;
   }
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {
+    const limit = readCreditLimit(body);
     return {
       code: "INSUFFICIENT_CREDITS",
       message: formatCreditProblemMessage(
@@ -271,6 +293,7 @@ function parseKnownProblemBodyInternal(
         Boolean(suggestion),
       ),
       status: 402,
+      ...(limit ? { limit } : {}),
     };
   }
 

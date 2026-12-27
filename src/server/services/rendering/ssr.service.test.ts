@@ -1,6 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
 import "../../../transforms/mdx/compiler/__tests__/content-processor-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { SSRService } from "./ssr.service.ts";
 import type { RendererProvider, SSRRenderOptions, SSRRenderResult } from "./ssr.service.ts";
@@ -8,7 +8,9 @@ import type { HandlerContext } from "../../handlers/types.ts";
 import type { RendererAdapter } from "../../shared/renderer-factory.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
-import { SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors/index.ts";
+import { compileMDXRuntime } from "#veryfront/transforms/mdx/compiler/mdx-compiler.ts";
+import { RENDER_ERROR, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors/index.ts";
+import { WorkerPoolLimitError } from "#veryfront/security/sandbox/worker-pool.ts";
 import { notFound, redirect } from "#veryfront/data/helpers.ts";
 import {
   attachDataResponseMetadata,
@@ -1406,6 +1408,56 @@ describe("server/services/rendering/ssr.service", () => {
         }
       });
 
+      for (const isLocalProject of [true, false]) {
+        const kind = isLocalProject ? "runtime" : "server-error";
+        it(`keeps direct and wrapped MDX source out of ${kind} logs`, async () => {
+          const entries: LogEntry[] = [];
+          const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+          try {
+            const error = await assertRejects(() =>
+              compileMDXRuntime(
+                "production",
+                "/project",
+                "hello <SourceMarker>",
+                undefined,
+                "/project/PathMarker.mdx",
+              )
+            );
+            assertInstanceOf(error, Error);
+            const wrapped = RENDER_ERROR.create({
+              detail: `Failed to import MDX page via ESM: ${error.message}`,
+              context: { error },
+            });
+            for (const failure of [error, wrapped]) {
+              const adapter = createMockRendererAdapter({
+                renderPage: () => Promise.reject(failure),
+              });
+              const service = new SSRService({
+                rendererProvider: createMockRendererProvider(adapter),
+              });
+              const result = await service.renderPage(
+                makeCtx({
+                  isLocalProject,
+                  allowHostProjectCodeExecution: true,
+                  projectSlug: "demo",
+                }),
+                makeRenderOptions(),
+              );
+              assertEquals(result.status, 500);
+              assertEquals(result.failure?.kind, kind);
+              assertEquals(result.failure?.kind === kind && result.failure.error === failure, true);
+            }
+            assertEquals(JSON.stringify(entries).includes("Marker"), false);
+            const failures = entries.filter((entry) => entry.message === "Render failed");
+            assertEquals(failures.map((entry) => entry.project_slug), ["demo", "demo"]);
+            const fields = { slug: "test-page", rule: "end-tag-mismatch", bodyLine: 1, column: 1 };
+            assertEquals(failures.map((entry) => entry.context), [fields, fields]);
+          } finally {
+            unsubscribe();
+          }
+        });
+      }
+
       it("preserves attached response metadata on non-control render failures", async () => {
         for (
           const [ctx, expectedKind] of [
@@ -1510,6 +1562,45 @@ describe("server/services/rendering/ssr.service", () => {
         assertEquals(typeof result.html, "string");
         assertEquals(result.html?.includes("503"), true);
         assertEquals(result.html?.includes("Service Temporarily Unavailable"), true);
+      });
+
+      it("names the project's code when a render overran its wall-time budget", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError(
+              "wall_time_budget",
+              "Request exceeded its wall-time budget",
+              "overran",
+            );
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 504);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.cacheStrategy, "no-cache");
+        assertEquals(result.html?.includes("Execution Limit Exceeded"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
+      });
+
+      it("says the project worker was restarted when a budget breach replaced it", async () => {
+        const adapter = createMockRendererAdapter({
+          renderPage: () => {
+            throw new WorkerPoolLimitError("memory_budget", "the worker was replaced");
+          },
+        });
+        const service = new SSRService({
+          rendererProvider: createMockRendererProvider(adapter),
+        });
+
+        const result = await service.renderPage(makeCtx(), makeRenderOptions());
+        assertEquals(result.status, 503);
+        assertEquals(result.failure?.kind, "overloaded");
+        assertEquals(result.html?.includes("Project Worker Restarted"), true);
+        assertEquals(result.html?.includes("Service Temporarily Unavailable"), false);
       });
 
       it("logs why it refused a render with 503, without project data", async () => {

@@ -1,7 +1,7 @@
 /** Default `ws` implementation of Veryfront's Node WebSocket contract. */
 
 import type { ExtensionFactory } from "veryfront/extensions";
-import { NodeWebSocketServerProviderName } from "veryfront/extensions/websocket";
+import { NodeWebSocketServerProviderName } from "veryfront/internal/extensions/websocket";
 // @ts-types="@types/ws"
 import { WebSocket, WebSocketServer } from "ws";
 import { createWsProvider } from "./provider.ts";

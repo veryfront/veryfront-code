@@ -28,6 +28,21 @@ function previewContext(): ProxyContext {
 }
 
 describe("split proxy forward request", () => {
+  it("keeps the default HTTP client for other methods and paths", () => {
+    const execute = "https://proxy.test/api/control-plane/runs/run_1/execute";
+    for (
+      const request of [
+        new Request(execute),
+        new Request(execute + "/extra", { method: "POST" }),
+        new Request("https://proxy.test/api/control-plane/runs/run_1/stream"),
+        new Request("https://proxy.test/api/control-plane/runs/run_1/events", { method: "POST" }),
+      ]
+    ) {
+      const init = createSplitForwardRequestInit(request, previewContext(), null, request.signal);
+      assertEquals(init.client, undefined);
+    }
+  });
+
   it("propagates incoming cancellation to the upstream signal", () => {
     const client = new AbortController();
     const timeout = new AbortController();

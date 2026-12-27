@@ -151,6 +151,30 @@
           }
         }
       }
+    },
+    {
+      "id": "exa__list_websets",
+      "name": "List Websets",
+      "description": "List Websets",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.exa.ai/websets/v0/websets",
+        "params": {
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Websets per page",
+            "default": 25
+          },
+          "cursor": {
+            "type": "string",
+            "in": "query",
+            "description": "Cursor from the previous page"
+          }
+        }
+      }
     }
   ],
   "prompts": [

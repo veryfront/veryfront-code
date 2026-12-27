@@ -32,7 +32,9 @@ import {
 } from "#veryfront/agent/service/auth.ts";
 import { bindHostedAgentPauseLifetime } from "#veryfront/agent/hosted/manual-pause-credential.ts";
 import { copyToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
-import type { ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool/types.ts";
+import { readRegisteredMcpServer } from "#veryfront/tool/registered-mcp-server.ts";
+import { hasTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import {
   invalidateHostedAgentPauseSettlement,
   isHostedAgentPauseAcknowledged,
@@ -65,8 +67,18 @@ import {
   markTrustedHostToolSet,
 } from "#veryfront/tool/host-tool-provenance.ts";
 import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import { renamedPlatformToolNameCounterpart } from "#veryfront/tool/platform-tool-renames.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import {
+  confirmsApprovedStarts,
+  confirmStartWithPlatform,
+} from "#veryfront/tool/platform-start-confirmation.ts";
+import {
+  type ConfirmApprovedToolStart,
+  createApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   type Agent,
   type AgentMessage as Message,
@@ -167,10 +179,12 @@ import { compareStrings } from "#veryfront/utils/compare.ts";
 import { type ProviderReplayCheckpoint } from "#veryfront/agent/runtime/provider-replay.ts";
 import {
   getProviderReplayInvokeAgentToolCallsSchema,
+  projectRunToolFilter,
   type ProviderReplayInvokeAgentToolCall,
   type ProviderReplayInvokeAgentToolName,
   type ProviderReplayTurnFailure,
 } from "#veryfront/agent/runtime/runtime-tool-config.ts";
+import { type CreditLimit, isCreditLimitKind } from "#veryfront/chat/credit-limit.ts";
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED } from "#veryfront/errors";
 import type { ProviderReplayCheckpointPersister } from "./provider-replay-checkpoint-persister.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "#veryfront/agent/hosted/inference-credential.ts";
@@ -236,14 +250,14 @@ type SandboxShellToolsExtensionModule = {
  * longer than the session's idle timeout is not cut short.
  */
 function holdSessionWhileWaiting(gate: ToolApprovalGate, hold: () => () => void): ToolApprovalGate {
-  return async (request, signal) => {
+  return inheritAccountApprovalRules(async (request, signal) => {
     const release = hold();
     try {
       return await gate(request, signal);
     } finally {
       release();
     }
-  };
+  }, gate);
 }
 
 function getAgentAllowedRemoteToolNames(agent: Agent): string[] {
@@ -269,6 +283,79 @@ export function getExplicitlyDeniedToolNames(agent: Agent): ReadonlySet<string> 
       .filter(([, entry]) => entry === false)
       .map(([toolName]) => toolName),
   );
+}
+
+const PLATFORM_TOOL_NAME_PREFIX = "veryfront__";
+
+/**
+ * The reserved platform name of the other name of a renamed platform tool, or
+ * `undefined` for a name outside the renamed pairs.
+ */
+function reservedRenamedPlatformToolName(toolName: string): string | undefined {
+  const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+  if (renamedToolName === undefined) return undefined;
+  return isReservedPlatformToolName(renamedToolName)
+    ? renamedToolName
+    : `${PLATFORM_TOOL_NAME_PREFIX}${renamedToolName}`;
+}
+
+/**
+ * Resolve the run tool allowlist against the agent's boolean selectors: an
+ * allowlisted selector also admits the reserved platform name that serves it.
+ * An entry for either name of a renamed platform tool admits that platform
+ * tool under its reserved name only, so it never admits a project tool that
+ * carries the other name.
+ */
+export function resolveRuntimeToolAllowlist(
+  requestedToolAllowlist: ReadonlySet<string> | null,
+  configuredTools: Agent["config"]["tools"],
+  sourceAllowedRemoteToolNames: readonly string[],
+): Set<string> | null {
+  if (requestedToolAllowlist === null) return null;
+  const allowlist = new Set(requestedToolAllowlist);
+  const admit = (reservedName: string | undefined) => {
+    if (reservedName !== undefined && sourceAllowedRemoteToolNames.includes(reservedName)) {
+      allowlist.add(reservedName);
+    }
+  };
+  admitListedRenamedPlatformTools(allowlist, requestedToolAllowlist, sourceAllowedRemoteToolNames);
+  if (!configuredTools || configuredTools === true) return allowlist;
+  for (const [name, entry] of Object.entries(configuredTools)) {
+    if (entry !== true) continue;
+    for (const selected of allowlistedSelectorNames(name, requestedToolAllowlist)) {
+      admit(`${PLATFORM_TOOL_NAME_PREFIX}${selected}`);
+    }
+  }
+  return allowlist;
+}
+
+/**
+ * Admit the reserved platform name that serves an allowlisted reserved name of
+ * a renamed platform tool, when the platform lists it under the other name.
+ */
+function admitListedRenamedPlatformTools(
+  allowlist: Set<string>,
+  requestedToolAllowlist: ReadonlySet<string>,
+  listedPlatformToolNames: readonly string[],
+): void {
+  for (const name of requestedToolAllowlist) {
+    if (!isReservedPlatformToolName(name)) continue;
+    const renamed = reservedRenamedPlatformToolName(name);
+    if (renamed !== undefined && listedPlatformToolNames.includes(renamed)) allowlist.add(renamed);
+  }
+}
+
+/**
+ * The names a boolean selector is allowlisted under: its own name and the
+ * other name of its pair, when the allowlist holds either of them.
+ */
+function allowlistedSelectorNames(
+  name: string,
+  requestedToolAllowlist: ReadonlySet<string>,
+): string[] {
+  const renamed = renamedPlatformToolNameCounterpart(name);
+  const names = renamed === undefined ? [name] : [name, renamed];
+  return names.some((candidate) => requestedToolAllowlist.has(candidate)) ? names : [];
 }
 
 function hasTrustedAgentToolDeclaration(agent: Agent, toolName: string): boolean {
@@ -314,6 +401,11 @@ export interface RuntimeAgentStreamExecutionDeps {
   runIdBindsToolAuthorization?: boolean;
   /** Canonical run UUID the host verified with that capability; approval asks are filed on it. */
   verifiedRunId?: string;
+  /**
+   * Confirms the start of an approved call; it runs only once it did. With `CONFIRM_APPROVED_TOOL_STARTS`
+   * or agent isolation on, the platform that keeps the run's approvals is asked by default.
+   */
+  confirmApprovedToolStart?: ConfirmApprovedToolStart;
   /** Canonical run UUID the host verified with the run's terminal capability; recorded in runtime context. */
   canonicalRunId?: string;
   createBashTool?: AgentServiceSandboxToolsOptions["createBashTool"];
@@ -550,6 +642,21 @@ function isExplicitlyDeniedToolName(
   localTools?: Record<string, Tool | boolean>,
 ): boolean {
   if (deniedToolNames.has(toolName)) return true;
+  // A `false` entry for either name of a renamed platform tool, in either
+  // spelling, denies the platform tool under both names. Only a reserved
+  // platform name is matched this way, so a project tool is denied by the
+  // exact name written and by nothing else.
+  if (isReservedPlatformToolName(toolName)) {
+    const renamedToolName = renamedPlatformToolNameCounterpart(toolName);
+    if (
+      renamedToolName !== undefined &&
+      (deniedToolNames.has(toolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)) ||
+        deniedToolNames.has(renamedToolName) ||
+        deniedToolNames.has(renamedToolName.slice(PLATFORM_TOOL_NAME_PREFIX.length)))
+    ) {
+      return true;
+    }
+  }
   for (const name of controlPlaneNames) {
     if (toolName !== name && toolName !== `veryfront__${name}`) continue;
     const projectTool = localTools?.[name] ?? resolveVisibleRegistryTool(name, agent.id);
@@ -681,6 +788,7 @@ export function buildMergedTools(
       // Registry lookups are owner-aware: another agent's owned tool behaves
       // as if it does not exist for this agent.
       const visibleRegistryTool = resolveVisibleRegistryTool(toolName, agent.id);
+      const renamedPlatformToolName = reservedRenamedPlatformToolName(toolName);
       const serverResolvedProjectTool = serverResolvedProjectToolNames.has(toolName)
         ? visibleRegistryTool
         : undefined;
@@ -696,6 +804,21 @@ export function buildMergedTools(
       } else if (sourceAllowedRemoteToolNames.includes(`veryfront__${toolName}`)) {
         // Platform discovery publishes canonical names for legacy boolean selectors.
         merged[`veryfront__${toolName}`] = true;
+      } else if (
+        renamedPlatformToolName !== undefined &&
+        sourceAllowedRemoteToolNames.includes(renamedPlatformToolName) &&
+        !isExplicitlyDeniedToolName(
+          agent,
+          explicitlyDeniedToolNames,
+          renamedPlatformToolName,
+          availableLocalTools,
+        )
+      ) {
+        // A selector stored under either name of a renamed platform tool
+        // selects the tool that platform discovery lists under the other name.
+        // Only the reserved platform name is selected, never a project tool
+        // that carries the other name.
+        merged[renamedPlatformToolName] = true;
       } else if (declaresExternalMcpServer) {
         // No local, forwarded or platform tool serves this name, but the agent's
         // own external MCP server may: the runtime lists it per step. Keep the
@@ -712,6 +835,18 @@ export function buildMergedTools(
       ) continue;
       merged[toolName] = entry;
     }
+  }
+
+  // A `false` entry for either name of a renamed platform tool also drops a
+  // selection or a trusted host binding of that platform tool stored under the
+  // other name or spelling.
+  for (const toolName of Object.keys(merged)) {
+    if (
+      (merged[toolName] === true || hasTrustedHostToolProvenance(merged[toolName])) &&
+      isReservedPlatformToolName(toolName) &&
+      renamedPlatformToolNameCounterpart(toolName) !== undefined &&
+      isExplicitlyDeniedToolName(agent, explicitlyDeniedToolNames, toolName, availableLocalTools)
+    ) delete merged[toolName];
   }
 
   const filtered = { ...merged, ...injectedTools };
@@ -1099,6 +1234,7 @@ function getRequiredLocalToolNames(input: {
 }
 
 interface ForwardedToolDef {
+  registeredMcpServer?: ToolDefinition["registeredMcpServer"];
   name: string;
   description: string;
   inputSchema?: Record<string, unknown>;
@@ -1124,7 +1260,9 @@ function getForwardedIntegrationToolDefinitions(
       typeof def.name === "string" &&
       typeof def.description === "string",
   ).map((def) => {
+    const registeredMcpServer = readRegisteredMcpServer(def);
     const forwarded: ForwardedToolDef = {
+      ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
       name: def.name,
       description: def.description,
       parameters: def.inputSchema ?? def.parameters ?? { type: "object", properties: {} },
@@ -1163,20 +1301,25 @@ async function getDeclaredRemoteSourceToolNames(input: {
   agent: Agent;
   runInput: RuntimeRunAgentInput;
   deps: RuntimeAgentStreamExecutionDeps;
-}): Promise<string[]> {
+}): Promise<{ toolNames: string[]; platformToolNames: string[] }> {
   const sources = getRuntimeRemoteToolSources(input.agent.config);
   await using _remoteMcpCleanup = createRuntimeMcpSourceCleanup(sources);
   if (!sources?.length) {
-    return [];
+    return { toolNames: [], platformToolNames: [] };
   }
 
   const context = getRemoteToolDiscoveryContext(input);
   const toolNames = new Set<string>();
+  // Names listed by a source with established platform provenance.
+  const platformToolNames = new Set<string>();
   for (const source of sources) {
+    const listedBy = hasTrustedPlatformSource(source)
+      ? [toolNames, platformToolNames]
+      : [toolNames];
     try {
       for (const definition of await source.listTools(context)) {
         if (typeof definition.name === "string" && definition.name.length > 0) {
-          toolNames.add(definition.name);
+          for (const names of listedBy) names.add(definition.name);
         }
       }
     } catch (error) {
@@ -1188,7 +1331,7 @@ async function getDeclaredRemoteSourceToolNames(input: {
       });
     }
   }
-  return [...toolNames];
+  return { toolNames: [...toolNames], platformToolNames: [...platformToolNames] };
 }
 
 function compactRuntimeMessagesForStream(
@@ -1225,6 +1368,14 @@ function compactRuntimeMessagesForStream(
  * awaited, before there is a controller to enqueue into, so events raised
  * before `attach` are buffered and replayed once the stream opens.
  */
+function relayedRunEventName(
+  event: AgentRunEvent,
+): "RuntimeEventRecorded" | typeof MODEL_CALL_CONTEXT_SSE_EVENT_NAME {
+  return event.type === "RUNTIME_EVENT_RECORDED"
+    ? "RuntimeEventRecorded"
+    : MODEL_CALL_CONTEXT_SSE_EVENT_NAME;
+}
+
 function createModelCallContextRelay(
   timing: Parameters<typeof createTimedAgentRunEventSink>[1],
   persist?: AgentRunEventSink,
@@ -1262,12 +1413,26 @@ type ProviderReplayPrivateFrame = {
 };
 
 /** Error carrying the run error code the provider failure was classified with. */
-type ProviderReplayTurnError = Error & { vfRunErrorCode?: string };
+type ProviderReplayTurnError = Error & {
+  vfRunErrorCode?: string;
+  vfRunErrorLimit?: CreditLimit;
+};
 
 /** Read the classified run error code a failed replay boundary carried. */
 function readProviderReplayTurnErrorCode(error: unknown): string | undefined {
   const code = (error as ProviderReplayTurnError | null)?.vfRunErrorCode;
   return typeof code === "string" && code.length > 0 ? code : undefined;
+}
+
+/**
+ * Read the credit limit kind a failed replay boundary carried.
+ *
+ * Re-read defensively rather than trusted: the error travels as a plain
+ * property, so only one of the three registered kinds reaches the RunError.
+ */
+function readProviderReplayTurnErrorLimit(error: unknown): CreditLimit | undefined {
+  const kind = (error as ProviderReplayTurnError | null)?.vfRunErrorLimit?.kind;
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 function createProviderReplayCheckpointRelay(): {
@@ -1335,6 +1500,9 @@ function createProviderReplayCheckpointRelay(): {
         failure?.message ?? "Provider replay turn failed before its boundary",
       );
       if (failure?.code) terminalError.vfRunErrorCode = failure.code;
+      // Which credit limit refused the request travels with the cause, so the
+      // durable RunError can name it instead of making the client match text.
+      if (failure?.limit) terminalError.vfRunErrorLimit = { kind: failure.limit.kind };
       buffered.length = 0;
       const reject = rejectPending;
       resolvePending = undefined;
@@ -1407,24 +1575,33 @@ export async function createRuntimeAgentStreamResponse(
   let recoveryLifetime: Awaited<ReturnType<typeof startManagedRecoveryLifetime>> | undefined;
   // A tool declared with `approval` asks a checker through this run's input requests. Only a
   // run the host bound to the project can hold them; any other run keeps failing closed.
-  const requestToolApproval = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
+  const approvalApi = deps.runIdBindsToolAuthorization === true && deps.verifiedRunId &&
       deps.projectAgentSandbox?.projectId && deps.projectAgentSandbox.apiUrl &&
       deps.projectAgentSandbox.authToken
+    ? {
+      apiUrl: deps.projectAgentSandbox.apiUrl,
+      authToken: deps.projectAgentSandbox.authToken,
+      runId: deps.verifiedRunId,
+    }
+    : undefined;
+  const confirmStart = deps.confirmApprovedToolStart ??
+    (approvalApi && confirmsApprovedStarts() ? confirmStartWithPlatform(approvalApi) : undefined);
+  const starts = confirmStart && createApprovedToolStarts(confirmStart);
+  const trackApprovals = (gate: ToolApprovalGate) => starts ? starts.gate(gate) : gate;
+  const requestToolApproval = approvalApi
     ? holdSessionWhileWaiting(
-      createInputRequestApprovalGate({
-        apiUrl: deps.projectAgentSandbox.apiUrl,
-        authToken: deps.projectAgentSandbox.authToken,
-        runId: deps.verifiedRunId,
-      }),
+      trackApprovals(createInputRequestApprovalGate(approvalApi)),
       () => deps.sessionManager.holdRun(input.runId),
     )
     : undefined;
   // The gate keys each decision by the call's occurrence, so a provider that reuses a call id in a
   // later turn gets a new decision instead of the earlier one.
-  const withManagedOccurrences = <T>(operation: () => T): T =>
-    managedRecovery || projectWriter || requestToolApproval
-      ? runWithToolCallOccurrences(operation)
-      : operation();
+  const withManagedOccurrences = <T>(operation: () => T): T => {
+    const attempt = () => starts ? starts.run(operation) : operation();
+    return managedRecovery || projectWriter || requestToolApproval
+      ? runWithToolCallOccurrences(attempt)
+      : attempt();
+  };
   try {
     if (managedRecovery) {
       if (!managedRecovery.writer) {
@@ -1539,20 +1716,11 @@ export async function createRuntimeAgentStreamResponse(
         forwardedAllowedRemoteToolNames,
       );
     const requestedToolAllowlist = getRuntimeToolAllowlist(input.forwardedProps);
-    const runtimeToolAllowlist = requestedToolAllowlist === null
-      ? null
-      : new Set(requestedToolAllowlist);
-    if (runtimeToolAllowlist && agent.config.tools && agent.config.tools !== true) {
-      for (const [name, entry] of Object.entries(agent.config.tools)) {
-        const canonical = `veryfront__${name}`;
-        if (
-          entry === true && runtimeToolAllowlist.has(name) &&
-          sourceAllowedRemoteToolNames.includes(canonical)
-        ) {
-          runtimeToolAllowlist.add(canonical);
-        }
-      }
-    }
+    const runtimeToolAllowlist = resolveRuntimeToolAllowlist(
+      requestedToolAllowlist,
+      agent.config.tools,
+      sourceAllowedRemoteToolNames,
+    );
     if (runtimeToolAllowlist === null && forwardedAllowedRemoteToolNames !== undefined) {
       logger.debug(
         "runtimeOverrides.allowedTools is additive on internal runs; use runtimeOverrides.toolAllowlist to restrict the run tool surface",
@@ -1576,11 +1744,19 @@ export async function createRuntimeAgentStreamResponse(
     // declared remote-source surface and intersect with that. A bare allowlist
     // entry can narrow actual remote sources, but never becomes an implicit
     // project-scoped integration grant (#2768).
-    const remoteFallbackBase = runtimeToolAllowlist !== null &&
+    const declaredRemoteSourceTools = runtimeToolAllowlist !== null &&
         grantedRemoteToolNames === undefined &&
         sourceRemoteFilterBase === undefined
       ? await getDeclaredRemoteSourceToolNames({ agent, runInput: input, deps })
       : undefined;
+    const remoteFallbackBase = declaredRemoteSourceTools?.toolNames;
+    if (runtimeToolAllowlist !== null && requestedToolAllowlist !== null) {
+      admitListedRenamedPlatformTools(
+        runtimeToolAllowlist,
+        requestedToolAllowlist,
+        declaredRemoteSourceTools?.platformToolNames ?? [],
+      );
+    }
     const runtimeAllowedRemoteToolNames = runtimeToolAllowlist === null
       ? grantedRemoteToolNames
       : (grantedRemoteToolNames ?? sourceRemoteFilterBase ?? remoteFallbackBase ?? []).filter(
@@ -1762,6 +1938,15 @@ export async function createRuntimeAgentStreamResponse(
           "A trusted run-event append token is required to persist a private provider replay checkpoint",
       });
     }
+    const childRunAuthority = runtimeChildRunAuthorities.get(input);
+    const remoteFilter = childRunAuthority && childRunToolNames.size > 0 && allowedRemoteToolNames
+      ? projectRunToolFilter(
+        allowedRemoteToolNames,
+        sourceRemoteFilterBase,
+        createPrivateSet(childRunToolNames),
+        runtimeToolAllowlist,
+      )
+      : allowedRemoteToolNames;
     const runtimeAgent: RuntimeFilteredAgent = {
       ...agent,
       config: {
@@ -1775,9 +1960,7 @@ export async function createRuntimeAgentStreamResponse(
           ? { __vfToolExposureCheckpoint: managedRecovery.snapshot.toolExposureCheckpoint }
           : {}),
         ...(Array.isArray(agent.config.providerTools) ? { providerTools: providerToolNames } : {}),
-        ...(allowedRemoteToolNames !== undefined
-          ? { __vfAllowedRemoteTools: allowedRemoteToolNames }
-          : {}),
+        ...(remoteFilter !== undefined ? { __vfAllowedRemoteTools: remoteFilter } : {}),
         ...(forwardedIntegrationToolDefs !== undefined
           ? { __vfForwardedIntegrationToolDefs: forwardedIntegrationToolDefs }
           : {}),
@@ -1807,7 +1990,6 @@ export async function createRuntimeAgentStreamResponse(
     };
     sourceObservationFrames = prepareSourceObservationFrames(input, runtimeAgent.config);
     const inferenceAuthToken = getRuntimeInferenceCredential(input);
-    const childRunAuthority = runtimeChildRunAuthorities.get(input);
     // A host-bound run never executes a delegated agent inside itself: each delegate
     // call becomes a child run with its own model access, or is refused. The scope is
     // entered around stream(), where the framework runtime dispatches its tools; an
@@ -2110,7 +2292,7 @@ export async function createRuntimeAgentStreamResponse(
               );
             }
             modelCallContextRelay.attach((event) =>
-              enqueueIfAttached(MODEL_CALL_CONTEXT_SSE_EVENT_NAME, event)
+              enqueueIfAttached(relayedRunEventName(event), event)
             );
             const enqueueProviderReplayFrame = (frame: ProviderReplayPrivateFrame) => {
               if (!clientAttached) {
@@ -2435,6 +2617,7 @@ export async function createRuntimeAgentStreamResponse(
               deps.sessionManager.failRun(input.runId, abortSignal);
               const errorMessage = error instanceof Error ? error.message : String(error);
               const runErrorCode = readProviderReplayTurnErrorCode(error) ?? "RUNTIME_ERROR";
+              const runErrorLimit = readProviderReplayTurnErrorLimit(error);
               setSpanAttributes(runSpan, {
                 ...buildInternalAgentRunTraceAttributes({
                   runInput: input,
@@ -2465,6 +2648,7 @@ export async function createRuntimeAgentStreamResponse(
               enqueueIfAttached("RunError", {
                 code: runErrorCode,
                 message: errorMessage,
+                ...(runErrorLimit ? { limit: runErrorLimit } : {}),
               });
             }
           } finally {

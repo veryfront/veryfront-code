@@ -147,8 +147,7 @@ async function delegateThroughHandler(
   });
   const body = createAgentStreamRequestBody(
     options.credentials === null ? {} : {
-      credentials: options.credentials ??
-        { authToken, inferenceAuthToken: "run-inference-token" },
+      credentials: options.credentials ?? { authToken },
     },
   );
   const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
@@ -156,6 +155,9 @@ async function delegateThroughHandler(
     projectId,
   });
   const headers: Record<string, string> = { "x-veryfront-control-plane-jws": jws };
+  if (options.credentials === undefined) {
+    headers["x-veryfront-inference-token"] = "run-inference-token";
+  }
   const terminal = options.terminal === undefined ? terminalToken : options.terminal;
   if (terminal !== null) headers[INGRESS_RUN_TERMINAL_TOKEN_HEADER] = terminal;
   const result = await handler.handle(

@@ -11,7 +11,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
-import { DASHBOARD_SESSION_PATH } from "veryfront/extensions/dev-ui/protocol";
+import { DASHBOARD_SESSION_PATH } from "veryfront/internal/extensions/dev-ui/protocol";
 import { DevDashboardHandler } from "#veryfront/server/handlers/dev/dashboard/index.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
 import { DevServerClient, type DevServerClientOptions } from "./dev-server-client.ts";

@@ -283,6 +283,7 @@
       "name": "Create Price",
       "description": "Create price",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://api.paddle.com/prices",

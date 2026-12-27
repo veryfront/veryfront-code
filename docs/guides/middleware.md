@@ -241,15 +241,7 @@ Root middleware has the same ordering and short-circuit contract in local develo
 
 Production middleware is cached by project, environment, and immutable release or preview branch. Preview cache invalidation reloads the file after source changes, and the cache has a fixed entry limit. A missing file passes through normally.
 
-Root middleware runs in front of your project's routes, not in front of the platform's. A control-plane dispatch is the signed request the platform sends to your runtime to build a release asset manifest for a deploy, or to start, resume, or cancel a run. It bypasses root middleware and goes straight to the handler that verifies its signature.
-
-Middleware could not authorize one of these requests in any case. Infrastructure headers, including the dispatch signature, are withheld from project code, so middleware that gates on a credential rejects the platform's request to build your own deploy.
-
-The signature-keyed bypass is narrow. It applies only to a request that both addresses one of those platform routes and carries the signature header the receiving handler verifies. An unsigned request to `POST /api/control-plane/runs/{runId}/execute`, an unsigned request to the agents list route, and any other path under `/api/control-plane/`, including your own routes in that namespace, still run your middleware.
-
-Three run-lifecycle routes are a longstanding exception and bypass middleware whether or not they are signed: `POST /api/control-plane/runs/{runId}/stream`, `POST /api/control-plane/runs/{runId}/resume`, and `DELETE /api/control-plane/runs/{runId}`. Do not rely on middleware to gate those three paths.
-
-A signed channel dispatch bypasses root middleware on the same terms. This is the request the platform sends to `POST /channels/invoke` to run one of your agents on a message from Slack or Discord, and it carries its own envelope under its own header, verified by the channel handler rather than by the control-plane signature check. Your middleware does not run for your project's channel traffic. An unsigned request to `POST /channels/invoke` still runs your middleware.
+Use root middleware for your project's application routes. Platform-managed operations can bypass project middleware and use their own access checks. Do not rely on project middleware to authorize those operations.
 
 Production loading is fail-closed. If a declared middleware file cannot be read, compiled, or validated as a middleware export, a dedicated server does not start and a shared server returns an error only for the affected project request. Failed shared loads are not cached, so a corrected deployment can recover without restarting unrelated projects. Development loading remains nonfatal and reports the loading error in the server log.
 
@@ -379,9 +371,9 @@ curl -i -u demo-user:demo-pass http://localhost:3000/
 ```
 
 Two things the hand-rolled version gives up relative to the built-in gate:
-the `===` comparisons are not constant-time, and the exemptions described
-above still apply: signed platform dispatches bypass root middleware, so
-this gates your visitors, not the platform's own traffic.
+the `===` comparisons are not constant-time, and platform-managed operations
+can bypass root middleware as described above. This example gates visitors
+to your application routes.
 
 ## Verify it worked
 

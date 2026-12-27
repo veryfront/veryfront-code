@@ -4,7 +4,7 @@
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import type { MCPTool } from "../tools.ts";
 import { formatError } from "./helpers.ts";
 import { listCoreSkills, readCoreSkillDocument } from "../../skills/loader.ts";
@@ -86,7 +86,7 @@ export const vfGetSkills: MCPTool<GetSkillsInput, GetSkillsResult> = {
 const getSkillReferenceInput = lazySchema(defineSchema((v) =>
   v.object({
     skill: v.string().describe("Skill name"),
-    reference: v.string().describe("Reference file path (e.g., 'references/ROUTES.md')"),
+    reference: v.string().describe("Reference file path (e.g., 'references/INTEGRATIONS.md')"),
   })
 ));
 

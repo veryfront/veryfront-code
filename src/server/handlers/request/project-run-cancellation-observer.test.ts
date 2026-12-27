@@ -1,6 +1,7 @@
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
+  createCancellationStatusReader,
   observeProjectRunCancellation,
   readRunStopObserverExpiry,
 } from "./project-run-cancellation-observer.ts";
@@ -13,9 +14,11 @@ async function until(check: () => boolean): Promise<void> {
 }
 function watch(fetcher: typeof fetch, stopped: () => void, requestTimeoutMs = 500) {
   return observeProjectRunCancellation({
-    fetch: fetcher,
-    url: "https://api.example.test/runs/run-1/cancellation-status",
-    token: "attempt-stop-token",
+    readStatus: createCancellationStatusReader(
+      fetcher,
+      "https://api.example.test/runs/run-1/cancellation-status",
+      "attempt-stop-token",
+    ),
     expiresAt: Date.now() + 60_000,
     onStopRequested: stopped,
     pollIntervalMs: 10,
@@ -44,12 +47,10 @@ describe("project run cancellation observer", () => {
   it("does not poll an expired capability", async () => {
     let calls = 0;
     const dispose = observeProjectRunCancellation({
-      fetch: async () => {
+      readStatus: async () => {
         calls++;
         return Response.json({ stop_requested: true });
       },
-      url: "https://api.example.test/runs/run-1/cancellation-status",
-      token: "expired",
       expiresAt: Date.now() - 1,
       onStopRequested: () => {
         throw new Error("expired stop");
@@ -65,12 +66,10 @@ describe("project run cancellation observer", () => {
     let calls = 0;
     let stops = 0;
     const dispose = observeProjectRunCancellation({
-      fetch: async () => {
+      readStatus: async () => {
         calls++;
         return await pending.promise;
       },
-      url: "https://api.example.test/runs/run-1/cancellation-status",
-      token: "expires",
       expiresAt: Date.now() + 30,
       onStopRequested: () => stops++,
       requestTimeoutMs: 500,

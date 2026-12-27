@@ -1,3 +1,4 @@
+import { resolveInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import { authorizeHostedTaskInput } from "./task-input.ts";
 import {
   encodeHostedTaskInput,
@@ -81,7 +82,7 @@ const RegExpExec = RegExp.prototype.exec;
 const ObjectCreate = Object.create;
 const JsonParse = JSON.parse;
 const NumberIsFinite = Number.isFinite;
-const RequestHeadersGetter = Object.getOwnPropertyDescriptor(Request.prototype, "headers")?.get;
+const RequestHeadersGetter = resolveInheritedGetter(Request.prototype, "headers");
 const HeadersGet = Headers.prototype.get;
 const StringTrim = String.prototype.trim;
 const StringToLowerCase = String.prototype.toLowerCase;
@@ -96,7 +97,7 @@ function readRequestHeaderRaw(request: Request, name: string): string | undefine
     // The runtime takes these credentials off the request at ingress.
     return readIngressCredential(request, lowerName) ?? undefined;
   }
-  if (!RequestHeadersGetter) return undefined;
+  if (!RequestHeadersGetter) throw new TypeError("Request headers accessor is unavailable");
   const headers = IntrinsicReflectApply(RequestHeadersGetter, request, []) as Headers;
   const value = IntrinsicReflectApply(HeadersGet, headers, [name]) as string | null;
   return value ?? undefined;
@@ -193,6 +194,12 @@ export type ParsedHostedChatRequest = {
   /** Accepted input checked against signed host scope before application I/O. */
   serverResolvedTaskInput?: HostedTaskInput;
   serverResolvedRootRunId?: string;
+  /**
+   * The project a request with no current project (an account chat) runs in, set
+   * only after its writer token verified for that project and run. Run
+   * credentials bind to it; it never becomes the request's project.
+   */
+  serverResolvedRunProjectId?: string;
   /**
    * Provider-native replay state resolved by the server outside forwardedProps
    * so large opaque provider blocks do not consume the public forwardedProps budget.
@@ -456,6 +463,23 @@ function isValidVerifiedRootRunId(rootRunId: unknown): rootRunId is string | und
       IntrinsicReflectApply(RegExpExec, /^[a-zA-Z0-9_-]{1,128}$/, [rootRunId]) !== null);
 }
 
+/**
+ * The project a presented writer token must be bound to. A request with a
+ * current project verifies against it, and a run project that names another
+ * one refuses. A request with no current project (an account chat) verifies
+ * against the run's own project, which the token itself binds, so a forged run
+ * project never verifies. The request keeps no current project either way.
+ */
+function resolveWriterTokenProjectId(parsedRequest: ParsedHostedChatRequest): string | null {
+  const runProjectId = parsedRequest.durableRootRun?.projectId;
+  if (parsedRequest.projectId) {
+    return runProjectId === undefined || runProjectId === parsedRequest.projectId
+      ? parsedRequest.projectId
+      : null;
+  }
+  return runProjectId ?? null;
+}
+
 async function withVerifiedRunEventAppendToken(
   request: Request,
   parsedRequest: ParsedHostedChatRequest,
@@ -471,7 +495,7 @@ async function withVerifiedRunEventAppendToken(
   const token = readRequestHeader(request, RUN_EVENT_APPEND_TOKEN_HEADER);
   if (!token) return withoutVerifiedWriterToken(parsedRequest, trustServerEnvelope);
 
-  const projectId = parsedRequest.projectId;
+  const projectId = resolveWriterTokenProjectId(parsedRequest);
   const runId = parsedRequest.durableRootRun?.runId;
   const verification = await verifyPresentedWriterToken(
     token,
@@ -535,6 +559,7 @@ async function withVerifiedRunEventAppendToken(
         : stripUnverifiedServerResolvedRequestState(parsedRequest)),
       ...(trustServerEnvelope ? { serverEnvelopeVerified: true as const } : {}),
       ...(rootRunId !== undefined ? { serverResolvedRootRunId: rootRunId } : {}),
+      ...(parsedRequest.projectId ? {} : { serverResolvedRunProjectId: projectId }),
       ...(verifiedContext
         ? { validatedContext: { ...parsedRequest.validatedContext, ...verifiedContext } }
         : {}),
@@ -603,6 +628,7 @@ function stripUnverifiedServerResolvedRequestState(
   const {
     serverResolvedTaskInput: _serverResolvedTaskInput,
     serverResolvedRootRunId: _serverResolvedRootRunId,
+    serverResolvedRunProjectId: _serverResolvedRunProjectId,
     serverResolvedProviderReplayCheckpoints: _serverResolvedProviderReplayCheckpoints,
     serverResolvedTrustedHostedHistoryMessageIds: _serverResolvedTrustedHostedHistoryMessageIds,
     serverResolvedResumeToolCall: _serverResolvedResumeToolCall,

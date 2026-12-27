@@ -514,6 +514,28 @@ describe("ssr-outcome.ts", () => {
       assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 503, error: limit });
     });
 
+    it("classifies the request that overran its wall-time budget as a 504 refusal", () => {
+      const overran = new WorkerPoolLimitError(
+        "wall_time_budget",
+        "Request exceeded its wall-time budget",
+        "overran",
+      );
+
+      const outcome = resolveSSRFailure(overran, { isLocalProject: false });
+
+      assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 504, error: overran });
+    });
+
+    it("classifies a replaced project worker as a retryable 503 refusal", () => {
+      for (const reason of ["wall_time_budget", "memory_budget", "cpu_budget"] as const) {
+        const restarted = new WorkerPoolLimitError(reason, "the worker was replaced");
+
+        const outcome = resolveSSRFailure(restarted, { isLocalProject: true });
+
+        assertSSRFailureOutcome(outcome, { kind: "overloaded", status: 503, error: restarted });
+      }
+    });
+
     it("prefers app-router boundary HTML over a wrapped branded control result", () => {
       const error = Object.assign(new Error("boundary rendered", { cause: notFound() }), {
         errorBoundaryHtml: "<!doctype html><html><body>boundary wins</body></html>",

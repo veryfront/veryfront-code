@@ -8,10 +8,33 @@ export type KnowledgeIngestSkipReason =
 export type KnowledgeIngestFailureReason =
   | "parser_error"
   | "upload_error"
-  | "index_error";
+  | "index_error"
+  | "retire_error";
+
+/** A part document a previous ingest published that this run no longer needs. */
+export interface KnowledgeRetiredPartResult {
+  /** Its position in the previous split, counted from 1. */
+  part: number;
+  remotePath: string;
+}
 
 export interface KnowledgeIngestFileResult {
   canonicalIndex?: CanonicalKnowledgeIndexReceipt;
+  /**
+   * The document's position in its source's split, counted from 1, and the
+   * number of parts the source produced. A source that needs more chunks than
+   * one atomic index request allows is ingested as several part documents, so
+   * `ingested` holds one entry per part and `ingested_count` counts documents,
+   * not requested sources. Both are absent for a source ingested as one document.
+   */
+  part?: number;
+  partCount?: number;
+  /**
+   * The part documents an earlier ingest of this source published and this run
+   * retired, because the source now needs fewer parts. Reported on the source's
+   * last document, which is where the run established how many parts it needs.
+   */
+  retired?: KnowledgeRetiredPartResult[];
   source: string;
   localSourcePath: string;
   outputPath: string;

@@ -12,6 +12,7 @@
  * (endpoint/headers are consumed by the extension itself.)
  */
 
+import { controlPlaneRunRouteTemplate } from "#veryfront/channels/control-plane-routes.ts";
 import {
   type Context,
   context as shimContext,
@@ -243,7 +244,13 @@ export function startServerSpan(
   if (!tracer) return null;
 
   const ctx = parentContext ?? shimContext.active();
-  const span = tracer.startSpan(`${method} ${path}`, { kind: SpanKind.SERVER }, ctx);
+  // The name carries the route template, so one run does not become its own
+  // metric series. The resolved path stays on the request's own attributes.
+  const span = tracer.startSpan(
+    `${method} ${controlPlaneRunRouteTemplate(path)}`,
+    { kind: SpanKind.SERVER },
+    ctx,
+  );
   return { span, context: shimTrace.setSpan(ctx, span) };
 }
 

@@ -1,3 +1,4 @@
+import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -43,6 +44,109 @@ function childRunner(fetch: typeof globalThis.fetch, sleep?: (ms: number) => Pro
 }
 
 describe("Task child runner", () => {
+  it("requires a host start acknowledgement before admission without a direct fallback", async () => {
+    const calls: unknown[] = [];
+    const signal = new AbortController().signal;
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal,
+      hostAppend: async (endpoint, body, received, digest, kind) => {
+        calls.push([endpoint, JSON.parse(body), received === signal, digest, kind]);
+        return { status: 409, body: null };
+      },
+      fetch: () => {
+        throw new Error("Unexpected direct request");
+      },
+    });
+    await assertRejects(
+      () =>
+        run({
+          target: { type: "task", id: "child-task" },
+          idempotencyKey: "child",
+        }),
+      Error,
+      "Task child start failed (409)",
+    );
+    assertEquals(calls, [[
+      "events",
+      {
+        events: [{
+          type: "STEP_STARTED",
+          stepId: `task-child:${await computeHash(parentId + ":child")}`,
+        }],
+      },
+      true,
+      await computeHash(parentId + ":attempt:child"),
+      "task-child-start",
+    ]]);
+  });
+  it("rejects oversized host admissions before writing a durable child start", async () => {
+    const calls: string[] = [];
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal: new AbortController().signal,
+      hostAppend: async (endpoint) => {
+        calls.push(endpoint);
+        return { status: 403, body: null };
+      },
+      fetch: () => {
+        throw new Error("Unexpected direct request");
+      },
+    });
+    await assertRejects(
+      () =>
+        run({
+          target: { type: "task", id: "large" },
+          input: "🌊".repeat(10 * 1024 * 1024 / 4),
+          idempotencyKey: "child",
+        }),
+      Error,
+      "10 MiB",
+    );
+    assertEquals(calls, []);
+  });
+
+  it("admits through the host after start and only reads the admitted child directly", async () => {
+    const calls: string[] = [];
+    const key = await computeHash(parentId + ":child");
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal: new AbortController().signal,
+      hostAppend: async (endpoint, body, _signal, digest) => {
+        calls.push(endpoint);
+        if (endpoint === "events") return { status: 204, body: null };
+        assertEquals(digest, key);
+        assertEquals(JSON.parse(body), { target: { type: "task", id: "child-task" }, input: 42 });
+        return { status: 202, body: json({ run_id: "run_child" }).body };
+      },
+      fetch: (url, init) => {
+        assertEquals(String(url), "https://api.example.test/runs/run_child");
+        assertEquals(new Headers(init?.headers).has("X-Veryfront-Run-Event-Token"), false);
+        calls.push("read");
+        return Promise.resolve(
+          json({ parent_run_id: parentId, project_id: projectId, status: "completed", output: 42 }),
+        );
+      },
+    });
+    assertEquals(
+      await run({ target: { type: "task", id: "child-task" }, idempotencyKey: "child", input: 42 }),
+      42,
+    );
+    assertEquals(calls, ["events", "task-child", "read"]);
+  });
+
   it("durably starts, admits, polls, and returns only the owned child output", async () => {
     const calls: { url: string; body: unknown; headers: Headers }[] = [];
     const sleeps: number[] = [];

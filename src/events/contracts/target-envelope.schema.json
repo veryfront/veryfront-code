@@ -26,6 +26,7 @@
         "com.veryfront.run.failed",
         "com.veryfront.run.cancelled",
         "com.veryfront.run.log.captured",
+        "com.veryfront.delegation.unavailable",
         "com.veryfront.child-run.reported",
         "com.veryfront.step.started",
         "com.veryfront.step.succeeded",
@@ -327,6 +328,31 @@
           },
           "data": {
             "$ref": "urn:veryfront:run-events:target:payloads:1#/$defs/RunLogCaptured"
+          }
+        },
+        "required": [
+          "runid"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "com.veryfront.delegation.unavailable"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "dataschema": {
+            "const": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable"
+          },
+          "data": {
+            "$ref": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable"
           }
         },
         "required": [

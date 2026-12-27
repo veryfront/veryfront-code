@@ -524,8 +524,15 @@ export function generateApplicationInferenceEncryptionKeyPair(): ApplicationInfe
   return pair;
 }
 
-function additionalData(runId: string, expiresAt: string): Buffer {
-  return bufferFrom(JSON_STRINGIFY({ runId, expiresAt }), "utf8");
+/**
+ * The sealed credential's additional data. The run event token's carries
+ * `use: "run_event"`, so the API's two ciphertexts for one run cannot be swapped.
+ */
+function additionalData(runId: string, expiresAt: string, use?: "run_event"): Buffer {
+  return bufferFrom(
+    JSON_STRINGIFY(use === undefined ? { runId, expiresAt } : { runId, expiresAt, use }),
+    "utf8",
+  );
 }
 
 function decodeBase64(value: string, label: string): Buffer {
@@ -564,6 +571,8 @@ export function encryptApplicationInferenceToken(
     readonly runId: string;
     readonly expiresAt: string;
     readonly inferenceToken: string;
+    /** Seals the run event token under its own additional data. */
+    readonly use?: "run_event";
   },
 ): EncryptedInferenceToken {
   const tokenBytes = bufferFrom(input.inferenceToken, "utf8");
@@ -571,7 +580,7 @@ export function encryptApplicationInferenceToken(
     throw new TypeError("Application inference token is too large");
   }
   const ephemeral = generateApplicationInferenceEncryptionKeyPair();
-  const aad = additionalData(input.runId, input.expiresAt);
+  const aad = additionalData(input.runId, input.expiresAt, input.use);
   const key = deriveApplicationInferenceKey({
     privateKey: ephemeral.privateKey,
     publicKey: input.publicKey,
@@ -604,6 +613,8 @@ export function decryptApplicationInferenceToken(
     readonly runId: string;
     readonly expiresAt: string;
     readonly encryptedInferenceToken: EncryptedInferenceToken;
+    /** Set to open the run event token, which is sealed under its own additional data. */
+    readonly use?: "run_event";
   },
 ): string {
   const iv = decodeBase64(input.encryptedInferenceToken.iv, "iv");
@@ -612,7 +623,7 @@ export function decryptApplicationInferenceToken(
   if (byteLengthOf(iv) !== AES_GCM_IV_BYTES || byteLengthOf(tag) !== AES_GCM_TAG_BYTES) {
     throw new TypeError("Encrypted inference token metadata is invalid");
   }
-  const aad = additionalData(input.runId, input.expiresAt);
+  const aad = additionalData(input.runId, input.expiresAt, input.use);
   const key = deriveApplicationInferenceKey({
     privateKey: input.privateKey,
     publicKey: input.encryptedInferenceToken.ephemeralPublicKey,

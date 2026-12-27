@@ -1,4 +1,6 @@
+import { withRegisteredToolCall } from "#veryfront/tool/registered-mcp-server.ts";
 import { markProjectToolApprovalRequest } from "./project-tool-approval.ts";
+import { markProjectPersonActionRequest } from "./project-person-action.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { copyPrivateSet, createPrivateSet } from "#veryfront/security/private-set.ts";
 import { copyPrivateMap, createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -47,6 +49,7 @@ import {
   isExecutorToolSettledFailure,
   parseExecutorToolData,
 } from "#veryfront/agent/hosted/executor-tool-schema.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 const apply = Reflect.apply;
 const isArray = Array.isArray;
@@ -65,6 +68,8 @@ export interface ExecutorToolCapability {
   readonly projectContext?: "skill";
   /** Project-only request/decision handshake; contains no host credential or approval authority. */
   readonly toolApproval?: true;
+  /** Project-only person action handshake; the host keeps every credential. */
+  readonly personActions?: true;
 }
 
 /**
@@ -116,6 +121,7 @@ export function createExecutorToolBroker(options: {
 
     projectContext: "skill" | undefined;
     toolApproval: boolean;
+    personActions: boolean;
   }>();
   let allowedTools = 0;
   let sourceCount = 0;
@@ -141,6 +147,13 @@ export function createExecutorToolBroker(options: {
     ) {
       throw new TypeError("Invalid executor project approval capability");
     }
+    const personActionGrant = getOwnPropertyDescriptor(capability, "personActions");
+    if (
+      personActionGrant && (!hasOwn(personActionGrant, "value") ||
+        (personActionGrant.value !== undefined && personActionGrant.value !== true))
+    ) {
+      throw new TypeError("Invalid executor project person action capability");
+    }
     if (
       ++sourceCount > limits.maxSources || sources.has(id) || !capability.context ||
       capability.source.id !== id || typeof capability.source.listTools !== "function" ||
@@ -162,13 +175,14 @@ export function createExecutorToolBroker(options: {
       list: capability.source.listTools,
       execute: capability.source.executeTool,
       allowed,
-      context: { ...capability.context },
+      context: inheritTerminalRunControl(capability.context, { ...capability.context }),
       publisher: capability.context.publishDataEvent,
       publisherReceiver: capability.context,
       retired: capability.retired,
 
       projectContext,
       toolApproval: approvalGrant?.value === true,
+      personActions: personActionGrant?.value === true,
     });
   }
   let calls = 0;
@@ -243,6 +257,9 @@ export function createExecutorToolBroker(options: {
         if (call?.toolApproval !== undefined && !capability.toolApproval) {
           throw new TypeError("Executor project approval protocol is unavailable");
         }
+        if (call?.personActions !== undefined && !capability.personActions) {
+          throw new TypeError("Executor project person action protocol is unavailable");
+        }
         return capability;
       };
       const capability = resolveCapability();
@@ -266,6 +283,9 @@ export function createExecutorToolBroker(options: {
             if (call?.toolApproval === 1 && capability.toolApproval) {
               markProjectToolApprovalRequest(context);
             }
+            if (call?.personActions === 1 && capability.personActions) {
+              markProjectPersonActionRequest(context);
+            }
             let receipt;
             if (call && admitToolCall) {
               if (!call.occurrenceId || !call.toolCallId) {
@@ -285,10 +305,14 @@ export function createExecutorToolBroker(options: {
               receipt = parsed.data;
               assertCall();
             }
-            const execute = () =>
+            const dispatch = () =>
               call
                 ? apply(capability.execute, capability.source, [call.toolName, call.args, context])
                 : apply(capability.list, capability.source, [context]);
+            const execute = () =>
+              call?.registeredToolCall
+                ? withRegisteredToolCall(call.toolName, call.registeredToolCall, dispatch)
+                : dispatch();
             const result = await observePrivatePromise(
               receipt
                 ? runWithToolCallAdmissionReceipt(receipt, assertCall, execute, admitToolCall)
@@ -305,12 +329,12 @@ export function createExecutorToolBroker(options: {
           }
         },
         context: capability.projectContext === "skill"
-          ? {
+          ? inheritTerminalRunControl(capability.context, {
             ...capability.context,
             activeSkillId: undefined,
             activeSkillToolAvailability: undefined,
             ...call?.projectContext,
-          }
+          })
           : capability.context,
         observedSkillBodies: skillObservation?.observedSkillBodies() ?? [],
         publisher: capability.publisher,
@@ -454,7 +478,7 @@ async function* callWithProgress(options: {
   const assertPublicationHealthy = () => {
     if (failed) throw failure;
   };
-  const context: ToolExecutionContext = {
+  const context: ToolExecutionContext = inheritTerminalRunControl(options.context, {
     ...options.context,
     toolCallId: options.correlation.toolCallId,
     progressToken: options.correlation.progressToken,
@@ -519,7 +543,7 @@ async function* callWithProgress(options: {
         throw error;
       }
     },
-  };
+  });
   // Only host-verified observations count; executor-side state never crosses the channel.
   setProviderObservedSkillBodies(context, options.observedSkillBodies);
   const started = chainPrivatePromise(resolvePrivatePromise(), () => {

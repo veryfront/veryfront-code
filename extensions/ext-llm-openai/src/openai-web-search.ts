@@ -2,7 +2,7 @@ import {
   readRecord,
   snapshotProviderJsonValue,
   stringifyJsonValue,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   isBoundedOpenAIStreamString,
   MAX_OPENAI_STREAM_IDENTIFIER_BYTES,

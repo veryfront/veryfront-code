@@ -2,7 +2,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createRedisCacheAdministration } from "./cache-administration.ts";
 import type { RedisClient, RedisClientManager } from "./redis-client-manager.ts";
-import { REVISIONED_CACHE_KEY_PREFIX } from "veryfront/extensions/distributed/cache-support";
+import { REVISIONED_CACHE_KEY_PREFIX } from "veryfront/internal/extensions/distributed/cache-support";
 
 function createManager(client: Partial<RedisClient>): RedisClientManager {
   return {

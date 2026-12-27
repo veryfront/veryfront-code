@@ -1,8 +1,6 @@
 import { defineSchema } from "#veryfront/schemas/index.ts";
-import {
-  guardedEgressFetch,
-  type ResolveWorkerHost,
-} from "#veryfront/security/sandbox/worker-egress-guard.ts";
+import { guardedEgressFetch } from "#veryfront/security/sandbox/worker-egress-guard.ts";
+import type { ResolveWorkerHost } from "#veryfront/security/sandbox/worker-egress-types.ts";
 import { tool, type ToolExecutionContext } from "#veryfront/tool";
 import { INVALID_ARGUMENT, NETWORK_ERROR, TIMEOUT_ERROR } from "#veryfront/errors";
 import { waitForControlPlaneReplay } from "./control-plane-replay.ts";

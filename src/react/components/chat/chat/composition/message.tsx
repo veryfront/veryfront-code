@@ -198,7 +198,7 @@ function MessageRoot(
           role={message.role}
           data-message-id={message.id}
           // Studio `Message` anatomy: a full-width vertical column. Assistant
-          // turns are left-aligned with a header (avatar + name + timestamp) on
+          // turns are left-aligned with a header (avatar + name) on
           // top; user turns are right-aligned and capped at `max-w-[80%]`.
           className={cn(
             "group/msg flex w-full flex-col gap-2 text-[var(--foreground)]",

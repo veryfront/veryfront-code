@@ -1065,5 +1065,6 @@ export function resolveVeryfrontCloudThinkingProviderOptions(
  * only once Veryfront Cloud is the chosen backend, because it prefixes ANY
  * well-formed provider segment, including providers this package does not
  * list. Read that function's documentation before calling this one.
+ * @beta
  */
 export const resolveHostedVeryfrontCloudModelId = resolveVeryfrontCloudGatewayModelId;

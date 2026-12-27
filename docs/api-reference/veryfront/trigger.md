@@ -1,8 +1,11 @@
 ---
 title: "veryfront/trigger"
 description: "Shared source-trigger discovery and local execution primitives."
-order: 44
+order: 43
+status: beta
 ---
+
+**Beta:** this import path can change in a minor release.
 
 ## Import
 

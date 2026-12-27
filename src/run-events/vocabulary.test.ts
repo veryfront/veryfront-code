@@ -18,14 +18,15 @@ import {
  * Recompute from that API revision's RUN_EVENT_TYPES plus UNKNOWN:
  * SHA-256 of sorted type names joined with "\n", with no trailing newline.
  * For classes, hash sorted "type=class" lines from the API's getRunEventClass;
- * UNKNOWN remains fact. All four newly added API types are facts.
+ * UNKNOWN remains fact. All four newly added API types are facts, and so is
+ * AGENT_RUN_DELEGATION_UNAVAILABLE (step 4 of the delegated actions plan).
  * The display catalog is not an input to either digest.
  */
-const API_RUN_EVENT_TYPE_COUNT = 59;
+const API_RUN_EVENT_TYPE_COUNT = 60;
 const API_RUN_EVENT_TYPES_SHA256 =
-  "49563beb4f6927625b12ff27e03b68c1ea4597b460eb190ce45d8ec441b49e20";
+  "07eb9b105382ea7992cf303ccc1fbc576b7bdf6c7e8087f373e7e59529c0fe08";
 const API_RUN_EVENT_CLASS_BY_TYPE_SHA256 =
-  "1305b90379ccb07114733cc35a78b494a6ad9b702d72e4504aac8a236b77c483";
+  "5640f7afe5dde3f8c1c07092a4282a6ed78551f37a5ef4474f1bb980788ad438";
 
 async function sha256Hex(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));

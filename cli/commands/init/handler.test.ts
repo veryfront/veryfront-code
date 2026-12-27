@@ -49,3 +49,11 @@ describe("cli/commands/init/handler", () => {
     }
   });
 });
+
+it("keeps the scaffold name after either Cloud flag and rejects contradictory flags", () => {
+  for (const flag of ["--cloud", "--no-cloud"]) {
+    const result = parseInitArgs(parseCliArgs(["init", flag, "starter"]));
+    assertEquals(result.success && result.data.name, "starter");
+  }
+  assertEquals(parseInitArgs(parseCliArgs(["init", "--cloud", "--no-cloud"])).success, false);
+});

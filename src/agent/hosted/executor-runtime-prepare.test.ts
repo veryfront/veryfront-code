@@ -26,7 +26,10 @@ import type {
   RemoteToolSource,
   ToolDefinition,
 } from "#veryfront/tool";
-import { markTrustedHostToolSet } from "#veryfront/tool/host-tool-provenance.ts";
+import {
+  markTrustedHostToolProvenance,
+  markTrustedHostToolSet,
+} from "#veryfront/tool/host-tool-provenance.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { registerModelRuntimeResolverRevoker } from "#veryfront/agent/runtime/model-transport.ts";
 import { createExecutorModelAdmission } from "#veryfront/agent/hosted/executor-model-grant.ts";
@@ -42,6 +45,7 @@ import {
   type ExecutorRuntimePreparationGrant,
 } from "./executor-runtime-prepare.ts";
 import { createRuntimePreparationCore } from "#veryfront/agent/hosted/runtime-preparation-core.ts";
+import { registerHostedToolApprovalCapability } from "#veryfront/agent/hosted/tool-approval-capability.ts";
 import { createPreparedHostedRuntimeAgent } from "#veryfront/agent/hosted/default-chat-runtime.ts";
 import { discoverySuccess } from "#veryfront/agent/hosted/executor-discovery-schema.ts";
 import {
@@ -588,109 +592,137 @@ describe("executor runtime preparation", () => {
     });
   }
 
-  for (const kind of ["canonical", "ephemeral"] as const) {
-    it(`binds authored local tool authorization only for ${kind} execution`, async () => {
-      const contexts: Array<Record<string, unknown> | undefined> = [];
-      let modelCalls = 0;
-      const definition = {
-        id: "coder",
-        name: "Coder",
-        description: "Codes",
-        instructions: "Inspect the synthetic execution context.",
-        model: modelId,
-        tools: ["inspect_context"],
-        toolLoading: "eager",
-      } satisfies RuntimeAgentMarkdownDefinition;
-      const inspectContext = tool({
-        id: "inspect_context",
-        description: "Inspect execution context",
-        inputSchema: defineSchema((v) => v.object({}))(),
-        execute: (_input, context) => {
-          contexts.push(context);
-          return "inspected";
-        },
-      });
-      const owner = createRuntimePreparationCore({
-        binding,
-        source,
-        grant: {
-          ...grant,
-          allowedToolNames: ["inspect_context"],
-          execution: kind === "canonical"
-            ? {
-              kind,
-              projectId: "project-1",
-              conversationId: "conversation-1",
-              runId: "run-1",
-              messageId: "message-1",
-              providerReplay: "disabled",
-            }
-            : { kind, projectId: "project-1", branchId: "branch-1" },
-        },
-        facades: {
-          resolveModelRuntime: () => ({
-            ...model,
-            doStream() {
-              return ++modelCalls === 1
-                ? finishStream("inspect_context")
-                : finishStream(undefined, {}, "Synthetic answer");
-            },
-          }),
-          hostTools: new Map(),
-          remoteToolSources: new Map(),
-          projectSteering: {
-            prepare: ({ definition }) => Promise.resolve({ agent: definition }),
-            refresh: () => "Synthetic instructions",
+  // An account chat is a canonical run with no current project: its tools bind with no project, as the hosted
+  // runtime binds them, so delegated tool runs are admitted rather than refused.
+  for (
+    const [kind, projectId] of [
+      ["canonical", "project-1"],
+      ["canonical", null],
+      ["ephemeral", "project-1"],
+    ] as const
+  ) {
+    it(
+      `binds authored local tool authorization only for ${kind} execution${
+        projectId ? "" : " with no current project (account chat)"
+      }`,
+      async () => {
+        const contexts: Array<Record<string, unknown> | undefined> = [];
+        let modelCalls = 0;
+        const definition = {
+          id: "coder",
+          name: "Coder",
+          description: "Codes",
+          instructions: "Inspect the synthetic execution context.",
+          model: modelId,
+          tools: ["inspect_context"],
+          toolLoading: "eager",
+        } satisfies RuntimeAgentMarkdownDefinition;
+        const inspectContext = tool({
+          id: "inspect_context",
+          description: "Inspect execution context",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: (_input, context) => {
+            contexts.push(context);
+            return "inspected";
           },
-          publishParentRunEvents: () => Promise.resolve(),
-          toolExposureCheckpoint: { persist: () => Promise.resolve() },
-          cleanup: () => Promise.resolve(),
-        },
-        project: {
+        });
+        const project = {
           signal: new AbortController().signal,
           prepare: () =>
             Promise.resolve({
               description: discoverySuccess({ source, definition }),
               localTools: { inspect_context: inspectContext },
-              sourceIntegrationPolicy: { schemaVersion: 1, mode: "unrestricted" },
+              sourceIntegrationPolicy: { schemaVersion: 1 as const, mode: "unrestricted" as const },
             }),
           instantiate: createPreparedHostedRuntimeAgent,
           retainTask: () => {},
           close: () => Promise.resolve(),
-        },
-      });
-      try {
-        const prepared = await prepare(owner);
-        assert(prepared && typeof prepared === "object" && !Array.isArray(prepared));
-        assertEquals(prepared.ok, true, JSON.stringify(prepared));
-        const value = prepared.value;
-        assert(value && typeof value === "object" && !Array.isArray(value));
-        const handle = value.preparedRuntimeHandle;
-        assert(typeof handle === "string");
-        const operation = owner.operations.get("agent.stream");
-        assert(operation?.mode === "stream");
-        const events = await Array.fromAsync(operation.handle({
-          preparedRuntimeHandle: handle,
-          messages: [{
-            id: "synthetic-message",
-            role: "user",
-            parts: [{ type: "text", text: "Inspect context" }],
-            timestamp: 1,
-          }],
-        }, {
+        };
+        // The broker's approval channel for this run: a bound tool context carries it, an unbound one never does.
+        registerHostedToolApprovalCapability(project, {
+          apiUrl: "https://api.example.test",
+          authToken: "synthetic-host-only-approval",
+          runId: "run-1",
+          fetch: (url) =>
+            String(url).endsWith("/approval-requirements")
+              ? Promise.resolve(Response.json({ data: [] }))
+              : Promise.reject(new Error("No approval is asked in this test")),
+        });
+        const owner = createRuntimePreparationCore({
           binding,
-          signal: new AbortController().signal,
-          deadline: Date.now() + 30_000,
-        }));
-        assertCleanCompletion(events);
-        assertEquals(contexts.length, 1);
-        assertEquals(contexts[0]?.projectId, "project-1");
-        assertEquals(contexts[0]?.runId, kind === "canonical" ? "run-1" : undefined);
-        assertEquals(contexts[0]?.runIdBindsToolAuthorization, kind === "canonical");
-      } finally {
-        await owner.close();
-      }
-    });
+          source,
+          grant: {
+            ...grant,
+            allowedToolNames: ["inspect_context"],
+            execution: kind === "canonical"
+              ? {
+                kind,
+                projectId,
+                conversationId: "conversation-1",
+                runId: "run-1",
+                messageId: "message-1",
+                providerReplay: "disabled",
+              }
+              : { kind, projectId, branchId: "branch-1" },
+          },
+          facades: {
+            resolveModelRuntime: () => ({
+              ...model,
+              doStream() {
+                return ++modelCalls === 1
+                  ? finishStream("inspect_context")
+                  : finishStream(undefined, {}, "Synthetic answer");
+              },
+            }),
+            hostTools: new Map(),
+            remoteToolSources: new Map(),
+            projectSteering: {
+              prepare: ({ definition }) => Promise.resolve({ agent: definition }),
+              refresh: () => "Synthetic instructions",
+            },
+            publishParentRunEvents: () => Promise.resolve(),
+            toolExposureCheckpoint: { persist: () => Promise.resolve() },
+            cleanup: () => Promise.resolve(),
+          },
+          project,
+        });
+        try {
+          const prepared = await prepare(owner);
+          assert(prepared && typeof prepared === "object" && !Array.isArray(prepared));
+          assertEquals(prepared.ok, true, JSON.stringify(prepared));
+          const value = prepared.value;
+          assert(value && typeof value === "object" && !Array.isArray(value));
+          const handle = value.preparedRuntimeHandle;
+          assert(typeof handle === "string");
+          const operation = owner.operations.get("agent.stream");
+          assert(operation?.mode === "stream");
+          const events = await Array.fromAsync(operation.handle({
+            preparedRuntimeHandle: handle,
+            messages: [{
+              id: "synthetic-message",
+              role: "user",
+              parts: [{ type: "text", text: "Inspect context" }],
+              timestamp: 1,
+            }],
+          }, {
+            binding,
+            signal: new AbortController().signal,
+            deadline: Date.now() + 30_000,
+          }));
+          assertCleanCompletion(events);
+          assertEquals(contexts.length, 1);
+          assertEquals(contexts[0]?.projectId, projectId ?? undefined);
+          assertEquals(contexts[0]?.runId, kind === "canonical" ? "run-1" : undefined);
+          assertEquals(contexts[0]?.runIdBindsToolAuthorization, kind === "canonical");
+          assertEquals(
+            typeof contexts[0]?.requestToolApproval,
+            kind === "canonical" ? "function" : "undefined",
+          );
+        } finally {
+          await owner.close();
+        }
+      },
+    );
   }
 
   it("passes authored knowledge, tool loading, and result context through managed executor preparation", async () => {
@@ -1298,7 +1330,7 @@ describe("executor runtime preparation", () => {
     }
   });
 
-  it("publishes and executes trusted Studio broker tools only under canonical names", async () => {
+  it("publishes canonical Studio broker names and resolves bare calls to the same broker", async () => {
     const visible: string[][] = [];
     const executions: string[] = [];
     let modelCalls = 0;
@@ -1353,7 +1385,7 @@ describe("executor runtime preparation", () => {
           "veryfront__studio_suggestions",
         ]),
       );
-      assertEquals(executions, ["studio_suggestions"]);
+      assertEquals(executions, ["studio_suggestions", "studio_suggestions"]);
     } finally {
       await f.owner.close();
     }
@@ -3801,4 +3833,264 @@ describe("executor runtime preparation artifact and materialization regressions"
       }
     });
   }
+});
+
+describe("executor runtime preparation with renamed platform tools", () => {
+  beforeEach(seedServedCatalogForTests);
+  afterEach(__resetVeryfrontCloudCatalogForTests);
+  const previous = "veryfront__read_sandbox_file";
+  const current = "veryfront__get_sandbox_file";
+  const listings: ReadonlyArray<readonly [string, readonly string[], string?]> = [
+    ["only the current name", ["get_sandbox_file", "get_file"]],
+    ["both names", ["read_sandbox_file", "get_sandbox_file", "get_file"]],
+    ["only the previous name", ["read_sandbox_file", "get_file"], previous],
+  ];
+  const selections: ReadonlyArray<{ authored: string; granted: string; requested?: string }> = [
+    { authored: previous, granted: previous },
+    { authored: previous, granted: current },
+    { authored: current, granted: previous },
+    { authored: current, granted: current, requested: previous },
+    { authored: previous, granted: previous, requested: current },
+  ];
+
+  for (const [label, listed, served = current] of listings) {
+    for (const { authored, granted, requested } of selections) {
+      it(
+        `serves a tool authored as ${authored}, granted as ${granted}${
+          requested ? ` and requested as ${requested}` : ""
+        } when the API lists ${label}`,
+        async () => {
+          const visible: string[][] = [];
+          const executions: string[] = [];
+          const f = fixture({
+            config: { tools: { [authored]: true } },
+            grant: { ...grant, allowedToolNames: [granted], remoteToolSourceIds: ["api"] },
+            facades: {
+              remoteToolSources: new Map([[
+                "api",
+                markTrustedPlatformSource<RemoteToolSource>({
+                  id: "api",
+                  listTools: () => Promise.resolve(listed.map(syntheticRemoteTool)),
+                  executeTool: (name) => {
+                    executions.push(name);
+                    return Promise.resolve({ ok: true });
+                  },
+                }),
+              ]]),
+              resolveModelRuntime: () => ({
+                ...model,
+                doStream: (options) => {
+                  visible.push(
+                    (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+                  );
+                  return finishStream(visible.length === 1 ? visible[0]![0] : undefined);
+                },
+              }),
+            },
+          });
+          try {
+            const events = await Array.fromAsync(
+              await preparedStream(f, {
+                agentId: "coder",
+                ...(requested ? { allowedToolNames: [requested] } : {}),
+              }),
+            );
+            assertCleanCompletion(events);
+          } finally {
+            await f.owner.close();
+          }
+          assertEquals(visible[0], [served]);
+          assertEquals(executions, [served.slice("veryfront__".length)]);
+        },
+      );
+    }
+  }
+
+  for (
+    const [authored, granted] of [[previous, previous], [current, current], [previous, current]]
+  ) {
+    it(`serves a trusted host binding named ${previous} when authored as ${authored} and granted as ${granted}`, async () => {
+      const visible: string[][] = [];
+      const f = fixture({
+        config: { tools: { [authored!]: true } },
+        grant: { ...grant, allowedToolNames: [granted!], hostToolFacadeIds: ["local"] },
+        facades: {
+          hostTools: new Map([[
+            "local",
+            { [previous]: markTrustedHostToolProvenance(syntheticHostTool()) },
+          ]]),
+          resolveModelRuntime: () => ({
+            ...model,
+            doStream: (options) => {
+              visible.push(
+                (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+              );
+              return finishStream();
+            },
+          }),
+        },
+      });
+      try {
+        assertCleanCompletion(await Array.fromAsync(await preparedStream(f, { agentId: "coder" })));
+      } finally {
+        await f.owner.close();
+      }
+      assertEquals(visible[0], [previous]);
+    });
+  }
+
+  for (const [label, listed] of listings) {
+    it(`holds a bare denial against a reserved selection of the other name when the API lists ${label}`, async () => {
+      for (
+        const [authored, denied] of [
+          [previous, "get_sandbox_file"],
+          [current, "read_sandbox_file"],
+          [current, "get_sandbox_file"],
+        ]
+      ) {
+        const visible: string[][] = [];
+        const f = fixture({
+          config: { tools: { [authored!]: true, veryfront__get_file: true, [denied!]: false } },
+          grant: {
+            ...grant,
+            allowedToolNames: [authored!, "veryfront__get_file"],
+            remoteToolSourceIds: ["api"],
+          },
+          facades: {
+            remoteToolSources: new Map([[
+              "api",
+              markTrustedPlatformSource<RemoteToolSource>({
+                id: "api",
+                listTools: () => Promise.resolve(listed.map(syntheticRemoteTool)),
+                executeTool: () => Promise.resolve({ ok: true }),
+              }),
+            ]]),
+            resolveModelRuntime: () => ({
+              ...model,
+              doStream: (options) => {
+                visible.push(
+                  (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+                );
+                return finishStream();
+              },
+            }),
+          },
+        });
+        try {
+          assertCleanCompletion(
+            await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+          );
+        } finally {
+          await f.owner.close();
+        }
+        assertEquals(visible[0], ["veryfront__get_file"], `${authored} without ${denied}`);
+      }
+    });
+  }
+
+  it("does not dispatch a streamed call under a name the step did not offer", async () => {
+    // Only the current name is offered, so a streamed call under the previous
+    // name is dropped like a call to any other name that was not offered.
+    const visible: string[][] = [];
+    const executions: string[] = [];
+    const f = fixture({
+      config: { tools: { [previous]: true } },
+      grant: { ...grant, allowedToolNames: [previous], remoteToolSourceIds: ["api"] },
+      facades: {
+        remoteToolSources: new Map([[
+          "api",
+          markTrustedPlatformSource<RemoteToolSource>({
+            id: "api",
+            listTools: () => Promise.resolve([syntheticRemoteTool("get_sandbox_file")]),
+            executeTool: (name) => {
+              executions.push(name);
+              return Promise.resolve({ ok: true });
+            },
+          }),
+        ]]),
+        resolveModelRuntime: () => ({
+          ...model,
+          doStream: (options) => {
+            visible.push(
+              (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+            );
+            return finishStream(visible.length === 1 ? previous : undefined);
+          },
+        }),
+      },
+    });
+    try {
+      assertCleanCompletion(
+        await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+      );
+    } finally {
+      await f.owner.close();
+    }
+    assertEquals(visible[0], [current]);
+    assertEquals(executions, []);
+  });
+
+  for (const bare of ["read_sandbox_file", "get_sandbox_file"]) {
+    it(`serves another server's tool named ${bare} under that exact name`, async () => {
+      // A bare selector may name a tool of a server that is not the platform.
+      const visible: string[][] = [];
+      const f = fixture({
+        config: { tools: { [bare]: true } },
+        grant: { ...grant, allowedToolNames: [bare], remoteToolSourceIds: ["external"] },
+        facades: {
+          remoteToolSources: new Map([["external", {
+            id: "external",
+            listTools: () => Promise.resolve([syntheticRemoteTool(bare)]),
+            executeTool: () => Promise.resolve({ ok: true }),
+          }]]),
+          resolveModelRuntime: () => ({
+            ...model,
+            doStream: (options) => {
+              visible.push(
+                (options as ModelRuntimeCallOptions).tools?.map((tool) => tool.name) ?? [],
+              );
+              return finishStream();
+            },
+          }),
+        },
+      });
+      try {
+        assertCleanCompletion(
+          await Array.fromAsync(await preparedStream(f, { agentId: "coder" })),
+        );
+      } finally {
+        await f.owner.close();
+      }
+      assertEquals(visible[0], [bare]);
+    });
+  }
+
+  it("still refuses a granted tool that no catalog lists", async () => {
+    const f = fixture({
+      config: { tools: { veryfront__read_tool_source: true } },
+      grant: {
+        ...grant,
+        allowedToolNames: ["veryfront__read_tool_source"],
+        remoteToolSourceIds: ["api"],
+      },
+      facades: {
+        remoteToolSources: new Map([[
+          "api",
+          markTrustedPlatformSource<RemoteToolSource>({
+            id: "api",
+            listTools: () => Promise.resolve([syntheticRemoteTool("get_sandbox_file")]),
+            executeTool: () => Promise.resolve({ ok: true }),
+          }),
+        ]]),
+      },
+    });
+    try {
+      assertEquals(await prepare(f.owner), {
+        ok: false,
+        code: "EXECUTOR_RUNTIME_CAPABILITY_UNAVAILABLE",
+      });
+    } finally {
+      await f.owner.close();
+    }
+  });
 });

@@ -27,9 +27,14 @@ import {
   calculateRetryDelay,
   DEFAULT_RETRY_INITIAL_DELAY_MS,
   DEFAULT_RETRY_MAX_DELAY_MS,
-  isRetryableWorkflowError,
+  mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "./retry-policy.ts";
+import {
+  callProjectFunction,
+  isInterruptedProjectCall,
+  markInterruptedResult,
+} from "./project-callback.ts";
 import type {
   CapturedTenantContext,
   NodeState,
@@ -277,6 +282,17 @@ export class StepExecutor {
         detail: `Step "${node.id}" must configure exactly one of 'agent' or 'tool'`,
       });
     }
+    // A delegated agent node is admitted as a child run before the agent is resolved,
+    // so an unknown agent would surface as the admission's refusal. Refuse it here,
+    // naming the step and the agent, before anything is admitted.
+    if (
+      !prepared && typeof config.agent === "string" && this.config.runAgentNode &&
+      this.config.agentRegistry && !this.config.agentRegistry.get(config.agent)
+    ) {
+      throw AGENT_NOT_FOUND.create({
+        detail: `Step ${node.id} calls agent ${config.agent}, which does not exist in this project`,
+      });
+    }
 
     if (config.retry) {
       validateRetryConfig(config.retry);
@@ -305,7 +321,7 @@ export class StepExecutor {
         const outcome = await runWithWorkflowTenant(tenant, async () => {
           const resolvedInput = prepared?.attempt === attempt
             ? prepared.input
-            : await this.resolveInput(config.input, context);
+            : await this.resolveInput(config.input, context, abortSignal);
           abortSignal?.throwIfAborted();
           if (!prepared && config.agent && this.config.runAgentNode) {
             delegatedRetryLoop = true;
@@ -386,7 +402,7 @@ export class StepExecutor {
 
         if (
           !operationCompleted && !delegatedRetryLoop && attempt < maxAttempts &&
-          this.isRetryableError(lastError, retryConfig)
+          await this.isRetryableError(lastError, retryConfig, abortSignal)
         ) {
           const delay = calculateRetryDelay(attempt, retryConfig);
           addActiveSpanEvent("workflow.node.retry", {
@@ -405,11 +421,13 @@ export class StepExecutor {
           attempt,
         });
 
-        return {
+        const failure: StepResult = {
           success: false,
           error: lastError.message,
           executionTime: Date.now() - startTime,
         };
+        if (isInterruptedProjectCall(lastError)) markInterruptedResult(failure, lastError);
+        return failure;
       }
     }
 
@@ -421,19 +439,26 @@ export class StepExecutor {
   }
 
   /** Shared transient classification (HTTP statuses + network error codes) via retry-policy. */
-  private isRetryableError(error: Error, config: RetryConfig): boolean {
+  private async isRetryableError(
+    error: Error,
+    config: RetryConfig,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
     // Starting another attempt while the timed-out operation is still active
     // would violate step isolation and allow concurrent external side effects.
     if (this.nonCooperativeErrors.has(error)) return false;
-    return isRetryableWorkflowError(error, config);
+    return await mayRetryWorkflowError(error, config, { signal });
   }
 
   private async resolveInput(
     input: StepNodeConfig["input"],
     context: WorkflowContext,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     if (input === undefined) return context.input;
-    if (typeof input === "function") return input(context);
+    if (typeof input === "function") {
+      return callProjectFunction(input, undefined, [context], { signal });
+    }
     return input;
   }
 
@@ -586,11 +611,12 @@ export class StepExecutor {
     const resolvedAgent = typeof agent === "string" ? this.getAgent(agent) : agent;
     const agentInput = typeof input === "string" ? input : JSON.stringify(input);
 
-    const response: AgentResponse = await resolvedAgent.generate({
-      input: agentInput,
-      context,
-      abortSignal,
-    });
+    const response: AgentResponse = await callProjectFunction(
+      resolvedAgent.generate,
+      resolvedAgent,
+      [{ input: agentInput, context, abortSignal }],
+      { signal: abortSignal },
+    );
     abortSignal?.throwIfAborted();
 
     // `object` is the validated structured output from the agent's
@@ -636,9 +662,11 @@ export class StepExecutor {
     };
     // A refused integration call then throws with the reason instead of returning
     // an error result that a step would read as empty output.
-    return resolvedTool.execute(
-      input as Record<string, unknown>,
-      markWorkflowToolStepContext(toolContext),
+    return callProjectFunction(
+      resolvedTool.execute,
+      resolvedTool,
+      [input as Record<string, unknown>, markWorkflowToolStepContext(toolContext)],
+      { signal: abortSignal },
     );
   }
 
@@ -686,7 +714,7 @@ export class StepExecutor {
   async shouldSkip(node: WorkflowNode, context: WorkflowContext): Promise<boolean> {
     const { skip } = node.config;
     if (!skip) return false;
-    return skip(context);
+    return callProjectFunction(skip, undefined, [context]);
   }
 
   createInitialState(nodeId: string): NodeState {

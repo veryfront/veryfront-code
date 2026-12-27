@@ -3,6 +3,7 @@ import {
   assert,
   assertEquals,
   assertExists,
+  assertMatch,
   assertStringIncludes,
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -141,7 +142,6 @@ describe("integration endpoint specs", () => {
       ["hetzner", "create_server", "Create billable server"],
       ["fal", "run_model", "Run model (billed per run)"],
       ["fal", "queue_submit", "Submit queue request (billed per run)"],
-      ["stability-ai", "text_to_image", "Generate image (consumes credits)"],
       ["north-data", "get_person", "Get person (billed lookup)"],
       ["north-data", "suggest", "Suggest companies and people (unbilled)"],
       ["google-bigquery", "preview_table_data", "Preview table data without query charges"],
@@ -362,28 +362,28 @@ describe("integration endpoint specs", () => {
         "analyze_invoice",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_receipt",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_layout",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
         "analyze_read",
         "body",
         "urlSource",
-        "Analysis is asynchronous: HTTP 202 returns an Operation-Location header containing the result ID. Poll Get Analyze Result with that ID and the same model.",
+        "Analysis is asynchronous: the call returns status accepted and a result_id. Poll Get Analyze Result with that result_id and the same model.",
       ],
       [
         "azure-document-intelligence",
@@ -975,6 +975,7 @@ describe("integration endpoint specs", () => {
       "salesflare",
       "salesforce",
       "sap",
+      "sap-sandbox",
       "segment",
       "sendcloud",
       "sendgrid",
@@ -1080,7 +1081,18 @@ describe("integration endpoint specs", () => {
       time_report_by_team: ["GET", `${base}/reports/time/team`, false],
       list_invoices: ["GET", `${base}/invoices`, false],
       get_invoice: ["GET", `${base}/invoices/{invoiceId}`, false],
+      create_invoice: ["POST", `${base}/invoices`, true],
+      record_invoice_payment: ["POST", `${base}/invoices/{invoiceId}/payments`, true],
     });
+
+    const create = getTool("keito", "create_invoice");
+    const payment = getTool("keito", "record_invoice_payment");
+    assertEquals(create.kind, "write");
+    assertEquals(payment.kind, "write");
+    assertEquals(create.endpoint?.body?.client_id?.required, true);
+    assertEquals(payment.endpoint?.params?.invoiceId?.in, "path");
+    assertEquals(payment.endpoint?.params?.invoiceId?.required, true);
+    assertEquals(payment.endpoint?.body?.amount?.required, true);
 
     // Account scope comes from the connection's Keito-Account-Id header, never
     // from a model-supplied argument.
@@ -1196,12 +1208,45 @@ describe("integration endpoint specs", () => {
         "Type",
       ],
     );
+  });
 
+  // ServiceNow's any-table tools were withdrawn with the tool-supplied-host
+  // remediation (#4205, #4224), where the old endpoints read the instance from a
+  // `{instanceHost}` argument. veryfront-issue-inbox#5552 asks for them back, so
+  // what they must hold is the host binding, not the absence of the tools: the
+  // instance comes from SERVICENOW_INSTANCE, the table name cannot leave its path
+  // segment, and every mutation needs write authority.
+  it("binds the ServiceNow any-table tools to the configured instance", () => {
     const servicenow = getConnector("servicenow");
-    const servicenowToolIds = getLocalToolIds("servicenow", servicenow.tools);
-    assertEquals(servicenowToolIds.includes("query_table"), false);
-    assertEquals(servicenowToolIds.includes("create_table_record"), false);
-    assertEquals(servicenowToolIds.includes("update_table_record"), false);
+    const toolIds = getLocalToolIds("servicenow", servicenow.tools);
+    assertEquals(toolIds.includes("query_table"), false);
+
+    for (
+      const id of [
+        "list_table_records",
+        "get_table_record",
+        "get_table_stats",
+        "create_table_record",
+        "update_table_record",
+        "delete_table_record",
+      ]
+    ) {
+      const tool = getTool("servicenow", id);
+      assert(
+        tool.endpoint?.url.startsWith("https://{{env.SERVICENOW_INSTANCE}}/api/now/v1/"),
+        `${id} must read its instance host from SERVICENOW_INSTANCE`,
+      );
+      // Only [a-z0-9_] reaches the path, so no argument can add a segment.
+      assertEquals(tool.endpoint?.params?.tableName?.pattern, "^[a-z0-9_]+$");
+      assertEquals(
+        tool.requiresWrite,
+        tool.endpoint?.method !== "GET",
+        `${id} write authority must follow its method`,
+      );
+    }
+
+    assertEquals(getTool("servicenow", "create_table_record").endpoint?.bodyMode, "passthrough");
+    assertEquals(getTool("servicenow", "update_table_record").endpoint?.bodyMode, "passthrough");
     assertEquals(getTool("servicenow", "create_incident").requiresWrite, true);
     assertEquals(getTool("servicenow", "update_incident").endpoint?.method, "PATCH");
   });
@@ -1352,6 +1397,31 @@ describe("integration endpoint specs", () => {
     assertEquals(toolIds.includes("list_associations"), true);
     assertEquals(toolIds.includes("associate_records"), true);
     assertEquals(toolIds.includes("remove_association"), true);
+    // veryfront-issue-inbox#5553: the high-rated gaps each have a tool.
+    for (
+      const id of [
+        "get_deal",
+        "search_deals",
+        "create_deal",
+        "update_deal",
+        "get_ticket",
+        "search_tickets",
+        "create_ticket",
+        "update_ticket",
+        "get_note",
+        "create_note",
+        "update_note",
+        "get_task",
+        "create_task",
+        "update_task",
+        "search_objects",
+        "list_pipelines",
+        "get_pipeline",
+        "list_pipeline_stages",
+      ]
+    ) {
+      assertEquals(toolIds.includes(id), true, `Expected HubSpot tool ${id}`);
+    }
     assertEquals(
       hubspot.tools.every((tool) => Boolean(tool.endpoint)),
       true,
@@ -1359,7 +1429,7 @@ describe("integration endpoint specs", () => {
     );
   });
 
-  it("adds endpoint specs for all 70 tools across the 5 targeted integrations", () => {
+  it("adds endpoint specs for all 144 tools across the 5 targeted integrations", () => {
     const targetedConnectors = [
       "calendar",
       "github",
@@ -1382,14 +1452,14 @@ describe("integration endpoint specs", () => {
       totalEndpointTools += endpointTools.length;
     }
 
-    assertEquals(totalEndpointTools, 70);
+    assertEquals(totalEndpointTools, 144);
   });
 
   it("adds endpoint specs for the newly configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["airtable", 11],
       ["figma", 6],
-      ["notion", 10],
+      ["notion", 21],
     ]);
 
     for (
@@ -1489,6 +1559,27 @@ describe("integration endpoint specs", () => {
     assert(checkedToolIds > 0, "expected at least one template tool id to be checked");
   });
 
+  it("limits the SAP sandbox to read-only supplier invoice tools on SAP's sandbox host", () => {
+    const sandbox = getConnector("sap-sandbox");
+    assertEquals(isDeclaredIntegration(sandbox.name), true);
+    assertEquals(getLocalToolIds(sandbox.name, sandbox.tools), [
+      "list_supplier_invoices",
+      "get_supplier_invoice",
+    ]);
+    for (const tool of sandbox.tools) {
+      assertEquals(tool.requiresWrite, false);
+      assertEquals(tool.endpoint?.method, "GET");
+      assertEquals(new URL(tool.endpoint!.url).origin, "https://sandbox.api.sap.com");
+    }
+  });
+
+  it("keeps hosted SAP mutations behind the API grant policy", () => {
+    // The local connector cannot enforce project allowed_tools. Check actual
+    // methods too, so a mutation mislabeled as read cannot ship locally.
+    const mutations = getConnector("sap").tools.filter((tool) => tool.endpoint?.method !== "GET");
+    assertEquals(getLocalToolIds("sap", mutations), ["release_supplier_invoice"]);
+  });
+
   it("uses the documented SAP supplier invoice release function import", () => {
     const tool = getTool("sap", "release_supplier_invoice");
 
@@ -1504,6 +1595,251 @@ describe("integration endpoint specs", () => {
     assertEquals(tool.endpoint?.params?.FiscalYear?.required, true);
     assertEquals(tool.endpoint?.params?.DiscountDaysHaveToBeShifted?.in, "query");
     assertEquals(tool.endpoint?.params?.DiscountDaysHaveToBeShifted?.type, "boolean");
+  });
+
+  it("reads every high-priority SAP S/4HANA service the tenant connector lacked", () => {
+    // veryfront-issue-inbox#5556: one read tool per high-priority gap, no new
+    // writes in this pass. Service paths, entity sets and navigation properties
+    // come from SAP's generated @sap/cloud-sdk-vdm-* packages.
+    const expected: [string, string][] = [
+      [
+        "list_supplier_invoice_po_references",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SuplrInvcItemPurOrdRef",
+      ],
+      [
+        "list_supplier_invoice_gl_items",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceItemGLAcct",
+      ],
+      [
+        "list_supplier_invoice_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceTax",
+      ],
+      [
+        "list_supplier_invoice_withholding_taxes",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice(SupplierInvoice='{supplierInvoice}',FiscalYear='{fiscalYear}')/to_SupplierInvoiceWhldgTax",
+      ],
+      [
+        "list_supplier_invoice_account_assignments",
+        "/API_SUPPLIERINVOICE_PROCESS_SRV/A_SuplrInvcItemAcctAssgmt",
+      ],
+      ["list_business_partners", "/API_BUSINESS_PARTNER/A_BusinessPartner"],
+      ["get_business_partner", "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')"],
+      ["list_suppliers", "/API_BUSINESS_PARTNER/A_Supplier"],
+      ["get_supplier", "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')"],
+      ["list_customers", "/API_BUSINESS_PARTNER/A_Customer"],
+      ["get_customer", "/API_BUSINESS_PARTNER/A_Customer('{customer}')"],
+      ["list_purchase_orders", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder"],
+      ["get_purchase_order", "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')"],
+      [
+        "list_purchase_order_items",
+        "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')/to_PurchaseOrderItem",
+      ],
+      ["list_sales_orders", "/API_SALES_ORDER_SRV/A_SalesOrder"],
+      ["get_sales_order", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')"],
+      ["list_sales_order_items", "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')/to_Item"],
+      // Plant and the stock quantity live on A_MatlStkInAcctMod, not on the
+      // A_MaterialStock header, which only carries Material and its base unit.
+      ["list_material_stock", "/API_MATERIAL_STOCK_SRV/A_MatlStkInAcctMod"],
+      ["list_products", "/API_PRODUCT_SRV/A_Product"],
+      ["get_product", "/API_PRODUCT_SRV/A_Product('{product}')"],
+      [
+        "list_accounting_document_items",
+        "/API_OPLACCTGDOCITEMCUBE_SRV/A_OperationalAcctgDocItemCube",
+      ],
+    ];
+
+    for (const [toolId, path] of expected) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(
+        tool.endpoint?.url,
+        `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`,
+        toolId,
+      );
+      // Every read lets the agent pick fields and follow links without a second call.
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    // Collections page and count; single-entity reads do neither.
+    const collections = expected
+      .map(([toolId]) => toolId)
+      .filter((toolId) => toolId.startsWith("list_"));
+    for (const toolId of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    // The original invoice reads gain the same query options.
+    for (const toolId of ["list_supplier_invoices", "get_supplier_invoice"]) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$select?.in, "query", toolId);
+      assertEquals(params.$expand?.in, "query", toolId);
+    }
+    const invoiceList = getTool("sap", "list_supplier_invoices").endpoint?.params ?? {};
+    assertEquals(invoiceList.$skip?.type, "number");
+    assertEquals(invoiceList.$inlinecount?.in, "query");
+
+    // Releasing a blocked invoice stays the connector's only write (#5528).
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
+  });
+
+  it("reads the sub-entities the high-priority SAP rows name, not just their headers", () => {
+    // veryfront-issue-inbox#5556: the high rows are "business partners (+ company,
+    // purchasing org, sales area, bank, address, tax, roles)", "purchase orders
+    // (header, item, schedule line, account assignment, pricing, notes)", "sales
+    // orders (+ partners, schedule lines, billing plan, pricing, text, process
+    // flow)" and "products (plant, sales, valuation, storage, descriptions,
+    // units)". The first pass shipped only the headers, so "check bank details"
+    // and the three-way match the rows ask for were still impossible.
+    //
+    // Entity sets, key arity and navigation property names come from SAP's own
+    // generated metadata (@sap/cloud-sdk-vdm-business-partner-service,
+    // -purchase-order-service, -sales-order-service, -product-service). Note
+    // to_BusinessPartnerTax, not to_BusinessPartnerTaxNumber: the association is
+    // named for the facet, the entity for the record.
+    const BP = "/API_BUSINESS_PARTNER/A_BusinessPartner('{businessPartner}')";
+    const SUP = "/API_BUSINESS_PARTNER/A_Supplier('{supplier}')";
+    const CUS = "/API_BUSINESS_PARTNER/A_Customer('{customer}')";
+    const PO = "/API_PURCHASEORDER_PROCESS_SRV/A_PurchaseOrder('{purchaseOrder}')";
+    // The schedule line, account assignment and pricing element all hang off the
+    // *item*, whose key is the (order, item) pair; only the note is on the header.
+    const POI = "/API_PURCHASEORDER_PROCESS_SRV" +
+      "/A_PurchaseOrderItem(PurchaseOrder='{purchaseOrder}',PurchaseOrderItem='{purchaseOrderItem}')";
+    const SO = "/API_SALES_ORDER_SRV/A_SalesOrder('{salesOrder}')";
+    const SOI =
+      "/API_SALES_ORDER_SRV/A_SalesOrderItem(SalesOrder='{salesOrder}',SalesOrderItem='{salesOrderItem}')";
+    const PR = "/API_PRODUCT_SRV/A_Product('{product}')";
+
+    const collections: [string, string][] = [
+      ["list_business_partner_addresses", `${BP}/to_BusinessPartnerAddress`],
+      ["list_business_partner_bank_details", `${BP}/to_BusinessPartnerBank`],
+      ["list_business_partner_roles", `${BP}/to_BusinessPartnerRole`],
+      ["list_business_partner_tax_numbers", `${BP}/to_BusinessPartnerTax`],
+      ["list_supplier_company_codes", `${SUP}/to_SupplierCompany`],
+      ["list_supplier_purchasing_organizations", `${SUP}/to_SupplierPurchasingOrg`],
+      ["list_customer_company_codes", `${CUS}/to_CustomerCompany`],
+      ["list_customer_sales_areas", `${CUS}/to_CustomerSalesArea`],
+      ["list_purchase_order_schedule_lines", `${POI}/to_ScheduleLine`],
+      ["list_purchase_order_account_assignments", `${POI}/to_AccountAssignment`],
+      ["list_purchase_order_pricing_elements", `${POI}/to_PurchaseOrderPricingElement`],
+      ["list_purchase_order_notes", `${PO}/to_PurchaseOrderNote`],
+      ["list_sales_order_schedule_lines", `${SOI}/to_ScheduleLine`],
+      ["list_sales_order_partners", `${SO}/to_Partner`],
+      ["list_sales_order_pricing_elements", `${SO}/to_PricingElement`],
+      ["list_sales_order_texts", `${SO}/to_Text`],
+      ["list_sales_order_process_flow", `${SO}/to_SubsequentProcFlowDoc`],
+      ["list_product_plants", `${PR}/to_Plant`],
+      ["list_product_descriptions", `${PR}/to_Description`],
+      ["list_product_units_of_measure", `${PR}/to_ProductUnitsOfMeasure`],
+      ["list_product_valuations", `${PR}/to_Valuation`],
+      // The audit's "Journal entries (post G/L), GL line items" row was recorded
+      // as "no verified service path". Both paths are declared by SAP's own
+      // packages: @sap/cloud-sdk-vdm-journal-entry-item-basic-service and
+      // @sap/cloud-sdk-vdm-glaccount-line-item-service. Posting stays a write.
+      ["list_journal_entry_items", "/API_JOURNALENTRYITEMBASIC_SRV/A_JournalEntryItemBasic"],
+      ["list_gl_account_line_items", "/API_GLACCOUNTLINEITEM/GLAccountLineItem"],
+    ];
+    // to_BillingPlan, to_ProductSales and to_ProductStorage are declared with
+    // cardinality one, so they return a record and take no paging or filter.
+    const singles: [string, string][] = [
+      ["get_sales_order_billing_plan", `${SO}/to_BillingPlan`],
+      ["get_product_sales", `${PR}/to_ProductSales`],
+      ["get_product_storage", `${PR}/to_ProductStorage`],
+    ];
+
+    for (const [toolId, path] of [...collections, ...singles]) {
+      const tool = getTool("sap", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, `https://{{env.SAP_HOST}}/sap/opu/odata/sap${path}`, toolId);
+      assertEquals(tool.endpoint?.params?.$select?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$expand?.in, "query", toolId);
+      assertEquals(tool.endpoint?.params?.$format?.default, "json", toolId);
+    }
+
+    for (const [toolId] of collections) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$filter?.in, "query", toolId);
+      assertEquals(params.$top?.default, 25, toolId);
+      assertEquals(params.$skip?.type, "number", toolId);
+      assertEquals(params.$orderby?.in, "query", toolId);
+      assertEquals(params.$inlinecount?.in, "query", toolId);
+    }
+
+    for (const [toolId] of singles) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      assertEquals(params.$top, undefined, toolId);
+      assertEquals(params.$filter, undefined, toolId);
+    }
+
+    // Every key the parent entity declares is a required path parameter, so the
+    // agent cannot call an item sub-entity with only the order number.
+    const requiredKeys: [string, string[]][] = [
+      ["list_business_partner_bank_details", ["businessPartner"]],
+      ["list_supplier_company_codes", ["supplier"]],
+      ["list_customer_sales_areas", ["customer"]],
+      ["list_purchase_order_notes", ["purchaseOrder"]],
+      ["list_purchase_order_schedule_lines", ["purchaseOrder", "purchaseOrderItem"]],
+      ["list_sales_order_schedule_lines", ["salesOrder", "salesOrderItem"]],
+      ["list_sales_order_partners", ["salesOrder"]],
+      ["list_product_plants", ["product"]],
+    ];
+    for (const [toolId, keys] of requiredKeys) {
+      const params = getTool("sap", toolId).endpoint?.params ?? {};
+      for (const key of keys) {
+        assertEquals(params[key]?.in, "path", `${toolId}.${key}`);
+        assertEquals(params[key]?.required, true, `${toolId}.${key}`);
+      }
+    }
+
+    // A $filter or $orderby example that names a field the entity does not
+    // declare sends the agent straight into an OData error, so pin the examples
+    // against the CSN element lists. A_JournalEntryItemBasic reports by ledger
+    // and fiscal period: it has FiscalYearPeriod, CompanyCode and GLAccount but
+    // no AccountingDocument and no PostingDate. GLAccountLineItem has
+    // AccountingDocument, PostingDate and ClearingDate, which is the difference
+    // the two descriptions have to carry.
+    const examples: [string, string, string][] = [
+      ["list_journal_entry_items", "$orderby", "FiscalYearPeriod desc"],
+      ["list_journal_entry_items", "$filter", "CompanyCode eq '1710'"],
+      ["list_gl_account_line_items", "$orderby", "PostingDate desc"],
+      ["list_gl_account_line_items", "$filter", "AccountingDocument eq '100000001'"],
+    ];
+    for (const [toolId, param, example] of examples) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertStringIncludes(description, example, `${toolId}.${param}`);
+    }
+    for (const [toolId, param] of [["list_journal_entry_items", "$orderby"]] as const) {
+      const description = getTool("sap", toolId).endpoint?.params?.[param]?.description ?? "";
+      assertEquals(description.includes("PostingDate"), false, `${toolId}.${param}`);
+    }
+    assertEquals(
+      getTool("sap", "list_journal_entry_items").description,
+      "List G/L items by period",
+    );
+    assertEquals(
+      getTool("sap", "list_gl_account_line_items").description,
+      "List G/L items by document",
+    );
+
+    // The two services the journal entry reads need are declared for setup, and
+    // this pass still ships no write.
+    const requiredApis = getConnector("sap").auth?.requiredApis?.map((api) => api.enableUrl) ?? [];
+    assertStringIncludes(requiredApis.join(" "), "API_JOURNALENTRYITEMBASIC_SRV");
+    assertStringIncludes(requiredApis.join(" "), "API_GLACCOUNTLINEITEM");
+    assertEquals(
+      getLocalToolIds("sap", getConnector("sap").tools.filter((tool) => tool.requiresWrite)),
+      ["release_supplier_invoice"],
+    );
   });
 
   it("embeds icons for the operations integration providers", () => {
@@ -1570,6 +1906,213 @@ describe("integration endpoint specs", () => {
     assertEquals(figma.auth.scopes?.includes("file_content:read"), true);
   });
 
+  it("covers the high-priority Harvest project, assignment, expense and report endpoints", () => {
+    const base = "https://api.harvestapp.com/v2";
+    const cases: Array<[string, string, string, boolean, string[]]> = [
+      ["create_project", "POST", "/projects", true, [
+        "client_id",
+        "name",
+        "is_billable",
+        "bill_by",
+        "budget_by",
+      ]],
+      ["update_project", "PATCH", "/projects/{projectId}", true, []],
+      ["create_client", "POST", "/clients", true, ["name"]],
+      ["update_client", "PATCH", "/clients/{clientId}", true, []],
+      ["list_task_assignments", "GET", "/task_assignments", false, []],
+      ["create_project_task_assignment", "POST", "/projects/{projectId}/task_assignments", true, [
+        "task_id",
+      ]],
+      [
+        "update_project_task_assignment",
+        "PATCH",
+        "/projects/{projectId}/task_assignments/{taskAssignmentId}",
+        true,
+        [],
+      ],
+      ["list_user_assignments", "GET", "/user_assignments", false, []],
+      ["list_project_user_assignments", "GET", "/projects/{projectId}/user_assignments", false, []],
+      ["create_project_user_assignment", "POST", "/projects/{projectId}/user_assignments", true, [
+        "user_id",
+      ]],
+      [
+        "update_project_user_assignment",
+        "PATCH",
+        "/projects/{projectId}/user_assignments/{userAssignmentId}",
+        true,
+        [],
+      ],
+      ["list_expenses", "GET", "/expenses", false, []],
+      ["get_expense", "GET", "/expenses/{expenseId}", false, []],
+      ["create_expense", "POST", "/expenses", true, [
+        "project_id",
+        "expense_category_id",
+        "spent_date",
+      ]],
+      ["update_expense", "PATCH", "/expenses/{expenseId}", true, []],
+      ["list_expense_categories", "GET", "/expense_categories", false, []],
+      ["uninvoiced_report", "GET", "/reports/uninvoiced", false, []],
+      ["invoice_report", "POST", "/reports/generate", false, ["configuration"]],
+      ["project_budget_report", "GET", "/reports/project_budget", false, []],
+      ["expense_report_by_client", "GET", "/reports/expenses/clients", false, []],
+      ["expense_report_by_project", "GET", "/reports/expenses/projects", false, []],
+      ["expense_report_by_category", "GET", "/reports/expenses/categories", false, []],
+      ["expense_report_by_team", "GET", "/reports/expenses/team", false, []],
+      ["detailed_time_report", "GET", "/reports/time/detailed", false, []],
+      ["detailed_expense_report", "GET", "/reports/expenses/detailed", false, []],
+      ["profitability_report", "GET", "/reports/profitability", false, []],
+      ["list_approvals", "GET", "/approvals", false, []],
+      ["submit_timesheet_for_approval", "POST", "/approvals/submit", true, [
+        "period_start",
+        "period_end",
+      ]],
+    ];
+
+    for (const [toolId, method, path, requiresWrite, requiredBody] of cases) {
+      const tool = getTool("harvest", toolId);
+      const params = tool.endpoint?.params ?? {};
+      const body = (tool.endpoint?.body ?? {}) as Record<string, { required?: boolean }>;
+
+      assertEquals(tool.requiresWrite, requiresWrite, toolId);
+      assertEquals(tool.endpoint?.method, method, toolId);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, toolId);
+      assertEquals(params.account_id?.in, "header", toolId);
+      assertEquals(params.account_id?.headerName, "Harvest-Account-Id", toolId);
+      assertEquals(params.account_id?.required, true, toolId);
+      for (const placeholder of path.matchAll(/\{(\w+)\}/g)) {
+        assertEquals(params[placeholder[1]!]?.in, "path", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.required, true, `${toolId} ${placeholder[1]}`);
+      }
+      assertEquals(
+        Object.keys(body).filter((name) => body[name]?.required).sort(),
+        [...requiredBody].sort(),
+        toolId,
+      );
+    }
+
+    const reportRange = getTool("harvest", "uninvoiced_report").endpoint?.params;
+    assertEquals(reportRange?.from?.required, true);
+    assertEquals(reportRange?.to?.required, true);
+    // Profitability groups by project, client, team or task: keep every row identity.
+    const profitabilityFields = getTool("harvest", "profitability_report").endpoint?.response
+      ?.historicalSummary?.itemFields.map((field) => field.name) ?? [];
+    for (
+      const name of ["project_id", "client_id", "user_id", "user_name", "task_id", "task_name"]
+    ) {
+      assert(profitabilityFields.includes(name), `profitability_report keeps ${name}`);
+    }
+    const approvalPeriod = getTool("harvest", "list_approvals").endpoint?.params;
+    assertEquals(approvalPeriod?.period_start?.required, true);
+    assertEquals(approvalPeriod?.period_end?.required, true);
+
+    // Harvest documents no /reports/invoices/* endpoint: an invoices report comes
+    // from the generated-reports engine, whose subject this tool pins.
+    for (const tool of getConnector("harvest").tools) {
+      assertEquals(
+        (tool.endpoint?.url ?? "").includes("/reports/invoices"),
+        false,
+        tool.id,
+      );
+    }
+    const invoiceReport = getTool("harvest", "invoice_report").endpoint;
+    const invoiceConfiguration = invoiceReport?.body?.configuration?.inputSchema as
+      | { required?: string[]; properties?: Record<string, unknown> }
+      | undefined;
+    assertEquals(invoiceConfiguration?.required, ["subject"]);
+    assertEquals(invoiceConfiguration?.properties?.subject, {
+      type: "string",
+      const: "invoices",
+    });
+    assertEquals(invoiceConfiguration?.properties?.view, { type: "string", const: "summary" });
+    // Generated reports answer with one generated_report object whose rows are keyed
+    // by the requested column IDs, so the summary keeps the report's shape, not rows.
+    assertEquals(invoiceReport?.response?.transform, "generated_report");
+    assertEquals(invoiceReport?.response?.historicalSummary?.singleItem, true);
+    assertEquals(
+      invoiceReport?.response?.historicalSummary?.itemFields.map((field) => field.name),
+      ["report_id", "subject", "columns", "row_count", "overflow", "row_currencies", "warnings"],
+    );
+
+    // Harvest wants units or total_cost on an expense; the schema cannot say "one of", so the
+    // descriptions do. A project budget in hours is a read-only sum with budget_by task or person, and a
+    // user assignment rate applies only with use_default_rates false.
+    const expenseBody = getTool("harvest", "create_expense").endpoint?.body;
+    assertStringIncludes(expenseBody?.units?.description ?? "", "units or total_cost");
+    assertStringIncludes(expenseBody?.total_cost?.description ?? "", "units or total_cost");
+    const updateExpenseBody = getTool("harvest", "update_expense").endpoint?.body;
+    assertEquals(updateExpenseBody?.units?.description.includes("units or total_cost"), false);
+    for (const toolId of ["create_project", "update_project"]) {
+      const budget = getTool("harvest", toolId).endpoint?.body?.budget?.description ?? "";
+      assertStringIncludes(budget, "With task or person it is a read-only sum");
+    }
+    for (const toolId of ["create_project_user_assignment", "update_project_user_assignment"]) {
+      const rate = getTool("harvest", toolId).endpoint?.body?.hourly_rate?.description ?? "";
+      assertStringIncludes(rate, "use_default_rates false");
+    }
+  });
+
+  it("deletes Harvest records through write tools that name the reversible alternative", () => {
+    const base = "https://api.harvestapp.com/v2";
+    // veryfront-issue-inbox#6022: each is the destructive kind of #5528, so veryfront-api names it
+    // in DESTRUCTIVE_TOOLS and a project allows it by name before an agent may call it.
+    const cases: Array<[string, string]> = [
+      ["delete_project", "/projects/{projectId}"],
+      ["delete_task", "/tasks/{taskId}"],
+      [
+        "delete_project_task_assignment",
+        "/projects/{projectId}/task_assignments/{taskAssignmentId}",
+      ],
+      [
+        "delete_project_user_assignment",
+        "/projects/{projectId}/user_assignments/{userAssignmentId}",
+      ],
+      ["delete_client", "/clients/{clientId}"],
+      ["delete_expense", "/expenses/{expenseId}"],
+    ];
+
+    for (const [toolId, path] of cases) {
+      const tool = getTool("harvest", toolId);
+      const params = tool.endpoint?.params ?? {};
+
+      assertEquals(tool.requiresWrite, true, toolId);
+      assertEquals(tool.endpoint?.method, "DELETE", toolId);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, toolId);
+      assertEquals(tool.endpoint?.body, undefined, toolId);
+      assertEquals(params.account_id?.in, "header", toolId);
+      assertEquals(params.account_id?.headerName, "Harvest-Account-Id", toolId);
+      assertEquals(params.account_id?.required, true, toolId);
+      for (const placeholder of path.matchAll(/\{(\w+)\}/g)) {
+        assertEquals(params[placeholder[1]!]?.in, "path", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.type, "number", `${toolId} ${placeholder[1]}`);
+        assertEquals(params[placeholder[1]!]?.required, true, `${toolId} ${placeholder[1]}`);
+      }
+    }
+
+    // Harvest keeps the records when the row is archived or deactivated instead, and refuses the
+    // delete outright while time entries hang off it, so each id says which update tool does that.
+    const alternatives: Array<[string, string, string]> = [
+      ["delete_project", "projectId", "harvest__update_project is_active false"],
+      ["delete_client", "clientId", "harvest__update_client is_active false"],
+      [
+        "delete_project_task_assignment",
+        "taskAssignmentId",
+        "harvest__update_project_task_assignment is_active false",
+      ],
+      [
+        "delete_project_user_assignment",
+        "userAssignmentId",
+        "harvest__update_project_user_assignment is_active false",
+      ],
+    ];
+    for (const [toolId, param, alternative] of alternatives) {
+      assertStringIncludes(
+        getTool("harvest", toolId).endpoint?.params?.[param]?.description ?? "",
+        alternative,
+        toolId,
+      );
+    }
+  });
+
   it("replies in a Figma comment thread through the post_comment write tool", () => {
     const tool = getTool("figma", "post_comment");
     const body = tool.endpoint?.body as Record<string, { type: string; required?: boolean }>;
@@ -1603,10 +2146,10 @@ describe("integration endpoint specs", () => {
   it("adds static endpoint specs for the next configured integration providers", () => {
     const expectedEndpointCounts = new Map([
       ["drive", 9],
-      ["docs-google", 5],
-      ["sheets", 16],
+      ["docs-google", 6],
+      ["sheets", 19],
       ["onedrive", 7],
-      ["sharepoint", 7],
+      ["sharepoint", 30],
     ]);
 
     for (
@@ -1625,12 +2168,12 @@ describe("integration endpoint specs", () => {
 
   it("adds callable endpoint specs for remaining configured OAuth providers", () => {
     const expectedEndpointCounts = new Map([
-      ["asana", 12],
+      ["asana", 28],
       ["gitlab", 10],
       ["jira", 12],
-      ["confluence", 7],
+      ["confluence", 14],
       ["outlook", 67],
-      ["teams", 7],
+      ["teams", 12],
     ]);
 
     for (
@@ -1662,12 +2205,23 @@ describe("integration endpoint specs", () => {
     assertEquals(
       getLocalToolIds("sentry", endpointTools).sort(),
       [
+        "add_comment",
+        "get_event",
         "get_issue",
         "get_latest_event",
+        "get_release",
+        "list_activity",
+        "list_comments",
+        "list_events",
         "list_issues",
         "list_organizations",
         "list_projects",
+        "list_releases",
+        "list_suspect_commits",
+        "list_tag_values",
         "resolve_issue",
+        "search_events",
+        "update_issue",
       ],
     );
 
@@ -1701,6 +2255,64 @@ describe("integration endpoint specs", () => {
     const resolveIssue = getTool("sentry", "resolve_issue");
     assertEquals(resolveIssue.endpoint?.method, "PUT");
     assertEquals(resolveIssue.endpoint?.body?.status?.default, "resolved");
+  });
+
+  it("covers the high-priority Asana gaps: search, subtasks, sections, status updates, custom fields", () => {
+    const base = "https://app.asana.com/api/1.0";
+    const expected: [string, string, string, boolean][] = [
+      ["search_tasks", "GET", "/workspaces/{workspaceGid}/tasks/search", false],
+      ["typeahead", "GET", "/workspaces/{workspaceGid}/typeahead", false],
+      ["list_subtasks", "GET", "/tasks/{taskGid}/subtasks", false],
+      ["create_subtask", "POST", "/tasks/{taskGid}/subtasks", true],
+      ["set_task_parent", "POST", "/tasks/{taskGid}/setParent", true],
+      ["list_sections", "GET", "/projects/{projectGid}/sections", false],
+      ["create_section", "POST", "/projects/{projectGid}/sections", true],
+      ["update_section", "PUT", "/sections/{sectionGid}", true],
+      ["insert_section", "POST", "/projects/{projectGid}/sections/insert", true],
+      ["list_section_tasks", "GET", "/sections/{sectionGid}/tasks", false],
+      ["add_task_to_section", "POST", "/sections/{sectionGid}/addTask", true],
+      ["list_status_updates", "GET", "/status_updates", false],
+      ["create_status_update", "POST", "/status_updates", true],
+      ["list_workspace_custom_fields", "GET", "/workspaces/{workspaceGid}/custom_fields", false],
+      [
+        "list_project_custom_field_settings",
+        "GET",
+        "/projects/{projectGid}/custom_field_settings",
+        false,
+      ],
+      ["get_custom_field", "GET", "/custom_fields/{customFieldGid}", false],
+    ];
+    for (const [id, method, path, write] of expected) {
+      const tool = getTool("asana", id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `${base}${path}`, id);
+      assertEquals(tool.requiresWrite, write, id);
+    }
+  });
+
+  it("keeps Asana pagination cursors and custom field identities in historical summaries", () => {
+    const summaries = Object.entries(historicalToolSummaries).filter(([id]) =>
+      id.startsWith("asana__")
+    );
+    const paginated = summaries.filter(([, summary]) =>
+      summary.outputFields?.some((f) => f.name === "next_page")
+    );
+    assertEquals(paginated.length > 10, true);
+    for (const [id, summary] of paginated) {
+      const nextPage = summary.outputFields?.find((f) => f.name === "next_page");
+      assertEquals(nextPage?.kind, "object", id);
+    }
+
+    const itemFields = historicalToolSummaries["asana__list_project_custom_field_settings"]
+      ?.itemFields ?? [];
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_gid")?.path,
+      ["custom_field", "gid"],
+    );
+    assertEquals(
+      itemFields.find((f) => f.name === "custom_field_name")?.path,
+      ["custom_field", "name"],
+    );
   });
 
   it("keeps remaining OAuth provider endpoints executor-compatible", () => {
@@ -2046,8 +2658,110 @@ describe("integration endpoint specs", () => {
       addComment.endpoint?.url,
       "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2/footer-comments",
     );
-    assertEquals(addComment.endpoint?.body?.pageId?.required, true);
+    assertEquals(addComment.endpoint?.body?.pageId?.required, false);
+    assertEquals(addComment.endpoint?.body?.parentCommentId?.type, "string");
     assertEquals(addComment.endpoint?.body?.body?.required, true);
+  });
+
+  it("lists Confluence pages and the page tree through v2 with cursor paging", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+    const lists: [string, string][] = [
+      ["list_pages", `${base}/pages`],
+      ["list_space_pages", `${base}/spaces/{spaceId}/pages`],
+      ["list_space_blog_posts", `${base}/spaces/{spaceId}/blogposts`],
+      ["list_page_children", `${base}/pages/{pageId}/children`],
+    ];
+
+    for (const [toolId, url] of lists) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, false, toolId);
+      assertEquals(tool.endpoint?.method, "GET", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query", toolId);
+      assertEquals(tool.endpoint?.response?.transform, "results", toolId);
+      // The next page's cursor is the cursor query value of _links.next.
+      assertEquals(tool.endpoint?.response?.historicalSummary?.outputFields, [
+        { name: "_links", kind: "object" },
+      ], toolId);
+    }
+
+    const listPages = getTool("confluence", "list_pages").endpoint?.params;
+    assertEquals(listPages?.spaceId?.queryName, "space-id");
+    assertEquals(listPages?.bodyFormat?.queryName, "body-format");
+    assertEquals(listPages?.title?.in, "query");
+    assertEquals(listPages?.status?.in, "query");
+    assertEquals(
+      getTool("confluence", "list_space_pages").endpoint?.params?.depth?.in,
+      "query",
+    );
+  });
+
+  it("writes Confluence inline comments and comment updates through v2", () => {
+    const base = "https://api.atlassian.com/ex/confluence/{cloudId}/wiki/api/v2";
+
+    const addInline = getTool("confluence", "add_inline_comment");
+    assertEquals(addInline.requiresWrite, true);
+    assertEquals(addInline.endpoint?.method, "POST");
+    assertEquals(addInline.endpoint?.url, `${base}/inline-comments`);
+    assertEquals(addInline.endpoint?.body?.body?.required, true);
+    assertEquals(addInline.endpoint?.body?.inlineCommentProperties?.type, "object");
+    assertEquals(addInline.endpoint?.body?.parentCommentId?.type, "string");
+
+    const updates: [string, string][] = [
+      ["update_footer_comment", `${base}/footer-comments/{commentId}`],
+      ["update_inline_comment", `${base}/inline-comments/{commentId}`],
+    ];
+    for (const [toolId, url] of updates) {
+      const tool = getTool("confluence", toolId);
+      assertEquals(tool.requiresWrite, true, toolId);
+      assertEquals(tool.endpoint?.method, "PUT", toolId);
+      assertEquals(tool.endpoint?.url, url, toolId);
+      assertEquals(tool.endpoint?.params?.commentId?.in, "path", toolId);
+      assertEquals(tool.endpoint?.body?.version?.required, true, toolId);
+      assertEquals(tool.endpoint?.body?.body?.required, true, toolId);
+    }
+    assertEquals(
+      getTool("confluence", "update_inline_comment").endpoint?.body?.resolved?.type,
+      "boolean",
+    );
+  });
+
+  it("requests no Confluence scope beyond the ones the connection already asks for", () => {
+    // New scopes must be enabled on the Atlassian OAuth app first; a tool
+    // that needs one waits for that.
+    assertEquals(getConnector("confluence").auth.scopes, [
+      "read:confluence-content.all",
+      "write:confluence-content",
+      "read:confluence-space.summary",
+      "read:confluence-user",
+      "search:confluence",
+      "read:page:confluence",
+      "write:page:confluence",
+      "write:comment:confluence",
+      "offline_access",
+    ]);
+  });
+
+  it("calls only Stability AI endpoints that were not retired on 10 Dec 2026", () => {
+    // Stability retired the v1 engines list, v1 SDXL/SD 1.6 generation and
+    // every /v2beta/stable-image endpoint; v1 account and balance remain.
+    const stability = getConnector("stability-ai");
+    assert(stability.tools.length > 0);
+    for (const tool of stability.tools) {
+      const url = tool.endpoint?.url ?? "";
+      assert(
+        !/\/v1\/engines\/|\/v1\/generation\/|\/v2beta\/stable-image\//.test(url),
+        `${tool.id} calls retired endpoint ${url}`,
+      );
+    }
+    assertEquals(
+      getTool("stability-ai", "get_balance").endpoint?.url,
+      "https://api.stability.ai/v1/user/balance",
+    );
+    assertEquals(
+      getTool("stability-ai", "get_account").endpoint?.url,
+      "https://api.stability.ai/v1/user/account",
+    );
   });
 
   it("reads Langfuse traces and observations through the v2 observations endpoint", () => {
@@ -2093,6 +2807,14 @@ describe("integration endpoint specs", () => {
       getTool("greenhouse", "list_job_stages").endpoint?.url,
       "https://harvest.greenhouse.io/v3/job_interview_stages",
     );
+    for (const tool of greenhouse.tools.filter((t) => t.id?.startsWith("greenhouse__list_"))) {
+      assertEquals(tool.endpoint?.response?.linkCursor, "cursor");
+      assertEquals(tool.endpoint?.params?.cursor?.in, "query");
+    }
+    assertEquals(
+      getTool("greenhouse", "list_job_stages").endpoint?.params?.jobId?.required,
+      undefined,
+    );
     const note = getTool("greenhouse", "add_candidate_note").endpoint;
     assertEquals(note?.url, "https://harvest.greenhouse.io/v3/notes");
     assertEquals(note?.body?.candidate_id?.required, true);
@@ -2131,11 +2853,12 @@ describe("integration endpoint specs", () => {
     assertEquals(googleDocs.auth.scopes, [
       "https://www.googleapis.com/auth/documents",
       "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
     ]);
     assertEquals(googleDocs.setupGuide?.title, "Google Docs setup");
     assertEquals(
       googleDocs.setupGuide?.notes?.[0]?.startsWith(
-        "The connection requests https://www.googleapis.com/auth/documents and https://www.googleapis.com/auth/drive.readonly.",
+        "The connection requests https://www.googleapis.com/auth/documents, https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file.",
       ),
       true,
     );
@@ -2144,6 +2867,16 @@ describe("integration endpoint specs", () => {
       "https://docs.googleapis.com/v1/documents",
     );
     assertEquals(docsCreateDocument.endpoint?.body?.title?.required, true);
+
+    const docsTrashDocument = getTool("docs-google", "trash_document");
+    assertEquals(docsTrashDocument.requiresWrite, true);
+    assertEquals(docsTrashDocument.endpoint?.method, "PATCH");
+    assertEquals(
+      docsTrashDocument.endpoint?.url,
+      "https://www.googleapis.com/drive/v3/files/{documentId}",
+    );
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.default, true);
+    assertEquals(docsTrashDocument.endpoint?.body?.trashed?.fixed, true);
 
     const sheetsReadRange = getTool("sheets", "read_range");
     assertEquals(sheetsReadRange.endpoint?.params?.spreadsheetId?.in, "path");
@@ -2619,6 +3352,17 @@ describe("integration endpoint specs", () => {
     assertEquals(toolFiles.sort(), expectedFiles);
   });
 
+  it("ships Gmail filter settings as an opt-in grant in the scaffold", async () => {
+    const files = new URL("../../templates/integrations/gmail/files/", import.meta.url);
+    const route = await Deno.readTextFile(new URL("app/api/auth/gmail/route.ts", files));
+    const example = await Deno.readTextFile(new URL("_env.example", files));
+    assertStringIncludes(example, "GMAIL_FILTER_WRITES_ENABLED=false");
+    assertStringIncludes(route, 'getEnv("GMAIL_FILTER_WRITES_ENABLED") === "true"');
+    assertStringIncludes(route, "authOptions:");
+    assertStringIncludes(route, "...gmailConfig.defaultScopes");
+    assertStringIncludes(route, "https://www.googleapis.com/auth/gmail.settings.basic");
+  });
+
   it("keeps gmail connector tools aligned with scaffolded tool files", async () => {
     const gmail = getConnector("gmail");
     const toolFiles: string[] = [];
@@ -2672,10 +3416,13 @@ describe("integration endpoint specs", () => {
       "list_spreadsheets",
       "get_spreadsheet",
       "read_range",
+      "batch_get_values",
       "write_range",
+      "batch_update_values",
       "create_spreadsheet",
       "append_rows",
       "clear_range",
+      "batch_clear_values",
       "batch_update",
       "add_sheet",
       "delete_sheet",
@@ -2788,8 +3535,9 @@ describe("integration endpoint specs", () => {
     const linearSearchIssues = getTool("linear", "search_issues");
     assertStringIncludes(
       linearSearchIssues.endpoint?.query ?? "",
-      "searchIssues(term: $query, first: $first)",
+      "searchIssues(term: $query, teamId: $teamId, filter: $filter",
     );
+    assertStringIncludes(linearSearchIssues.endpoint?.query ?? "", "first: $first, after: $after");
 
     const linearCreateIssue = getTool("linear", "create_issue");
     assertStringIncludes(
@@ -2841,9 +3589,206 @@ describe("integration endpoint specs", () => {
     const linearAddComment = getTool("linear", "add_comment");
     assertStringIncludes(
       linearAddComment.endpoint?.query ?? "",
-      "commentCreate(input: { issueId: $issueId, body: $body })",
+      "commentCreate(input: { issueId: $issueId, body: $body, parentId: $parentId })",
     );
     assertEquals(linearAddComment.endpoint?.params?.body?.required, true);
+  });
+
+  it("covers Linear triage, comments, labels, relations, cycles, projects and links", () => {
+    // veryfront-issue-inbox#5547: one tool per high-priority gap; kind per #5528.
+    const expected: [string, string, boolean][] = [
+      ["list_issues", "issues(filter: $filter", false],
+      ["list_comments", "comments(first: $first, after: $after)", false],
+      ["get_comment", "comment(id: $id)", false],
+      ["get_issue_label", "issueLabel(id: $id)", false],
+      ["add_issue_label", "issueAddLabel(id: $id, labelId: $labelId)", true],
+      ["remove_issue_label", "issueRemoveLabel(id: $id, labelId: $labelId)", true],
+      ["create_issue_label", "issueLabelCreate(input:", true],
+      ["update_issue_label", "issueLabelUpdate(id: $id", true],
+      ["retire_issue_label", "issueLabelRetire(id: $id)", true],
+      ["restore_issue_label", "issueLabelRestore(id: $id)", true],
+      ["get_issue_relations", "inverseRelations", false],
+      ["create_issue_relation", "issueRelationCreate(input:", true],
+      ["update_issue_relation", "issueRelationUpdate(id: $id", true],
+      ["list_cycles", "cycles(filter: $filter", false],
+      ["get_cycle", "cycle(id: $id)", false],
+      ["update_cycle", "cycleUpdate(id: $id", true],
+      ["get_project", "project(id: $id)", false],
+      ["create_project", "projectCreate(input:", true],
+      ["update_project", "projectUpdate(id: $id", true],
+      ["list_issue_attachments", "attachments(first: $first, after: $after)", false],
+      ["get_attachment", "attachment(id: $id)", false],
+      ["find_attachments_for_url", "attachmentsForURL(url: $url", false],
+      ["create_attachment", "attachmentCreate(input:", true],
+      ["update_attachment", "attachmentUpdate(id: $id", true],
+      ["link_url", "attachmentLinkURL(issueId: $issueId", true],
+      ["link_github_pull_request", "attachmentLinkGitHubPR(issueId: $issueId", true],
+      ["link_github_issue", "attachmentLinkGitHubIssue(issueId: $issueId", true],
+    ];
+    for (const [toolId, operation, requiresWrite] of expected) {
+      const tool = getTool("linear", toolId);
+      assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
+      assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    const triageFields = [
+      "labelIds",
+      "projectId",
+      "projectMilestoneId",
+      "cycleId",
+      "parentId",
+      "dueDate",
+      "estimate",
+      "subscriberIds",
+      "delegateId",
+      "assigneeId",
+      "stateId",
+    ];
+    const createIssue = getTool("linear", "create_issue");
+    const updateIssue = getTool("linear", "update_issue");
+    for (const field of triageFields) {
+      assertStringIncludes(createIssue.endpoint?.query ?? "", `${field}: $${field}`);
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    for (const field of ["title", "description", "addedLabelIds", "removedLabelIds"]) {
+      assertStringIncludes(updateIssue.endpoint?.query ?? "", `${field}: $${field}`);
+    }
+    assertStringIncludes(
+      getTool("linear", "search_issues").endpoint?.query ?? "",
+      "description } pageInfo",
+    );
+    assertEquals(getTool("linear", "list_issues").endpoint?.params?.orderBy?.default, "updatedAt");
+    assertStringIncludes(
+      getTool("linear", "get_issue_relations").endpoint?.query ?? "",
+      "inverseRelations(first: $first, after: $inverseAfter) { nodes",
+    );
+    // Moving an issue to the trash stays with delete_issue, which is marked as such.
+    assert(!(updateIssue.endpoint?.query ?? "").includes("trashed"));
+  });
+
+  it("covers Linear comment edits, milestones, status posts, documents, releases, teams and inbox", () => {
+    // veryfront-issue-inbox#6019: one tool per medium-priority gap; kind per #5528.
+    const expected: [string, string, boolean][] = [
+      ["update_comment", "commentUpdate(id: $id", true],
+      ["resolve_comment", "commentResolve(id: $id", true],
+      ["unresolve_comment", "commentUnresolve(id: $id)", true],
+      ["list_project_milestones", "projectMilestones(filter: $filter", false],
+      ["get_project_milestone", "projectMilestone(id: $id)", false],
+      ["create_project_milestone", "projectMilestoneCreate(input:", true],
+      ["update_project_milestone", "projectMilestoneUpdate(id: $id", true],
+      ["move_project_milestone", "projectMilestoneMove(id: $id", true],
+      ["list_project_updates", "projectUpdates(filter: $filter", false],
+      ["get_project_update", "projectUpdate(id: $id)", false],
+      ["create_project_update", "projectUpdateCreate(input:", true],
+      ["update_project_update", "projectUpdateUpdate(id: $id", true],
+      ["archive_project_update", "projectUpdateArchive(id: $id)", true],
+      ["list_documents", "documents(filter: $filter", false],
+      ["get_document", "document(id: $id)", false],
+      ["search_documents", "searchDocuments(term: $term", false],
+      ["create_document", "documentCreate(input:", true],
+      ["update_document", "documentUpdate(id: $id", true],
+      ["list_release_pipelines", "releasePipelines(first: $first", false],
+      ["list_releases", "releases(filter: $filter", false],
+      ["get_release", "release(id: $id)", false],
+      ["list_release_notes", "releaseNotes(filter: $filter", false],
+      ["create_release", "releaseCreate(input:", true],
+      ["update_release", "releaseUpdate(id: $id", true],
+      ["complete_release", "releaseComplete(input:", true],
+      ["add_issue_to_release", "issueToReleaseCreate(input:", true],
+      ["get_team", "team(id: $id)", false],
+      ["list_team_members", "memberships(first: $first, after: $after)", false],
+      ["get_user", "user(id: $id)", false],
+      ["get_viewer", "viewer {", false],
+      ["list_notifications", "notifications(filter: $filter", false],
+      ["update_notification", "notificationUpdate(id: $id", true],
+      ["archive_notification", "notificationArchive(id: $id)", true],
+      ["mark_notifications_read", "notificationMarkReadAll(readAt: $readAt", true],
+      ["subscribe_to_issue", "issueSubscribe(id: $id, userId: $userId)", true],
+      ["unsubscribe_from_issue", "issueUnsubscribe(id: $id, userId: $userId)", true],
+      ["set_issue_reminder", "issueReminder(id: $id, reminderAt: $reminderAt)", true],
+      ["batch_update_issues", "issueBatchUpdate(ids: $ids", true],
+      ["archive_issue", "issueArchive(id: $id)", true],
+      ["unarchive_issue", "issueUnarchive(id: $id)", true],
+    ];
+    for (const [toolId, operation, requiresWrite] of expected) {
+      const tool = getTool("linear", toolId);
+      assertStringIncludes(tool.endpoint?.query ?? "", operation, toolId);
+      assertEquals(tool.requiresWrite === true, requiresWrite, `${toolId} kind`);
+    }
+
+    // Linear ignores includeComments for document searches.
+    const searchDocuments = getTool("linear", "search_documents");
+    assert(!("includeComments" in (searchDocuments.endpoint?.params ?? {})));
+    assert(!(searchDocuments.endpoint?.query ?? "").includes("includeComments"));
+    // A string param cannot carry null, so the tool must not promise "mark unread".
+    const readAt = getTool("linear", "update_notification").endpoint?.params?.readAt;
+    assert(!/unread/i.test(readAt?.description ?? ""));
+    // Agents pick arguments from descriptions, so side effects must be stated.
+    const sideEffects: [string, RegExp][] = [
+      ["archive_issue", /sub-issues/],
+      ["complete_release", /latest started/],
+      ["set_issue_reminder", /^Replace/],
+    ];
+    for (const [toolId, pattern] of sideEffects) {
+      assertMatch(getTool("linear", toolId).description, pattern, toolId);
+    }
+    for (const toolId of ["create_release", "update_release"]) {
+      const version = getTool("linear", toolId).endpoint?.params?.version;
+      assertMatch(version?.description ?? "", /permanently deletes/, toolId);
+    }
+    assertMatch(
+      getTool("linear", "create_release").endpoint?.params?.stageId?.description ?? "",
+      /first completed stage.*first started stage/,
+    );
+    // Nested lists capped at 50 report truncation.
+    for (
+      const toolId of [
+        "get_project_milestone",
+        "get_project_update",
+        "get_release",
+        "get_user",
+        "get_viewer",
+      ]
+    ) {
+      assertStringIncludes(
+        getTool("linear", toolId).endpoint?.query ?? "",
+        "pageInfo { hasNextPage }",
+        toolId,
+      );
+    }
+
+    // Trashing and access changes wait for the destructive kind (#5528).
+    for (const tool of getConnector("linear").tools) {
+      const query = tool.endpoint?.query ?? "";
+      if (tool.id === "linear__delete_issue") continue;
+      assert(!query.includes("trash"), `${tool.id} must not trash`);
+      assert(!/\b(issue|document)(Share|Unshare)\b/.test(query), `${tool.id} must not share`);
+    }
+  });
+
+  it("keeps every Linear GraphQL variable backed by a tool input", () => {
+    // Linear rejects an operation that declares a variable it does not use, and
+    // an input without a variable is silently dropped.
+    for (const tool of getConnector("linear").tools) {
+      const query = tool.endpoint?.query;
+      if (!query) continue;
+      const header = query.slice(0, query.indexOf("{"));
+      const declared = [...header.matchAll(/\$(\w+)\s*:\s*[^,)]+?(!?)\s*(?=[,)])/g)];
+      const params = tool.endpoint?.params ?? {};
+      assertEquals(
+        declared.map(([, name]) => name).sort(),
+        Object.keys(params).sort(),
+        `${tool.id} variables`,
+      );
+      for (const [, name, nonNull] of declared) {
+        assertEquals(
+          params[name!]?.required === true,
+          nonNull === "!",
+          `${tool.id} $${name} required`,
+        );
+        assertStringIncludes(query.slice(header.length), `$${name}`, `${tool.id} uses $${name}`);
+      }
+    }
   });
 
   it("declares the GitHub current user identity tool", () => {
@@ -2944,6 +3889,15 @@ describe("integration endpoint specs", () => {
       historicalToolSummaries["github__get_pr"],
       getPr.endpoint?.response?.historicalSummary,
     );
+  });
+
+  it("explains how to format Outlook draft comments safely", () => {
+    for (const id of ["create_reply_draft", "create_reply_all_draft", "create_forward_draft"]) {
+      const description = getTool("outlook", id).endpoint?.body?.comment?.description ?? "";
+      assertStringIncludes(description, "HTML", id);
+      assertMatch(description, /escape untrusted text/i, id);
+      assertStringIncludes(description, "<br>", id);
+    }
   });
 
   it("publishes the practical Outlook mail and calendar tool surface", () => {
@@ -3349,6 +4303,284 @@ describe("integration endpoint specs", () => {
           tool.endpoint.response?.historicalSummary,
         );
       }
+    }
+  });
+
+  it("covers the non-destructive ActiveCampaign CRM gaps and withholds the gated kinds", () => {
+    const expected: Array<[string, string, string, boolean, string[], string[]?]> = [
+      ["list_tags", "GET", "/tags", false, ["search"]],
+      ["list_lists", "GET", "/lists", false, ["filters[name][contains]"]],
+      ["get_contact_tags", "GET", "/contacts/{contactId}/contactTags", false, []],
+      ["get_contact_lists", "GET", "/contacts/{contactId}/contactLists", false, []],
+      ["get_contact_field_values", "GET", "/contacts/{contactId}/fieldValues", false, []],
+      ["get_contact_notes", "GET", "/contacts/{contactId}/notes", false, []],
+      ["get_contact_deals", "GET", "/contacts/{contactId}/deals", false, []],
+      ["get_contact_bounce_logs", "GET", "/contacts/{contactId}/bounceLogs", false, []],
+      ["get_contact_score_values", "GET", "/contacts/{contactId}/scoreValues", false, []],
+      ["list_fields", "GET", "/fields", false, []],
+      ["list_pipelines", "GET", "/dealGroups", false, []],
+      ["list_deal_stages", "GET", "/dealStages", false, ["filters[d_groupid]"]],
+      ["get_deal", "GET", "/deals/{dealId}", false, []],
+      ["list_tasks", "GET", "/dealTasks", false, ["filters[status]", "filters[d_tasktypeid]"]],
+      ["get_task", "GET", "/dealTasks/{taskId}", false, []],
+      ["list_notes", "GET", "/notes", false, []],
+      ["get_note", "GET", "/notes/{noteId}", false, []],
+      ["get_account", "GET", "/accounts/{accountId}", false, []],
+      ["list_automations", "GET", "/automations", false, ["filters[name]"]],
+      ["list_campaigns", "GET", "/campaigns", false, []],
+      ["get_campaign", "GET", "/campaigns/{campaignId}", false, []],
+      ["list_users", "GET", "/users", false, []],
+      ["sync_contact", "POST", "/contact/sync", true, [], ["contact"]],
+      ["create_tag", "POST", "/tags", true, [], ["tag"]],
+      ["add_tag_to_contact", "POST", "/contactTags", true, [], ["contactTag"]],
+      ["remove_tag_from_contact", "DELETE", "/contactTags/{contactTagId}", true, []],
+      ["create_list", "POST", "/lists", true, [], ["list"]],
+      ["set_contact_field_value", "POST", "/fieldValues", true, [], ["fieldValue"]],
+      ["update_deal", "PUT", "/deals/{dealId}", true, [], ["deal"]],
+      ["create_task", "POST", "/dealTasks", true, [], ["dealTask"]],
+      ["update_task", "PUT", "/dealTasks/{taskId}", true, [], ["dealTask"]],
+      ["create_note", "POST", "/notes", true, [], ["note"]],
+      ["update_note", "PUT", "/notes/{noteId}", true, [], ["note"]],
+      ["create_account", "POST", "/accounts", true, [], ["account"]],
+      ["update_account", "PUT", "/accounts/{accountId}", true, [], ["account"]],
+      ["list_contact_activity", "GET", "/activities", false, ["contact"], []],
+      ["get_tag", "GET", "/tags/{tagId}", false, [], []],
+      ["update_tag", "PUT", "/tags/{tagId}", true, [], ["tag"]],
+      ["apply_contact_tags", "POST", "/contacts/{contactId}/tags", true, [], ["tags"]],
+      ["update_list", "PUT", "/lists/{listId}", true, [], ["list"]],
+      ["get_field", "GET", "/fields/{fieldId}", false, [], []],
+      ["create_field", "POST", "/fields", true, [], ["field"]],
+      ["update_field", "PUT", "/fields/{fieldId}", true, [], ["field"]],
+      ["update_contact_field_value", "PUT", "/fieldValues/{fieldValueId}", true, [], [
+        "fieldValue",
+      ]],
+      ["list_field_options", "GET", "/fieldOptions", false, ["field"], []],
+      ["create_field_option", "POST", "/fieldOptions", true, [], ["fieldOption"]],
+      ["update_field_option", "PUT", "/fieldOptions/{fieldOptionId}", true, [], ["fieldOption"]],
+      ["list_field_group_members", "GET", "/groupMembers", false, ["group_id"], []],
+      ["create_field_group", "POST", "/groupDefinitions", true, [], ["groupDefinition"]],
+      ["list_field_relationships", "GET", "/fieldRels", false, [], []],
+      ["create_field_relationship", "POST", "/fieldRels", true, [], ["fieldRel"]],
+      ["list_deal_activities", "GET", "/dealActivities", false, ["deal"], []],
+      ["get_deal_notes", "GET", "/deals/{dealId}/notes", false, [], []],
+      ["get_pipeline", "GET", "/dealGroups/{pipelineId}", false, [], []],
+      ["create_pipeline", "POST", "/dealGroups", true, [], ["dealGroup"]],
+      ["update_pipeline", "PUT", "/dealGroups/{pipelineId}", true, [], ["dealGroup"]],
+      ["get_deal_stage", "GET", "/dealStages/{stageId}", false, [], []],
+      ["create_deal_stage", "POST", "/dealStages", true, [], ["dealStage"]],
+      ["update_deal_stage", "PUT", "/dealStages/{stageId}", true, [], ["dealStage"]],
+      ["list_task_types", "GET", "/dealTasktypes", false, [], []],
+      ["create_task_type", "POST", "/dealTasktypes", true, [], ["dealTasktype"]],
+      ["update_task_type", "PUT", "/dealTasktypes/{taskTypeId}", true, [], ["dealTasktype"]],
+      ["list_task_outcomes", "GET", "/taskOutcomes", false, [], []],
+      ["create_task_outcome", "POST", "/taskOutcomes", true, [], ["taskOutcome"]],
+      ["update_task_outcome", "PUT", "/taskOutcomes/{outcomeId}", true, [], ["taskOutcome"]],
+      ["list_task_reminders", "GET", "/taskNotifications", false, [], []],
+      ["create_task_reminder", "POST", "/taskNotifications", true, [], ["taskNotification"]],
+      ["list_account_contacts", "GET", "/accountContacts", false, [
+        "filters[account]",
+        "filters[contact]",
+      ], []],
+      ["create_account_contact", "POST", "/accountContacts", true, [], ["accountContact"]],
+      ["update_account_contact", "PUT", "/accountContacts/{associationId}", true, [], [
+        "accountContact",
+      ]],
+      ["list_account_fields", "GET", "/accountCustomFieldMeta", false, [], []],
+      ["create_account_field", "POST", "/accountCustomFieldMeta", true, [], [
+        "accountCustomFieldMetum",
+      ]],
+      ["update_account_field", "PUT", "/accountCustomFieldMeta/{fieldId}", true, [], [
+        "accountCustomFieldMetum",
+      ]],
+      ["list_account_field_values", "GET", "/accountCustomFieldData", false, [
+        "filters[customerAccountId]",
+      ], []],
+      ["create_account_field_value", "POST", "/accountCustomFieldData", true, [], [
+        "accountCustomFieldDatum",
+      ]],
+      ["update_account_field_value", "PUT", "/accountCustomFieldData/{fieldValueId}", true, [], [
+        "accountCustomFieldDatum",
+      ]],
+      ["get_automation", "GET", "/automations/{automationId}", false, [], []],
+      [
+        "list_automation_contacts",
+        "GET",
+        "/automations/{automationId}/contactAutomations",
+        false,
+        [],
+        [],
+      ],
+      [
+        "list_contact_automations",
+        "GET",
+        "/contacts/{contactId}/contactAutomations",
+        false,
+        [],
+        [],
+      ],
+      ["get_automation_blocks", "GET", "/automations/{automationId}/blocks", false, [], []],
+      ["get_automation_triggers", "GET", "/automations/{automationId}/triggers", false, [], []],
+      [
+        "get_automation_run_steps",
+        "GET",
+        "/automations/{automationId}/contactAutomations/{contactAutomationId}/steps",
+        false,
+        [],
+        [],
+      ],
+      [
+        "remove_contact_from_automation",
+        "DELETE",
+        "/contactAutomations/{contactAutomationId}",
+        true,
+        [],
+        [],
+      ],
+      ["list_campaign_links", "GET", "/campaigns/{campaignId}/links", false, [], []],
+      ["list_campaign_messages", "GET", "/campaigns/{campaignId}/campaignMessages", false, [], []],
+      ["get_campaign_report_totals", "GET", "/campaigns/{campaignId}/reportTotals", false, [], []],
+      ["list_campaign_opens", "GET", "/campaigns/{campaignId}/reports/opens", false, [], []],
+      ["list_campaign_bounces", "GET", "/campaigns/{campaignId}/reports/bounces", false, [], []],
+      [
+        "list_campaign_unsubscribes",
+        "GET",
+        "/campaigns/{campaignId}/reports/unsubscribes",
+        false,
+        [],
+        [],
+      ],
+      ["create_campaign_draft", "POST", "/campaign", true, [], ["name", "type"]],
+      ["rename_campaign", "PUT", "/campaigns/{campaignId}/edit", true, [], ["name"]],
+      ["duplicate_campaign", "POST", "/campaigns/{campaignId}/copy", true, [], []],
+      ["create_campaign_message", "POST", "/campaignMessages", true, [], ["campaignMessage"]],
+      ["update_campaign_message", "PUT", "/campaignMessages/{campaignMessageId}", true, [], [
+        "campaignMessage",
+      ]],
+    ];
+    for (const [id, method, path, write, queryNames, bodyKeys] of expected) {
+      const tool = getTool("activecampaign", id);
+      assertEquals(tool.endpoint?.method, method, id);
+      const host = id.endsWith("_account") && write ? "accountSubdomain" : "account";
+      assertEquals(tool.endpoint?.url, `https://{${host}}.api-us1.com/api/3${path}`, id);
+      assertEquals(tool.requiresWrite, write, id);
+      assertEquals(tool.endpoint?.params?.[host]?.in, "path", id);
+      const queries = Object.entries(tool.endpoint?.params ?? {})
+        .filter(([name, param]) => param.in === "query" && name !== "limit" && name !== "offset")
+        .map(([name]) => name);
+      assertEquals(queries, queryNames, `${id} query names`);
+      assertEquals(Object.keys(tool.endpoint?.body ?? {}), bodyKeys ?? [], id);
+      for (const [, param] of path.matchAll(/\{(\w+)\}/g)) {
+        assertEquals(tool.endpoint?.params?.[param!]?.required, true, id);
+      }
+    }
+
+    assertEquals(
+      getTool("activecampaign", "list_contact_activity").endpoint?.params?.contact?.required,
+      true,
+    );
+    for (const key of ["listid", "tagid", "status", "orders[email]", "orders[udate]"]) {
+      assertEquals(
+        getTool("activecampaign", "list_contacts").endpoint?.params?.[key]?.in,
+        "query",
+        key,
+      );
+    }
+
+    // Account tools send the `account` payload in the body, so the hostname input needs another name.
+    for (const id of ["create_account", "update_account"]) {
+      const tool = getTool("activecampaign", id);
+      assertEquals(tool.endpoint?.url.startsWith("https://{accountSubdomain}."), true, id);
+      assertEquals(tool.endpoint?.params?.accountSubdomain?.in, "path", id);
+      assertEquals(Object.keys(tool.endpoint?.body ?? {}), ["account"], id);
+    }
+
+    // Ordinary writes remain separate from tools requiring a named destructive allowance.
+    const writes = getConnector("activecampaign").tools
+      .filter((tool) => tool.requiresWrite && tool.kind !== "destructive")
+      .map((tool) => tool.id?.replace("activecampaign__", ""))
+      .sort();
+    assertEquals(
+      writes,
+      [
+        "update_tag",
+        "apply_contact_tags",
+        "update_list",
+        "create_field",
+        "update_field",
+        "update_contact_field_value",
+        "create_field_option",
+        "update_field_option",
+        "create_field_group",
+        "create_field_relationship",
+        "create_pipeline",
+        "update_pipeline",
+        "create_deal_stage",
+        "update_deal_stage",
+        "create_task_type",
+        "update_task_type",
+        "create_task_outcome",
+        "update_task_outcome",
+        "create_task_reminder",
+        "create_account_contact",
+        "update_account_contact",
+        "create_account_field",
+        "update_account_field",
+        "create_account_field_value",
+        "update_account_field_value",
+        "remove_contact_from_automation",
+        "create_campaign_draft",
+        "rename_campaign",
+        "duplicate_campaign",
+        "create_campaign_message",
+        "update_campaign_message",
+        "add_tag_to_contact",
+        "create_account",
+        "create_contact",
+        "create_deal",
+        "create_list",
+        "create_note",
+        "create_tag",
+        "create_task",
+        "remove_tag_from_contact",
+        "set_contact_field_value",
+        "sync_contact",
+        "update_account",
+        "update_deal",
+        "update_contact",
+        "update_note",
+        "update_task",
+      ].sort(),
+    );
+    const ids = getConnector("activecampaign").tools.map((tool) => tool.id);
+    assertEquals(new Set(ids).size, ids.length);
+  });
+  it("declares ActiveCampaign sends, enrolments and deletes as destructive", () => {
+    const cases = [
+      ["update_contact_list_status", "POST", "/contactLists"],
+      ["add_contact_to_automation", "POST", "/contactAutomations"],
+      ["schedule_campaign", "PUT", "/campaigns/{campaignId}/enable"],
+      ["pause_campaign", "PUT", "/campaigns/{campaignId}/pause"],
+      ["resume_campaign", "PUT", "/campaigns/{campaignId}/resume"],
+      ["stop_campaign", "PUT", "/campaigns/{campaignId}/stop"],
+      ["send_campaign_test", "POST", "/campaigns/test-send"],
+      ["delete_contact", "DELETE", "/contacts/{id}"],
+      ["delete_deal", "DELETE", "/deals/{id}"],
+      ["delete_task", "DELETE", "/dealTasks/{id}"],
+      ["delete_note", "DELETE", "/notes/{id}"],
+      ["delete_account", "DELETE", "/accounts/{id}"],
+      ["delete_tag", "DELETE", "/tags/{id}"],
+      ["delete_list", "DELETE", "/lists/{id}"],
+      ["delete_campaign", "DELETE", "/campaigns/{id}/delete"],
+      ["bulk_delete_contacts", "DELETE", "/contacts/bulk_delete"],
+      ["merge_contacts", "POST", "/contact/merge"],
+      ["delete_field", "DELETE", "/fields/{id}"],
+    ];
+    for (const [id, method, path] of cases) {
+      const tool = getTool("activecampaign", id!);
+      assertEquals(tool.kind, "destructive", id);
+      assertEquals(tool.requiresWrite, true, id);
+      assertEquals(tool.endpoint?.method, method, id);
+      assertEquals(tool.endpoint?.url, `https://{account}.api-us1.com/api/3${path}`, id);
     }
   });
 });

@@ -2,7 +2,7 @@ import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { summarizeErrorCausesForLog } from "#veryfront/observability/telemetry-error.ts";
 import { createRuntimeProviderStreamFailure } from "#veryfront/runtime/provider-stream-error-provenance.ts";
-import { ProviderRequestError } from "veryfront/provider/shared";
+import { ProviderRequestError } from "veryfront/internal/provider/shared";
 import {
   appendOpenAISseChunk,
   MAX_OPENAI_SSE_BUFFER_CODE_UNITS,

@@ -106,6 +106,14 @@ describe("scripts/release", () => {
   });
 
   describe("release ordering", () => {
+    it("prepares the changelog before committing and leaves the tested tag to CI", async () => {
+      const source = await Deno.readTextFile(new URL("./release.ts", import.meta.url));
+      const prepareAt = source.indexOf('"deno", "task", "release:changelog"');
+      assertEquals(prepareAt > -1 && prepareAt < source.indexOf('"git", "commit"'), true);
+      assertEquals(source.includes('"git", "tag"'), false);
+      assertEquals(source.includes('"git", "push", "--tags"'), false);
+    });
+
     it("regenerates version artifacts before committing", async () => {
       // hydration-runtime.generated.ts embeds its own VERSION and cannot be
       // reached by the regex pass, so the generate step has to run before the

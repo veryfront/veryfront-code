@@ -92,6 +92,16 @@ describe("check-module-boundaries", () => {
       ["browser"],
     );
     assertEquals(
+      findBroadBarrelViolations(
+        "src/config/loader.ts",
+        extractImports(
+          "src/config/loader.ts",
+          'import { logger } from "veryfront/internal/utils";',
+        ),
+      ).map((item) => item.specifier),
+      ["veryfront/internal/utils"],
+    );
+    assertEquals(
       findBroadBarrelViolations("src/server/bootstrap.ts", imports),
       [],
     );

@@ -1,3 +1,5 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
+import { readToolApprovalMetadata } from "#veryfront/tool/approval.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
@@ -75,6 +77,21 @@ export async function createExecutorRuntimeFacades(options: {
     forgetCatalog();
     return Promise.resolve();
   }
+  /**
+   * The hints an agent's `destructive` approval rule reads, so a host tool marked read-only or
+   * non-destructive is matched here as it is when the tool runs locally. Only boolean hints pass.
+   */
+  function approvalHints(
+    annotations: ToolDefinition["annotations"],
+  ): { mcp?: { annotations: { readOnlyHint?: boolean; destructiveHint?: boolean } } } {
+    const readOnlyHint = annotations?.readOnlyHint;
+    const destructiveHint = annotations?.destructiveHint;
+    const hints = {
+      ...(typeof readOnlyHint === "boolean" ? { readOnlyHint } : {}),
+      ...(typeof destructiveHint === "boolean" ? { destructiveHint } : {}),
+    };
+    return Object.keys(hints).length === 0 ? {} : { mcp: { annotations: hints } };
+  }
   function buildHostTools(
     source: RemoteToolSource,
     definitions: readonly ToolDefinition[],
@@ -94,6 +111,14 @@ export async function createExecutorRuntimeFacades(options: {
         ...(definition.outputSchema === undefined
           ? {}
           : { outputSchemaJson: definition.outputSchema }),
+        ...approvalHints(readOwnProperty(definition, "annotations")),
+        ...(definition.sensitiveArguments === undefined
+          ? {}
+          : { sensitiveArguments: definition.sensitiveArguments }),
+        // The project asks for its tool's own approval; the host learns of it to combine agent rules with it.
+        ...(definition.approval
+          ? { sourceApproval: readToolApprovalMetadata(definition.approval, definition.name) }
+          : {}),
         async execute(args: unknown, context?: ToolExecutionContext) {
           signal.throwIfAborted();
           if (!args || typeof args !== "object" || Array.isArray(args)) {

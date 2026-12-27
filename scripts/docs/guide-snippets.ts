@@ -503,3 +503,29 @@ export function nodeStripsTypes(version: string): boolean {
   if (major === 23) return minor >= 6;
   return major > 23;
 }
+
+export interface PublicImport {
+  readonly line: number;
+  readonly specifier: string;
+  readonly names: readonly string[];
+}
+
+/** Find every `veryfront` import in the JavaScript and TypeScript fences of a guide. */
+export function findPublicImports(markdown: string): PublicImport[] {
+  const imports: PublicImport[] = [];
+  const pattern =
+    /\bimport\s+(?:([^"';]*?)\s+from\s+)?["'](veryfront(?:\/[^"']+)?)["']/g;
+  for (const fence of extractFences(markdown)) {
+    if (!/^(?:tsx?|jsx?|mjs)$/.test(fence.lang)) continue;
+    for (const match of fence.code.matchAll(pattern)) {
+      const named = /\{([^}]*)\}/.exec(match[1] ?? "")?.[1] ?? "";
+      const names = named.replaceAll(/\/\/.*$/gm, "").split(",")
+        .map((name) => name.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0]!)
+        .filter((name) => name.length > 0);
+      const line = fence.line + 1 +
+        fence.code.slice(0, match.index).split("\n").length - 1;
+      imports.push({ line, specifier: match[2]!, names });
+    }
+  }
+  return imports;
+}

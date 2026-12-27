@@ -167,6 +167,37 @@
           }
         }
       }
+    },
+    {
+      "id": "huggingface__list_model_files",
+      "name": "List Model Files",
+      "description": "List model repository files",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://huggingface.co/api/models/{namespace}/{repo}/tree/{rev}",
+        "params": {
+          "namespace": {
+            "type": "string",
+            "in": "path",
+            "description": "Model owner or organization",
+            "required": true
+          },
+          "repo": {
+            "type": "string",
+            "in": "path",
+            "description": "Model repository name without the owner",
+            "required": true
+          },
+          "rev": {
+            "type": "string",
+            "in": "path",
+            "description": "Branch, tag or commit, for example main",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

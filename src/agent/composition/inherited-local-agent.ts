@@ -231,6 +231,7 @@ export async function runInheritedLocalAgent(
   const toolInputs = new Map<string, unknown>();
   const completedTools = new Set<string>();
   const toolStream = toolCallAdmissions ? createLocalToolStream() : undefined;
+  let streamErrorMessage: string | undefined;
   const onEvent = async (event: AgUiRuntimeStreamEvent) => {
     if (
       event.type === "tool-input-start" && typeof event.toolCallId === "string" &&
@@ -241,6 +242,21 @@ export async function runInheritedLocalAgent(
     ) => coerceWireEvent(type, payload));
     const filtered = events.filter((event): event is Record<string, unknown> & { type: string } => {
       if (typeof event.type !== "string") throw new Error("Invalid encoded stream event");
+      // Admission and finalization own this child run's lifecycle, and the API
+      // refuses these types on the event-append route, so appending one fails the
+      // whole batch. The text and reasoning closures the encoder emits alongside
+      // RunError are kept, so a failed child still persists what it streamed; the
+      // RunError message reaches finalization instead of the append queue.
+      if (event.type === "RUN_ERROR") {
+        streamErrorMessage ??= typeof event.message === "string" && event.message.length > 0
+          ? event.message
+          : "Local agent stream failed";
+        return false;
+      }
+      if (
+        event.type === "RUN_STARTED" || event.type === "RUN_FINISHED" ||
+        event.type === "MODEL_CALL_COMPLETED"
+      ) return false;
       const id = "toolCallId" in event ? event.toolCallId : undefined;
       if (typeof id !== "string") return true;
       if (event.type === "TOOL_CALL_START") {
@@ -461,6 +477,10 @@ export async function runInheritedLocalAgent(
     signal?.throwIfAborted();
     await mirror.flush({ abortSignal: signal, throwOnTimeoutRetry: true });
     if (!result.success) throw new Error(result.error ?? "Local agent failed");
+    // A stream that reported a terminal error never produced a usable result, even
+    // when the step returned success. Committing one would finalize the child as
+    // completed with the failure dropped along with its unappendable RunError.
+    if (streamErrorMessage !== undefined) throw new Error(streamErrorMessage);
     return result;
   };
   try {

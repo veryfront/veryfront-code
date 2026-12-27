@@ -7,8 +7,10 @@ import {
   buildInputRequestLifecycleDataEvent,
   createInputRequest,
   getCreateInputRequestResponseSchema,
+  getDurableFormInputToolInputSchema,
   getFormInputToolInputSchema,
   getInputRequest,
+  getInputResponseValuesSchema,
 } from "./request-protocol.ts";
 import {
   createAgUiEncoderState,
@@ -119,6 +121,74 @@ describe("agent/input-request-protocol", () => {
         fields: [{ name: "answer", label: "Answer", ...field }],
       }),
     });
+
+  for (const type of ["radio", "select"]) {
+    it(`preserves ${type} choose-any and Other through schema, HTTP and readback`, async () => {
+      const field = {
+        type,
+        name: "answer",
+        label: "Channels",
+        multiple: true,
+        allowOther: true,
+        defaultValue: ["email"],
+        options: [{ value: "email", label: "Email", recommended: true }, {
+          value: "slack",
+          label: "Slack",
+        }],
+      };
+      const form = getDurableFormInputToolInputSchema().parse({
+        title: "Support agent",
+        fields: [field],
+      });
+      assertEquals((form.fields[0] as unknown as Record<string, unknown>).multiple, true);
+      assertEquals((form.fields[0] as unknown as Record<string, unknown>).allowOther, true);
+      let body: Record<string, unknown> = {};
+      stubFetchWithRecorder((_input, init) => {
+        body = JSON.parse(String(init?.body));
+        return jsonResponse(
+          createInputRequestRecord({
+            fields: body.fields,
+            status: "submitted",
+            submitted_at: CREATED_AT,
+            latest_response: createLatestResponse({ answer: ["email", "custom"] }),
+          }),
+          201,
+        );
+      });
+      const result = await createWithField(field);
+      const { defaultValue, ...expected } = field;
+      assertEquals(body.fields, [{ ...expected, default: defaultValue, required: false }]);
+      assertEquals((result.fields[0] as Record<string, unknown>).multiple, true);
+      assertEquals(result.latestResponse?.values, { answer: ["email", "custom"] });
+    });
+  }
+
+  it("preserves approval details through hosted schema, HTTP and readback", async () => {
+    const details = [{ label: "To", value: "client@example.com" }, {
+      label: "Body",
+      value: "Your report",
+    }];
+    const field = { type: "confirm", name: "answer", label: "Send email?", details };
+    const form = getDurableFormInputToolInputSchema().parse({ title: "Approve", fields: [field] });
+    assertEquals((form.fields[0] as unknown as Record<string, unknown>).details, details);
+    stubFetchWithRecorder((_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      assertEquals(body.fields, [{ ...field, required: false }]);
+      return jsonResponse(createInputRequestRecord({ fields: body.fields }), 201);
+    });
+    const result = await createWithField(field);
+    assertEquals((result.fields[0] as Record<string, unknown>).details, details);
+  });
+
+  it("accepts string-array answers and rejects mixed arrays", () => {
+    assertEquals(getInputResponseValuesSchema().parse({ channels: ["email", "slack"] }), {
+      channels: ["email", "slack"],
+    });
+    assertEquals(
+      getInputResponseValuesSchema().safeParse({ channels: ["email", true] }).success,
+      false,
+    );
+  });
 
   for (const defaultValue of ["", " ", "not-a-number", "NaN", "Infinity", "-Infinity", "1e309"]) {
     it(`rejects invalid numeric default ${JSON.stringify(defaultValue)} before HTTP`, async () => {

@@ -1,3 +1,4 @@
+import type { getStdinReader } from "veryfront/internal/platform";
 import type { ParsedArgs } from "#cli/shared/types";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { resolveManagementConfigNoModule } from "#cli/shared/config";
@@ -20,7 +21,9 @@ import {
   outputJson,
 } from "../../shared/json-output.ts";
 import {
+  connectCommand,
   parseIntegrationArgs,
+  readIntegrationCallArguments,
   requireIntegrationTarget,
   runIntegrationOperation,
 } from "./command.ts";
@@ -35,6 +38,7 @@ const INTEGRATION_INTERRUPTED = defineError({
 });
 
 export interface IntegrationCommandDependencies extends IntegrationConnectDependencies {
+  getStdinReader?: typeof getStdinReader;
   resolveConfig?: typeof resolveManagementConfigNoModule;
   createClient?: typeof createIntegrationClient;
   registerSignals?: typeof registerTerminationSignals;
@@ -94,11 +98,16 @@ export async function handleIntegrationCommand(
     throw INVALID_ARGUMENT.create({ detail: "--expected-generation requires --connection." });
   }
   allowed(options.argumentsJson !== undefined, ["call"], "--args");
+  allowed(options.argumentsFile !== undefined, ["call"], "--args-file");
   allowed(options.search !== undefined, ["list", "tools"], "--search");
   allowed(options.noBrowser || options.redirectUri !== undefined || args.timeout !== undefined, [
     "connect",
   ], "Connect options");
   allowed(args.scope !== undefined, ["connect", "status"], "--scope");
+  // Validate local input before resolving credentials or contacting the project API.
+  const callArguments = options.subcommand === "call"
+    ? await readIntegrationCallArguments(options, dependencies.getStdinReader)
+    : undefined;
   const controller = new AbortController();
   let userInterrupted = false;
   const dispose = (dependencies.registerSignals ?? registerTerminationSignals)((signal) => {
@@ -119,11 +128,19 @@ export async function handleIntegrationCommand(
     });
     const result = options.subcommand === "connect"
       ? await connectIntegration(client, options, dependencies, controller.signal)
-      : await runIntegrationOperation(options, client);
+      : await runIntegrationOperation(options, client, callArguments);
     controller.signal.throwIfAborted();
     if (
       result && typeof result === "object" && "status" in result && result.status === "tool_error"
     ) {
+      const identity = options.subcommand === "call" && options.target
+        ? parseIntegrationToolIdentity(options.target)
+        : null;
+      const nextStep = identity && "condition" in result && result.condition &&
+          typeof result.condition === "object" && "slug" in result.condition &&
+          result.condition.slug === "provider-not-connected"
+        ? connectCommand(client, identity.integration)
+        : undefined;
       const envelope = {
         success: false as const,
         command: "integration",
@@ -133,6 +150,7 @@ export async function handleIntegrationCommand(
           message: "The integration tool returned an error.",
         },
         data: result,
+        ...(nextStep ? { next_step: nextStep } : {}),
       };
       if (isJsonMode()) await outputJson(envelope);
       else console.log(JSON.stringify(envelope, null, 2));

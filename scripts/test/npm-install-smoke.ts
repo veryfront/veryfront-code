@@ -6,12 +6,12 @@
  *   1. a `veryfront` install with co-published required packages runs the CLI
  *      and activates first-party extensions under Node and Deno
  *   2. the @huggingface/transformers and @veryfront/ext-document-kreuzberg
- *      optional peers are declared (the latter pinned to the root version)
+ *      optional peers are declared (the latter follows the extension contract)
  *   3. loading a missing extension fails naming the installable package
  *   4. installing @veryfront/ext-auth-jwt makes the extension load
  *   5. a broken transitive dependency surfaces the real error, not a
  *      misleading "extension not installed" skip
- *   6. `veryfront/scaffold` resolves by its published subpath and materializes
+ *   6. `veryfront/internal/scaffold` resolves by its published subpath and materializes
  *      a project, so a hosted "create project" flow never has to walk into the
  *      package's build output to reach the starter templates
  *  6b. `veryfront init --integrations linear` writes the Linear client, tools
@@ -32,17 +32,26 @@
  *      out of project-controlled hooks
  *  11. the Linux Actions opt-in runs the retained header/body credential probes
  *      in separate installed-package Node processes with cleared environments
+ *  12. the canonical artifact on the minimum Node leg creates, typechecks,
+ *      renders, builds and serves a starter on the minimum versions of Node,
+ *      Deno and Bun, including a non-default extension on Bun
  *
- * The runtime under test stays the packed npm artifact under the ambient Node
- * version: this orchestrator only spawns `npm`, `node`, and `deno eval`
- * against the installed package; it never imports the repository's runtime
+ * This orchestrator never imports the repository's runtime
  * sources into the smoke path. A `deno eval` against the repository config
  * writes the Runs operation fixtures as JSON data for the consumer.
  *
  * Requires: `deno task build:npm` output in ./npm, node + npm on PATH.
  */
 
-import { fromFileUrl } from "#std/path";
+import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
+import { dirname, fromFileUrl } from "#std/path";
+import {
+  CURRENT_NPM_SMOKE_NODE_RELEASE_LINE,
+  MINIMUM_BUN_VERSION,
+  MINIMUM_DENO_VERSION,
+  MINIMUM_NODE_VERSION,
+  MINIMUM_REACT_VERSION,
+} from "../build/runtime-support.ts";
 import {
   installedCredentialProbeProfile,
   runInstalledCredentialProbes,
@@ -447,6 +456,7 @@ function sanitizeDiagnostics(text: string): string {
 export async function pinReleaseAssets(
   workDir: string,
   overrides: Record<string, string>,
+  registryPort: number,
 ): Promise<void> {
   const manifestPath = `${workDir}/package.json`;
   const manifest = JSON.parse(await Deno.readTextFile(manifestPath));
@@ -457,7 +467,7 @@ export async function pinReleaseAssets(
   );
   await Deno.writeTextFile(
     `${workDir}/.npmrc`,
-    `@veryfront:registry=${CLOSED_FIRST_PARTY_REGISTRY}\n`,
+    `@veryfront:registry=http://127.0.0.1:${registryPort}/\n`,
   );
 }
 
@@ -505,8 +515,15 @@ export function releaseAssetName(packageName: string, version: string): string {
   return `veryfront-${match[1]}-${version}.tgz`;
 }
 
-/** An unreachable registry for the @veryfront scope in release-asset mode. */
-export const CLOSED_FIRST_PARTY_REGISTRY = "https://registry.invalid/";
+// npm prefetches scoped manifests even for dependencies overridden to asset
+// URLs. A DNS failure costs npm's full network backoff for each batch. A 404
+// still fails any required lookup, but speculative misses finish immediately.
+function startClosedRegistry() {
+  return Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen() {} },
+    () => new Response(null, { status: 404 }),
+  );
+}
 
 function parseRegistryConfiguration(): {
   registryUrl: string;
@@ -937,7 +954,7 @@ import('./node_modules/veryfront/esm/src/extensions/first-party-import.js').then
 // repository's in-tree tests cannot see because they all import by relative
 // path. Without the entry it fails with ERR_PACKAGE_PATH_NOT_EXPORTED.
 const SCAFFOLD_SCRIPT = `
-const { materializeScaffold, listScaffoldTemplates } = await import('veryfront/scaffold');
+const { materializeScaffold, listScaffoldTemplates } = await import('veryfront/internal/scaffold');
 const { mkdir, writeFile } = await import('node:fs/promises');
 const { dirname, resolve, sep } = await import('node:path');
 const names = listScaffoldTemplates();
@@ -1016,6 +1033,38 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
     );
   }
 
+  await runChecked("root MLflow public import", "node", [
+    "--input-type=module",
+    "-e",
+    `import factory from "veryfront/extensions/ext-eval-report-mlflow";
+if (factory({ trackingUri: "https://mlflow.example.test" }).name !== "ext-eval-report-mlflow") {
+  throw new Error("Bundled MLflow factory is unavailable");
+}`,
+  ], { cwd: workDir, timeoutMs: 120_000 });
+
+  const mlflowProject = `${workDir}/mlflow-config-smoke`;
+  await Deno.mkdir(mlflowProject);
+  await Deno.writeTextFile(
+    `${mlflowProject}/veryfront.config.ts`,
+    `
+import extEvalReportMlflow from "veryfront/extensions/ext-eval-report-mlflow";
+import { defineConfig } from "veryfront";
+export default defineConfig({
+  extensions: [extEvalReportMlflow({ trackingUri: "https://mlflow.example.test" })],
+});
+`,
+  );
+  const mlflowConfig = await runChecked("root MLflow config", "node", [
+    "../node_modules/veryfront/bin/veryfront.js",
+    "eval",
+    "--list",
+  ], { cwd: mlflowProject, timeoutMs: 120_000 });
+  if (!mlflowConfig.combined.includes("No evals found.")) {
+    fail(
+      `MLflow config did not reach eval discovery\n${mlflowConfig.combined}`,
+    );
+  }
+
   console.log(
     "== 1b. root install: workspace-source fallback loads under Deno",
   );
@@ -1039,22 +1088,30 @@ if (p.dependencies?.['@veryfront/ext-node-websocket-ws'] !== p.version) process.
   }
 }
 
-async function checkOptionalPeer(workDir: string): Promise<void> {
+async function checkOptionalPeer(
+  workDir: string,
+  registryVersion?: string,
+): Promise<void> {
   console.log("== 2. root install: optional peers declared");
+  const version = registryVersion ?? JSON.parse(
+    await Deno.readTextFile(`${workDir}/node_modules/veryfront/package.json`),
+  ).version;
   const peers = await run("node", [
     "-e",
     `
 const p = require('./node_modules/veryfront/package.json');
 if (!p.peerDependencies?.['@huggingface/transformers']) process.exit(1);
 if (p.peerDependenciesMeta?.['@huggingface/transformers']?.optional !== true) process.exit(1);
-if (p.peerDependencies?.['@veryfront/ext-document-kreuzberg'] !== p.version) process.exit(2);
-if (p.peerDependenciesMeta?.['@veryfront/ext-document-kreuzberg']?.optional !== true) process.exit(2);
-if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
+for (const name of ['@veryfront/ext-document-kreuzberg', '@veryfront/ext-content-mdx']) {
+  if (p.peerDependencies?.[name] !== process.argv[1]) process.exit(2);
+  if (p.peerDependenciesMeta?.[name]?.optional !== true || p.dependencies?.[name]) process.exit(2);
+}
 `,
+    firstPartyVersions(version).peer,
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (peers.code === 2) {
     fail(
-      "@veryfront/ext-document-kreuzberg must be an optional peer at the root version",
+      "MDX and Kreuzberg must be optional peers in the compatible framework range",
     );
   }
   if (peers.code !== 0) {
@@ -1062,6 +1119,56 @@ if (p.dependencies?.['@veryfront/ext-document-kreuzberg']) process.exit(2);
       "@huggingface/transformers optional peer missing from root package.json",
     );
   }
+}
+
+async function checkExtensionVersions(workDir: string): Promise<void> {
+  await runChecked("extension versions", "node", [
+    "--input-type=module",
+    "-e",
+    `
+import { mkdir, writeFile } from "node:fs/promises";
+import { equal, rejects } from "node:assert/strict";
+import { importFirstPartyExtensionModule } from "veryfront/internal/extensions/first-party-import";
+import { createRequire } from "node:module";
+const { version } = createRequire(import.meta.url)("veryfront/package.json");
+async function fixture(name, installed, source) {
+  // Keep fixtures private to the packed framework even if the registry
+  // smoke installed a real Sentry extension in the consumer.
+  const dir = "node_modules/veryfront/node_modules/" + name;
+  await mkdir(dir + "/esm", { recursive: true });
+  await writeFile(dir + "/package.json", JSON.stringify({
+    name, version: installed,
+    exports: { ".": { import: "./esm/index.js" }, "./node": { import: "./esm/node.js" } },
+  }), { flag: "wx" });
+  await writeFile(dir + "/esm/package.json", '{"type":"module"}');
+  await writeFile(dir + "/esm/index.js", source);
+  await writeFile(dir + "/esm/node.js", source);
+}
+const name = "@veryfront/ext-version-check";
+await fixture(name, version, "export const loaded = true");
+for (const options of [{}, { sourceEntry: "node", packageSubpath: "node" }]) {
+  const extension = await importFirstPartyExtensionModule("ext-version-check", name, options);
+  equal(extension.loaded, true);
+}
+async function checkMismatch(name, load) {
+  await fixture(name, "99.9.9", "throw Error('incompatible package executed')");
+  await rejects(load,
+    (error) => error.message.includes("veryfront@" + version) &&
+      error.message.includes(name + "@99.9.9") &&
+      error.message.includes("Run ") && error.message.includes(name + "@" + version),
+  );
+}
+const mismatch = "@veryfront/ext-version-mismatch";
+await checkMismatch(mismatch, () => importFirstPartyExtensionModule("ext-version-mismatch", mismatch));
+const { initializeNodeAgentServiceSentryApplicationErrors } =
+  await import("./node_modules/veryfront/esm/src/agent/service/node-sentry.js");
+await checkMismatch("@veryfront/ext-observability-sentry", () =>
+  initializeNodeAgentServiceSentryApplicationErrors({
+    env: { SENTRY_ENABLED: "true", SENTRY_DSN: "fixture" },
+  }),
+);
+`,
+  ], { cwd: workDir, timeoutMs: 120_000 });
 }
 
 async function checkMissingExtension(workDir: string): Promise<void> {
@@ -1091,7 +1198,14 @@ async function checkAuthExtensionLoads(
   plan: InstallPlan,
 ): Promise<void> {
   console.log("== 4. with @veryfront/ext-auth-jwt installed: extension loads");
-  await npmInstall(workDir, plan, plan.authInstallSpecs);
+  // Keep the root install's automatic peer resolution under test. The next
+  // scaffold replaces package.json without another install, so include its
+  // exact React pair now, while npm still has the tested first-party specs.
+  await npmInstall(workDir, plan, [
+    ...plan.authInstallSpecs,
+    `react@${MINIMUM_REACT_VERSION}`,
+    `react-dom@${MINIMUM_REACT_VERSION}`,
+  ]);
   const loaded = await run("node", ["-e", AUTH_LOADED_SCRIPT], {
     cwd: workDir,
     timeoutMs: 120_000,
@@ -1149,7 +1263,7 @@ async function checkScaffoldExport(workDir: string): Promise<void> {
   ], { cwd: workDir, timeoutMs: 120_000 });
   if (scaffold.code !== 0) {
     fail(
-      `veryfront/scaffold did not resolve from an installed package\n${scaffold.combined}`,
+      `veryfront/internal/scaffold did not resolve from an installed package\n${scaffold.combined}`,
     );
   }
 }
@@ -1683,7 +1797,7 @@ export const { GET, POST } = createWorkflowHandler(workflows, {
 
 interface DevServer {
   child: Deno.ChildProcess;
-  exited: () => boolean;
+  exitCode: () => number | undefined;
   status: Promise<Deno.CommandStatus>;
   log: () => string;
   pumps: Promise<void>[];
@@ -1702,29 +1816,285 @@ function pumpStream(
   })().catch(() => {});
 }
 
-function startDevServer(workDir: string, port: string): DevServer {
-  const child = new Deno.Command("node", {
-    args: [
-      "node_modules/veryfront/bin/veryfront.js",
-      "dev",
+// The reusable public-pool workflow is loaded from main. Keep the checks in
+// the checked-out smoke so the first merge group exercises the candidate.
+export async function checkMinimumRuntimes(
+  workDir: string,
+  specs: string[],
+): Promise<void> {
+  const node = await runChecked("Node version", "node", ["--version"], {
+    cwd: workDir,
+    timeoutMs: 30_000,
+  });
+  // The other matrix leg runs the existing Node smoke on the current line.
+  if (node.stdout.startsWith(`v${CURRENT_NPM_SMOKE_NODE_RELEASE_LINE}.`)) {
+    return;
+  }
+
+  const fixture = `${workDir}/runtime-tools`;
+  await Deno.mkdir(fixture);
+  for (const file of ["package.json", "package-lock.json"]) {
+    await Deno.copyFile(
+      `${ROOT_DIR}/tests/node/minimum-runtimes/${file}`,
+      `${fixture}/${file}`,
+    );
+  }
+  await runChecked("install pinned smoke runtimes", "npm", [
+    "ci",
+    "--ignore-scripts",
+    "--include=optional",
+    "--no-audit",
+    "--no-fund",
+  ], { cwd: fixture, timeoutMs: 180_000 });
+  const modules = `${fixture}/node_modules`;
+  const mac = Deno.build.os === "darwin";
+  const deno = mac ? "@deno/darwin-arm64" : "@deno/linux-x64-glibc";
+  const bun = mac ? "@oven/bun-darwin-aarch64" : "@oven/bun-linux-x64";
+  const runtimes = [
+    ["node", "node", MINIMUM_NODE_VERSION],
+    ["deno", `${modules}/${deno}/deno`, MINIMUM_DENO_VERSION],
+    ["bun", `${modules}/${bun}/bin/bun`, MINIMUM_BUN_VERSION],
+  ] as const;
+  for (const [runtime, executable, version] of runtimes) {
+    await checkMinimumStarter(workDir, runtime, executable, version, specs);
+  }
+}
+
+/** Exercise the installed bin directly so a shebang cannot substitute Node. */
+async function checkMinimumStarter(
+  workDir: string,
+  runtime: "node" | "deno" | "bun",
+  executable: string,
+  version: string,
+  specs: string[],
+): Promise<void> {
+  const name = `minimum-${runtime}`;
+  const cwd = `${workDir}/${name}`;
+  const label = `${runtime} ${version}`;
+  const env = {
+    ...(runtime === "node"
+      ? {}
+      : { PATH: `${dirname(executable)}:${Deno.env.get("PATH")}` }),
+    CI: "1",
+    VERYFRONT_NO_UPDATE_CHECK: "1",
+  };
+  const exec = (step: string, dir: string, ...args: string[]) =>
+    runChecked(`${label} ${step}`, executable, args, {
+      cwd: dir,
+      env,
+      timeoutMs: 120_000,
+    });
+  const actual = await exec("version", workDir, "--version");
+  const reported =
+    actual.stdout.trim().replace(/^(deno |v)/, "").split(/\s+/)[0];
+  if (reported !== version) {
+    fail(`Expected ${label}, got ${actual.stdout}`);
+  }
+  console.log(`== ${label}: create and typecheck minimal starter`);
+  // npm owns the installed local tarballs. Deno auto mode resolves them again.
+  const runner = runtime === "deno"
+    ? ["run", "-A", "--node-modules-dir=manual"]
+    : [];
+  const cli = [...runner, "node_modules/veryfront/bin/veryfront.js"];
+  await exec(
+    "init",
+    workDir,
+    ...cli,
+    "init",
+    name,
+    "--template",
+    "minimal",
+    "--runtime",
+    runtime,
+    "--skip-install",
+    "--skip-env-prompt",
+  );
+  // A non-default extension exercises file URL resolution during discovery.
+  const extraSpecs = runtime === "bun"
+    ? await listTarballs(
+      workDir,
+      /^veryfront-ext-llm-anthropic-.*\.tgz$/,
+      "ext-llm-anthropic",
+    )
+    : [];
+  await runChecked(`${label} install`, "npm", [
+    "install",
+    "--no-audit",
+    "--no-fund",
+    "--ignore-scripts",
+    "--save-exact",
+    ...[...specs, ...extraSpecs].map((spec) => `${workDir}/${spec}`),
+    `react@${MINIMUM_REACT_VERSION}`,
+    `react-dom@${MINIMUM_REACT_VERSION}`,
+  ], { cwd, timeoutMs: 180_000 });
+  await exec(
+    "typecheck",
+    cwd,
+    ...runner,
+    "node_modules/typescript/bin/tsc",
+    "--noEmit",
+  );
+  if (runtime === "node") {
+    console.log(`== ${label}: check the types of every public entry point`);
+    await writePublishedTypesProject(cwd);
+    await exec(
+      "library typecheck",
+      cwd,
+      "node_modules/typescript/bin/tsc",
+      "-p",
+      "published-types",
+    );
+  }
+  if (runtime === "deno") {
+    await Deno.copyFile(
+      `${ROOT_DIR}/tests/node/minimum-runtimes/deno-cli.mjs`,
+      `${cwd}/deno-cli.mjs`,
+    );
+  }
+  const starterCli = runtime === "deno" ? [...runner, "deno-cli.mjs"] : cli;
+  for (const mode of ["dev", "serve"]) {
+    if (mode === "serve") {
+      console.log(`== ${label}: build`);
+      await exec("build", cwd, ...starterCli, "build");
+    }
+    const listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+    const port = String(listener.addr.port);
+    listener.close();
+    const server = startServer(cwd, executable, [
+      ...starterCli,
+      mode,
       "--port",
       port,
-      "--no-hmr",
-    ],
-    cwd: workDir,
-    env: {
-      CI: "1",
-      NO_COLOR: "1",
-      NODE_ENV: "development",
-      LOG_FORMAT: "text",
-      VERYFRONT_NO_UPDATE_CHECK: "1",
-      VF_DISABLE_LRU_INTERVAL: "1",
-      SSR_TRANSFORM_PER_PROJECT_LIMIT: "0",
-      REVALIDATION_PER_PROJECT_LIMIT: "0",
-      ANTHROPIC_API_KEY: "npm-smoke-key",
-      ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/api/npm-black-hole`,
-      VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS: "true",
-    },
+      ...(mode === "dev" ? ["--no-hmr"] : []),
+    ], env);
+    try {
+      await checkMinimumStarterPage(
+        server,
+        `http://127.0.0.1:${port}/`,
+        `${label} ${mode}`,
+      );
+    } finally {
+      await stopDevServer(server);
+    }
+  }
+}
+
+/**
+ * Write a TypeScript project that imports every public entry point with
+ * library checking on. The starters turn `skipLibCheck` on, so their typecheck
+ * accepts a published declaration that does not compile.
+ */
+export async function writePublishedTypesProject(cwd: string): Promise<void> {
+  const { exports } = JSON.parse(
+    await Deno.readTextFile(`${cwd}/node_modules/veryfront/package.json`),
+  );
+  const entries = Object.keys(exports).filter((entry) =>
+    !entry.endsWith(".json") && !entry.includes("*")
+  );
+  if (entries.length === 0) {
+    fail("The installed veryfront package has no entry points");
+  }
+  await Deno.mkdir(`${cwd}/published-types`, { recursive: true });
+  await Deno.writeTextFile(
+    `${cwd}/published-types/index.ts`,
+    entries.map((entry, index) =>
+      `export type * as entry${index} from "veryfront${entry.slice(1)}";\n`
+    ).join(""),
+  );
+  await Deno.writeTextFile(
+    `${cwd}/published-types/tsconfig.json`,
+    JSON.stringify({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        lib: ["ES2023", "DOM", "DOM.Iterable"],
+        jsx: "react-jsx",
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        // Load only what the declarations refer to. By default TypeScript also
+        // loads every installed `@types` package, and `@types/mdx` does not
+        // compile with the React 19 types.
+        types: [],
+      },
+      files: ["index.ts"],
+    }),
+  );
+}
+
+export async function checkMinimumStarterPage(
+  server: Pick<DevServer, "exitCode" | "log">,
+  url: string,
+  label: string,
+  request = fetchWithTimeout,
+): Promise<void> {
+  const failPage = (message: string): never => {
+    const code = server.exitCode();
+    const exit = code === undefined ? "" : ` (server exit code ${code})`;
+    fail(`${label}: ${message}${exit}`, server.log());
+  };
+  const deadline = Date.now() + 60_000;
+  let page;
+  while (server.exitCode() === undefined && Date.now() < deadline) {
+    try {
+      page = await request(url, 30_000, {
+        headers: { accept: "text/html" },
+      });
+      break;
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        failPage(`starter request failed (${error})`);
+      }
+      await budgetedDelay(250, label);
+    }
+  }
+  if (page?.status !== 200 || !page.body.includes("Welcome to Veryfront")) {
+    failPage(
+      `expected the starter home page (HTTP ${page?.status ?? "unavailable"})`,
+    );
+  }
+  console.log(
+    `== ${label} GET / returned 200 and the starter heading`,
+  );
+}
+
+function startDevServer(workDir: string, port: string): DevServer {
+  return startServer(workDir, "node", [
+    "node_modules/veryfront/bin/veryfront.js",
+    "dev",
+    "--port",
+    port,
+    "--no-hmr",
+  ], {
+    CI: "1",
+    NO_COLOR: "1",
+    NODE_ENV: "development",
+    LOG_FORMAT: "text",
+    VERYFRONT_NO_UPDATE_CHECK: "1",
+    VF_DISABLE_LRU_INTERVAL: "1",
+    SSR_TRANSFORM_PER_PROJECT_LIMIT: "0",
+    REVALIDATION_PER_PROJECT_LIMIT: "0",
+    ANTHROPIC_API_KEY: "npm-smoke-key",
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/api/npm-black-hole`,
+    VERYFRONT_HOST_ALLOW_INTERNAL_EGRESS: "true",
+  });
+}
+
+// Servers are detached. The signal handler must also stop the starter that
+// is running when the job is cancelled.
+let activeServer: DevServer | undefined;
+
+function startServer(
+  cwd: string,
+  executable: string,
+  args: string[],
+  env: Record<string, string>,
+): DevServer {
+  const child = new Deno.Command(executable, {
+    args,
+    cwd,
+    env,
     stdin: "null",
     stdout: "piped",
     stderr: "piped",
@@ -1732,14 +2102,14 @@ function startDevServer(workDir: string, port: string): DevServer {
   }).spawn();
 
   const chunks: string[] = [];
-  let exited = false;
+  let exitCode: number | undefined;
   const status = child.status.then((result) => {
-    exited = true;
+    exitCode = result.code;
     return result;
   });
-  return {
+  activeServer = {
     child,
-    exited: () => exited,
+    exitCode: () => exitCode,
     status,
     log: () => chunks.join(""),
     pumps: [
@@ -1747,6 +2117,7 @@ function startDevServer(workDir: string, port: string): DevServer {
       pumpStream(child.stderr, chunks),
     ],
   };
+  return activeServer;
 }
 
 function killDevServer(server: DevServer, signal: Deno.Signal): void {
@@ -1764,12 +2135,17 @@ function killDevServer(server: DevServer, signal: Deno.Signal): void {
 async function stopDevServer(server: DevServer | undefined): Promise<void> {
   if (!server) return;
   killDevServer(server, "SIGTERM");
-  for (let attempt = 0; attempt < 50 && !server.exited(); attempt++) {
+  for (
+    let attempt = 0;
+    attempt < 50 && server.exitCode() === undefined;
+    attempt++
+  ) {
     await delay(100);
   }
-  if (!server.exited()) killDevServer(server, "SIGKILL");
+  if (server.exitCode() === undefined) killDevServer(server, "SIGKILL");
   await server.status.catch(() => {});
   await Promise.all(server.pumps);
+  if (server === activeServer) activeServer = undefined;
 }
 
 function delay(ms: number): Promise<void> {
@@ -1812,7 +2188,7 @@ async function checkStarterDevServer(
 
   let ready = false;
   for (let attempt = 0; attempt < 120; attempt++) {
-    if (server.exited()) break;
+    if (server.exitCode() !== undefined) break;
     if (server.log().includes("✓ App ready")) {
       ready = true;
       break;
@@ -1845,7 +2221,16 @@ async function checkStarterDevServer(
       server.log(),
     );
   }
-  if (!/<title[^>]*>Your Agent<\/title>/.test(page.body)) {
+  // The starter names no agent id, so its title is the resolved agent's name
+  // and the server has no agent to resolve from: the document ships the
+  // fallback and the client swaps in the agent's name once `GET /api/agents`
+  // answers. Asserting a fixed name here is what hard-wired `assistant` into
+  // the template. That the route and the page resolve the right agent — and
+  // keep working when it is renamed — is covered by
+  // `src/agent/ag-ui/app-agent.test.ts` and the isolated-route integration
+  // test; what this asserts is that the document renders a managed title at
+  // all, which is what broke when the page went blank.
+  if (!/<title[^>]*data-vf-head="true"[^>]*>Chat<\/title>/.test(page.body)) {
     fail(
       `packed ai-agent starter response did not contain its title\n${
         page.body.slice(0, 2_000)
@@ -2073,11 +2458,7 @@ async function checkManagedBroker(workDir: string): Promise<void> {
 }
 
 async function runSmoke(workDir: string): Promise<void> {
-  let devServer: DevServer | undefined;
-  const shutdown = async () => {
-    await stopDevServer(devServer);
-    devServer = undefined;
-  };
+  const shutdown = () => stopDevServer(activeServer);
   const signalHandlers = new Map<Deno.Signal, () => void>();
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     const handler = () => {
@@ -2108,8 +2489,16 @@ async function runSmoke(workDir: string): Promise<void> {
       cwd: workDir,
       timeoutMs: 60_000,
     });
-    if (plan.releaseAssetOverrides) {
-      await pinReleaseAssets(workDir, plan.releaseAssetOverrides);
+    // Keep the scope closed through the later auth extension install too.
+    await using registry = plan.releaseAssetOverrides
+      ? startClosedRegistry()
+      : null;
+    if (plan.releaseAssetOverrides && registry) {
+      await pinReleaseAssets(
+        workDir,
+        plan.releaseAssetOverrides,
+        registry.addr.port,
+      );
     }
     await npmInstall(workDir, plan, plan.rootInstallSpecs);
     if (plan.registryMode) {
@@ -2179,8 +2568,13 @@ async function runSmoke(workDir: string): Promise<void> {
       console.log(JSON.stringify(result));
     }
 
+    if (!plan.registryMode && Deno.env.get("VF_NPM_PACK_DIR")) {
+      await checkMinimumRuntimes(workDir, plan.rootInstallSpecs);
+    }
+
     await checkRootInstall(workDir);
-    await checkOptionalPeer(workDir);
+    await checkOptionalPeer(workDir, plan.registryVersion);
+    await checkExtensionVersions(workDir);
     await checkMissingExtension(workDir);
     await checkAuthExtensionLoads(workDir, plan);
     await checkBrokenTransitiveDependency(workDir);
@@ -2193,7 +2587,7 @@ async function runSmoke(workDir: string): Promise<void> {
     await writeStarterFixtures(workDir);
     const devPort = Deno.env.get("VF_NPM_SSR_SMOKE_PORT") || "43119";
     const devUrl = `http://127.0.0.1:${devPort}/`;
-    devServer = startDevServer(workDir, devPort);
+    const devServer = startDevServer(workDir, devPort);
     const { csrfToken } = await checkStarterDevServer(devServer, devUrl);
     await checkWorkflowTimeout(devServer, devUrl, csrfToken);
     await checkStarterCdnMarkdown(devServer, devUrl);

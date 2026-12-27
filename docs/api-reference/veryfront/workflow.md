@@ -1,7 +1,8 @@
 ---
 title: "veryfront/workflow"
 description: "DAG-based agentic workflows with human-in-the-loop support."
-order: 48
+order: 46
+status: stable
 ---
 
 ## Import
@@ -129,6 +130,7 @@ Options accepted by parallel.
 | -------------------------------------- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `agentStep`                            | Create a workflow step that runs an agent.                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/step.ts)                 |
 | `branch`                               | Create a conditional branch node.                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/branch.ts)               |
+| `createWorkflowApprovalGate`           | Create a tool approval channel on a workflow store, with four-eyes and fail-closed rules.           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)       |
 | `createWorkflowClient`                 | Create workflow client.                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/api/workflow-client.ts)      |
 | `createWorkflowHandler`                | Build the HTTP routes the workflow hooks call.                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/http/handler.ts)             |
 | `dag`                                  | Create a directed workflow graph.                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/workflow.ts)             |
@@ -151,6 +153,7 @@ Options accepted by parallel.
 | `parallel`                             | Create a parallel node for concurrent execution of multiple steps.                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/parallel.ts)             |
 | `parseDuration`                        | Parse duration string to milliseconds                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/types.ts)                    |
 | `reapTerminalRuns`                     | Delete one bounded batch of runs that still match an old terminal snapshot.                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/retention.ts)                |
+| `registerWorkflow`                     | Register a workflow definition in the current project scope.                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts)                 |
 | `sequence`                             | Create a sequential workflow definition.                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/workflow.ts)             |
 | `snapshotRun`                          | Reduce a run to the state `deriveRunEvents` compares.                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                   |
 | `step`                                 | Create a workflow step definition.                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/step.ts)                 |
@@ -189,6 +192,7 @@ Options accepted by parallel.
 | `NodeInfo`                              | Metadata for one node in a registered workflow graph.                                                                                                                                                                                                                                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts)                   |
 | `ParallelOptions`                       | Options accepted by parallel.                                                                                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/dsl/parallel.ts)               |
 | `PendingEventWait`                      | Durable record of a run parked on a `waitForEvent` or `delay` node.                                                                                                                                                                                                                                                                                                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/types.ts)                      |
+| `PendingWorkflowToolApproval`           | A gated call waiting on the store, as an approver reads it.                                                                                                                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)         |
 | `PublishEventOutcome`                   | What `publishEvent` did with an event.                                                                                                                                                                                                                                                                                                                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/runtime/event-wait-manager.ts) |
 | `RedisAdapter`                          | Standardized Redis Adapter Interface Normalizes differences between Deno and Node Redis clients                                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/platform/adapters/redis/interface.ts)   |
 | `RedisBackendConfig`                    | Redis backend configuration                                                                                                                                                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/backends/redis/types.ts)       |
@@ -215,6 +219,8 @@ Options accepted by parallel.
 | `WithChildRunWaitBoundaryUpdateSupport` |                                                                                                                                                                                                                                                                                                                                                                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/backends/types.ts)             |
 | `WithTerminalRunRetentionSupport`       | Workflow backend with atomic terminal-run retention support.                                                                                                                                                                                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/backends/types.ts)             |
 | `Workflow`                              | Workflow instance                                                                                                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/types.ts)                      |
+| `WorkflowApprovalGate`                  | A workflow store approval channel: one gate per run, and the approver side.                                                                                                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)         |
+| `WorkflowApprovalGateOptions`           | Options for `createWorkflowApprovalGate`.                                                                                                                                                                                                                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)         |
 | `WorkflowApprovalPendingEvent`          | A pending approval was persisted; the run is parked until it is decided.                                                                                                                                                                                                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
 | `WorkflowApprovalSummary`               | Data-minimized pending approval on the built-in HTTP surface.                                                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/http/run-summary.ts)           |
 | `WorkflowBackend`                       | Public API contract for workflow backend.                                                                                                                                                                                                                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/backends/types.ts)             |
@@ -241,11 +247,14 @@ Options accepted by parallel.
 | `WorkflowRunStatusEvent`                | The run as a whole moved to a new status.                                                                                                                                                                                                                                                                                                                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
 | `WorkflowRunSummary`                    | Data-minimized workflow run returned by the built-in HTTP and React surfaces.                                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/http/run-summary.ts)           |
 | `WorkflowRunUpdate`                     | Mutable run fields. On backends that declare `supportsRunPatchKeyMerge`, context and node-state entries merge by key atomically, so concurrent node outcomes cannot replace a sibling's persisted entry. Backends without that declaration replace the maps wholesale (the historical contract), so callers must send complete maps unless merge support was verified through `hasRunPatchKeyMergeSupport`. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/backends/types.ts)             |
+| `WorkflowStartOptions`                  | Options for starting a workflow run.                                                                                                                                                                                                                                                                                                                                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/executor/workflow-executor.ts) |
 | `WorkflowStatus`                        | Public API contract for workflow status.                                                                                                                                                                                                                                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/schemas/workflow.schema.ts)    |
 | `WorkflowStepCompletedEvent`            | A step finished successfully.                                                                                                                                                                                                                                                                                                                                                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
 | `WorkflowStepFailedEvent`               | A step failed. `error` is the persisted message, absent when none was set.                                                                                                                                                                                                                                                                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
 | `WorkflowStepSkippedEvent`              | A step was skipped, typically by an unmet branch condition.                                                                                                                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
 | `WorkflowStepStartedEvent`              | A step began executing.                                                                                                                                                                                                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/events.ts)                     |
+| `WorkflowToolApprovalCall`              | What a tool approval run's approval carries about its call.                                                                                                                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)         |
+| `WorkflowToolApprovalDecision`          | One approver's answer to a pending call.                                                                                                                                                                                                                                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/tool-approval-gate.ts)         |
 
 ### Constants
 
@@ -259,6 +268,8 @@ Options accepted by parallel.
 These import paths group focused functionality under this module. Each is a separate barrel; import only what you need.
 
 ### `veryfront/workflow/blob`
+
+**Beta:** this import path can change in a minor release.
 
 Provider-neutral blob storage contracts and built-in first-party storage.
 
@@ -297,6 +308,8 @@ import { assertSafeBlobId, BlobStorageContractName, isSafeBlobId } from "veryfro
 
 ### `veryfront/workflow/claude-code`
 
+**Beta:** this import path can change in a minor release.
+
 Claude Agent SDK Integration Provides Claude Code agentic capabilities within Veryfront workflows. Uses your local Claude Code installation - no separate API key needed.
 
 ```ts
@@ -306,6 +319,19 @@ import {
   createEventPublisher,
 } from "veryfront/workflow/claude-code";
 ```
+
+#### Components
+
+| Name                                     | Description                                            | Source                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `MAX_CLAUDE_CODE_WIRE_ARRAY_ITEMS`       | Maximum array entries in structured wire data.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_FIELD_LENGTH`      | Maximum UTF-16 length of one non-identity wire field.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_IDENTIFIER_LENGTH` | Maximum UTF-16 length of a wire identity.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_JSON_DEPTH`        | Maximum nesting depth in structured wire data.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_JSON_NODES`        | Maximum aggregate nodes in structured wire data.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_KEY_LENGTH`        | Maximum UTF-16 length of a structured wire object key. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_MESSAGE_BYTES`     | Maximum encoded size of one Claude Code wire message.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
+| `MAX_CLAUDE_CODE_WIRE_OBJECT_FIELDS`     | Maximum own fields on one structured wire object.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
 
 #### Functions
 
@@ -335,54 +361,62 @@ import {
 
 #### Types
 
-| Name                             | Description                                                       | Source                                                                                                               |
-| -------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `AgentConfig`                    | Agent configuration                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/agent.ts)                    |
-| `AgentControllerConfig`          | Run-scoped controller policy.                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `AgentControllerHandle`          | Run-scoped command surface without transport lifecycle authority. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `AgentControllerRegistration`    | Opaque ownership token for one run publisher generation.          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `AgentControllerRunRegistration` | Opaque ownership token for one run controller generation.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `ApprovalRequestEvent`           | Approval request event (sent to client when tool needs approval)  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `BidirectionalPublisher`         | Bidirectional publisher interface (WebSocket)                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `CancelCommand`                  | Cancel the running agent                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `CancelledEvent`                 | Cancelled event                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEvent`                | Union of all event types                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEventBase`            | Base event interface                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEventHandler`         | Event subscriber callback                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEventPublisher`       | Event publisher interface for streaming events                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEventSubscriber`      | Event subscriber interface for receiving events                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeEventType`            | Event types for streaming Claude Code execution                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeMode`                 | Tool modes for Claude Code agent                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeResult`               | Final result from agent execution                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClaudeCodeToolInput`            | Input schema type for claude-code workflow tools                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClientCommand`                  | Union of all client commands                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClientCommandHandler`           |                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ClientCommandType`              | Client command types for WebSocket communication                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `CompleteEvent`                  | Complete event (agent finished)                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ErrorEvent`                     | Error event                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `FileChange`                     | File change tracking                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
-| `InputCommand`                   | Send user input to the agent                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `InputRequestEvent`              | Input request event (sent to client when agent needs user input)  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `IterationCompleteEvent`         | Iteration complete event                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `IterationStartEvent`            | Iteration start event                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `PingCommand`                    | Keepalive ping                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `PongEvent`                      | Pong response to ping                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `RedisEventPublisherConfig`      | Redis Pub/Sub publisher configuration.                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
-| `TextCompleteEvent`              | Text complete event                                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `TextDeltaEvent`                 | Text delta event (streaming text chunk)                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ThinkingCompleteEvent`          | Thinking complete event                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ThinkingDeltaEvent`             | Thinking delta event                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ThinkingStartEvent`             | Thinking start event (extended thinking)                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ToolApprovalConfig`             | Tool approval configuration                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ToolCallCompleteEvent`          | Tool call complete event                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ToolCallInputEvent`             | Tool call input delta (streaming input JSON)                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ToolCallStartEvent`             | Tool call start event                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `ToolResultEvent`                | Tool result event                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
-| `UploadResult`                   | Upload result                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
-| `WebSocketHandlerConfig`         | Configuration for a registry-owned WebSocket upgrade handler.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `WebSocketPublisherConfig`       | WebSocket publisher configuration                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
-| `WorkspaceConfig`                | Workspace configuration                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
-| `WorkspaceSyncResult`            | Workspace sync result                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
+| Name                             | Description                                                                      | Source                                                                                                               |
+| -------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `AgentConfig`                    | Agent configuration                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/agent.ts)                    |
+| `AgentControllerConfig`          | Run-scoped controller policy.                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `AgentControllerHandle`          | Run-scoped command surface without transport lifecycle authority.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `AgentControllerRegistration`    | Opaque ownership token for one run publisher generation.                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `AgentControllerRunRegistration` | Opaque ownership token for one run controller generation.                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `ApprovalRequestEvent`           | Approval request event (sent to client when tool needs approval)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ApproveCommand`                 | Approve a pending tool call                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `BidirectionalPublisher`         | Bidirectional publisher interface (WebSocket)                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `CancelCommand`                  | Cancel the running agent                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `CancelledEvent`                 | Cancelled event                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEvent`                | Union of all event types                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventBase`            | Base event interface                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventBaseExtended`    | Base interface for extended events (bidirectional communication)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventExtended`        | Extended event union including bidirectional events                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventHandler`         | Event subscriber callback                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventPublisher`       | Event publisher interface for streaming events                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventSubscriber`      | Event subscriber interface for receiving events                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventType`            | Event types for streaming Claude Code execution                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeEventTypeExtended`    | Extended event type including bidirectional events                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeMode`                 | Tool modes for Claude Code agent                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeResult`               | Final result from agent execution                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClaudeCodeToolInput`            | Input schema type for claude-code workflow tools                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClientCommand`                  | Union of all client commands                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClientCommandDisposition`       | Handler for client commands                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClientCommandHandler`           |                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClientCommandObserver`          | Passive command observer. Its completion never controls command acknowledgement. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ClientCommandType`              | Client command types for WebSocket communication                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `CommandAckEvent`                | Acknowledges the semantic disposition of a keyed client command.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `CompleteEvent`                  | Complete event (agent finished)                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ErrorEvent`                     | Error event                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `FileChange`                     | File change tracking                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
+| `InputCommand`                   | Send user input to the agent                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `InputRequestEvent`              | Input request event (sent to client when agent needs user input)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `IterationCompleteEvent`         | Iteration complete event                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `IterationStartEvent`            | Iteration start event                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `PingCommand`                    | Keepalive ping                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `PongEvent`                      | Pong response to ping                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `RedisEventPublisherConfig`      | Redis Pub/Sub publisher configuration.                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/extensions/distributed/redis-runtime-provider.ts) |
+| `RejectCommand`                  | Reject a pending tool call                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `TextCompleteEvent`              | Text complete event                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `TextDeltaEvent`                 | Text delta event (streaming text chunk)                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ThinkingCompleteEvent`          | Thinking complete event                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ThinkingDeltaEvent`             | Thinking delta event                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ThinkingStartEvent`             | Thinking start event (extended thinking)                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ToolApprovalConfig`             | Tool approval configuration                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ToolCallCompleteEvent`          | Tool call complete event                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ToolCallInputEvent`             | Tool call input delta (streaming input JSON)                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ToolCallStartEvent`             | Tool call start event                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `ToolResultEvent`                | Tool result event                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts)                    |
+| `UploadResult`                   | Upload result                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
+| `WebSocketHandlerConfig`         | Configuration for a registry-owned WebSocket upgrade handler.                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `WebSocketPublisherConfig`       | WebSocket publisher configuration                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/websocket-publisher.ts)      |
+| `WorkspaceConfig`                | Workspace configuration                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
+| `WorkspaceSyncResult`            | Workspace sync result                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/workspace-sync.ts)           |
 
 #### Constants
 
@@ -395,6 +429,8 @@ import {
 | `refactorTool`   | Refactoring tool (code mode)                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/tool.ts) |
 
 ### `veryfront/workflow/claude-code/react`
+
+**Beta:** this import path can change in a minor release.
 
 React hooks for Claude Code streaming
 
@@ -426,135 +462,9 @@ import {
 | `UseClaudeCodeWebSocketOptions` | Options for useClaudeCodeWebSocket hook | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/react/use-claude-code-websocket.ts) |
 | `UseClaudeCodeWebSocketState`   | State for Claude Code WebSocket         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/react/use-claude-code-websocket.ts) |
 
-### `veryfront/workflow/claude-code/types`
-
-Claude Agent SDK Integration Types Type definitions for the Claude Agent SDK workflow tools.
-
-```ts
-import {
-  MAX_CLAUDE_CODE_WIRE_ARRAY_ITEMS,
-  MAX_CLAUDE_CODE_WIRE_FIELD_LENGTH,
-  MAX_CLAUDE_CODE_WIRE_IDENTIFIER_LENGTH,
-} from "veryfront/workflow/claude-code/types";
-```
-
-#### Components
-
-| Name                                     | Description                                            | Source                                                                                            |
-| ---------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `MAX_CLAUDE_CODE_WIRE_ARRAY_ITEMS`       | Maximum array entries in structured wire data.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_FIELD_LENGTH`      | Maximum UTF-16 length of one non-identity wire field.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_IDENTIFIER_LENGTH` | Maximum UTF-16 length of a wire identity.              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_JSON_DEPTH`        | Maximum nesting depth in structured wire data.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_JSON_NODES`        | Maximum aggregate nodes in structured wire data.       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_KEY_LENGTH`        | Maximum UTF-16 length of a structured wire object key. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_MESSAGE_BYTES`     | Maximum encoded size of one Claude Code wire message.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `MAX_CLAUDE_CODE_WIRE_OBJECT_FIELDS`     | Maximum own fields on one structured wire object.      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-
-#### Types
-
-| Name                          | Description                                                                      | Source                                                                                            |
-| ----------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `ApprovalRequestEvent`        | Approval request event (sent to client when tool needs approval)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ApproveCommand`              | Approve a pending tool call                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `BidirectionalPublisher`      | Bidirectional publisher interface (WebSocket)                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `CancelCommand`               | Cancel the running agent                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `CancelledEvent`              | Cancelled event                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEvent`             | Union of all event types                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventBase`         | Base event interface                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventBaseExtended` | Base interface for extended events (bidirectional communication)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventExtended`     | Extended event union including bidirectional events                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventHandler`      | Event subscriber callback                                                        | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventPublisher`    | Event publisher interface for streaming events                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventSubscriber`   | Event subscriber interface for receiving events                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventType`         | Event types for streaming Claude Code execution                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeEventTypeExtended` | Extended event type including bidirectional events                               | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeMode`              | Tool modes for Claude Code agent                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeResult`            | Final result from agent execution                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClaudeCodeToolInput`         | Input schema type for claude-code workflow tools                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClientCommand`               | Union of all client commands                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClientCommandDisposition`    | Handler for client commands                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClientCommandHandler`        |                                                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClientCommandObserver`       | Passive command observer. Its completion never controls command acknowledgement. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ClientCommandType`           | Client command types for WebSocket communication                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `CommandAckEvent`             | Acknowledges the semantic disposition of a keyed client command.                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `CompleteEvent`               | Complete event (agent finished)                                                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ErrorEvent`                  | Error event                                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `FileChange`                  | File change from workspace operations                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `InputCommand`                | Send user input to the agent                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `InputRequestEvent`           | Input request event (sent to client when agent needs user input)                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `IterationCompleteEvent`      | Iteration complete event                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `IterationStartEvent`         | Iteration start event                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `PingCommand`                 | Keepalive ping                                                                   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `PongEvent`                   | Pong response to ping                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `RejectCommand`               | Reject a pending tool call                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `TextCompleteEvent`           | Text complete event                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `TextDeltaEvent`              | Text delta event (streaming text chunk)                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ThinkingCompleteEvent`       | Thinking complete event                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ThinkingDeltaEvent`          | Thinking delta event                                                             | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ThinkingStartEvent`          | Thinking start event (extended thinking)                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ToolApprovalConfig`          | Tool approval configuration                                                      | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ToolCallCompleteEvent`       | Tool call complete event                                                         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ToolCallInputEvent`          | Tool call input delta (streaming input JSON)                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ToolCallStartEvent`          | Tool call start event                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-| `ToolResultEvent`             | Tool result event                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/claude-code/types.ts) |
-
-### `veryfront/workflow/discovery`
-
-Workflow Discovery Module Provides utilities for discovering workflow definitions from user code.
-
-```ts
-import {
-  createWorkflowRegistry,
-  discoverWorkflows,
-  findWorkflowById,
-} from "veryfront/workflow/discovery";
-```
-
-#### Functions
-
-| Name                     | Description                                          | Source                                                                                                       |
-| ------------------------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `createWorkflowRegistry` | Create a workflow registry from discovered workflows | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `discoverWorkflows`      | Discover all workflows in a project                  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `findWorkflowById`       | Find a specific workflow by ID                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-
-#### Types
-
-| Name                       | Description                    | Source                                                                                                       |
-| -------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `DiscoveredWorkflow`       | Discovered workflow info       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `WorkflowDiscoveryOptions` | Options for workflow discovery | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-| `WorkflowDiscoveryResult`  | Result of workflow discovery   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/discovery/workflow-discovery.ts) |
-
-### `veryfront/workflow/registry`
-
-```ts
-import { getAllWorkflowIds, getWorkflow, registerWorkflow } from "veryfront/workflow/registry";
-```
-
-#### Functions
-
-| Name                | Description                                                  | Source                                                                                   |
-| ------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `getAllWorkflowIds` | List registered workflow IDs for the current project scope.  | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-| `getWorkflow`       | Get metadata for a registered workflow by ID.                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-| `registerWorkflow`  | Register a workflow definition in the current project scope. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-
-#### Types
-
-| Name               | Description                                           | Source                                                                                   |
-| ------------------ | ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `NodeInfo`         | Metadata for one node in a registered workflow graph. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-| `WorkflowMetadata` | Public metadata captured for a registered workflow.   | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-
-#### Constants
-
-| Name               | Description                                                    | Source                                                                                   |
-| ------------------ | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `workflowRegistry` | Project-scoped registry for workflow metadata and definitions. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/workflow/registry.ts) |
-
 ### `veryfront/workflow/worker`
+
+**Beta:** this import path can change in a minor release.
 
 Workflow worker module Provides distributed workflow execution support. Two execution profiles are available: 1. **WorkflowWorker** - In-process polling worker - Polls for stalled workflows and resumes them - Good for trusted code or single-tenant deployments - Simple setup, lower overhead 2. **WorkflowRunManager + ProcessRunExecutor** - Local process execution - Spawns child processes for each workflow - Good for local development without K8s/Docker A workflow run can be backed by a run executor without introducing another user-visible execution type.
 

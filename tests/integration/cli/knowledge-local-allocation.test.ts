@@ -7,8 +7,8 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { dirname, join, normalize } from "veryfront/platform/path";
-import { computeHash, computeHashBytes } from "veryfront/utils";
+import { dirname, join, normalize } from "veryfront/internal/platform/path";
+import { computeHash, computeHashBytes } from "veryfront/internal/utils";
 import { inspectOkfDocument } from "veryfront/knowledge";
 import {
   ingestResolvedSources,

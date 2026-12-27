@@ -1,9 +1,9 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import * as utils from "veryfront/utils";
+import * as utils from "veryfront/internal/utils";
 
-describe("veryfront/utils public export surface", () => {
+describe("veryfront/internal/utils export surface", () => {
   it("exposes shared environment boolean parsing", () => {
     assertEquals(typeof utils.isTruthyEnvValue, "function");
   });

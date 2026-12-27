@@ -10,7 +10,10 @@ import { afterAll, beforeAll, describe, it } from "#veryfront/testing/bdd";
 import { join } from "#veryfront/compat/path";
 import { mkdir, remove, writeTextFile } from "#veryfront/testing/deno-compat";
 
-import { withTestContext } from "../_helpers/context.ts";
+import { runtime } from "#veryfront/platform/adapters/detect.ts";
+import { type DevServerHandler, startDevServer } from "../../src/server/dev-server.ts";
+import { waitForServerReady } from "../_helpers/server.ts";
+import { type TestContext, withTestContext } from "../_helpers/context.ts";
 import { cleanupBundler } from "../../src/rendering/cleanup.ts";
 import { createTestDenoConfig } from "../_helpers/import-maps.ts";
 
@@ -18,16 +21,34 @@ async function writeDenoConfig(projectDir: string): Promise<void> {
   await writeTextFile(join(projectDir, "deno.json"), createTestDenoConfig());
 }
 
-async function startServer(context: {
-  allocatePort: () => Promise<number>;
-  startDevServer: (opts: { port: number; enableHMR: boolean }) => Promise<{ port?: number }>;
-}): Promise<{ port: number }> {
-  const port = await context.allocatePort();
-  const server = await context.startDevServer({ port, enableHMR: false });
-  if (server.port === undefined) {
-    throw new Error("Dev server did not expose a port");
-  }
-  return { port: server.port };
+async function startServer(context: TestContext): Promise<{ port: number }> {
+  // Keep the socket bound while the dev server discovers routes. A port probe
+  // would release it for another worker before the server could listen.
+  const adapter = await runtime.get();
+  let handler: DevServerHandler = () => Promise.resolve(new Response(null, { status: 503 }));
+  const listener = await adapter.serve(
+    (request, peer?: unknown) => handler(request, peer),
+    { hostname: "127.0.0.1", port: 0, nodeWebSocketServerProvider: null },
+  );
+  context.addCleanup(() => listener.stop());
+
+  const { port } = listener.addr;
+  const server = await startDevServer({
+    projectDir: context.projectDir,
+    defaultProjectSlug: context.projectId,
+    defaultProjectId: context.projectId,
+    port,
+    handlerOnly: true,
+    enableHMR: false,
+  });
+  context.addCleanup(() => server.stop());
+  handler = server.handler;
+  await waitForServerReady({
+    ready: server.ready,
+    addr: listener.addr,
+    stop: () => listener.stop(),
+  });
+  return { port };
 }
 
 const rootLayout =

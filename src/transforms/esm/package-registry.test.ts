@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
+import { ReactPackageIdentityError } from "#veryfront/platform/compat/react-paths.ts";
 import { hashString } from "#veryfront/cache/hash.ts";
 import { DEPENDENCY_PINNING_ENV_FLAG } from "../../release-assets/constants.ts";
 import {
@@ -26,6 +27,7 @@ import {
   resolveDependencyPinningSnapshot,
   resolveDependencyWritebackTarget,
   resolveProjectPackageVersions,
+  resolveProjectReactDeclaration,
   resolveProjectReactVersion,
   resolveRequestedDependencyPinningSnapshot,
   stripSemverRange,
@@ -482,7 +484,10 @@ describe("package-registry adapter-backed snapshot sources", () => {
       cacheNamespace,
       config,
       fs: {
-        readFile: () => Promise.resolve(state.content),
+        readFile: (path) =>
+          path.endsWith("/package.json")
+            ? Promise.resolve(state.content)
+            : Promise.reject(Object.assign(new Error("absent"), { code: "ENOENT" })),
         stat: () =>
           Promise.resolve({
             size: state.content.length,
@@ -794,6 +799,29 @@ describe("readProjectDependencyVersions: flag-gated dependency materialization",
 
     assertEquals(result.dependencies?.["lodash"], "4.17.21");
     assertEquals(getProjectDependenciesSync(tmpDir)?.["lodash"], "4.17.21");
+  });
+
+  it("captures lock-only updates under distinct keys without changing the manifest", async () => {
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
+    const lockPath = `${tmpDir}/veryfront.dependencies.lock`;
+    const writeLock = (version: string) =>
+      Deno.writeTextFile(
+        lockPath,
+        JSON.stringify({
+          version: 1,
+          pins: { react: { declared: "^18.3.1", version } },
+        }),
+      );
+    await writeLock("18.3.1");
+    const original = await getDependencyPinningSnapshot(tmpDir);
+    assertEquals(original.dependencies?.react, "18.3.1");
+    await writeLock("18.3.2");
+    const next = await getDependencyPinningSnapshot(tmpDir);
+    assertEquals(next.dependencies?.react, "18.3.2");
+    assertEquals(next.cacheKey === original.cacheKey, false);
+    assertEquals(getProjectDependenciesSync(tmpDir, original.cacheKey)?.react, "18.3.1");
+    await Deno.remove(lockPath);
+    assertEquals((await getDependencyPinningSnapshot(tmpDir)).dependencies?.react, "^18.3.1");
   });
 
   it("coalesces concurrent package.json refreshes", async () => {
@@ -1313,5 +1341,228 @@ describe("getDependencyPinningSnapshot cohort gating", () => {
       projectId: "project-abc",
     });
     assertEquals(snapshot.cacheKey, "off");
+  });
+});
+
+describe("package-registry dependency lockfile pins", () => {
+  let originalFlag: string | undefined;
+
+  beforeEach(() => {
+    originalFlag = getHostEnv(DEPENDENCY_PINNING_ENV_FLAG);
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "1");
+    clearReactVersionCache();
+  });
+
+  afterEach(() => {
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, originalFlag ?? "");
+    clearReactVersionCache();
+  });
+
+  function lockedSource(
+    cacheNamespace: string,
+    manifest: Record<string, unknown>,
+    lockfile: Record<string, unknown> | undefined,
+    reads: { lockfile: number } = { lockfile: 0 },
+  ): { source: DependencyPinningSource; reads: { lockfile: number } } {
+    const content = JSON.stringify(manifest);
+    return {
+      reads,
+      source: {
+        projectDir: "/shared/locked-project",
+        cacheNamespace,
+        fs: {
+          readFile: (path: string) => {
+            if (path.endsWith("/package.json")) return Promise.resolve(content);
+            reads.lockfile += 1;
+            if (!lockfile) {
+              return Promise.reject(
+                Object.assign(new Error(`no such file or directory: ${path}`), {
+                  code: "ENOENT",
+                }),
+              );
+            }
+            return Promise.resolve(JSON.stringify(lockfile));
+          },
+          stat: () =>
+            Promise.resolve({
+              size: content.length,
+              isFile: true,
+              isDirectory: false,
+              isSymlink: false,
+              mtime: new Date(3_000),
+            }),
+        },
+      },
+    };
+  }
+
+  const reactManifest = { dependencies: { react: "^18.0.0", veryfront: "^1.0.0" } };
+  const reactLock = {
+    version: 1,
+    pins: {
+      react: { declared: "^18.0.0", version: "18.2.0" },
+      veryfront: { declared: "^1.0.0", version: "1.2.3" },
+    },
+  };
+
+  for (const name of ["react", "react-dom"]) {
+    for (const declared of ["npm:other-react@18.2.0", "file:./local-react"]) {
+      it(`rejects ${name} from ${declared} even with a matching pin`, async () => {
+        const { source } = lockedSource(
+          "unsupported-peer",
+          { dependencies: { [name]: declared } },
+          { version: 1, pins: { [name]: { declared, version: "18.2.0" } } },
+        );
+        await assertRejects(() => getDependencyPinningSnapshot(source), ReactPackageIdentityError);
+        assertEquals(getProjectDependenciesSync(source), undefined);
+      });
+    }
+  }
+
+  it("keeps authored metadata separate from pins at unchanged manifest mtime", async () => {
+    const { source } = lockedSource("authored", reactManifest, reactLock);
+    const options = { projectDir: source.projectDir, dependencyPinningSource: source };
+    const snapshot = await getDependencyPinningSnapshot(source);
+    assertEquals(snapshot.dependencies?.react, "18.2.0");
+    assertEquals(await resolveProjectReactDeclaration(options), "^18.0.0");
+    assertEquals(getProjectDependenciesSync(source)?.react, "18.2.0");
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "");
+    assertEquals((await readProjectDependencyVersions(source)).veryfront, "1.0.0");
+    assertEquals(getProjectDependenciesSync(source), undefined);
+    assertEquals(getProjectDependenciesSync(source, snapshot.cacheKey)?.react, "18.2.0");
+  });
+
+  it("excludes out-of-cohort projects from both version lookups", async () => {
+    const percent = "VERYFRONT_DEPENDENCY_PINNING_ROLLOUT_PERCENT";
+    const saved = getHostEnv(percent);
+    setEnv(percent, "0");
+    try {
+      const { source, reads } = lockedSource("excluded", reactManifest, reactLock);
+      const options = { projectDir: source.projectDir, dependencyPinningSource: source };
+      assertEquals((await getDependencyPinningSnapshot(source)).cacheKey, "off");
+      assertEquals((await resolveProjectPackageVersions(options)).veryfront, "1.0.0");
+      assertEquals(await resolveProjectReactVersion(options), "18.0.0");
+      assertEquals(reads.lockfile, 0);
+    } finally {
+      if (saved === undefined) deleteEnv(percent);
+      else setEnv(percent, saved);
+    }
+  });
+
+  it("respects the captured off decision even during a rollout change", async () => {
+    const { source, reads } = lockedSource("captured-off", reactManifest, reactLock);
+    const options = {
+      projectDir: source.projectDir,
+      dependencyPinningSource: source,
+      dependencyPinningCacheKey: "off",
+    };
+    assertEquals((await resolveProjectPackageVersions(options)).veryfront, "1.0.0");
+    assertEquals(await resolveProjectReactVersion(options), "18.0.0");
+    assertEquals(reads.lockfile, 0);
+  });
+
+  it("uses an adapter's exact path even if a module-style read would return a sibling", async () => {
+    const { source, reads } = lockedSource("optional", reactManifest, reactLock);
+    const exact: string[] = [];
+    const fs = {
+      ...source.fs!,
+      readOptionalTextFile: (path: string) => {
+        exact.push(path);
+        return Promise.reject(Object.assign(new Error("absent"), { status: 404 }));
+      },
+    };
+    const snapshot = await getDependencyPinningSnapshot({ ...source, fs });
+    assertEquals(snapshot.dependencies?.react, "^18.0.0");
+    assertEquals(exact, [source.projectDir + "/veryfront.dependencies.lock"]);
+    assertEquals(reads.lockfile, 0);
+  });
+
+  it("invalidates current pins and returns unknown when the lock read fails", async () => {
+    const { source } = lockedSource("transient", reactManifest, reactLock);
+    const snapshot = await getDependencyPinningSnapshot(source);
+    assertEquals(snapshot.dependencies?.react, "18.2.0");
+    const fs = {
+      ...source.fs!,
+      readFile: (path: string) =>
+        path.endsWith(".lock")
+          ? Promise.reject(Object.assign(new Error("unavailable"), { status: 503 }))
+          : source.fs!.readFile(path),
+    };
+    assertEquals((await getDependencyPinningSnapshot({ ...source, fs })).cacheKey, "on:unknown");
+    assertEquals(getProjectDependenciesSync(source), undefined);
+  });
+
+  it("does not revive a removed dependency or pin an edited range", async () => {
+    const { source } = lockedSource("changed", { dependencies: { react: "^19.0.0" } }, reactLock);
+    const snapshot = await getDependencyPinningSnapshot(source);
+    assertEquals(snapshot.dependencies?.react, "^19.0.0");
+    assertEquals(snapshot.dependencies?.veryfront, undefined);
+  });
+
+  it("retains pins for undeclared imports in projects without a manifest", async () => {
+    const { source } = lockedSource("no-manifest", {}, {
+      version: 1,
+      pins: { clsx: { declared: null, version: "2.1.1" } },
+    });
+    const fs = {
+      ...source.fs!,
+      stat: () => Promise.reject(Object.assign(new Error("absent"), { code: "ENOENT" })),
+    };
+    const snapshot = await getDependencyPinningSnapshot({ ...source, fs });
+    assertEquals(snapshot.dependencies?.clsx, "2.1.1");
+    assertEquals(getProjectDependenciesSync(source)?.clsx, "2.1.1");
+  });
+
+  it("pins a project whose package.json declares no pins", async () => {
+    const { source } = lockedSource(
+      "lockfile-ranges",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 1, pins: { clsx: { declared: "^2.1.0", version: "2.1.1" } } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "2.1.1");
+    assertEquals(getProjectDependenciesSync(source)?.clsx, "2.1.1");
+  });
+
+  it("keeps an exact declaration the developer wrote in package.json", async () => {
+    const { source } = lockedSource(
+      "lockfile-exact-declaration",
+      { dependencies: { clsx: "2.0.0" } },
+      { version: 1, pins: { clsx: { declared: "^2.1.0", version: "2.1.1" } } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "2.0.0");
+  });
+
+  it("reads the manifest when the project has no lockfile", async () => {
+    const { source } = lockedSource(
+      "lockfile-absent",
+      { dependencies: { clsx: "^2.1.0" } },
+      undefined,
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "^2.1.0");
+  });
+
+  it("falls back to the manifest rather than failing on a malformed lockfile", async () => {
+    const { source } = lockedSource(
+      "lockfile-malformed",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 7, pins: { clsx: { declared: "^2.1.0", version: "2.1.1" } } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencies?.clsx, "^2.1.0");
+  });
+
+  it("does not read the lockfile while dependency pinning is off", async () => {
+    setEnv(DEPENDENCY_PINNING_ENV_FLAG, "");
+    const { source, reads } = lockedSource(
+      "lockfile-flag-off",
+      { dependencies: { clsx: "^2.1.0" } },
+      { version: 1, pins: { clsx: { declared: "^2.1.0", version: "2.1.1" } } },
+    );
+
+    assertEquals((await readProjectDependencyVersions(source)).dependencyState, "verified");
+    assertEquals(reads.lockfile, 0);
   });
 });

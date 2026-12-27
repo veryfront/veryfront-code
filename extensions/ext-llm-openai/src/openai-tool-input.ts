@@ -2,7 +2,7 @@ import {
   reserveStreamRetention,
   type StreamRetentionBudget,
   type StreamRetentionLimits,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 
 export const MAX_OPENAI_STREAM_TOOL_ARGUMENT_BYTES = 1_048_576;
 /** Zero-byte argument fragments accepted per tool call; see {@link appendOpenAIStreamToolArgument}. */

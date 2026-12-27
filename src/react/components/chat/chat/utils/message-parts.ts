@@ -1,3 +1,4 @@
+import { withToolApprovals } from "./tool-approval.ts";
 /**
  * Message Parts Utilities
  * @module react/components/chat/utils/message-parts
@@ -126,7 +127,7 @@ export function groupPartsInOrder(parts: ChatMessagePart[]): PartGroup[] {
     textBuffer = "";
   }
 
-  for (const part of parts) {
+  for (const part of withToolApprovals(parts)) {
     if (part.type === "text") {
       textBuffer += part.text;
       continue;

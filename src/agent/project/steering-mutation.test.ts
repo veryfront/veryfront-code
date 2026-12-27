@@ -264,3 +264,49 @@ Deno.test("isSuccessfulProjectSteeringMutationResult never invokes accessors", (
   assertEquals(isSuccessfulProjectSteeringMutationResult(result), false);
   assertEquals(accessorCalls, 0);
 });
+
+Deno.test("getProjectSteeringMutation reads the current file tool inputs", () => {
+  const active = { activeProjectId: "project-1", activeBranchId: "branch-1" };
+  const changed = { instructionsChanged: true, skillsChanged: false };
+  for (const toolName of ["update_file", "delete_file"]) {
+    assertEquals(
+      getProjectSteeringMutation({
+        toolName,
+        toolInput: { project_reference: "project-1", branch: "branch-1", file_path: "AGENTS.md" },
+        ...active,
+      }),
+      changed,
+      toolName,
+    );
+  }
+  assertEquals(
+    getProjectSteeringMutation({
+      toolName: "move_file",
+      toolInput: {
+        project_reference: "project-1",
+        branch: "branch-1",
+        file_path: "AGENTS.md",
+        destination_path: "docs/old.md",
+      },
+      ...active,
+    }),
+    changed,
+  );
+  assertEquals(
+    getProjectSteeringMutation({
+      toolName: "update_file",
+      toolInput: { project_reference: "project-1", branch: "main", file_path: "AGENTS.md" },
+      activeProjectId: "project-1",
+      activeBranchId: null,
+    }),
+    changed,
+  );
+  assertEquals(
+    getProjectSteeringMutation({
+      toolName: "update_file",
+      toolInput: { project_reference: "project-1", branch: "branch-2", file_path: "AGENTS.md" },
+      ...active,
+    }),
+    { instructionsChanged: false, skillsChanged: false },
+  );
+});

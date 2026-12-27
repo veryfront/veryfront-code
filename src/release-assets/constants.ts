@@ -78,6 +78,17 @@ export const RELEASE_ASSET_MANIFEST_ENV_FLAG = "VERYFRONT_RELEASE_ASSET_MANIFEST
 export const RELEASE_ASSET_DEPENDENCY_IMPORT_MAP_ENV_FLAG =
   "VERYFRONT_RELEASE_ASSET_DEPENDENCY_IMPORT_MAP";
 
+/**
+ * Env flag that makes hosted release asset builds vendor dependencies into
+ * immutable content-addressed assets (default OFF). Independent of the consumer
+ * flag above and of dependency pinning.
+ */
+export const RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING_ENV_FLAG =
+  "VERYFRONT_RELEASE_ASSET_HOSTED_DEPENDENCY_VENDORING";
+
+/** Extension contract that supplies the hosted HTTP dependency vendor. */
+export const RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT = "ReleaseAssetHttpDependencyVendor";
+
 /** Env flag that enables dependency version pinning for bare npm imports (default OFF). */
 export const DEPENDENCY_PINNING_ENV_FLAG = "VERYFRONT_DEPENDENCY_PINNING";
 

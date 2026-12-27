@@ -133,6 +133,18 @@ export type { TerminalRunRetentionOptions, TerminalRunRetentionResult } from "./
 
 export { MemoryBackend } from "./backends/memory.ts";
 
+// =============================================================================
+// Tool approvals on a workflow store
+// =============================================================================
+export { createWorkflowApprovalGate } from "./tool-approval-gate.ts";
+export type {
+  PendingWorkflowToolApproval,
+  WorkflowApprovalGate,
+  WorkflowApprovalGateOptions,
+  WorkflowToolApprovalCall,
+  WorkflowToolApprovalDecision,
+} from "./tool-approval-gate.ts";
+
 export { RedisBackend } from "./backends/redis.ts";
 export type { RedisAdapter, RedisBackendConfig } from "./backends/redis.ts";
 
@@ -143,8 +155,13 @@ export type { RedisAdapter, RedisBackendConfig } from "./backends/redis.ts";
 // the keys the executor writes into `run.nodeStates`, including composite
 // children, so a project can join metadata to run state to build its own view.
 // =============================================================================
-export { getAllWorkflowIds, getWorkflow, workflowRegistry } from "./registry.ts";
-export type { NodeInfo, WorkflowMetadata } from "./registry.ts";
+export {
+  getAllWorkflowIds,
+  getWorkflow,
+  registerWorkflow,
+  workflowRegistry,
+} from "./registry-public.ts";
+export type { NodeInfo, WorkflowMetadata } from "./registry-public.ts";
 
 // =============================================================================
 // Client API
@@ -185,6 +202,7 @@ export {
   WorkflowExecutor,
   type WorkflowExecutorConfig,
   type WorkflowHandle,
+  type WorkflowStartOptions,
 } from "./executor/workflow-executor.ts";
 export { getWorkflowTenant } from "./executor/step-executor.ts";
 

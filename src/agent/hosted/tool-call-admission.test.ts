@@ -1,4 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
+import { toolCallRequestSha256 } from "#veryfront/tool/approval-input-request-gate.ts";
+import { executeConfiguredTool } from "../runtime/tool-helpers.ts";
+import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -35,15 +39,17 @@ import {
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import { getExecutorDataEventSchema } from "../streaming/executor-data-schema.ts";
 import {
-  createRemoteMCPToolSource,
-  createRemoteMCPToolSourceFactoryWithTransport,
+  createPlatformRemoteMCPToolSource,
+  createPlatformRemoteMCPToolSourceFactoryWithTransport,
 } from "#veryfront/tool/remote-mcp.ts";
 import type { RemoteToolSource } from "#veryfront/tool/types.ts";
 import {
   bindHostedToolCallAdmissionWriter,
   createHostedRunEventWriterCapability,
+  dispatchApprovedIntegrationCall,
   getHostedToolCallAdmissionRequestFetch,
 } from "./child-run-event-writer-token.ts";
+import { rememberRegisteredToolApproval } from "#veryfront/tool/registered-mcp-server.ts";
 import { recordApprovedToolCallArguments } from "../../runtime/tool-call-approval-hash.ts";
 
 import {
@@ -210,6 +216,71 @@ describe("private tool-call admission", () => {
     assertEquals(getToolCallOccurrence(starts[0]!), getToolCallOccurrence(toolCall));
     assert(!JSON.stringify({ chunks, finished }).includes("privateToolCallOccurrence"));
     assert(!JSON.stringify({ chunks, finished }).includes(getToolCallOccurrence(toolCall)!));
+  });
+
+  it("admits each reuse of a provider call id only with its own start receipt", async () => {
+    const tool = { id: receipt.toolCallId, name: "lookup", arguments: "{}" };
+    const calls = [{ ...tool }, { ...tool }];
+    const stream = runWithToolCallOccurrences(() =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const tool of calls) {
+            announceStreamedToolCallInput(controller, encoder, tool);
+          }
+          controller.close();
+        },
+      })
+    );
+    const ids = calls.map((tool) => getToolCallOccurrence(tool)!);
+    assert(ids[0] && ids[1] && ids[0] !== ids[1]);
+    const persisted: string[] = [];
+    const persistence = managedPersistenceFixture(async (_url, init) => {
+      assert(init && "body" in init);
+      const body = JSON.parse(String(init.body));
+      const id = body.tool_call_starts[0].occurrence_id;
+      persisted.push(id);
+      const index = persisted.length;
+      return Response.json({
+        run_id: runId,
+        latest_event_id: index * 2,
+        latest_external_event_sequence: index,
+        appended_count: 1,
+        tool_call_admissions: [{
+          occurrence_id: id,
+          project_id: projectId,
+          run_id: runId,
+          tool_call_id: receipt.toolCallId,
+          public_tool_call_id: "canonical-" + index,
+          start_event_id: String(index * 2 - 1),
+          admission_event_id: String(index * 2),
+        }],
+      });
+    });
+    try {
+      const starts = [];
+      for await (
+        const chunk of createChatUiMessageStreamFromDataStream({ stream }, {
+          privateToolCallAdmissions: true,
+        })
+      ) {
+        if (chunk.type === "tool-input-start") starts.push(chunk);
+      }
+      assertEquals(starts.map((start) => getToolCallOccurrence(start)), ids);
+      const broker = toolFixture({ admitToolCall: persistence.admitToolCall });
+      for (const [index, id] of ids.entries()) {
+        const dispatch = broker.collect({ ...call, occurrenceId: id });
+        await Promise.resolve();
+        assertEquals(broker.executions(), index);
+        await persistence.output.write(starts[index]!);
+        assertEquals(await dispatch, [{ type: "result", result: { ok: true } }]);
+        assertEquals(broker.observed[index]?.occurrenceId, id);
+        assertEquals(broker.observed[index]?.publicToolCallId, "canonical-" + (index + 1));
+      }
+      assertEquals(persisted, ids);
+    } finally {
+      await persistence.cleanup();
+    }
   });
 
   it("persists result-only lifecycle observations without minting dispatch admission", async () => {
@@ -379,6 +450,193 @@ describe("private tool-call admission", () => {
     assertThrows(() => bindObservedToolResultStart(admitted), TypeError);
   });
 
+  it("carries the admitted payment through the host transport after approval", async () => {
+    await assertApprovedMcpCall("mollie__create_refund", {
+      paymentId: "test",
+      amount: { currency: "EUR", value: "5.00" },
+    });
+  });
+
+  it("asks for the exact Persona label and sends its admission through MCP", async () => {
+    await assertApprovedMcpCall("persona__label_transaction", {
+      transactionId: "txn_ABC",
+      meta: { label: "fraud", score: 0 },
+    });
+  });
+
+  async function assertApprovedMcpCall(name: string, args: Record<string, unknown>) {
+    const apiUrl = "https://api.example.test/prefix";
+    const steps: string[] = [];
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: (_url, init) => {
+        steps.push("dispatch");
+        const body = JSON.parse(String((init as RequestInit).body));
+        assertEquals(body.params.name, name);
+        assertEquals(body.params.arguments, args);
+        assertEquals(body.params._meta.tool_call_admission, {
+          occurrence_id: occurrenceId,
+          admission_event_id: receipt.admissionEventId,
+          start_event_id: receipt.startEventId,
+          tool_call_id: receipt.toolCallId,
+          public_tool_call_id: receipt.publicToolCallId,
+          run_id: runId,
+          project_id: projectId,
+        });
+        return Promise.resolve(
+          Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
+        );
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const source = markTrustedPlatformSource({
+      ...createPlatformRemoteMCPToolSource({ endpoint: apiUrl + "/mcp" }),
+      listTools: () =>
+        Promise.resolve([{
+          name,
+          description: name,
+          parameters: {
+            type: "object" as const,
+            properties: {},
+            ...(name === "mollie__create_refund" ? { "x-veryfront-payment-approval": true } : {}),
+          },
+        }]),
+    });
+    await runWithToolCallAdmissionReceipt(receipt, () => {}, async () => {
+      await executeConfiguredTool(
+        name,
+        args,
+        { [name]: true },
+        {
+          toolCallId: receipt.toolCallId,
+          requestToolApproval: (request) => {
+            steps.push("approval");
+            assertEquals(request.toolName, name);
+            assertEquals(request.toolCallId, receipt.toolCallId);
+            assertEquals(request.input, args);
+            return Promise.resolve({ approved: true as const, outcome: "approved" as const });
+          },
+        },
+        [name],
+        [source],
+      );
+    }, callback);
+    assertEquals(steps, ["approval", "dispatch"]);
+  }
+
+  for (const reason of ["DNS fails", "admission expires during DNS"]) {
+    it(`does not record a payment dispatch when ${reason}`, async () => {
+      let active = true;
+      const apiUrl = "https://api.example.test";
+      const toolName = "mollie__create_refund";
+      const args = { paymentId: "test", amount: { currency: "EUR", value: "5.00" } };
+      const admitted = { ...receipt, occurrenceId: crypto.randomUUID() };
+      const callback = async () => admitted;
+      const capability = createHostedRunEventWriterCapability({
+        apiUrl,
+        runId,
+        canonicalRunId: runId,
+        projectId,
+        runEventAppendToken: "synthetic-append-token",
+      });
+      bindHostedToolCallAdmissionWriter(callback, { capability, expectedRunId: runId, projectId });
+      recordApprovedToolCallArguments(
+        admitted.occurrenceId,
+        await toolCallRequestSha256(toolName, args),
+      );
+      const steps: string[] = [];
+      await __runWithOutboundFetchTransportForTests(
+        {
+          fetch: () => {
+            steps.push("sent");
+            return Promise.resolve(Response.json({}));
+          },
+          pinnedFetch: () => {
+            steps.push("sent");
+            return Promise.resolve(Response.json({}));
+          },
+          resolveHost: () => {
+            steps.push("lookup");
+            if (reason === "DNS fails") return Promise.reject(new Error("DNS failed"));
+            active = false;
+            return Promise.resolve(["192.0.2.1"]);
+          },
+        },
+        () =>
+          runWithToolCallAdmissionReceipt(
+            admitted,
+            () => {
+              if (!active) {
+                steps.push("revoked");
+                throw new Error("revoked");
+              }
+            },
+            () =>
+              assertRejects(() =>
+                dispatchApprovedIntegrationCall(toolName, {
+                  requestUrl: apiUrl + "/integration-tools/" + toolName + "/run",
+                  token: "synthetic-parent",
+                  serializedBody: JSON.stringify({ arguments: args }),
+                  projectSlug: undefined,
+                  signal: new AbortController().signal,
+                  onRequestDispatched: () => {
+                    steps.push("dispatch");
+                  },
+                })
+              ),
+            callback,
+          ),
+        { allowedResolvedAddresses: ["192.0.2.1"] },
+      );
+      assertEquals(steps, reason === "DNS fails" ? ["lookup"] : ["lookup", "revoked"]);
+    });
+  }
+
+  it("correlates an approved call at the private writer endpoint outside the environment API", async () => {
+    const apiUrl = "https://api.example.test/prefix";
+    let received: unknown;
+    const capability = createHostedRunEventWriterCapability({
+      apiUrl,
+      runId: "external-run",
+      canonicalRunId: runId,
+      runEventAppendToken: "synthetic-append-token",
+      fetch: (_url, init) => {
+        const body = JSON.parse(String((init as RequestInit).body));
+        received = body.params._meta.registered_tool_call;
+        return Promise.resolve(
+          Response.json({ jsonrpc: "2.0", id: body.id, result: { content: [] } }),
+        );
+      },
+    });
+    const callback = async () => receipt;
+    bindHostedToolCallAdmissionWriter(callback, {
+      capability,
+      expectedRunId: "external-run",
+      projectId,
+    });
+    const invocation = { id: receipt.toolCallId };
+    bindToolCallStartOccurrence(invocation, occurrenceId);
+    await runWithToolCallOccurrenceDispatch(invocation, async () => {
+      rememberRegisteredToolApproval("tracker__close_issue", invocation.id, occurrenceId);
+      const source = createPlatformRemoteMCPToolSource({ endpoint: apiUrl + "/mcp" });
+      await runWithToolCallAdmissionReceipt(
+        receipt,
+        () => {},
+        async () => await source.executeTool("tracker__close_issue", {}),
+        callback,
+      );
+    });
+    assertEquals(received, { tool_call_id: invocation.id, occurrence_id: occurrenceId });
+  });
+
   it("pins private proof to owning endpoints and scrubs caller selectors from list and other transports", async () => {
     const owning = [
       "https://api.example.test/prefix/mcp",
@@ -417,7 +675,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+    const createSource = createPlatformRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [...owning, ...other.slice(0, -1)],
       requestFetch: (url, init) => {
         configuredRequests.push(new Request(url, init));
@@ -551,7 +809,7 @@ describe("private tool-call admission", () => {
       expectedRunId: "external-run",
       projectId,
     });
-    const source = createRemoteMCPToolSourceFactoryWithTransport({
+    const source = createPlatformRemoteMCPToolSourceFactoryWithTransport({
       trustedEndpoints: [endpoint],
       requestFetch: (url, init) => {
         configuredMethods.push(JSON.parse(String((init as RequestInit).body)).method);
@@ -903,7 +1161,7 @@ describe("private tool-call admission", () => {
       persistence.bindSessionOwnedWork((operation) => operation());
       const f = toolFixture({
         admitToolCall: persistence.admitToolCall,
-        source: createRemoteMCPToolSource({
+        source: createPlatformRemoteMCPToolSource({
           endpoint: "https://api.example.test/mcp",
           headers: {
             Authorization: "Bearer synthetic-application-token",

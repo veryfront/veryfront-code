@@ -8,14 +8,14 @@ Add repetition to a [working workflow](./workflows.md) when a task must retry a 
 
 ## Loops
 
-Repeat steps based on conditions:
+Repeat steps based on conditions. The `reviewer` agent in this example declares an `outputSchema` with a numeric `score`; its structured result is in `data`. The `statusChecker` tool returns `{ done: boolean }`:
 
 ```ts
 import { delay, doWhile, loop, map, step, times } from "veryfront/workflow";
 
 // Repeat while condition is true
 loop("refine", {
-  while: (ctx) => ((ctx.review as { score?: number } | undefined)?.score ?? 0) < 0.9,
+  while: (ctx) => ((ctx["refine/review"] as { data?: { score?: number } } | undefined)?.data?.score ?? 0) < 0.9,
   steps: [
     step("rewrite", { agent: "writer" }),
     step("review", { agent: "reviewer" }),
@@ -24,7 +24,7 @@ loop("refine", {
 
 // Execute once, then repeat until the condition is true
 doWhile("poll", {
-  until: (ctx) => Boolean((ctx.check as { done?: boolean } | undefined)?.done),
+  until: (ctx) => Boolean((ctx["poll/check"] as { done?: boolean } | undefined)?.done),
   steps: [
     step("check", { tool: "statusChecker" }),
     delay("wait", "5s"),
@@ -44,7 +44,7 @@ map("process", {
 ```
 
 `loop` checks the condition before each iteration. `doWhile` runs the body once,
-then repeats until its condition is true. `times` runs a fixed number of
+then repeats until its condition is true. Nested step outputs use `<loop>/<step>` keys, such as `refine/review` and `poll/check`. `times` runs a fixed number of
 iterations. `map` runs the processor once per item in an array.
 
 

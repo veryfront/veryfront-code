@@ -16,6 +16,7 @@ import {
 import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Avatar } from "../../../ui/avatar.tsx";
 import { Status } from "../../../ui/status.tsx";
+import { Button } from "../../../ui/button.tsx";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import type {
   ChatDynamicToolPart,
@@ -25,6 +26,7 @@ import type {
 } from "#veryfront/agent/react";
 import { type ChatJsonValue, toChatJsonValue } from "#veryfront/chat/json-value.ts";
 import { escapeHtml } from "#veryfront/utils/html-escape.ts";
+import { getToolApproval } from "../utils/tool-approval.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
 import { CHILD_TOOL_STOPPED_STATE, getSkillToolProps, SkillTool } from "./skill-tool.tsx";
 import { ToolStep } from "./tool-step.tsx";
@@ -47,7 +49,11 @@ import {
   isIntegrationAuthenticationActionResult,
   readToolResultOwnDataProperty,
 } from "#veryfront/tool/result.ts";
-import { IntegrationConnectCard, isConnectableIntegrationId } from "./integration-connect-card.tsx";
+import {
+  IntegrationConnectCard,
+  type IntegrationConnectCardProps,
+  isConnectableIntegrationId,
+} from "./integration-connect-card.tsx";
 
 const TOOL_VALUE_LIMITS = Object.freeze({
   maxContainerEntries: 500,
@@ -308,7 +314,8 @@ function stringValue(record: JsonRecord | undefined, key: string): string | unde
  * their own UI.
  */
 export function isCombinableToolCall(tool: ChatToolPart | ChatDynamicToolPart): boolean {
-  return !isInvokeAgentTool(tool) && !readIntegrationConnectAction(tool.output);
+  return !getToolApproval(tool) && !isInvokeAgentTool(tool) &&
+    !readIntegrationConnectAction(tool.output);
 }
 
 function isInvokeAgentTool(tool: ChatToolPart | ChatDynamicToolPart): boolean {
@@ -752,6 +759,68 @@ function isInLatestMessage(
   return messageHasToolCall(latest, toolCallId);
 }
 
+/** Mounted only for the current idle turn. Leaving it cancels any pending resume. */
+function LocalConnectCard({ onRetry, ...props }: IntegrationConnectCardProps): React.ReactElement {
+  const [state, setState] = React.useState<"command" | "ready" | "pending" | "failed">("command");
+  const pending = React.useRef<AbortController | null>(null);
+  const latestRetry = React.useRef(onRetry);
+  React.useLayoutEffect(() => {
+    latestRetry.current = onRetry;
+  });
+  React.useLayoutEffect(() => {
+    if (
+      !isReaderView() && ["localhost", "127.0.0.1", "[::1]"].includes(document.location.hostname)
+    ) {
+      setState("ready");
+    }
+    return () => pending.current?.abort();
+  }, []);
+
+  async function connect() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState("pending");
+    // Only the dev host can confirm a new connection. Never navigate to tool output.
+    let response: Response | undefined;
+    try {
+      response = await fetch("/_veryfront/integration-connect", {
+        method: "POST",
+        headers: {
+          "X-Veryfront-Integration": props.integration,
+          "X-Veryfront-Scope": props.scope ?? "user",
+        },
+        redirect: "error",
+        signal: controller.signal,
+      });
+    } catch {
+      // The local host may not support interactive connections.
+    }
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    if (response?.status !== 204) {
+      setState("failed");
+      return;
+    }
+    setState("ready");
+    latestRetry.current?.();
+  }
+
+  return (
+    <>
+      <IntegrationConnectCard
+        {...props}
+        onConnect={state === "ready" || state === "pending" ? () => void connect() : undefined}
+        onRetry={state === "pending" ? undefined : onRetry}
+      />
+      {state === "pending" && <p role="status">Waiting for approval in your browser…</p>}
+      {state === "failed" && (
+        <p role="status">Connection not confirmed. Use the command above to connect.</p>
+      )}
+    </>
+  );
+}
+
 /** Props accepted by `ToolCall` / `ToolCall.Root`. */
 export interface ToolCallProps {
   /** The tool part to render (invocation name, state, input, output, error). */
@@ -800,7 +869,7 @@ function getToolStepProps(
   tool: ChatToolPart | ChatDynamicToolPart,
 ): { label: string; phase: ToolStepPhase } {
   const phase = getToolStepPhase(tool);
-  return { label: getToolStepLabel(tool.toolName, phase), phase };
+  return { label: getToolStepLabel(tool.toolName, phase, tool.display), phase };
 }
 
 /**
@@ -858,9 +927,16 @@ function ToolCallRoot(
     ? readIntegrationConnectAction(tool.output)
     : undefined;
   if (connectAction && isConnectableIntegrationId(connectAction.integration)) {
+    const Card = retry && !chat?.isLoading ? LocalConnectCard : IntegrationConnectCard;
     return (
       <ToolCallContext.Provider value={context}>
-        <IntegrationConnectCard
+        <Card
+          key={JSON.stringify([
+            messageContext?.message.id ?? chat?.messages?.at(-1)?.id,
+            tool.toolCallId,
+            connectAction.integration,
+            connectAction.scope,
+          ])}
           ref={ref}
           className={className}
           integration={connectAction.integration}
@@ -870,6 +946,58 @@ function ToolCallRoot(
           reconnect={connectAction.reconnect}
           onRetry={retry}
         />
+      </ToolCallContext.Provider>
+    );
+  }
+
+  const approval = getToolApproval(tool, messageContext?.message.parts);
+  if (approval && children === undefined) {
+    const label = approval.status === "open"
+      ? "Waiting for approval"
+      : approval.status === "cancelled"
+      ? "Cancelled"
+      : approval.status === "expired"
+      ? "Expired"
+      : approval.decision === "approved"
+      ? "Approved"
+      : approval.decision === "denied"
+      ? "Denied"
+      : "Responded";
+    return (
+      <ToolCallContext.Provider value={context}>
+        <section
+          ref={ref}
+          className={cn(
+            "not-prose min-w-0 rounded-[var(--radius-md)] border border-[var(--outline-border)] p-4",
+            className,
+          )}
+          aria-label="Tool approval"
+        >
+          <p className="text-sm font-medium" role="status">{label}</p>
+          <p className="text-sm">{approval.title}</p>
+          {approval.expiresAt && (
+            <p className="text-xs">
+              Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
+            </p>
+          )}
+          {approval.devDecisionUrl && (
+            // One set of buttons per approval: a later approval for the same call starts fresh.
+            <DevApprovalButtons key={approval.devDecisionUrl} url={approval.devDecisionUrl} />
+          )}
+          {
+            /* The arguments say what is being approved, so a reader sees them
+              even on a deployed page. The result and error stay behind the
+              reader-view guard the default line already applies: deciding the
+              call never turns a tool's internals into transcript. */
+          }
+          <ToolCallInput />
+          {!isReaderView() && (
+            <>
+              <ToolCallOutput />
+              <ToolCallError />
+            </>
+          )}
+        </section>
       </ToolCallContext.Provider>
     );
   }
@@ -1117,3 +1245,49 @@ export const ToolCall = Object.assign(ToolCallRoot, {
   Output: ToolCallOutput,
   Error: ToolCallError,
 });
+
+/**
+ * Approve and Deny for a call waiting under `veryfront dev`, where the developer decides their own
+ * calls. The card updates when the stream announces the decision; until then the buttons stay off once
+ * the decision is saved, because the call can be decided only once.
+ */
+function DevApprovalButtons({ url }: { url: string }) {
+  const [state, setState] = React.useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const decide = async (decision: "approve" | "deny") => {
+    setState("sending");
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision }),
+        credentials: "same-origin",
+      });
+      setState(response.ok ? "sent" : "failed");
+    } catch {
+      setState("failed");
+    }
+  };
+  const busy = state === "sending" || state === "sent";
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={busy} onClick={() => void decide("approve")}>
+        Approve
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => void decide("deny")}
+      >
+        Deny
+      </Button>
+      <span className="text-xs">
+        {state === "failed"
+          ? "The decision was not saved. Try again."
+          : state === "sent"
+          ? "Decision saved."
+          : "Local development: you approve your own calls."}
+      </span>
+    </div>
+  );
+}

@@ -1,6 +1,7 @@
 /**
  * Tracing, metrics, OTLP export, and structured logs.
  *
+ * @beta
  * @module observability
  *
  * @example

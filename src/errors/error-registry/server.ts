@@ -57,6 +57,26 @@ export const SERVICE_OVERLOADED = defineError({
   suggestion: "Reduce load or scale up resources",
 });
 
+/** The request's own project code ran past its execution limit and was stopped. */
+export const PROJECT_EXECUTION_LIMIT_EXCEEDED = defineError({
+  slug: "project-execution-limit-exceeded",
+  category: "SERVER",
+  status: 504,
+  title: "Project code exceeded its execution limit",
+  suggestion:
+    "Reduce the time, memory, or CPU that the project code uses for this request, then retry",
+});
+
+/** The request was in flight on a project worker that was restarted for exceeding a limit. */
+export const PROJECT_WORKER_RESTARTED = defineError({
+  slug: "project-worker-restarted",
+  category: "SERVER",
+  status: 503,
+  title: "Project worker restarted after project code exceeded its execution limit",
+  suggestion:
+    "Retry the request. If it recurs, reduce the time, memory, or CPU that the project code uses",
+});
+
 export const PROJECT_EXECUTION_UNAVAILABLE = defineError({
   slug: "project-execution-unavailable",
   category: "SERVER",
@@ -178,6 +198,8 @@ export const SERVER_REGISTRY = {
   "file-watch-error": FILE_WATCH_ERROR,
   "request-error": REQUEST_ERROR,
   "service-overloaded": SERVICE_OVERLOADED,
+  "project-execution-limit-exceeded": PROJECT_EXECUTION_LIMIT_EXCEEDED,
+  "project-worker-restarted": PROJECT_WORKER_RESTARTED,
   "project-execution-unavailable": PROJECT_EXECUTION_UNAVAILABLE,
   "semaphore-timeout": SEMAPHORE_TIMEOUT,
   "circuit-breaker-open": CIRCUIT_BREAKER_OPEN,

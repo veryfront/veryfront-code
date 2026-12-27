@@ -26,14 +26,7 @@ curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' \
   <environment-url>/<route>
 ```
 
-An unauthenticated request receives a `302` sign-in redirect. The sign-in apex
-depends on the host serving the environment:
-
-- `*.veryfront.com` redirects to `https://veryfront.com/sign-in`.
-- `*.preview.veryfront.org` redirects to `https://veryfront.org/sign-in`.
-
-Sign in on the apex in `redirect_url`. The session cookie is scoped to that
-domain.
+An unauthenticated request receives a `302` sign-in redirect. The sign-in address depends on the host serving the environment. For example, a production environment uses `https://veryfront.com/sign-in`. Follow the actual `redirect_url` rather than substituting another host. Sign in there, then open the environment URL again. The session cookie is scoped to that domain.
 
 ## Authenticate a non-browser client
 
@@ -74,10 +67,10 @@ the token from `.data.access_token` and its API-provided lifetime from
 
 In Veryfront Studio:
 
-1. Open **Environments**.
-2. Select the environment.
-3. Enable **Public Environment**.
-4. Confirm **Make Public**.
+1. In your project, open **Runtime** > **Environments**.
+2. Select **Open** on the environment.
+3. Under **Who can use it**, select **Anyone with the link**.
+4. Select **Make public**.
 
 Keep protection enabled for internal or unreleased environments.
 

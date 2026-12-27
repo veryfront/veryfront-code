@@ -1,7 +1,8 @@
 ---
 title: "veryfront/webhook"
 description: "Source-defined webhooks for Veryfront projects."
-order: 47
+order: 45
+status: stable
 ---
 
 ## Import

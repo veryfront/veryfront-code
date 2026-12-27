@@ -1,14 +1,33 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import "#veryfront/schemas/_test-setup.ts";
+import { defineSchema } from "#veryfront/schemas/index.ts";
+import { role, tool } from "#veryfront/tool";
+import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
+import {
+  confirmApprovedToolStart,
+  createApprovedToolStarts,
+} from "#veryfront/tool/approval-start-gate.ts";
+import {
+  runWithToolCallOccurrenceDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
+import type { AgentConfig, Message } from "../types.ts";
+import { AgentRuntime } from "./index.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import {
   admitTerminalDispatch,
   awaitTerminalRunControl,
+  bindTerminalRunCredentialOwner,
   bindTerminalRunResponseIdentity,
   createTerminalRunControl,
   dispatchWithTerminalRunControl,
   executeTerminalRunTool,
+  hasCurrentTerminalRunCredentialAuthority,
+  inheritTerminalRunControl,
   isTerminalRunControlError,
+  isTerminalRunToolName,
   terminalCompletionResponse,
   terminalDispatchRecord,
   TerminalRunControlError,
@@ -18,7 +37,10 @@ function createAdmittedControl(
   ...args: Parameters<typeof createTerminalRunControl>
 ) {
   const control = createTerminalRunControl(...args);
-  const context = { ...control.context, abortSignal: control.signal } as ToolExecutionContext;
+  const context = inheritTerminalRunControl(control.context, {
+    ...control.context,
+    abortSignal: control.signal,
+  }) as ToolExecutionContext;
   const owner: import("#veryfront/agent/types.ts").AgentResponse["messages"] = [];
   const turn = {};
   admitTerminalDispatch(context, {
@@ -247,6 +269,217 @@ it("a rejected MCP action is recoverable, but an uncertain committed result stop
   }
 });
 
+it("a source's denied finalize approval returns the refusal and leaves the run open", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  let asks = 0;
+  let writes = 0;
+  control.context.requestToolApproval = () => {
+    asks++;
+    return Promise.resolve({ approved: false, outcome: "denied" });
+  };
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => {
+      writes++;
+      return Promise.resolve({ run: { run_id: "run-current", status: "completed", output: null } });
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const result = await executeTerminalRunTool(
+    "finalize",
+    { status: "completed", output: null },
+    control.context,
+    (input) => source.executeTool("finalize", input, control.context),
+  );
+  assertEquals((result as { status: string }).status, "not_approved");
+  assertEquals(asks, 1);
+  assertEquals(writes, 0);
+  assertEquals(control.signal.aborted, false);
+  await awaitTerminalRunControl(control.context);
+  assertEquals(await dispatchWithTerminalRunControl(control.context, async () => "open"), "open");
+});
+
+it("cancellation while confirming finalize's start preserves cancellation without a write", async () => {
+  const cancelled = new Error("Run cancelled");
+  const controller = new AbortController();
+  const control = createAdmittedControl({ runId: "run-current" }, controller.signal);
+  let confirms = 0;
+  let writes = 0;
+  const starts = createApprovedToolStarts(() => {
+    confirms++;
+    controller.abort(cancelled);
+    return new Promise(() => {});
+  });
+  control.context.requestToolApproval = starts.gate(() =>
+    Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
+  );
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: async () => {
+      await confirmApprovedToolStart({
+        toolName: "finalize",
+        approved: true,
+        gated: true,
+        context: control.context,
+      });
+      writes++;
+      return { run: { run_id: "run-current", status: "completed", output: null } };
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const error = await assertRejects(() =>
+    runWithToolCallOccurrences(() =>
+      runWithToolCallOccurrenceDispatch(
+        { id: control.context.toolCallId! },
+        () =>
+          starts.run(() =>
+            executeTerminalRunTool(
+              "finalize",
+              { status: "completed", output: null },
+              control.context,
+              (input) => source.executeTool("finalize", input, control.context),
+            )
+          ),
+      )
+    )
+  );
+  assertEquals(error, cancelled);
+  assertEquals(isTerminalRunControlError(error), false);
+  assertEquals(control.signal.reason, cancelled);
+  assertEquals(confirms, 1);
+  assertEquals(writes, 0);
+});
+
+it("cancellation after finalize starts still reconciles an uncertain write", async () => {
+  const cancelled = new Error("Run cancelled during write");
+  const controller = new AbortController();
+  const control = createAdmittedControl({ runId: "run-current" }, controller.signal);
+  let writes = 0;
+  const error = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      () => {
+        writes++;
+        controller.abort(cancelled);
+        assertEquals(controller.signal.reason, cancelled);
+        return Promise.reject(cancelled);
+      },
+    )
+  );
+  assert(isTerminalRunControlError(error));
+  assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(writes, 2);
+});
+
+it("a refusal on reconciliation cannot undo an uncertain first finalize write", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  let asks = 0;
+  let writes = 0;
+  control.context.requestToolApproval = () => {
+    asks++;
+    return Promise.resolve(
+      asks === 1 ? { approved: true, outcome: "approved" } : { approved: false, outcome: "denied" },
+    );
+  };
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => {
+      writes++;
+      return Promise.reject(new TypeError("Write reply lost"));
+    },
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const error = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      (input) => source.executeTool("finalize", input, control.context),
+    )
+  );
+  assert(isTerminalRunControlError(error));
+  assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(asks, 2);
+  assertEquals(writes, 1);
+});
+
+it("a preflight error reused after a later write still has an unknown outcome", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  const reused = new Error("Unavailable");
+  control.context.requestToolApproval = () => Promise.reject(reused);
+  let writes = 0;
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "terminal-source",
+    listTools: () => Promise.resolve([]),
+    executeTool: () => Promise.resolve(null),
+  }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+  const first = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      (input) => source.executeTool("finalize", input, control.context),
+    )
+  );
+  assertEquals(first, reused);
+  assertEquals(control.signal.aborted, false);
+  const second = await assertRejects(() =>
+    executeTerminalRunTool(
+      "finalize",
+      { status: "completed", output: null },
+      control.context,
+      () => {
+        writes++;
+        return Promise.reject(reused);
+      },
+    )
+  );
+  assert(isTerminalRunControlError(second));
+  assertEquals(second.code, "RUN_OUTCOME_UNKNOWN");
+  assertEquals(writes, 2);
+});
+
+for (const scoped of [false, true]) {
+  it(`a nested approval failure cannot hide an uncertain finalize write (scoped: ${scoped})`, async () => {
+    const control = createAdmittedControl({ runId: "run-current" });
+    // Providers can reuse a call ID; the scoped case even reuses the context.
+    const nestedContext = scoped ? control.context : { ...control.context };
+    const nested = wrapRemoteToolSourceWithMcpPolicy({
+      id: "nested-source",
+      listTools: () => Promise.resolve([]),
+      executeTool: () => Promise.resolve(null),
+    }, { approval: "always", approvalPolicy: { approvers: [role("admin")] } });
+    nestedContext.requestToolApproval = () => Promise.reject(new Error("Nested approval failed"));
+    let writes = 0;
+    const execute = () => {
+      writes++;
+      const call = () => nested.executeTool("nested", {}, nestedContext);
+      return scoped
+        ? runWithToolCallOccurrenceDispatch({ id: nestedContext.toolCallId! }, call)
+        : call();
+    };
+    const finalize = () =>
+      executeTerminalRunTool(
+        "finalize",
+        { status: "completed", output: null },
+        control.context,
+        execute,
+      );
+    const error = await assertRejects(() =>
+      scoped
+        ? runWithToolCallOccurrences(() =>
+          runWithToolCallOccurrenceDispatch({ id: control.context.toolCallId! }, finalize)
+        )
+        : finalize()
+    );
+    assert(isTerminalRunControlError(error));
+    assertEquals(error.code, "RUN_OUTCOME_UNKNOWN");
+    assertEquals(writes, 2);
+  });
+}
+
 it("terminal response preserves canonical output and recorded execution state", async () => {
   for (const output of ["done", { count: 3 }, null, false, 0, [1, 2]]) {
     const control = createAdmittedControl({ runId: "run-current" });
@@ -301,7 +534,8 @@ it("copied and unbound contexts cannot authorize a terminal write", async () => 
   const control = createAdmittedControl({ runId: "run-current" });
   const unbound = createTerminalRunControl({ runId: "run-current" });
   let writes = 0;
-  for (const context of [{ ...control.context }, unbound.context]) {
+  const hostCopy = inheritTerminalRunControl(control.context, { ...control.context });
+  for (const context of [hostCopy, unbound.context]) {
     await assertRejects(
       () =>
         executeTerminalRunTool(
@@ -567,5 +801,107 @@ for (const { name, request, status } of terminalCalls) {
       assertEquals(dispatched, false);
       assertEquals(control.signal.aborted, false);
     }
+  });
+}
+
+for (const name of ["finalize_run", "veryfront__finalize_run"]) {
+  it(`${name} is the terminal finalize call under its current name`, async () => {
+    assertEquals(isTerminalRunToolName(name), true);
+    const control = createAdmittedControl({ runId: "run-current" });
+    let dispatched = 0;
+    await assertRejects(() =>
+      executeTerminalRunTool(
+        name,
+        { status: "cancelled", output: null },
+        control.context,
+        async () => ++dispatched,
+      )
+    );
+    assertEquals(dispatched, 0);
+    const input = { status: "completed", output: "done" };
+    await assertRejects(() =>
+      executeTerminalRunTool(name, input, control.context, async () => {
+        dispatched++;
+        return { run: { run_id: "run-current", status: "completed", output: "done" } };
+      })
+    );
+    assertEquals(dispatched, 1);
+    assertEquals(terminalCompletionResponse(control.signal.reason)?.object, "done");
+  });
+}
+
+it("keeps terminal authority off the keys of the context a tool receives", async () => {
+  const control = createAdmittedControl({ runId: "run-current" });
+  const delegate = bindTerminalRunCredentialOwner(
+    createTerminalRunControl({ runId: "run-current" }).context,
+    control.context,
+  );
+  for (const context of [control.context, delegate]) {
+    assertEquals(Object.getOwnPropertySymbols(context), []);
+    assert(Reflect.ownKeys(context).every((key) => typeof key === "string"));
+  }
+  // A copy made by application code keeps none of the host associations: it
+  // cannot finalize, and an ancestor's credential stays out of its reach.
+  const applicationCopy = { ...control.context } as ToolExecutionContext;
+  let writes = 0;
+  await assertRejects(
+    () =>
+      executeTerminalRunTool(
+        "finalize",
+        { status: "completed", output: "done" },
+        applicationCopy,
+        async () => ++writes,
+      ),
+    Error,
+    "requires an active runtime execution",
+  );
+  assertEquals(writes, 0);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(applicationCopy), false);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(control.context), true);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority(delegate), false);
+  assertEquals(hasCurrentTerminalRunCredentialAuthority({ ...delegate }), false);
+});
+
+for (const mode of ["generate", "stream"] as const) {
+  it(`an application tool's ${mode} context carries no host-only keys`, async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ id: "inspect-1", name: "inspect_context", input: {} }] },
+      { text: "Done." },
+    ], { only: mode });
+    const seen: Array<{ symbols: symbol[]; keys: PropertyKey[]; authority: boolean }> = [];
+    const runtime = new AgentRuntime("terminal-context-keys", {
+      model: model.modelId,
+      system: "Inspect the context.",
+      maxSteps: 3,
+      skills: false,
+      tools: {
+        inspect_context: tool({
+          id: "inspect_context",
+          description: "Inspect the context",
+          inputSchema: defineSchema((v) => v.object({}))(),
+          execute: (_input, context) => {
+            seen.push({
+              symbols: Object.getOwnPropertySymbols(context ?? {}),
+              keys: Reflect.ownKeys(context ?? {}),
+              authority: hasCurrentTerminalRunCredentialAuthority(context),
+            });
+            return { ok: true };
+          },
+        }),
+      },
+      resolveModelTransport: () => ({ model }),
+    } as AgentConfig);
+    const messages: Message[] = [{
+      id: "request",
+      role: "user",
+      parts: [{ type: "text", text: "Inspect" }],
+    }];
+    if (mode === "generate") await runtime.generate(messages, { runId: "run-current" });
+    else await new Response(await runtime.stream(messages, { runId: "run-current" })).text();
+    assertEquals(seen.length, 1);
+    assertEquals(seen[0]!.symbols, []);
+    assert(seen[0]!.keys.every((key) => typeof key === "string"));
+    // The host still holds the invocation's terminal gate for this context.
+    assertEquals(seen[0]!.authority, true);
   });
 }

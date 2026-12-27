@@ -9,12 +9,13 @@ import type { RetryConfig, WorkflowNode } from "../../types.ts";
 import { parseDuration, validateRetryConfig } from "../../types.ts";
 import {
   calculateRetryDelay,
-  isRetryableWorkflowError,
+  mayRetryWorkflowError,
   retryTelemetryErrorType,
 } from "../retry-policy.ts";
 import { createSetContextPatch } from "./context-patch.ts";
 import type { NodeExecutionResult } from "./types.ts";
 import { isWorkflowExecutionError } from "../output-validation.ts";
+import { isInterruptedProjectCall } from "../project-callback.ts";
 
 /**
  * An ownership-fenced write was refused: another worker owns the run row, so
@@ -89,7 +90,10 @@ export async function executeCompositeNodeWithPolicy(
       const error = new Error(
         attemptedResult.state.error ?? `Composite node "${node.id}" failed`,
       );
-      if (attempt === maxAttempts || !isRetryableError(error, retry)) {
+      if (
+        attempt === maxAttempts || isInterruptedProjectCall(attemptedResult.errorCause) ||
+        !(await isRetryableError(error, retry, parentSignal))
+      ) {
         setActiveSpanAttributes({ "workflow.node.attempts": attempt });
         return attemptedResult;
       }
@@ -106,7 +110,7 @@ export async function executeCompositeNodeWithPolicy(
       if (isOwnershipLossError(caught)) throw caught;
       const error = ensureError(caught);
 
-      if (attempt < maxAttempts && isRetryableError(error, retry)) {
+      if (attempt < maxAttempts && await isRetryableError(error, retry, parentSignal)) {
         const delay = calculateRetryDelay(attempt, retry);
         recordCompositeRetry(node.id, attempt, delay, error);
         await sleep(delay, parentSignal);
@@ -216,7 +220,11 @@ function withAttempt(result: NodeExecutionResult, attempt: number): NodeExecutio
   };
 }
 
-function isRetryableError(error: Error, config: RetryConfig | undefined): boolean {
+async function isRetryableError(
+  error: Error,
+  config: RetryConfig | undefined,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
   if (nonCooperativeErrors.has(error)) return false;
-  return isRetryableWorkflowError(error, config);
+  return await mayRetryWorkflowError(error, config, { signal });
 }

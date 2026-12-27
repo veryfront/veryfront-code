@@ -46,6 +46,8 @@ export type ResolvedAgentServiceRegistrationInput = {
   scopeKind: "global" | "project";
   projectId?: string;
   agentId?: string;
+  /** Model from the loaded built-in Veryfront Agent definition, for discovery. */
+  agentModel?: string;
   baseUrl: string;
   invokeUrl: string;
   version?: string;
@@ -60,7 +62,7 @@ export type ResolvedAgentServiceRegistrationInput = {
    */
   instanceScopedKey?: boolean;
 };
-/** Public API contract for agent push runtime service rest. */
+/** Agent push runtime service as the Veryfront API answers it. */
 export type AgentPushRuntimeServiceRest = {
   id: string;
   service_name: string;
@@ -81,7 +83,7 @@ export type AgentPushRuntimeServiceRest = {
   created_at: string;
   updated_at: string;
 };
-/** Request payload for register agent push runtime service. */
+/** Request body of `createAgentPushRuntimeService`, which registers an agent push runtime service. */
 export type RegisterAgentPushRuntimeServiceRequest = {
   service_name: string;
   service_key: string;
@@ -97,6 +99,8 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   runtime?: string;
   region?: string;
   capabilities?: AgentServiceRegistrationCapabilities;
+  /** The global Veryfront Agent advertises only its configured model ID. */
+  metadata?: { agent_model: string };
 };
 
 /**
@@ -125,14 +129,27 @@ export const AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY = "delegated_user
 export const AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY = "delegated_user_dpop";
 
 /**
+ * Registration capability a runtime advertises when a delegated tool told
+ * `approval-required` with `wait: "park"` names the call and the approval in a
+ * `delegated_approval_park` run event, stops when the control plane parks the
+ * run (cancel reason `delegated_approval_park`), and resumes from the tool
+ * result the control plane delivers once the card settles. The control plane
+ * gives an unattended run an approval-tier capability only for a runtime that
+ * advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY = "delegated_user_approval_park";
+
+/**
  * Capabilities a runtime advertises to the control plane at registration.
- * `delegated_user_approvals` and `delegated_user_dpop` are optional so a
- * token-only registration stays valid; this runtime advertises all three.
+ * `delegated_user_approvals`, `delegated_user_dpop` and
+ * `delegated_user_approval_park` are optional so a token-only registration
+ * stays valid; this runtime advertises all four.
  */
 export type AgentServiceRegistrationCapabilities = {
   [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
   [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]?: true;
   [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]?: true;
+  [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]?: true;
 };
 
 const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistrationCapabilities> =
@@ -140,6 +157,7 @@ const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistration
     [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: true as const,
+    [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]: true as const,
   });
 
 function agentServiceRegistrationMode(
@@ -189,6 +207,7 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
       scopeKind: v.enum(["global", "project"] as const),
       projectId: v.string().min(1).optional(),
       agentId: v.string().min(1).max(128).optional(),
+      agentModel: v.string().min(1).max(256).optional(),
       baseUrl: v.string().url(),
       invokeUrl: v.string().url(),
       version: v.string().min(1).max(128).optional(),
@@ -247,10 +266,12 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       version: v.string().optional(),
       runtime: v.string().optional(),
       region: v.string().optional(),
+      metadata: v.object({ agent_model: v.string().min(1).max(256) }).optional(),
       capabilities: v.object({
         [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
         [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
         [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: v.literal(true).optional(),
+        [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]: v.literal(true).optional(),
       }).optional(),
     })
   ),
@@ -272,7 +293,7 @@ export type ResolveAgentServiceRegistrationInputOptions = {
   runtime?: string;
 };
 
-/** Public API contract for agent service registration lifecycle. */
+/** Lifecycle of the agent push runtime service that agent service registration creates. */
 export type AgentServiceRegistrationLifecycle = {
   serviceId: string;
   service: AgentPushRuntimeServiceRest;
@@ -547,6 +568,10 @@ function buildRegistrationRequest(
     runtime: input.runtime,
     region: input.region,
     capabilities: AGENT_SERVICE_REGISTRATION_CAPABILITIES,
+    ...(input.scopeKind === "global" && input.serviceName === "veryfront-agent" &&
+        input.agentId === "veryfront" && input.agentModel
+      ? { metadata: { agent_model: input.agentModel } }
+      : {}),
   });
 }
 

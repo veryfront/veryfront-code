@@ -107,6 +107,45 @@ describe("reportKnowledgeIngestRunResult", () => {
     assertEquals(run.output.includes("was written before this step failed."), false);
   });
 
+  it("names each part retired because the source needs fewer of them", () => {
+    const run = report(
+      runResult({
+        ingested: [{
+          ...INGESTED,
+          part: 2,
+          partCount: 2,
+          retired: [{ part: 3, remotePath: "knowledge/notes-part-3.md" }],
+        }],
+      }),
+      { json: false, quiet: false },
+    );
+
+    assertEquals(run.exitCode, 0);
+    assertStringIncludes(
+      run.output,
+      "Retired knowledge/notes-part-3.md (source now needs 2 parts)",
+    );
+  });
+
+  it("says one part for a source back within the chunk cap", () => {
+    // A source that indexes as one document again reports no part position of
+    // its own, so the count the line names comes from the absent partCount.
+    const run = report(
+      runResult({
+        ingested: [{
+          ...INGESTED,
+          retired: [{ part: 2, remotePath: "knowledge/notes-part-2.md" }],
+        }],
+      }),
+      { json: false, quiet: false },
+    );
+
+    assertStringIncludes(
+      run.output,
+      "Retired knowledge/notes-part-2.md (source now needs 1 part)",
+    );
+  });
+
   it("names the document that was written before a later step failed", () => {
     const run = report(
       runResult({

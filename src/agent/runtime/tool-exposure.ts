@@ -1,16 +1,22 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
   encodePrivateText,
   privateTextCharCodeAt,
   PrivateTextEncoder,
   privateTextIncludes,
   privateTextIndexOf,
   privateTextSlice,
+  privateTextStartsWith,
   privateTextToLowerCase,
   privateTextTrim,
 } from "#veryfront/security/private-text.ts";
 import {
   everyPrivateArray,
   filterPrivateArray,
+  forEachPrivateArray,
   mapPrivateArray,
   pushPrivateArray,
   slicePrivateArray,
@@ -24,6 +30,14 @@ import { type BoundedJsonValue, snapshotBoundedJsonValue } from "#veryfront/sche
 import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
+import {
+  expandPlatformQuery,
+  isPlatformResourceGroup,
+  parseAppGroup,
+  parsePlatformRange,
+  suggestToolGroup,
+  toolGroupPrefix,
+} from "./tool-group.ts";
 import type { RuntimeToolLoadingMode } from "./runtime-tool-config.ts";
 import { isRuntimeProviderSchemaHiddenTool } from "./local-tool.ts";
 import {
@@ -59,27 +73,126 @@ export const TOOL_SEARCH_TOOL_NAME = "veryfront__tool_search";
 const DEFAULT_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["veryfront__load_skill"]);
 const LEGACY_BOOTSTRAP_TOOL_NAMES = createPrivateSet(["load_skill"]);
 const TOOL_SEARCH_RESULT_LIMIT = 5;
+const TOOL_GROUP_RESULT_LIMIT = 10;
 /** The platform's own namespace, which models also use as an alias for local platform tools. */
 const PLATFORM_TOOL_NAMESPACE = "veryfront";
 /** Which field a query term matched on, strongest evidence first. */
 type ToolSearchMatchField = "exactName" | "name" | "description" | "parameterDescription";
 
-/** Ordering for a whole-query match: lower wins. */
-const TOOL_SEARCH_FIELD_PRECEDENCE: Record<ToolSearchMatchField, number> = {
-  exactName: 0,
-  name: 1,
-  description: 2,
-  parameterDescription: 3,
-};
-
-/** Contribution to a per-term score: higher wins. Keyed by the same union as the
- * precedence above so the two orderings cannot drift apart silently. */
+/** Weight the strongest field matching each term. */
 const TOOL_SEARCH_FIELD_WEIGHTS: Record<ToolSearchMatchField, number> = {
   exactName: 4,
   name: 3,
   description: 2,
   parameterDescription: 1,
 };
+/**
+ * English function words a model types because it is asking a question, not
+ * because it names a capability. They stay in the score, where their document
+ * frequency already shrinks them, but they cannot admit a candidate on their own.
+ *
+ * Verbs the catalog itself uses (`get`, `list`, `create`, `read`, `open`, `show`,
+ * `find`) are content words: they are how half the tool ids are named.
+ */
+const TOOL_SEARCH_STOPWORDS = createPrivateSet([
+  "a",
+  "all",
+  "am",
+  "an",
+  "and",
+  "any",
+  "are",
+  "as",
+  "at",
+  "be",
+  "been",
+  "but",
+  "by",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "how",
+  "i",
+  "if",
+  "in",
+  "into",
+  "is",
+  "it",
+  "its",
+  "just",
+  "me",
+  "my",
+  "need",
+  "of",
+  "on",
+  "one",
+  "or",
+  "our",
+  "out",
+  "please",
+  "should",
+  "so",
+  "some",
+  "someone",
+  "that",
+  "the",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "this",
+  "those",
+  "to",
+  "us",
+  "want",
+  "was",
+  "we",
+  "were",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "whom",
+  "whose",
+  "why",
+  "will",
+  "with",
+  "would",
+  "you",
+  "your",
+]);
+/**
+ * A term matching more than this share of the catalog discriminates nothing.
+ * Expressed as a divisor so the threshold scales with however many tools the
+ * caller is authorized for.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_SHARE = 8;
+/**
+ * The sibling tools of one capability share the noun that names it, so `file`
+ * matches both `list_files` and `get_file` however small the catalog is. A share
+ * alone puts the floor under that pair in any catalog of fewer than sixteen
+ * tools, which is most chat-level catalogs, and turns "open the file" into a
+ * miss. A term matching a sibling pair still excludes the rest of the catalog.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_MINIMUM = 2;
+/**
+ * However small the catalog, a selective term has to leave at least as many
+ * candidates out as it admits, or it discriminates nothing: in a three-tool
+ * catalog a pair is already most of it, and `loader` would answer "legacy
+ * loader" with the one unrelated tool whose name happens to end in it. A
+ * one-tool catalog has no selective term at all and is carried by full coverage.
+ */
+const TOOL_SEARCH_SELECTIVE_TERM_SHARE_CEILING = 2;
 const TOOL_SEARCH_QUERY_MAX_BYTES = 256;
 const TOOL_SEARCH_CANDIDATE_LIMIT = 4_096;
 const TOOL_SEARCH_NAME_MAX_BYTES = 256;
@@ -108,6 +221,8 @@ export type ToolExposureState = {
 export type ToolExposurePlan = {
   authorized: ToolDefinition[];
   visible: ToolDefinition[];
+  /** Includes optional startup tools selected for a deferred catalog. */
+  bootstrapToolNames?: ReadonlySet<string>;
   deferred: ToolDefinition[];
   loadedToolNames: Set<string>;
   maxLoadedTools?: number;
@@ -128,16 +243,20 @@ export type ToolExposureCheckpointEvent = ToolExposureCheckpoint & {
   type: typeof AGENT_RUN_TOOL_EXPOSURE_CHECKPOINT_EVENT_TYPE;
 };
 
-/** Schema-free model-visible search result. */
+/** Model-visible search match with an optional input hint and no full schema. */
 export type ToolSearchMatch = {
   name: string;
   description: string;
   status: "available" | "loaded";
+  /** Compact input hint for query and names results. */
+  signature?: string;
   discovery?: ToolDiscoveryMetadata;
 };
 
 /** Search output plus bounded observability counters. */
 export type ToolSearchResult = {
+  /** Retry hint only. The caller must explicitly search this group. */
+  suggestedGroup?: string;
   matches: ToolSearchMatch[];
   resultCount: number;
   /**
@@ -146,6 +265,8 @@ export type ToolSearchResult = {
    */
   loadedCount: number;
   miss: boolean;
+  /** Authorized group members still unavailable after this call. */
+  remaining?: number;
   /** Matching tools the current tool limit leaves out of the next step. */
   notLoaded?: string[];
 };
@@ -432,6 +553,136 @@ function getMatchedField(
     : null;
 }
 
+/**
+ * Inflections stripped from a query term, longest first. A suffix is stripped
+ * only when at least `TOOL_SEARCH_STEM_MINIMUM` characters remain, so `used`
+ * never becomes `us` and `comments` falls through to `comment`.
+ */
+const TOOL_SEARCH_STEM_SUFFIXES = [
+  "ations",
+  "ation",
+  "ments",
+  "ment",
+  "ions",
+  "ings",
+  "ion",
+  "ing",
+  "ed",
+  "s",
+] as const;
+const TOOL_SEARCH_STEM_MINIMUM = 4;
+
+function isAsciiLetterOrDigit(code: number): boolean {
+  return (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
+}
+
+function isAsciiVowel(code: number): boolean {
+  return code === 97 || code === 101 || code === 105 || code === 111 || code === 117;
+}
+
+/**
+ * Reduce an inflected query term to the prefix its other forms share:
+ * `invited`, `invites` and `invitations` all become `invit`, `deployments`
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
+ */
+function isAsciiWord(term: string): boolean {
+  for (let index = 0; index < term.length; index++) {
+    if (!isAsciiLetterOrDigit(privateTextCharCodeAt(term, index))) return false;
+  }
+  return true;
+}
+
+/**
+ * Strip the longest inflection that leaves a stem of at least
+ * `TOOL_SEARCH_STEM_MINIMUM` characters. A double consonant stays: `pressing` is
+ * `press`, not `pres`, even though `planned` then misses `plan`. A miss is better
+ * than a false hit.
+ */
+function stripInflection(term: string): string {
+  const yEnd = term.length - 3;
+  const yTail = yEnd > 0 ? privateTextSlice(term, yEnd) : "";
+  if (yEnd >= TOOL_SEARCH_STEM_MINIMUM - 1 && (yTail === "ied" || yTail === "ies")) {
+    // `replied` and `copies` are forms of a -y word: `reply`, `copy`.
+    return `${privateTextSlice(term, 0, yEnd)}y`;
+  }
+  for (let index = 0; index < TOOL_SEARCH_STEM_SUFFIXES.length; index++) {
+    const suffix = TOOL_SEARCH_STEM_SUFFIXES[index]!;
+    const end = term.length - suffix.length;
+    if (end >= TOOL_SEARCH_STEM_MINIMUM && privateTextSlice(term, end) === suffix) {
+      return privateTextSlice(term, 0, end);
+    }
+  }
+  return term;
+}
+
+/**
+ * A final silent `e` or consonant `y` is where `invite`/`invitation` and
+ * `policy`/`policies` part ways. A short -y word keeps its `y`: `repl` would
+ * also start `replace`, where `reply` does not.
+ */
+function dropSilentEnding(stem: string): string {
+  const final = privateTextCharCodeAt(stem, stem.length - 1);
+  const silentE = final === 101 && stem.length > TOOL_SEARCH_STEM_MINIMUM;
+  const consonantY = final === 121 && stem.length > TOOL_SEARCH_STEM_MINIMUM + 1 &&
+    !isAsciiVowel(privateTextCharCodeAt(stem, stem.length - 2));
+  return silentE || consonantY ? privateTextSlice(stem, 0, stem.length - 1) : stem;
+}
+
+/**
+ * Reduce an inflected query term to the prefix its other forms share:
+ * `invited`, `invites` and `invitations` all become `invit`, `deployments`
+ * becomes `deploy`, `replied` and `replies` become `reply`. Returns `null` when
+ * the term is already its own stem or the stem would be too short to mean
+ * anything.
+ */
+function stemSearchTerm(term: string): string | null {
+  if (!isAsciiWord(term)) return null;
+  const stem = dropSilentEnding(stripInflection(term));
+  return stem === term || stem.length < TOOL_SEARCH_STEM_MINIMUM ? null : stem;
+}
+
+/**
+ * Only ASCII space and punctuation separate words. A stem such as `port`
+ * cannot match inside `export`.
+ */
+function startsWord(text: string, position: number): boolean {
+  const before = position === 0 ? 32 : privateTextCharCodeAt(text, position - 1);
+  return before < 128 && !isAsciiLetterOrDigit(before);
+}
+
+function hasWordWithPrefix(text: string, stem: string): boolean {
+  let position = privateTextIndexOf(text, stem);
+  while (position >= 0) {
+    if (startsWord(text, position)) return true;
+    position = privateTextIndexOf(text, stem, position + 1);
+  }
+  return false;
+}
+
+/**
+ * Match one query term: literally first, then by its stem at the start of a
+ * word, so "invited" finds `invite_account_member` and "navigating" finds
+ * `studio_navigate`. The whole-query phrase pass stays literal.
+ */
+function getTermMatchedField(
+  term: string,
+  stem: string | null,
+  tool: SearchableTool,
+): ToolSearchMatchField | null {
+  const literal = getMatchedField(term, tool);
+  if (literal !== null || stem === null) return literal;
+  if (hasWordWithPrefix(tool.normalizedName, stem)) return "name";
+  if (hasWordWithPrefix(tool.normalizedDescription, stem)) return "description";
+  return somePrivateArray(
+      tool.parameterDescriptions,
+      (description) => hasWordWithPrefix(description, stem),
+    )
+    ? "parameterDescription"
+    : null;
+}
+
 function collectSearchCandidates(input: {
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
@@ -507,10 +758,13 @@ export type ToolInventoryPage = {
 
 /** Ranked capability metadata that does not activate execution schemas. */
 export type ToolMetadataSearchResult = {
-  matches: ToolMetadataMatch[];
+  /** Retry hint only. The caller must explicitly search this group. */
+  suggestedGroup?: string;
+  matches: (ToolMetadataMatch & { signature?: string })[];
   resultCount: number;
   loadedCount: 0;
   miss: boolean;
+  remaining?: number;
 };
 
 function readToolDiscoveryField(tool: ToolDefinition): { discovery?: ToolDiscoveryMetadata } {
@@ -664,30 +918,100 @@ export function listToolExposure(input: {
   };
 }
 
+interface ScoredTool {
+  evidence: number;
+  score: number;
+  match: ToolSearchMatch;
+}
+
+interface RankedTools {
+  ranked: ToolSearchMatch[];
+  strongestCount?: number;
+}
+
+// Reconcile evictions before testing peer status. An earlier call in this
+// step can turn a visible match back into a deferred one.
+function hasDeferredPeer(ranked: ToolSearchMatch[], search: RankedTools): boolean {
+  if (!hasOwn(search, "strongestCount")) return false;
+  for (let i = 1; i < search.strongestCount!; i++) {
+    if (ranked[i]!.status === "loaded") return true;
+  }
+  return false;
+}
+
+// Field evidence decides whether a visible tool fully answers the request.
+// Prefixes and BM25 order peers without excluding deferred peers from loading.
+function rankScoredTools(tools: ScoredTool[]): RankedTools {
+  sortSearchItems(
+    tools,
+    (left, right) =>
+      right.evidence - left.evidence || right.score - left.score ||
+      compareToolSearchMatches(left.match, right.match),
+  );
+  let strongestCount = 0;
+  while (strongestCount < tools.length && tools[strongestCount]!.evidence === tools[0]!.evidence) {
+    strongestCount++;
+  }
+  return { ranked: mapPrivateArray(tools, ({ match }) => match), strongestCount };
+}
+
 /** Rank candidates against the query taken as one phrase, strongest field first. */
 function rankWholeQueryMatches(
   query: string,
   candidates: readonly SearchableTool[],
-): ToolSearchMatch[] {
-  const ranked: { precedence: number; match: ToolSearchMatch }[] = [];
+  allowParameterOnly = true,
+): RankedTools {
+  const scored: ScoredTool[] = [];
+  let capabilityMatch = false;
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
     if (!hasOwn(candidates, candidateIndex)) continue;
     const candidate = candidates[candidateIndex]!;
     const field = getMatchedField(query, candidate);
     if (field === null) continue;
-    pushPrivateArray(ranked, {
-      precedence: TOOL_SEARCH_FIELD_PRECEDENCE[field],
-      match: toSearchMatch(candidate),
-    });
+    if (field !== "parameterDescription") capabilityMatch = true;
+    let evidence = TOOL_SEARCH_FIELD_WEIGHTS[field];
+    let score = 0;
+    if (field === "name") {
+      const identity = parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name));
+      const action = identity ? normalizeSearchText(identity.toolId) : candidate.normalizedName;
+      // A complete namespaced action falls between an exact name and a partial name.
+      if (action === query) evidence = (evidence + TOOL_SEARCH_FIELD_WEIGHTS.exactName) / 2;
+      else if (privateTextStartsWith(action, query)) score = 1;
+    }
+    pushPrivateArray(scored, { evidence, score, match: toSearchMatch(candidate) });
   }
-  return mapPrivateArray(
-    sortSearchItems(
-      ranked,
-      (left, right) =>
-        left.precedence - right.precedence || compareToolSearchMatches(left.match, right.match),
-    ),
-    ({ match }) => match,
-  );
+  // A phrase in a field example must still compete with names matching its terms.
+  if (!capabilityMatch && !allowParameterOnly) return { ranked: [] };
+  return rankScoredTools(scored);
+}
+
+// Normalized search text has a single space between words.
+function wordCount(text: string): number {
+  if (!text) return 0;
+  let count = 1;
+  for (let i = privateTextIndexOf(text, " "); i >= 0; i = privateTextIndexOf(text, " ", i + 1)) {
+    count++;
+  }
+  return count;
+}
+
+/** BM25 term saturation and length normalization within the matching field. */
+function bm25Weight(
+  text: string,
+  entry: { term: string; stem: string | null },
+  length: number,
+  average: number,
+): number {
+  const term = entry.stem ?? entry.term;
+  const k1 = 1.2;
+  const b = 0.75;
+  let frequency = 0;
+  let offset = privateTextIndexOf(text, term);
+  while (offset >= 0) {
+    if (entry.stem === null || startsWord(text, offset)) frequency++;
+    offset = privateTextIndexOf(text, term, offset + term.length);
+  }
+  return frequency * (k1 + 1) / (frequency + k1 * (1 - b + b * length / average));
 }
 
 /**
@@ -699,49 +1023,134 @@ function rankWholeQueryMatches(
  * candidate must match at least one *selective* term to be returned at all;
  * otherwise a query containing one common word returns whichever tools happen to
  * sort first, and reports it as a hit.
+ *
+ * Selectivity is measured against the catalog, not against the other terms: a
+ * term matching more than `TOOL_SEARCH_SELECTIVE_TERM_SHARE` of the candidates
+ * discriminates nothing. Averaging the terms instead let a term that matches
+ * *nothing* decide the floor, so "who has access" reported a miss over a catalog
+ * whose `list_project_members` description says who can use a project.
  */
 function scoreToolExposureTerms(
   terms: readonly string[],
   candidates: readonly SearchableTool[],
-): ToolSearchMatch[] {
+): RankedTools {
   const total = candidates.length;
-  if (total === 0 || terms.length === 0) return [];
+  if (total === 0 || terms.length === 0) return { ranked: [] };
 
-  const weightedTerms = mapPrivateArray(terms, (term) => {
-    let documentFrequency = 0;
+  const countMatches = (term: string, stem: string | null): number => {
+    let count = 0;
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
       if (!hasOwn(candidates, candidateIndex)) continue;
-      const candidate = candidates[candidateIndex]!;
-      if (getMatchedField(term, candidate) !== null) documentFrequency += 1;
+      if (getTermMatchedField(term, stem, candidates[candidateIndex]!) !== null) count += 1;
+    }
+    return count;
+  };
+  const weightedTerms = mapPrivateArray(terms, (term) => {
+    // The stem is a fallback for a form the catalog does not carry. A term that
+    // matches literally keeps its literal selectivity: `projects` names one tool,
+    // its stem `project` names every tool that works in one.
+    let stem: string | null = null;
+    let documentFrequency = countMatches(term, null);
+    if (documentFrequency === 0) {
+      stem = stemSearchTerm(term);
+      if (stem !== null) documentFrequency = countMatches(term, stem);
     }
     return {
       term,
+      stem,
+      isContentWord: !setHas(TOOL_SEARCH_STOPWORDS, term),
       documentFrequency,
       inverseDocumentFrequency: documentFrequency === 0
         ? 0
         : Math.log((total + 1) / (documentFrequency + 0.5)),
     };
   });
-  let documentFrequencyTotal = 0;
+  // Function words are weak evidence, never the evidence that admits a tool:
+  // "invite someone to the account" returned `studio_navigate` ("Navigate the
+  // studio to a page") on `to` and `the` alone. With nothing better matched they
+  // are all the query has, so the question word in "who has access" still counts.
+  const contentEvidence = somePrivateArray(
+    weightedTerms,
+    (entry) => entry.isContentWord && entry.documentFrequency > 0,
+  );
+  let evidenceTermCount = 0;
+  let contentTermCount = 0;
   for (let index = 0; index < weightedTerms.length; index++) {
-    documentFrequencyTotal += weightedTerms[index]!.documentFrequency;
+    const entry = weightedTerms[index]!;
+    if (entry.isContentWord) contentTermCount += 1;
+    if (entry.documentFrequency > 0 && (!contentEvidence || entry.isContentWord)) {
+      evidenceTermCount += 1;
+    }
   }
-  const averageDocumentFrequency = documentFrequencyTotal / weightedTerms.length;
+  if (evidenceTermCount === 0) return { ranked: [] };
+  // A sibling pair stays selective down to the catalog size where the pair is
+  // still a minority of it: `file` names both file tools of a fourteen-tool chat
+  // catalog and excludes the other twelve. Below that the share governs again, so
+  // a term every candidate matches, or that two of three match, admits nobody: a
+  // one-tool catalog is carried by full coverage, not by selectivity.
+  const selectiveDocumentFrequency = Math.min(
+    Math.max(TOOL_SEARCH_SELECTIVE_TERM_MINIMUM, total / TOOL_SEARCH_SELECTIVE_TERM_SHARE),
+    Math.floor(total / TOOL_SEARCH_SELECTIVE_TERM_SHARE_CEILING),
+  );
+  // The multiword-capability floor counts what the caller asked for, not what the
+  // catalog happens to carry, so an unmatched content term still raises the bar.
+  const requiredTerms = contentTermCount > 0 ? contentTermCount : terms.length;
+  const minimumMatchedTerms = requiredTerms >= 3 ? Math.ceil(requiredTerms / 2) : 1;
 
-  const scored: { score: number; match: ToolSearchMatch }[] = [];
-  function scoreCandidate(candidate: SearchableTool): void {
+  let nameWords = 0;
+  let descriptionWords = 0;
+  const lengths = mapPrivateArray(candidates, (tool) => {
+    const name = wordCount(tool.normalizedName);
+    const description = wordCount(tool.normalizedDescription);
+    nameWords += name;
+    descriptionWords += description;
+    return { name, description };
+  });
+
+  function fieldWeight(
+    candidate: SearchableTool,
+    entry: { term: string; stem: string | null },
+    field: ToolSearchMatchField,
+    length: { name: number; description: number },
+  ): number {
+    if (field === "description") {
+      return bm25Weight(
+        candidate.normalizedDescription,
+        entry,
+        length.description,
+        descriptionWords / total,
+      );
+    }
+    if (field === "name") {
+      return bm25Weight(candidate.normalizedName, entry, length.name, nameWords / total);
+    }
+    // An exact name or a parameter match counts once regardless of schema size.
+    return 1;
+  }
+
+  const scored: ScoredTool[] = [];
+  function scoreCandidate(
+    candidate: SearchableTool,
+    length: { name: number; description: number },
+  ): void {
+    let evidence = 0;
     let score = 0;
-    let matchedTermCount = 0;
+    let matchedEvidenceCount = 0;
+    let matchedContentCount = 0;
     let matchedSelectiveTerm = false;
     let matchedCapabilityField = false;
     for (let index = 0; index < weightedTerms.length; index++) {
-      const { term, documentFrequency, inverseDocumentFrequency } = weightedTerms[index]!;
-      const field = getMatchedField(term, candidate);
+      const entry = weightedTerms[index]!;
+      const field = getTermMatchedField(entry.term, entry.stem, candidate);
       if (field === null) continue;
-      matchedTermCount += 1;
-      if (field !== "parameterDescription") matchedCapabilityField = true;
-      score += inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
-      if (documentFrequency <= averageDocumentFrequency) matchedSelectiveTerm = true;
+      const weight = entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
+      evidence += weight;
+      score += weight * fieldWeight(candidate, entry, field, length);
+      if (contentEvidence && !entry.isContentWord) continue;
+      matchedContentCount += Number(entry.isContentWord);
+      matchedEvidenceCount += 1;
+      matchedCapabilityField ||= field !== "parameterDescription";
+      matchedSelectiveTerm ||= entry.documentFrequency <= selectiveDocumentFrequency;
     }
     // Selectivity suppresses filler, which only means anything when there is
     // something better to prefer. A candidate matching *every* term is not filler
@@ -750,24 +1159,23 @@ function scoreToolExposureTerms(
     // A rare generic parameter field does not establish a multiword capability.
     // Name and description evidence can still route to catalog navigation,
     // such as an integration reader mentioning the requested provider.
-    const minimumMatchedTerms = terms.length >= 3 ? Math.ceil(terms.length / 2) : 1;
-    if (!matchedCapabilityField && matchedTermCount < minimumMatchedTerms) return;
-    if (!matchedSelectiveTerm && matchedTermCount < terms.length) return;
-    pushPrivateArray(scored, { score, match: toSearchMatch(candidate) });
+    // Full coverage counts the terms the caller asked for: a term no candidate
+    // matches is a capability this catalog does not carry, so matching the rest
+    // is partial evidence and still has to clear the floor. Function words never
+    // count towards it, or "the weather" would read a tool matching `the` as the
+    // whole question answered.
+    if (matchedEvidenceCount === 0) return;
+    if (!matchedCapabilityField && matchedEvidenceCount < minimumMatchedTerms) return;
+    const coveredTerms = contentTermCount > 0 ? matchedContentCount : matchedEvidenceCount;
+    if (!matchedSelectiveTerm && coveredTerms < requiredTerms) return;
+    pushPrivateArray(scored, { evidence, score, match: toSearchMatch(candidate) });
   }
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
     if (!hasOwn(candidates, candidateIndex)) continue;
-    scoreCandidate(candidates[candidateIndex]!);
+    scoreCandidate(candidates[candidateIndex]!, lengths[candidateIndex]!);
   }
 
-  return mapPrivateArray(
-    sortSearchItems(
-      scored,
-      (left, right) =>
-        right.score - left.score || compareToolSearchMatches(left.match, right.match),
-    ),
-    ({ match }) => match,
-  );
+  return rankScoredTools(scored);
 }
 
 function rankCanonicalToolMatches(
@@ -809,7 +1217,7 @@ function rankCanonicalToolMatches(
         (description) => testPrivateRegExp(namespacePattern, description),
       );
   });
-  const namespaceMatches = rankWholeQueryMatches(namespaceTerm, namespaceCandidates);
+  const { ranked: namespaceMatches } = rankWholeQueryMatches(namespaceTerm, namespaceCandidates);
   if (
     namespaceMatches.length > 0 ||
     somePrivateArray(
@@ -841,27 +1249,110 @@ function rankCanonicalToolMatches(
   );
 }
 
+interface ToolGroupQuery {
+  kind: "namespace" | "resource" | "subgroup";
+  matches: (candidate: SearchableTool) => boolean;
+}
+
+/** Only explicit group syntax selects a group, never a partial tool id. */
+function toolGroupQuery(query: string): ToolGroupQuery | undefined {
+  if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return;
+  const expanded = expandPlatformQuery(privateTextTrim(query));
+  const trimmed = privateTextToLowerCase(expanded);
+  if (isPlatformResourceGroup(trimmed)) {
+    return { kind: "resource", matches: (candidate) => toolGroupPrefix(candidate) === trimmed };
+  }
+  const range = parsePlatformRange(expanded);
+  if (range) return { kind: "subgroup", matches: range };
+  const app = parseAppGroup(privateTextTrim(query));
+  if (app) return { kind: "subgroup", matches: (candidate) => app(candidate.name) };
+  const canonical = parseCanonicalIntegrationQuery(query);
+  if (!canonical || trimmed !== `${canonical.namespace}__`) return;
+  return {
+    kind: "namespace",
+    matches: (candidate) =>
+      parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name))?.integration ===
+        canonical.namespace,
+  };
+}
+
+function unshadowedCandidates(candidates: SearchableTool[]): SearchableTool[] {
+  const availableNames = createPrivateSet(mapPrivateArray(
+    filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
+    (candidate) => candidate.name,
+  ));
+  return filterPrivateArray(
+    candidates,
+    (candidate) => candidate.status === "available" || !setHas(availableNames, candidate.name),
+  );
+}
+
 function rankToolExposureMatches(input: {
+  group: ToolGroupQuery | undefined;
   query: string;
   available: readonly ToolDefinition[];
   authorized: readonly ToolDefinition[];
-}): ToolSearchMatch[] {
-  if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) return [];
-  const query = normalizeSearchText(input.query);
-  if (!query) return [];
-  const candidates = collectSearchCandidates(input);
+}): RankedTools & { hint: { suggestedGroup?: string } } {
+  if (!isUtf8LengthWithin(input.query, TOOL_SEARCH_QUERY_MAX_BYTES)) {
+    return { ranked: [], hint: {} };
+  }
+  // Strip question marks only from search text. Group, canonical and literal
+  // tool names below must still be classified from the original input.
+  const query = privateTextTrim(
+    replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
+  );
+  if (!query) return { ranked: [], hint: {} };
+  // Prefer the visible copy. A duplicate deferred entry would win
+  // the status tie-break and load weaker matches alongside the visible tool.
+  const eligible = unshadowedCandidates(collectSearchCandidates(input));
+  const { group } = input;
+  if (!group) return { ...rankCandidates(input.query, query, eligible), hint: {} };
 
+  const members = sortSearchItems(
+    mapPrivateArray(filterPrivateArray(eligible, group.matches), toSearchMatch),
+    // Subgroups describe deferred tools. Keep those ahead of already visible siblings.
+    group.kind === "subgroup"
+      ? compareToolSearchMatches
+      : (left, right) => compareAscii(left.name, right.name),
+  );
+  // Preserve catalog reader guidance for an unknown namespace.
+  const ranked = members.length === 0 && group.kind === "namespace"
+    ? rankCandidates(input.query, query, eligible).ranked
+    : members;
+  if (ranked.length) return { ranked, hint: {} };
+  const suggestedGroup = suggestToolGroup(
+    privateTextToLowerCase(expandPlatformQuery(privateTextTrim(input.query))),
+    group.kind,
+    eligible,
+  );
+  return { ranked, hint: suggestedGroup ? { suggestedGroup } : {} };
+}
+
+function rankCandidates(
+  rawQuery: string,
+  query: string,
+  candidates: SearchableTool[],
+): RankedTools {
   // Canonical integration ids are classified before any normalized matching.
   // Normalization maps `jira__list_projects` and the *local* id `jira_list_projects`
   // onto the same text, so a phrase pass here would hand back a same-named local
   // tool instead of the namespace the caller actually asked for. Only the real
   // canonical name satisfies a canonical query; catalog readers can provide guidance.
-  const canonical = parseCanonicalIntegrationQuery(input.query);
-  if (canonical !== null) return rankCanonicalToolMatches(canonical, candidates);
+  const canonical = parseCanonicalIntegrationQuery(rawQuery);
+  if (canonical !== null) {
+    const canonicalMatches = rankCanonicalToolMatches(canonical, candidates);
+    // A query for either name of a renamed platform tool finds the platform
+    // tool the catalog lists under the other name.
+    return {
+      ranked: canonicalMatches.length > 0
+        ? canonicalMatches
+        : findRenamedPlatformToolMatches(privateTextTrim(rawQuery), candidates),
+    };
+  }
 
   // A literal local id identifies one capability, not every tool whose schema
   // mentions it. Keep phrase searches broad while exact calls load only that schema.
-  const literalName = privateTextToLowerCase(privateTextTrim(input.query));
+  const literalName = privateTextToLowerCase(privateTextTrim(rawQuery));
   const exactLocalMatches = sortSearchItems(
     mapPrivateArray(
       filterPrivateArray(
@@ -872,11 +1363,13 @@ function rankToolExposureMatches(input: {
     ),
     compareToolSearchMatches,
   );
-  if (exactLocalMatches.length > 0) return exactLocalMatches;
+  if (exactLocalMatches.length > 0) return { ranked: exactLocalMatches };
+  const renamedMatches = findRenamedPlatformToolMatches(literalName, candidates);
+  if (renamedMatches.length > 0) return { ranked: renamedMatches };
 
-  // The query taken whole is the strongest signal for every non-canonical query.
-  const wholeQueryMatches = rankWholeQueryMatches(query, candidates);
-  if (wholeQueryMatches.length > 0) return wholeQueryMatches;
+  const singleTerm = !privateTextIncludes(query, " ");
+  const wholeQueryMatches = rankWholeQueryMatches(query, candidates, singleTerm);
+  if (wholeQueryMatches.ranked.length > 0) return wholeQueryMatches;
 
   const uniqueTerms = createPrivateSet<string>();
   let start = 0;
@@ -885,14 +1378,42 @@ function rankToolExposureMatches(input: {
     if (index > start) uniqueTerms.add(privateTextSlice(query, start, index));
     start = index + 1;
   }
-  const terms = [...uniqueTerms];
-  return terms.length >= 2 ? scoreToolExposureTerms(terms, candidates) : [];
+  // A single word the phrase pass missed literally can still match by its stem.
+  return scoreToolExposureTerms([...uniqueTerms], candidates);
 }
 
 /** Keep a preview cut from splitting a UTF-16 surrogate pair. */
 function previewEnd(text: string, limit: number): number {
   const last = privateTextCharCodeAt(text, limit - 1);
   return last >= 0xd800 && last <= 0xdbff ? limit - 1 : limit;
+}
+
+/**
+ * Read the contract of one executable tool as the model names it. A lookup
+ * under either reserved name of a renamed platform tool reads the platform
+ * tool the catalog lists under the other name. A bare name is tried literally
+ * first, then under the platform namespace.
+ */
+export function readListedToolExposureContract(input: {
+  name: string;
+  authorized: readonly ToolDefinition[];
+}): ToolExposureContract | undefined {
+  const contract = readToolExposureContract(input);
+  if (contract !== undefined) return contract;
+  // A bare name no tool carries literally reads the platform tool of that name,
+  // as a `names` lookup resolves it.
+  if (privateTextIndexOf(input.name, "__") < 0) {
+    return readListedToolExposureContract({
+      name: `${PLATFORM_TOOL_NAMESPACE}__${input.name}`,
+      authorized: input.authorized,
+    });
+  }
+  const renamed = privateTextIndexOf(input.name, `${PLATFORM_TOOL_NAMESPACE}__`) === 0
+    ? renamedPlatformToolNameCounterpart(input.name)
+    : undefined;
+  return renamed === undefined
+    ? undefined
+    : readToolExposureContract({ name: renamed, authorized: input.authorized });
 }
 
 /** Create fresh run-local tool exposure state. */
@@ -1084,7 +1605,7 @@ export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      'Find and load this run\'s executable tools. Provide exactly one of: schema (exact tool name) to read its input and declared output schemas and load it; search (short phrase) to find tools without loading; inventory ("all" or "platform") to browse metadata pages; names to load several exact tools; query to search and load matches. Check discovery before declaring a requested tool unavailable.',
+      'Search before declaring a requested tool unavailable. Use exactly one of query, names, schema, search or inventory. For listings, query the "list only" name when shown. For a group, copy its listed group prefix.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1092,45 +1613,41 @@ export function createToolSearchDefinition(): ToolDefinition {
         schema: {
           type: "string",
           minLength: 1,
-          description:
-            "Mode. One exact executable tool name. Returns its input schema and declared output schema, or null when absent, and loads it for the next step.",
+          description: "Load one exact name and return its input and any output schema.",
         },
         search: {
           type: "string",
           minLength: 1,
           description:
-            `Mode. One short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Returns up to ${TOOL_SEARCH_RESULT_LIMIT} metadata matches without loading schemas.`,
+            `Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase or ${TOOL_GROUP_RESULT_LIMIT} group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
         },
         inventory: {
           type: "string",
           enum: ["all", "platform"],
           description:
-            "Mode. Browse tool metadata pages without loading schemas. Use all for every authorized tool, or platform for Veryfront platform tools only.",
+            "Browse authorized metadata without loading. Use platform for Veryfront only.",
         },
         domain: {
           type: "string",
           minLength: 1,
           maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
-          description:
-            "Inventory only. One exact discovery.domain value. Filters before pagination.",
+          description: "Inventory only. Exact discovery.domain before paging.",
         },
         resource: {
           type: "string",
           minLength: 1,
           maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
-          description:
-            "Inventory only. One exact discovery.resource value. Filters before pagination.",
+          description: "Inventory only. Exact discovery.resource before paging.",
         },
         cursor: {
           type: "string",
-          description:
-            "Inventory only. nextCursor from the preceding page. Omit for the first page.",
+          description: "Inventory only. Copy nextCursor for the next page.",
         },
         limit: {
           type: "integer",
           minimum: 1,
           maximum: 20,
-          description: "Inventory only. Metadata entries per page, default 10.",
+          description: "Inventory only. Page size, default 10.",
         },
         names: {
           type: "array",
@@ -1138,12 +1655,12 @@ export function createToolSearchDefinition(): ToolDefinition {
           minItems: 1,
           maxItems: TOOL_SEARCH_RESULT_LIMIT,
           description:
-            `Mode. Use when you need two or more exact tool names: loads up to ${TOOL_SEARCH_RESULT_LIMIT} of them for the next step in one call. Names never match by phrase; a bare platform name such as ingest_knowledge loads its veryfront__ tool; unknown names are returned in notFound. Use query for one name or a capability phrase.`,
+            "Load two or more exact tool names. Bare platform names resolve to veryfront__ tools. See notFound for misses.",
         },
         query: {
           type: "string",
           description:
-            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step.`,
+            `Load for the next step by exact name, phrase or group (up to ${TOOL_GROUP_RESULT_LIMIT} members). Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes.`,
         },
       },
     },
@@ -1293,6 +1810,7 @@ export function createToolExposurePlan(input: {
   return {
     authorized,
     visible,
+    bootstrapToolNames: bootstrap,
     deferred,
     loadedToolNames: input.state.loadedToolNames,
     ...(maxLoadedTools === undefined ? {} : { maxLoadedTools }),
@@ -1312,21 +1830,29 @@ export function searchToolExposure(input: {
    */
   step?: ToolExposurePlan;
 }): ToolSearchResult {
+  const group = toolGroupQuery(input.query);
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const reservation = openStepReservation(input.state, input.step);
-  const ranked = reconcileEvictedMatches(
-    rankToolExposureMatches({
-      query: input.query,
-      available: input.available ?? [],
-      authorized: input.authorized,
-    }),
-    input.state,
-    reservation,
-  );
-  if (ranked[0]?.status === "available") {
+  const search = rankToolExposureMatches({
+    group,
+    query: input.query,
+    available: input.available ?? [],
+    authorized: input.authorized,
+  });
+  let ranked = reconcileEvictedMatches(search.ranked, input.state, reservation);
+  // Deferred members get the bounded batch before already callable members.
+  // Repeating the group query in the next model step can then reach every member.
+  if (group !== undefined && ranked.length > resultLimit) {
+    ranked = sortSearchItems(ranked, compareToolSearchMatches);
+  }
+  if (
+    group === undefined && ranked[0]?.status === "available" &&
+    !hasDeferredPeer(ranked, search)
+  ) {
     const matches = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
       0,
-      TOOL_SEARCH_RESULT_LIMIT,
+      resultLimit,
     );
     reserveReportedToolNames(input.state, reservation, matches);
     return {
@@ -1340,19 +1866,36 @@ export function searchToolExposure(input: {
   // A tool an earlier call in this step reported keeps its slot, so this call
   // loads only what fits beside it.
   const kept = refreshReservedToolNames(input.state, reservation);
+  // Visible members backed by loaded slots must survive loading their siblings.
+  if (group !== undefined) {
+    for (let index = 0; index < ranked.length; index++) {
+      const match = ranked[index]!;
+      if (match.status !== "available" || !input.state.loadedToolNames.has(match.name)) continue;
+      ReflectApply(SetAdd, kept, [match.name]);
+      input.state.loadedToolNames.delete(match.name);
+      input.state.loadedToolNames.add(match.name);
+    }
+  }
   const loadLimit = input.maxLoadedTools === undefined
-    ? TOOL_SEARCH_RESULT_LIMIT
-    : Math.max(0, Math.min(TOOL_SEARCH_RESULT_LIMIT, input.maxLoadedTools - kept.size));
+    ? resultLimit
+    : Math.max(0, Math.min(resultLimit, input.maxLoadedTools - kept.size));
   const matches: ToolSearchMatch[] = [];
+  const seen = createPrivateSet<string>();
   const notLoaded: string[] = [];
   let loading = 0;
   for (let matchIndex = 0; matchIndex < ranked.length; matchIndex++) {
-    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    if (matches.length === resultLimit) break;
     const match = ranked[matchIndex]!;
+    if (setHas(seen, match.name)) continue;
+    ReflectApply(SetAdd, seen, [match.name]);
+    if (group !== undefined && match.status === "available") {
+      pushPrivateArray(matches, match);
+      continue;
+    }
     if (match.status !== "loaded") continue;
     if (!setHas(kept, match.name)) {
       if (loading === loadLimit) {
-        if (notLoaded.length < TOOL_SEARCH_RESULT_LIMIT) pushPrivateArray(notLoaded, match.name);
+        if (notLoaded.length < resultLimit) pushPrivateArray(notLoaded, match.name);
         continue;
       }
       loading += 1;
@@ -1364,7 +1907,7 @@ export function searchToolExposure(input: {
   retainNewestLoadedToolNames(input.state, input.maxLoadedTools);
   const loadedMatches = filterPrivateArray(
     matches,
-    (match) => input.state.loadedToolNames.has(match.name),
+    (match) => match.status === "available" || input.state.loadedToolNames.has(match.name),
   );
   reserveReportedToolNames(input.state, reservation, loadedMatches);
   const limited = notLoaded.length > 0 ? { notLoaded } : {};
@@ -1374,7 +1917,7 @@ export function searchToolExposure(input: {
     const available = slicePrivateArray(
       filterPrivateArray(ranked, (match) => match.status === "available"),
       0,
-      TOOL_SEARCH_RESULT_LIMIT,
+      resultLimit,
     );
     if (available.length > 0) {
       reserveReportedToolNames(input.state, reservation, available);
@@ -1384,6 +1927,12 @@ export function searchToolExposure(input: {
         loadedCount: 0,
         miss: false,
         ...limited,
+        ...(group === undefined ? {} : {
+          remaining: createPrivateSet(mapPrivateArray(
+            filterPrivateArray(ranked, (match) => match.status !== "available"),
+            (match) => match.name,
+          )).size,
+        }),
       };
     }
   }
@@ -1391,9 +1940,19 @@ export function searchToolExposure(input: {
   return {
     matches: loadedMatches,
     resultCount: loadedMatches.length,
-    loadedCount: loadedMatches.length,
+    loadedCount: filterPrivateArray(loadedMatches, (match) => match.status === "loaded").length,
     miss: loadedMatches.length === 0,
+    ...search.hint,
     ...limited,
+    ...(group === undefined ? {} : {
+      remaining: createPrivateSet(mapPrivateArray(
+        filterPrivateArray(
+          ranked,
+          (match) => match.status !== "available" && !input.state.loadedToolNames.has(match.name),
+        ),
+        (match) => match.name,
+      )).size,
+    }),
   };
 }
 
@@ -1486,6 +2045,23 @@ export function parseToolSearchNames(value: unknown): string[] {
  * the platform tool, and a bare name that resolves to the platform tool reports
  * the prefixed name, never the bare spelling.
  */
+/** Find the reserved platform tool listed under the other name of a renamed pair. */
+function findRenamedPlatformToolMatches(
+  name: string,
+  candidates: readonly SearchableTool[],
+): ToolSearchMatch[] {
+  const renamed = renamedPlatformToolNameCounterpart(privateTextToLowerCase(name));
+  if (renamed === undefined) return [];
+  const reservedPrefix = `${PLATFORM_TOOL_NAMESPACE}__`;
+  const reservedName = privateTextIndexOf(renamed, reservedPrefix) === 0
+    ? renamed
+    : `${reservedPrefix}${renamed}`;
+  return filterPrivateArray(
+    findExactNameMatches(reservedName, candidates),
+    (match) => privateTextToLowerCase(match.name) === reservedName,
+  );
+}
+
 function findExactNameMatches(
   name: string,
   candidates: readonly SearchableTool[],
@@ -1547,7 +2123,12 @@ export function loadToolExposureNames(input: {
   const notFound: string[] = [];
   for (let index = 0; index < names.length; index++) {
     const name = names[index]!;
-    const exact = findExactNameMatches(name, candidates);
+    let exact = findExactNameMatches(name, candidates);
+    if (exact.length === 0) {
+      // A request under either name of a renamed platform tool finds the
+      // platform tool the catalog lists under the other name.
+      exact = findRenamedPlatformToolMatches(name, candidates);
+    }
     if (exact.length === 0) {
       pushPrivateArray(notFound, name);
       continue;
@@ -1633,21 +2214,34 @@ export function searchToolExposureMetadata(input: {
   authorized: readonly ToolDefinition[];
   available?: readonly ToolDefinition[];
 }): ToolMetadataSearchResult {
-  const ranked = rankToolExposureMatches({
+  const group = toolGroupQuery(input.query);
+  const { ranked, hint } = rankToolExposureMatches({
+    group,
     query: input.query,
     available: input.available ?? [],
     authorized: input.authorized,
   });
+  const resultLimit = group === undefined ? TOOL_SEARCH_RESULT_LIMIT : TOOL_GROUP_RESULT_LIMIT;
   const seen = createPrivateSet<string>([]);
   const matches: ToolMetadataMatch[] = [];
   for (let index = 0; index < ranked.length; index++) {
-    if (matches.length === TOOL_SEARCH_RESULT_LIMIT) break;
+    if (matches.length === resultLimit) break;
     const match = ranked[index]!;
     if (setHas(seen, match.name)) continue;
     ReflectApply(SetAdd, seen, [match.name]);
     pushPrivateArray(matches, toMetadataMatch(match));
   }
-  return { matches, resultCount: matches.length, loadedCount: 0, miss: matches.length === 0 };
+  return {
+    matches,
+    resultCount: matches.length,
+    loadedCount: 0,
+    miss: matches.length === 0,
+    ...hint,
+    ...(group === undefined ? {} : {
+      remaining: createPrivateSet(mapPrivateArray(ranked, (match) => match.name)).size -
+        matches.length,
+    }),
+  };
 }
 
 /** Snapshot loaded names for private framework persistence. */
@@ -1705,10 +2299,19 @@ export function restoreToolExposureState(
       (tool) => tool.name,
     ),
   );
-  const loadedToolNames = filterPrivateArray(
-    checkpoint.loadedToolNames,
-    (name) => authorizedNames.has(name),
-  );
+  // A name saved under either name of a renamed platform tool restores the
+  // tool that is authorized under the other name.
+  const restoredNames = createPrivateSet<string>();
+  const loadedToolNames: string[] = [];
+  forEachPrivateArray(checkpoint.loadedToolNames as readonly string[], (savedName) => {
+    const name = resolveRenamedPlatformToolName(
+      savedName,
+      (candidate) => authorizedNames.has(candidate),
+    );
+    if (!authorizedNames.has(name) || restoredNames.has(name)) return;
+    restoredNames.add(name);
+    pushPrivateArray(loadedToolNames, name);
+  });
   if (checkpoint.version === 1) sortSearchItems(loadedToolNames, compareAscii);
   return createToolExposureState(loadedToolNames);
 }
