@@ -427,6 +427,10 @@ veryfront integration call gmail__list_emails --project "$VERYFRONT_PROJECT" \
   --args '{"q":"in:inbox","maxResults":1}' --json
 ```
 
+Without `--json`, a successful `integration call` prints readable fields,
+record rows, and text content. Use `--json` to retain the complete result envelope
+for scripts.
+
 To avoid shell quoting, save the JSON object in a UTF-8 file named
 `args.json`.
 
