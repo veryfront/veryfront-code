@@ -128,6 +128,8 @@ describe("worker memory accounting", () => {
     const tools = "tests/integration/security/isolated-agent-tools.test.ts";
     const evals = "tests/integration/security/isolated-eval-runs.test.ts";
     const tasks = "tests/integration/security/isolated-task-runs.test.ts";
+    const workflows =
+      "tests/integration/security/isolated-workflow-runs.test.ts";
     const peer = "tests/integration/runs/canonical-v1-read.test.ts";
     const isolated = [
       errorPages,
@@ -140,6 +142,7 @@ describe("worker memory accounting", () => {
       streaming,
       evals,
       tasks,
+      workflows,
       work,
     ];
     for (const limit of [50, 100, null]) {

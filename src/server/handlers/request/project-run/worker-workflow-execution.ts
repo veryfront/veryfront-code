@@ -1,0 +1,307 @@
+/**
+ * Finds a workflow of the project and calls its functions in the project worker.
+ *
+ * The server never loads the workflow's module. It keeps the run: its state, waits, approvals,
+ * agents and credential. The worker describes the workflow and answers one call at a time.
+ *
+ * @module server/handlers/request/project-run/worker-workflow-execution
+ */
+
+import { createProjectApiServices } from "#veryfront/agent/hosted/worker-agent-project-services.ts";
+import type { DiscoveryResult } from "#veryfront/discovery";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import {
+  getErrorMessage,
+  INVALID_ARGUMENT,
+  isVeryfrontError,
+  PROJECT_WORKER_RESTARTED,
+} from "#veryfront/errors";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  getWorkerPool,
+  WorkerPoolLimitError,
+  type WorkerPoolLimitReason,
+} from "#veryfront/security/sandbox/worker-pool.ts";
+import { serverLogger } from "#veryfront/utils";
+import {
+  type DiscoveredWorkflow,
+  discoverWorkflowsWith,
+  type FoundWorkflow,
+  type WorkflowFileExport,
+} from "#veryfront/workflow/discovery/workflow-discovery.ts";
+import {
+  createHostWorkflowDefinition,
+  type SendWorkflowCall,
+} from "#veryfront/workflow/isolation/host-definition.ts";
+import {
+  getWorkerWorkflowModuleDescriptionSchema,
+  type WorkerWorkflowWorkInput,
+} from "#veryfront/workflow/isolation/worker-workflow-protocol.ts";
+import type { HandlerContext } from "../../types.ts";
+import { getProjectWorkerScope, summarizeDiscoveryFailures } from "../api/project-discovery.ts";
+import {
+  PREPARATION_TIMEOUT_MS,
+  PROJECT_RUN_TIMEOUT_MS,
+  type ProjectWorkOptions,
+  requestModuleDescription,
+  type RunProjectWork,
+} from "../api/project-work-runner.ts";
+import {
+  createProjectModuleLoader,
+  isProjectWorkOverload,
+} from "../api/project-worker-discovery.ts";
+import { createDescribedModuleFinder, type DescribedModules } from "./described-modules.ts";
+
+const logger = serverLogger.component("project-run-execute");
+
+/** How long work that did not start waits for a busy worker pool. */
+const MAX_ADMISSION_WAIT_MS = 5 * 60_000;
+const ADMISSION_RETRY_MS = 1_000;
+
+/** The pool refuses work for these reasons before any project code sees it. */
+const NOT_ADMITTED: ReadonlySet<WorkerPoolLimitReason> = new Set([
+  "worker_busy",
+  "project_worker_limit",
+  "project_concurrency_limit",
+  "project_thread_limit",
+  "pool_capacity",
+  "project_queue_full",
+  "pool_queue_full",
+  "queue_timeout",
+]);
+
+/** A workflow the worker listed, and how to run work in its module. */
+interface WorkerWorkflow extends FoundWorkflow {
+  run: RunProjectWork;
+}
+
+async function discoverWorkerWorkflows(
+  ctx: HandlerContext,
+): Promise<DescribedModules<WorkerWorkflow>> {
+  const load = createProjectModuleLoader(
+    ctx,
+    { kind: "workflow", scopeId: getProjectWorkerScope(ctx, "workflows") },
+    async (run): Promise<WorkflowFileExport<{ id: string; run: RunProjectWork }>[]> => {
+      const described = getWorkerWorkflowModuleDescriptionSchema().safeParse(
+        await requestModuleDescription(run),
+      );
+      if (!described.success) {
+        throw INVALID_ARGUMENT.create({ detail: "The module's workflows cannot be described" });
+      }
+      return described.data.workflows.map((item) => ({
+        exportName: item.exportName,
+        read() {
+          if ("problem" in item) throw new TypeError(item.problem);
+          return { id: item.id, run };
+        },
+      }));
+    },
+  );
+  const { workflows, errors } = await discoverWorkflowsWith(
+    { projectDir: ctx.projectDir, adapter: ctx.adapter, config: ctx.config, debug: ctx.debug },
+    async (path) => await load(path) as WorkflowFileExport<{ id: string; run: RunProjectWork }>[],
+  );
+  if (errors.length > 0) {
+    logger.warn("Some workflow modules could not be described", {
+      errors: errors.length,
+      failures: summarizeDiscoveryFailures(
+        errors.map(({ filePath, error }) => ({ file: filePath, error: new Error(error) })),
+        ctx.projectDir,
+      ),
+    });
+  }
+  return {
+    items: new Map(workflows.map((workflow) => [workflow.id, workflow])),
+    incomplete: errors.length > 0,
+  };
+}
+
+const findListedWorkflow = createDescribedModuleFinder(discoverWorkerWorkflows);
+
+/** Resolves after `ms`, or rejects with the reason of `signal`. */
+async function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  const stop = () => reject(signal.reason);
+  const timer = setTimeout(resolve, ms);
+  signal.addEventListener("abort", stop, { once: true });
+  try {
+    await promise;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+function wasNotAdmitted(error: unknown): boolean {
+  return error instanceof WorkerPoolLimitError && NOT_ADMITTED.has(error.reason);
+}
+
+/** The failure itself, when a module loader reported it as unavailable. */
+function causeOf(error: unknown): unknown {
+  return error instanceof DiscoveryUnavailableError ? error.cause : error;
+}
+
+/** Whether a module could not be prepared or described because the server is busy. */
+function wasBusy(error: unknown): boolean {
+  const cause = causeOf(error);
+  return cause instanceof ProjectBuildLimitError || wasNotAdmitted(cause);
+}
+
+/** Whether the worker stopped, maybe for other work in it. */
+function wasRestarted(error: unknown): boolean {
+  const cause = causeOf(error);
+  return isProjectWorkOverload(cause) ||
+    (isVeryfrontError(cause) && cause.slug === PROJECT_WORKER_RESTARTED.slug);
+}
+
+/** Run `work` until the pool admits it. Work that may have started is never repeated. */
+async function untilAdmitted<T>(
+  work: () => Promise<T>,
+  signal: AbortSignal,
+  isRefusal: (error: unknown) => boolean = wasNotAdmitted,
+): Promise<T> {
+  const giveUpAt = performance.now() + MAX_ADMISSION_WAIT_MS;
+  while (true) {
+    try {
+      return await work();
+    } catch (error) {
+      if (!isRefusal(error) || performance.now() >= giveUpAt) throw error;
+    }
+    await sleep(ADMISSION_RETRY_MS, signal);
+  }
+}
+
+/** Limits how many calls of one project run at once. The others wait in order. */
+class CallSlots {
+  #used = 0;
+  readonly #waiting = new Set<() => void>();
+
+  get idle(): boolean {
+    return this.#used === 0 && this.#waiting.size === 0;
+  }
+
+  async take(limit: number, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    if (this.#used < limit) {
+      this.#used++;
+      return;
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const stop = () => {
+      this.#waiting.delete(resolve);
+      reject(signal.reason);
+    };
+    this.#waiting.add(resolve);
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      await promise;
+    } finally {
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
+  release(): void {
+    const [next] = this.#waiting;
+    if (next) {
+      // The slot goes to the next call as it is.
+      this.#waiting.delete(next);
+      next();
+    } else {
+      this.#used--;
+    }
+  }
+}
+
+const callSlots = new Map<string, CallSlots>();
+
+/**
+ * Hold one of the project's slots for `work`. A step list can start more calls than the pool
+ * queues. Half of the project's share stays free for the tools of its agents and for the API
+ * routes that a function may call.
+ */
+async function withCallSlot<T>(
+  project: string,
+  signal: AbortSignal,
+  work: () => Promise<T>,
+): Promise<T> {
+  const limit = Math.max(
+    1,
+    Math.floor(getWorkerPool().getLimits().maxActiveRequestsPerProject / 2),
+  );
+  let slots = callSlots.get(project);
+  if (!slots) {
+    slots = new CallSlots();
+    callSlots.set(project, slots);
+  }
+  try {
+    await slots.take(limit, signal);
+    try {
+      return await work();
+    } finally {
+      slots.release();
+    }
+  } finally {
+    if (slots.idle) callSlots.delete(project);
+  }
+}
+
+function createSend(project: string, { run, exportName }: WorkerWorkflow): SendWorkflowCall {
+  return async (request, { signal, toolContext }) => {
+    // A caller without a signal has no deadline of its own, such as the check of an approval.
+    const timeoutMs = signal ? PROJECT_RUN_TIMEOUT_MS : PREPARATION_TIMEOUT_MS;
+    const stop = signal ?? AbortSignal.timeout(timeoutMs);
+    const work: WorkerWorkflowWorkInput = { op: "call", exportName, request };
+    const options: ProjectWorkOptions = {
+      signal: stop,
+      timeoutMs,
+      // Only a tool has a credential, for the requests the server sends for it.
+      hostServices: createProjectApiServices(toolContext),
+      // A run counts as stopped once its code has ended.
+      waitForStop: true,
+    };
+    return await withCallSlot(
+      project,
+      stop,
+      () => untilAdmitted(() => run(work, options), stop),
+    );
+  };
+}
+
+/**
+ * The project's workflow with this id, or null when it has none.
+ *
+ * It is described in the environment of the run, which may differ from the one before. No step
+ * has started yet, so a busy server is asked again, and a worker that stopped once more. Throws
+ * `DiscoveryUnavailableError` when neither helped.
+ */
+export async function findWorkerWorkflow(
+  ctx: HandlerContext,
+  workflowId: string,
+  options: { projectId: string; signal: AbortSignal; discover: () => Promise<DiscoveryResult> },
+): Promise<DiscoveredWorkflow | null> {
+  const { projectId, signal, discover } = options;
+  const find = async () => {
+    const listed = await findListedWorkflow(ctx, await discover(), workflowId);
+    if (!listed) return null;
+    const work: WorkerWorkflowWorkInput = { op: "describe", exportName: listed.exportName };
+    const definition = await createHostWorkflowDefinition(
+      await listed.run(work, { signal, timeoutMs: PREPARATION_TIMEOUT_MS }),
+      createSend(projectId, listed),
+    );
+    // The list was made without the environment, which must not change the id.
+    if (definition.id !== workflowId) return null;
+    const { id, filePath, exportName } = listed;
+    return { id, filePath, exportName, definition };
+  };
+  const findWhenAdmitted = () => untilAdmitted(find, signal, wasBusy);
+  try {
+    return await findWhenAdmitted().catch((error) => {
+      if (signal.aborted || wasBusy(error) || !wasRestarted(error)) throw error;
+      return findWhenAdmitted();
+    });
+  } catch (error) {
+    if (signal.aborted || !(wasBusy(error) || wasRestarted(error))) throw error;
+    throw new DiscoveryUnavailableError(getErrorMessage(error), { cause: causeOf(error) });
+  }
+}

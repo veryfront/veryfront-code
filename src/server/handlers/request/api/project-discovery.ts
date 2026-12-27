@@ -221,7 +221,7 @@ const HOST_ONLY_DISCOVERY_DIRS = {
 };
 
 /** What a project worker runs. Each has workers of its own, within the limits of the project. */
-const WORKER_SCOPES = ["agents", "tasks", "evals", "middleware"] as const;
+const WORKER_SCOPES = ["agents", "tasks", "evals", "middleware", "workflows"] as const;
 type WorkerScope = (typeof WORKER_SCOPES)[number];
 
 function workerScope(scope: WorkerScope, key: string): string {

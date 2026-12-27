@@ -153,13 +153,31 @@ environment variables, as tasks are. An eval whose own code calls a Veryfront Cl
 agent fails with an error that names the reason. Use an eval of that agent.
 A tool that calls such an agent fails the same way.
 
-A server that many projects share runs tasks and evals only in a process of
+With `WORKER_ISOLATION_WORKFLOWS=1`, which also needs
+`WORKER_ISOLATION_AGENTS=1`, the project worker runs the code of the project's
+workflows: their schemas, inline tools and functions. The host keeps the state
+of a run, decides which step comes next, and handles waits, approvals and
+retries. Workflows are listed without the project's environment variables, so
+their ids cannot depend on them. These limits apply:
+
+- What a function receives and returns must be plain data. Dates and other
+  objects arrive as their JSON form.
+- One call of a function carries at most about 10 MiB, including the context of
+  the run. A long loop adds the results of all its iterations to that context.
+- The runs of a project share four calls to the worker at a time. More wait.
+- If the worker stops during a call, the call may already have had an effect,
+  so it is not repeated and the run fails. An approval stays open when its
+  answer could not be checked.
+- `introspect` has no effect on a workflow whose steps are a function.
+
+A server that many projects share runs tasks, evals and workflows only in a process of
 their own: also set `WORKER_ISOLATION_PROCESS=1` and
 `WORKER_ISOLATION_PROCESS_LAUNCHER`. Without them, these runs fail with an error
 that names the settings.
 
-The host evaluates no other project primitive while the setting is on: runs of
-workflows fail with an error, and prompts, resources, schedules and webhooks are
+The host evaluates no other project primitive while `WORKER_ISOLATION_AGENTS` is
+on: runs of workflows fail with an error unless `WORKER_ISOLATION_WORKFLOWS` is
+on too, and prompts, resources, schedules and webhooks are
 not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
