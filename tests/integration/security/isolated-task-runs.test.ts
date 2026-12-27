@@ -97,6 +97,20 @@ const PROJECT_FILES: Record<string, string> = {
     const helper = agent({ id: "helper", system: "Help.", skills: false });
     export default { run: () => helper.generate({ input: "hello" }) };
   `,
+  "tasks/abandons.ts": `
+    export default {
+      run: (ctx) => {
+        ctx.runChild({ target: { type: "task", id: "child" }, idempotencyKey: "one" });
+        setTimeout(() => self.close(), 200);
+        return new Promise(() => {});
+      },
+    };
+  `,
+  "tasks/large.ts": `
+    export default {
+      run: (ctx) => ctx.input === "text" ? "a".repeat(1_200_000) : Array(150_000).fill(1),
+    };
+  `,
   "tasks/stops.ts":
     `export default { run: () => { self.close(); return new Promise(() => {}); } };`,
   "tasks/waits.ts": `
@@ -288,6 +302,48 @@ describe("task runs in the project worker", () => {
     assertStringIncludes(response.error ?? "", "cannot call an agent directly");
   });
 
+  it("returns results of any size a run may report", async () => {
+    // The run handler applies the output limit and names it.
+    assertEquals((await run("large")).result, Array(150_000).fill(1));
+    assertEquals((await run("large", { input: "text" })).result, "a".repeat(1_200_000));
+  });
+
+  it("finds tasks beside a module that stops the worker", async () => {
+    (ctx.adapter as ReturnType<typeof createMockAdapter>).fs.files.set(
+      `${PROJECT_DIR}/tasks/closes.ts`,
+      "self.close(); await new Promise(() => {}); export default { run: () => 1 };",
+    );
+    assertEquals((await run("second")).result, "second");
+    assertEquals((await run("closes")).error, "Task not found: closes");
+  });
+
+  it("keeps the failure of a run whose end cannot be recorded", async () => {
+    const response = await run("second", {}, {
+      lifecycle: {
+        started: () => Promise.resolve(),
+        finished: () => Promise.reject(new Error("not recorded")),
+      },
+    });
+    assertEquals([response.success, response.error, response.error_code, response.retryable], [
+      false,
+      "not recorded",
+      "TASK_EXECUTION_FAILED",
+      undefined,
+    ]);
+  });
+
+  it("stops waiting for a child run whose task is gone", async () => {
+    const stopped = Promise.withResolvers<void>();
+    const response = await run("abandons", {}, {
+      runChild: (_child, signal) => {
+        signal?.addEventListener("abort", () => stopped.resolve(), { once: true });
+        return new Promise(() => {});
+      },
+    });
+    assertEquals(response.success, false);
+    await stopped.promise;
+  });
+
   it("asks for another attempt when the server is too busy to start the task", async () => {
     const busy = new WorkerPoolLimitError("worker_busy", "The project is at its limit");
     const response = await run("second", {}, {
@@ -312,10 +368,13 @@ describe("task runs in the project worker", () => {
         { projectId: PROJECT_ID, mode: "production", versionId: "release-1" },
         () => runInProject("second", {}, { ctx: release as HandlerContext }),
       );
-    assertEquals((await runRelease()).result, "second");
+    const results = await Promise.all([runRelease(), runRelease(), runRelease()]);
+    assertEquals(results.map((response) => response.result), ["second", "second", "second"]);
+    // Runs that start together share the descriptions: one for each module.
     const afterFirstRun = described;
+    const modules = Object.keys(PROJECT_FILES).filter((file) => file.startsWith("tasks/"));
+    assertEquals(afterFirstRun, modules.length);
     assertEquals((await runRelease()).result, "second");
-    assert(afterFirstRun > 0);
     assertEquals(described, afterFirstRun);
   });
 

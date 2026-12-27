@@ -6625,7 +6625,7 @@ async function executeProjectRun(
                 signal,
                 deps,
                 control,
-                runChild: async (child) => {
+                runChild: async (child, callerSignal) => {
                   const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
                   return await createTaskChildRunner({
                     runId: request.runId,
@@ -6634,7 +6634,9 @@ async function executeProjectRun(
                     eventToken: retainedEventToken,
                     hostAppend,
                     authToken: getRuntimeApiToken(req, ctx),
-                    signal,
+                    signal: callerSignal
+                      ? ReflectApply(TaskAbortSignalAny, AbortSignal, [[signal, callerSignal]])
+                      : signal,
                     fetch: createVeryfrontApiOriginBoundOutboundFetch(apiUrl),
                     sleep: deps.sleep,
                   })(child);

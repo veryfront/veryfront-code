@@ -3,7 +3,8 @@
  *
  * The worker evaluates the task's module, checks its input and output, and
  * runs it. The server keeps the run's credential, starts child runs and
- * writes the run's records.
+ * writes the run's records. Values of the task are parsed JSON, so only the
+ * size limits of a work request and of a run's output apply to them.
  *
  * @module task/worker-task-protocol
  */
@@ -31,7 +32,7 @@ export const getWorkerTaskChildSchema = defineSchema((v) =>
       type: v.enum(["agent", "workflow", "task"]),
       id: v.string().min(1).max(1024),
     }).strict(),
-    input: getJsonValueSchema().optional(),
+    input: v.unknown(),
     idempotencyKey: v.string().max(255),
   }).strict()
 );
@@ -44,8 +45,8 @@ export const getWorkerTaskWorkInputSchema = defineSchema((v) => {
       op: v.literal("run"),
       exportName: text(),
       task: v.object({ id: text(), name: v.string() }).strict(),
-      config: v.record(v.string(), getJsonValueSchema()),
-      input: getJsonValueSchema().optional(),
+      config: v.record(v.string(), v.unknown()),
+      input: v.unknown(),
       runId: text(),
       projectId: text(),
       environmentId: text().optional(),
@@ -82,7 +83,7 @@ const getTaskRunResultSchema = defineSchema((v) => {
       .max(MAX_SCHEMA_VALIDATION_ERRORS);
   return v.object({
     success: v.boolean(),
-    result: getJsonValueSchema().optional(),
+    result: v.unknown(),
     error: v.string().optional(),
     durationMs: v.number().min(0),
     retryable: v.literal(true).optional(),

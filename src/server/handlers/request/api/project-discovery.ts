@@ -216,7 +216,7 @@ const HOST_ONLY_DISCOVERY_DIRS = {
   webhookDirs: [],
 };
 
-/** What a project worker runs. Each has workers of its own, so none waits for another. */
+/** What a project worker runs. Each has workers of its own, within the limits of the project. */
 const WORKER_SCOPES = ["agents", "tasks"] as const;
 type WorkerScope = (typeof WORKER_SCOPES)[number];
 

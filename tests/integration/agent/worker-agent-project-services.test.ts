@@ -58,7 +58,7 @@ describe("agent/hosted/worker-agent-project-services", () => {
       ),
       "Invalid knowledge search",
     );
-    const missing = "This tool call has no credential for the project";
+    const missing = "This call has no credential for the project";
     assertEquals(
       await detailOf(() =>
         runWorkerSandboxRequest({ method: "GET", path: "/sandboxes" }, {}, signal)

@@ -40,7 +40,7 @@ function requireRunCredential(context: ToolExecutionContext | undefined): string
   // Deprecated for tools. The server still finds the run's credential here, and keeps it from them.
   const token = context?.authToken; // NOSONAR: the server's own read, not a tool's.
   if (typeof token === "string" && token) return token;
-  throw PERMISSION_DENIED.create({ detail: "This tool call has no credential for the project" });
+  throw PERMISSION_DENIED.create({ detail: "This call has no credential for the project" });
 }
 
 /** Search the knowledge of the run's project, whatever project the worker names. */
@@ -105,7 +105,7 @@ function assertOwnProject(url: URL, body: string | undefined, context: ToolExecu
   ].filter(Boolean);
   if (named.some((reference) => !own.includes(reference))) {
     throw PERMISSION_DENIED.create({
-      detail: "A tool in the project worker can only use sandboxes of its own project",
+      detail: "Code in the project worker can only use sandboxes of its own project",
     });
   }
 }

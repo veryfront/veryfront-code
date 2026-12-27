@@ -103,6 +103,10 @@ runs, sends their knowledge and sandbox requests, and records their steps. In
 the worker, `ctx.dataDir` is not set, and a task that calls a Veryfront Cloud
 model through an agent fails with an error that names the reason. Use
 `ctx.runChild` to run an agent from a task.
+One server runs up to eight tasks of a project at a time, and fewer when they
+come from different releases or environments. A run that finds no room within ten
+seconds fails and can be retried. A task that waits for its child runs keeps its
+place.
 
 The host evaluates no other project primitive while the setting is on: runs of
 workflows and evals fail with an error, and prompts, resources, schedules and

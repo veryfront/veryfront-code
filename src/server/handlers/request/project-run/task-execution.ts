@@ -247,7 +247,10 @@ export async function executeDiscoveredTaskRun(options: {
   signal: AbortSignal;
   deps: TaskExecutionDeps;
   control?: TaskDeadlineControl;
-  runChild: ReturnType<typeof createTaskChildRunner>;
+  /** `signal` ends the wait for a child whose caller is gone before the run ends. */
+  runChild: (
+    ...args: [...Parameters<ReturnType<typeof createTaskChildRunner>>, signal?: AbortSignal]
+  ) => Promise<unknown>;
   /** The run's credential for platform requests the server sends for the task. */
   authToken?: string;
   onCompleted?: () => void;
@@ -280,7 +283,7 @@ export async function executeDiscoveredTaskRun(options: {
   const discovery = await deps.ensureProjectDiscovery(ctx);
   const resolved = request.kind === "tool"
     ? resolveToolRun(request, discovery, signal)
-    : resolveTaskRun(request, discovery, options.runChild);
+    : resolveTaskRun(request, discovery, (child) => options.runChild(child));
   if ("success" in resolved) return resolved;
   control?.throwIfExpired();
   const { task, input, config, runChild } = resolved;

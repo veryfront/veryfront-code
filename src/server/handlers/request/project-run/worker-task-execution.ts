@@ -14,12 +14,15 @@ import { createProjectDiscoveryConfig, type DiscoveryResult } from "#veryfront/d
 import { discoverItemsWith } from "#veryfront/discovery/discovery-engine.ts";
 import { taskHandler } from "#veryfront/discovery/handlers/task-handler.ts";
 import { type DiscoveryHandler, DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
-import { getErrorMessage, INVALID_ARGUMENT } from "#veryfront/errors";
-import type { JsonValue } from "#veryfront/schemas/index.ts";
+import {
+  getErrorMessage,
+  INVALID_ARGUMENT,
+  isVeryfrontError,
+  PROJECT_WORKER_RESTARTED,
+} from "#veryfront/errors";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
 import type { TaskExecutionLifecycle } from "#veryfront/task/run-definition.ts";
 import { TASK_EXECUTION_FAILED_CODE, type TaskRunResult } from "#veryfront/task/runner.ts";
-import type { TaskContext } from "#veryfront/task/types.ts";
 import {
   getWorkerTaskChildSchema,
   getWorkerTaskModuleDescriptionSchema,
@@ -45,6 +48,7 @@ import {
   isProjectWorkOverload,
 } from "../api/project-worker-discovery.ts";
 import type { ProjectRunExecuteRequest } from "./contract.ts";
+import type { executeDiscoveredTaskRun } from "./task-execution.ts";
 import { getProjectRunObservationAbortReason } from "./observation-request.ts";
 import type { HostSchemaCapture } from "./schema-capture.ts";
 
@@ -70,9 +74,21 @@ interface DiscoveredTasks {
 /** Tasks per discovery, which already stands for one state of the project's source. */
 const discoveredTasks = new WeakMap<DiscoveryResult, Promise<DiscoveredTasks>>();
 
+/** Describe the module in the worker its tasks run in, so that this needs no worker of its own. */
+async function requestDescription(run: RunProjectWork): Promise<unknown> {
+  const describe = () => run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS });
+  try {
+    return await describe();
+  } catch (error) {
+    if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
+    // Another module may have stopped the shared worker. One that stops it itself does so again.
+    return await describe();
+  }
+}
+
 async function describeTaskModule(run: RunProjectWork): Promise<Record<string, WorkerTask>> {
   const described = getWorkerTaskModuleDescriptionSchema().safeParse(
-    await run({ op: "describe-module" }, { describes: true, timeoutMs: PREPARATION_TIMEOUT_MS }),
+    await requestDescription(run),
   );
   if (!described.success) {
     throw INVALID_ARGUMENT.create({ detail: "The module's tasks cannot be described" });
@@ -127,9 +143,15 @@ async function findWorkerTask(
   discovery: DiscoveryResult,
   taskId: string,
 ): Promise<WorkerTask | undefined> {
-  const known = await discoveredTasks.get(discovery);
-  if (known && (known.retryAt === undefined || Date.now() < known.retryAt)) {
-    return known.tasks.get(taskId);
+  // Runs that start together share one discovery: nothing is awaited between
+  // finding no current entry and setting one.
+  const existing = discoveredTasks.get(discovery);
+  if (existing) {
+    const { tasks, retryAt } = await existing;
+    if (retryAt === undefined || Date.now() < retryAt) return tasks.get(taskId);
+    if (discoveredTasks.get(discovery) !== existing) {
+      return await findWorkerTask(ctx, discovery, taskId);
+    }
   }
   const discovered = discoverWorkerTasks(ctx);
   discoveredTasks.set(discovery, discovered);
@@ -149,7 +171,7 @@ export interface WorkerTaskRunOptions {
   discover: () => Promise<DiscoveryResult>;
   taskId: string;
   control?: { throwIfExpired(): void };
-  runChild: NonNullable<TaskContext["runChild"]>;
+  runChild: Parameters<typeof executeDiscoveredTaskRun>[0]["runChild"];
   authToken?: string;
   onExecutionOwned?: () => void;
   captureSchemas?: HostSchemaCapture;
@@ -160,8 +182,8 @@ export interface WorkerTaskRunOptions {
 interface TaskProgress {
   /** The worker was told that the task's code may start. */
   entered: boolean;
-  /** The start of the task is recorded. */
-  recorded: boolean;
+  /** Records the start of the task. */
+  start?: Promise<void>;
 }
 
 /** Create them in the run's async context, which they answer in. */
@@ -194,14 +216,14 @@ function createTaskHostServices(
       signal.throwIfAborted();
       progress.entered = true;
       options.onExecutionOwned?.();
-      await lifecycle?.started();
-      progress.recorded = true;
+      progress.start = lifecycle?.started();
+      await progress.start;
       return null;
     }),
-    [TASK_CHILD_SERVICE]: createAgentHostService(async (input) => {
+    [TASK_CHILD_SERVICE]: createAgentHostService(async (input, callSignal) => {
       const child = getWorkerTaskChildSchema().safeParse(input);
       if (!child.success) throw INVALID_ARGUMENT.create({ detail: "Invalid task child request" });
-      return await runChild(child.data);
+      return await runChild(child.data, callSignal);
     }),
   };
 }
@@ -226,7 +248,7 @@ export async function executeWorkerTaskRun(
 ): Promise<TaskRunResult | undefined> {
   const { request, ctx, signal, taskId, lifecycle } = options;
   const start = performance.now();
-  const progress: TaskProgress = { entered: false, recorded: false };
+  const progress: TaskProgress = { entered: false };
   let result: TaskRunResult;
   try {
     const task = await findWorkerTask(ctx, await options.discover(), taskId);
@@ -240,8 +262,8 @@ export async function executeWorkerTaskRun(
       op: "run",
       exportName,
       task: { id: taskId, name: name?.trim() ? name : taskId },
-      config: (request.config ?? {}) as Record<string, JsonValue>,
-      input: request.input as JsonValue | undefined,
+      config: request.config ?? {},
+      input: request.input,
       runId: request.runId,
       projectId: request.projectId,
       environmentId,
@@ -263,7 +285,21 @@ export async function executeWorkerTaskRun(
     if (signal.aborted) throw getProjectRunObservationAbortReason(signal);
     result = describeWorkerFailure(error, progress, Math.round(performance.now() - start));
   }
+  // The worker may be lost while its start is still being recorded.
+  const recorded = await progress.start?.then(() => true, () => false);
   // An abort is not settlement evidence and terminal runs reject new observations.
-  if (progress.recorded && !signal.aborted) await lifecycle?.finished(result.success);
-  return result;
+  if (!recorded || signal.aborted) return result;
+  try {
+    await lifecycle?.finished(result.success);
+    return result;
+  } catch (error) {
+    if (signal.aborted) throw getProjectRunObservationAbortReason(signal);
+    const { result: _result, retryable: _retryable, ...run } = result;
+    return {
+      ...run,
+      success: false,
+      error: getErrorMessage(error),
+      errorCode: TASK_EXECUTION_FAILED_CODE,
+    };
+  }
 }
