@@ -21,6 +21,11 @@ import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts"
 import { tryErrorPageFallback } from "#veryfront/server/handlers/request/ssr/error-page-fallback.ts";
 import { tryNotFoundFallback } from "#veryfront/server/handlers/request/ssr/not-found-fallback.ts";
 import { createIsolatedFallbackRender } from "#veryfront/server/handlers/request/ssr/isolated-fallback-render.ts";
+import {
+  __setProjectBuildLimiterForTests,
+  ProjectBuildLimiter,
+  ProjectBuildLimitError,
+} from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
 import type { HandlerContext } from "#veryfront/server/handlers/types.ts";
 import { withTestContext } from "../../_helpers/context.ts";
 
@@ -159,13 +164,44 @@ export default function Failed() { return <p>{typeof createPortal}</p>; }`,
       "pages/500.tsx": `${PROBE}
 export default function Failed() { while (true) { /* never returns */ } }`,
     }, async (ctx) => {
-      const render = createIsolatedFallbackRender(ctx, {
-        dependencyPinningCacheKey: "off",
-        timeoutMs: 1_500,
-      });
+      const req = request();
+      const options = { dependencyPinningCacheKey: "off", timeoutMs: 1_500 };
+      const page = join(ctx.projectDir, "pages/500.tsx");
       const startedAt = performance.now();
-      assertEquals(await render(join(ctx.projectDir, "pages/500.tsx"), {}), null);
+      assertEquals(await createIsolatedFallbackRender(req, ctx, options)(page, {}), null);
       assertEquals(performance.now() - startedAt < 10_000, true);
+
+      // The next page tried for the same request gets no deadline of its own.
+      const retriedAt = performance.now();
+      assertEquals(await createIsolatedFallbackRender(req, ctx, options)(page, {}), null);
+      assertEquals(performance.now() - retriedAt < 1_000, true);
+    });
+  });
+
+  it("tries no further page once the project has no room, or the request has ended", async () => {
+    await inProject("isolated-error-overloaded", {
+      "pages/404.tsx": `export default function Missing() { return <p>404</p>; }`,
+      "pages/_error.tsx": `export default function Failed() { return <p>error</p>; }`,
+    }, async (ctx) => {
+      let builds = 0;
+      const full = new ProjectBuildLimiter();
+      full.run = () => {
+        builds++;
+        return Promise.reject(new ProjectBuildLimitError("no room"));
+      };
+      const previous = __setProjectBuildLimiterForTests(full);
+      try {
+        const options = { statusCode: 404 };
+        const builder = new ResponseBuilder();
+        assertEquals(await tryErrorPageFallback(request(), ctx, builder, options), null);
+        assertEquals(builds, 1);
+
+        const ended = new Request(request(), { signal: AbortSignal.abort() });
+        assertEquals(await tryErrorPageFallback(ended, ctx, builder, options), null);
+        assertEquals(builds, 1);
+      } finally {
+        __setProjectBuildLimiterForTests(previous);
+      }
     });
   });
 });

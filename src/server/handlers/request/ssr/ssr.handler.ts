@@ -142,8 +142,8 @@ export class SSRHandler extends BaseHandler {
     }
 
     // With WORKER_ISOLATION_SSR the page itself renders in the project worker
-    // (see rendering/orchestrator/isolated-page-render.ts); only host-realm
-    // fallbacks are refused, below.
+    // (see rendering/orchestrator/isolated-page-render.ts), and so do custom
+    // not-found and error pages.
     if (requiresIsolatedProjectRuntime(ctx)) {
       return Promise.resolve(this.projectExecutionUnavailable(
         req,

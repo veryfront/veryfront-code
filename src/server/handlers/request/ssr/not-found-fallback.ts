@@ -103,10 +103,9 @@ export async function tryNotFoundFallback(
     if (isHostPageRenderingRefused()) {
       const file = await findNotFoundFile(ctx, dirs);
       if (!file) return null;
-      const markup = await createIsolatedFallbackRender(ctx, {
+      const markup = await createIsolatedFallbackRender(req, ctx, {
         dependencyPinningCacheKey: dependencySnapshot.cacheKey,
         nonce: builder.nonce,
-        signal: req.signal,
       })(file, {});
       return markup === null ? null : notFoundResponse(req, ctx, builder, markup);
     }

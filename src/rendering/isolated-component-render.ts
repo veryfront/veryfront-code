@@ -3,7 +3,8 @@
  * in the project's own worker (`WORKER_ISOLATION_SSR`).
  *
  * The component is built from source and never imported in the host realm. It
- * renders without layouts or providers, as the host renders these pages.
+ * renders without layouts or providers, as the host renders these pages. As
+ * on the host, the document of such a page carries no imported stylesheets.
  *
  * @module rendering/isolated-component-render
  */
@@ -11,10 +12,7 @@
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { resolveDataWorkerAdmission } from "#veryfront/data/server-data-fetcher.ts";
-import {
-  type PreparedRenderModule,
-  prepareRenderModule,
-} from "#veryfront/routing/api/module-loader/loader.ts";
+import { prepareComponentModule } from "#veryfront/routing/api/module-loader/loader.ts";
 import { ISOLATED_ERROR_KEY } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
 import type { IsolatedPageRenderContext } from "#veryfront/security/sandbox/worker-types.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
@@ -70,12 +68,13 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
     if (pinning !== undefined && pinning !== "off") {
       throw isolatedRenderUnsupported("dependency-pinned React versions");
     }
+    throwIfAborted(signal);
     await budget.within(ensureIsolatedSsrRendererProvider());
 
-    let prepared: PreparedRenderModule;
+    let module: Awaited<ReturnType<typeof prepareComponentModule>>;
     try {
-      prepared = await budget.within(
-        prepareRenderModule({
+      module = await budget.within(
+        prepareComponentModule({
           projectDir,
           modulePath,
           adapter: input.adapter,
@@ -101,7 +100,7 @@ export function renderIsolatedComponent(input: IsolatedComponentRenderInput): Pr
       projectDir,
       workerScope,
       modulePath,
-      module: prepared.module,
+      module,
       props: {
         ...input.props,
         ...(error ? { [ISOLATED_ERROR_KEY]: { name: error.name, message: error.message } } : {}),

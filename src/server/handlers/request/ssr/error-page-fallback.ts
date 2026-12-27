@@ -100,10 +100,9 @@ export async function tryErrorPageFallback(
       : null;
 
     if (isHostPageRenderingRefused()) {
-      const render = createIsolatedFallbackRender(ctx, {
+      const render = createIsolatedFallbackRender(req, ctx, {
         dependencyPinningCacheKey: dependencySnapshot.cacheKey,
         nonce: builder.nonce,
-        signal: req.signal,
       });
       // The worker accepts no undefined values.
       const props = { statusCode, ...(pathname === undefined ? {} : { pathname }) };
@@ -274,7 +273,11 @@ async function resolveErrorPage<T>(
   ctx: HandlerContext,
   load: (path: string) => Promise<T | null>,
 ): Promise<T | null> {
-  const cacheKey = buildErrorPageCacheKey(ctx.projectId, ctx.projectDir, pageType);
+  const cacheKey = buildErrorPageCacheKey(
+    ctx.projectId ?? ctx.projectSlug,
+    ctx.projectDir,
+    pageType,
+  );
 
   const cachedPath = await getCachedPath(cacheKey);
   if (cachedPath !== undefined) {
