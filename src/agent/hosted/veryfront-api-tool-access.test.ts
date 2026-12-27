@@ -1,3 +1,6 @@
+import "#veryfront/schemas/_test-setup.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
+import { wrapRemoteToolSourceWithMcpPolicy } from "#veryfront/agent/mcp-tool-policy.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "#veryfront/tool";
@@ -309,6 +312,46 @@ Deno.test("resolveVeryfrontApiToolAccessProfileToolName prefers the operation's 
     resolveVeryfrontApiToolAccessProfileToolName([remoteTool("update_file")]),
     "get_tool_access_profile",
   );
+});
+
+Deno.test("access-profile discovery does not borrow a tool approval gate", async () => {
+  const starts = createApprovedToolStarts(() => {
+    throw new Error("discovery needs no start confirmation");
+  });
+  const requestToolApproval = starts.gate(() => {
+    throw new Error("discovery needs no approval");
+  });
+  const abortSignal = new AbortController().signal;
+  const context = {
+    projectId: "project-1",
+    authToken: "fixture-token",
+    abortSignal,
+    requestToolApproval,
+  };
+  let received: ToolExecutionContext | undefined;
+  const source = wrapRemoteToolSourceWithMcpPolicy({
+    id: "profile",
+    listTools: () => Promise.resolve([]),
+    executeTool: (_name, _args, nextContext) => {
+      received = nextContext;
+      return Promise.resolve(profile({
+        createServerVisibility: "visible",
+        deleteServerVisibility: "hidden",
+        resolvedAt: new Date().toISOString(),
+      }));
+    },
+  }, { allow: ["veryfront__get_tool_access_profile"] });
+  const visible = await starts.run(() =>
+    filterVeryfrontApiToolDefinitionsWithAccessProfile({
+      source,
+      projectId: "project-1",
+      toolDefinitions: [remoteTool("create_server"), remoteTool("delete_server")],
+      context,
+    })
+  );
+  assertEquals(visible.map(({ name }) => name), ["create_server"]);
+  assertEquals(received, { projectId: "project-1", authToken: "fixture-token", abortSignal });
+  assertEquals(context.requestToolApproval, requestToolApproval);
 });
 
 describe("createCachedVeryfrontApiToolVisibility", () => {

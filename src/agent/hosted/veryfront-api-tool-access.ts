@@ -1,3 +1,4 @@
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 import { prepareDuringRemoteMcpRequest } from "#veryfront/tool/remote-mcp-dispatch.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import type {
@@ -283,10 +284,15 @@ export async function fetchVeryfrontApiToolAccessProfile(input: {
   context?: ToolExecutionContext;
   toolName?: string;
 }): Promise<VeryfrontApiToolAccessProfile | null> {
+  // Discovery is a framework read, not a call that borrowed a tool's approval.
+  const { requestToolApproval: _approval, ...context } = input.context ?? {};
+  const executeContext = input.context
+    ? inheritTerminalRunControl(input.context, context)
+    : undefined;
   const rawProfile = await input.source.executeTool(
     input.toolName ?? CANONICAL_TOOL_ACCESS_PROFILE_TOOL_NAME,
     { project_reference: input.projectId },
-    input.context,
+    executeContext,
   );
   return parseVeryfrontApiToolAccessProfile(rawProfile);
 }

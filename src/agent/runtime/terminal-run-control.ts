@@ -1,3 +1,4 @@
+import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
 import { createToolDispatchAttempt } from "#veryfront/tool/dispatch-attempt.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
@@ -177,6 +178,16 @@ class TerminalRunControl {
   constructor(private readonly validateOutput?: (output: unknown) => Promise<unknown>) {}
   readonly controller = new AbortController();
   pending?: Promise<void>;
+  private writer?: { context: ToolExecutionContext; invocation: string | undefined };
+
+  isWriter(context: ToolExecutionContext | undefined): boolean {
+    const writer = this.writer;
+    if (!writer || !context || writer.context.toolCallId !== context.toolCallId) return false;
+    const invocation = getCurrentToolCallInvocation(context.toolCallId);
+    return writer.invocation === undefined
+      ? invocation === undefined && context === writer.context
+      : invocation === writer.invocation;
+  }
 
   async ready(): Promise<void> {
     if (this.pending) {
@@ -292,6 +303,7 @@ class TerminalRunControl {
     this.pending = new Promise<void>((resolve) => {
       release = resolve;
     });
+    this.writer = { context, invocation: getCurrentToolCallInvocation(context.toolCallId) };
     try {
       await dispatch.prepare();
       let result: unknown;
@@ -366,6 +378,7 @@ class TerminalRunControl {
     } finally {
       release();
       this.pending = undefined;
+      this.writer = undefined;
     }
   }
 }
@@ -418,6 +431,11 @@ export function createTerminalRunControl(
       ? AbortSignal.any([signal, control.controller.signal])
       : control.controller.signal,
   };
+}
+
+/** @internal Whether this call owns the pending terminal write, rather than only sharing its name. */
+export function isTerminalRunWriter(context: ToolExecutionContext | undefined): boolean {
+  return controlOf(context)?.isWriter(context) ?? false;
 }
 
 /** Pause dispatch while an authenticated terminal write is being reconciled. */
