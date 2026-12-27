@@ -73,8 +73,15 @@ async function renderPage(
   element: React.ReactNode,
   options?: Parameters<typeof renderToReadableStream>[1],
 ): Promise<ReadableStream<Uint8Array>> {
+  // React logs what a component throws. A control result is an answer, not an
+  // error, and carries the response's cookies.
+  const onError: NonNullable<typeof options>["onError"] = (error, info) => {
+    if (findControlResult(error) !== undefined) return;
+    if (options?.onError) return options.onError(error, info);
+    console.error(error);
+  };
   try {
-    return await renderToReadableStream(element, options);
+    return await renderToReadableStream(element, { ...options, onError });
   } catch (error) {
     const result = findControlResult(error);
     if (result === undefined) throw error;
