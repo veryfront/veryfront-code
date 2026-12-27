@@ -290,13 +290,25 @@ export default function Page() { throw notFound(${metadata}); }
         `{ cookies: [{ name: "seen", value: "1", expires: new Date(0) }] }`,
       ),
       "app/owned/page.tsx": page(`{ headers: { "set-cookie": "a=1" } }`),
+      "app/undefined-header/page.tsx": page(`{ headers: { "x-reason": undefined } }`),
+      "app/unknown-field/page.tsx": page(
+        `{ cookies: [{ name: "seen", value: "1", age: undefined }] }`,
+      ),
+      "app/optional-field/page.tsx": page(
+        `{ cookies: [{ name: "seen", value: "1", path: undefined }] }`,
+      ),
     }, async (projectDir) => {
-      for (const slug of ["instance", "date", "owned"]) {
+      const invalid = ["instance", "date", "owned", "undefined-header", "unknown-field"];
+      for (const slug of invalid) {
         const failure = resolveSSRFailure(await thrownBy(projectDir, slug, true), {
           isLocalProject: false,
         });
         assertEquals(failure.kind, "server-error", slug);
       }
+      const valid = resolveSSRFailure(await thrownBy(projectDir, "optional-field", true), {
+        isLocalProject: false,
+      });
+      assertEquals(valid.kind, "not-found");
     });
   });
 
