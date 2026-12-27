@@ -271,6 +271,9 @@ describe("default research artifact support", () => {
       requestToolApproval,
       () => Promise.resolve([{ tools: ["create_file"], policy: {} }]),
     );
+    const unreadable: ToolApprovalGate = () =>
+      Promise.resolve({ approved: true, outcome: "approved" });
+    bindAccountApprovalRules(unreadable, () => Promise.reject(new Error("unreadable")));
     const refused = { status: "not_approved", outcome: "denied", message: "No." };
     const written = { path: "research/ai-coding-agents/report.md" };
     for (
@@ -278,6 +281,7 @@ describe("default research artifact support", () => {
         [written, {}, 1],
         [refused, {}, 0],
         [written, { requestToolApproval }, 0],
+        [written, { requestToolApproval: unreadable }, 0],
       ] as const
     ) {
       const calls: string[] = [];

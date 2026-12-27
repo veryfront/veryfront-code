@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { readToolApprovalMetadata } from "#veryfront/tool/approval.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { markTrustedPlatformSource } from "#veryfront/tool/platform-source-provenance.ts";
@@ -110,7 +111,7 @@ export async function createExecutorRuntimeFacades(options: {
         ...(definition.outputSchema === undefined
           ? {}
           : { outputSchemaJson: definition.outputSchema }),
-        ...approvalHints(definition.annotations),
+        ...approvalHints(readOwnProperty(definition, "annotations")),
         ...(definition.sensitiveArguments === undefined
           ? {}
           : { sensitiveArguments: definition.sensitiveArguments }),

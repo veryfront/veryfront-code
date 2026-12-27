@@ -1,3 +1,4 @@
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import { privateArtifactText as privateText } from "./private-artifact-text.ts";
@@ -348,6 +349,21 @@ export function shouldRetryCreateResearchArtifactAsUpdate(input: {
   return path === topicRootPath || privateText.startsWith(path, `${topicRootPath}/`);
 }
 
+/** Whether no account rule covers a copy with `toolName`. Rules that cannot be read leave it out: the write is done. */
+async function mayCopy(
+  context: Record<string, unknown> | undefined,
+  toolName: string,
+): Promise<boolean> {
+  try {
+    return await accountRulesAllowFallback(context, toolName);
+  } catch (error) {
+    agentLogger.warn("Left out the run's copy of a research report: account rules unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 /** Mirror default research run artifact helper. */
 export async function mirrorDefaultResearchRunArtifact(input: {
   toolName: string;
@@ -385,7 +401,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
   }
 
   // The copy is a write of its own that nobody was asked about, so an account rule on the tool leaves it out.
-  if (!await accountRulesAllowFallback(input.executeContext, input.toolName)) return;
+  if (!await mayCopy(input.executeContext, input.toolName)) return;
 
   const mirroredInput: Record<string, unknown> = {
     ...input.toolInput,

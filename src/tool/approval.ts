@@ -271,6 +271,8 @@ export function withToolApprovalRefusalOutput<T>(
 const objectFreeze = Object.freeze;
 const objectKeys = Object.keys;
 const objectHasOwn = Object.hasOwn;
+const objectCreate = Object.create;
+const objectAssign = Object.assign;
 const isArray = Array.isArray;
 const isInteger = Number.isInteger;
 const signalAborted = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "aborted")!.get!;
@@ -1149,6 +1151,11 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
   return a < b ? a : b;
 }
 
+/** The policy's own fields alone, so nothing project code put on every object reads as part of it. */
+function ownPolicy(policy: ToolApprovalPolicy): ToolApprovalPolicy {
+  return objectAssign(objectCreate(null), policy);
+}
+
 /**
  * @internal One policy for a call two gates guard: an outer host definition and the gated tool it
  * runs. Each strictness wins (the shorter step-up, the shorter wait and only the approvers both
@@ -1157,9 +1164,11 @@ function minDefined(a: number | undefined, b: number | undefined): number | unde
  * outer summary is shown.
  */
 export function combineToolApprovalPolicies(
-  outer: ToolApprovalPolicy,
-  inner: ToolApprovalPolicy,
+  outerPolicy: ToolApprovalPolicy,
+  innerPolicy: ToolApprovalPolicy,
 ): ToolApprovalPolicy {
+  const outer = ownPolicy(outerPolicy);
+  const inner = ownPolicy(innerPolicy);
   const stepUpSeconds = minDefined(outer.stepUpSeconds, inner.stepUpSeconds);
   const expiresInSeconds = minDefined(outer.expiresInSeconds, inner.expiresInSeconds);
   const quorum = maxDefined(outer.quorum, inner.quorum);

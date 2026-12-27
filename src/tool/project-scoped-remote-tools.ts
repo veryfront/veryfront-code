@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import {
   filterPrivateArray,
   mapPrivateArray,
@@ -422,7 +423,7 @@ function normalizeToolDefinitions(
       }
       normalized.title = title;
     }
-    const rawAnnotations = definition.annotations;
+    const rawAnnotations = readOwnProperty(definition, "annotations");
     if (rawAnnotations !== undefined) {
       const annotations = snapshotBoundedJsonValue(rawAnnotations);
       if (

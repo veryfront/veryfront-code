@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
 import { markTrustedHostToolProvenance } from "./host-tool-provenance.ts";
@@ -73,7 +74,7 @@ export function createToolsFromRemoteDefinitions(
         ...(definition.outputSchema ? { outputSchemaJson: definition.outputSchema } : {}),
         mcp: {
           title: definition.title,
-          annotations: definition.annotations,
+          annotations: readOwnProperty(definition, "annotations"),
         },
         execute: async (input, context) =>
           await source.executeTool(definition.name, toToolInputRecord(input), context),

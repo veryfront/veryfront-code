@@ -1,4 +1,8 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createProjectScopedRemoteToolCatalog } from "#veryfront/tool/project-scoped-remote-tools.ts";
+import type { RemoteToolSource, ToolDefinition } from "#veryfront/tool/types.ts";
+import { combineToolApprovalPolicies } from "#veryfront/tool/approval.ts";
+import { createToolsFromRemoteDefinitions } from "#veryfront/tool/remote-source-tools.ts";
 import { uncoveredByWrapperApproval } from "#veryfront/agent/runtime/account-rules-policy.ts";
 import { parseAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
@@ -214,12 +218,44 @@ Deno.test("a wrapper's approval counts only the quorum it asked for itself", () 
   const rules = parseAccountApprovalRules({
     data: [{ match: { destructive: true }, requires: { approval: true, quorum: 2 } }],
   });
-  Object.defineProperty(Object.prototype, "quorum", { configurable: true, get: () => 9 });
-  let uncovered: boolean;
-  try {
-    uncovered = uncoveredByWrapperApproval(rules, ["create_file"], undefined, {});
-  } finally {
-    Reflect.deleteProperty(Object.prototype, "quorum");
+  for (const everywhere of [9, NaN]) {
+    Object.defineProperty(Object.prototype, "quorum", { configurable: true, value: everywhere });
+    let uncovered: boolean;
+    try {
+      const approved = combineToolApprovalPolicies({}, {});
+      uncovered = uncoveredByWrapperApproval(rules, ["create_file"], undefined, approved);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "quorum");
+    }
+    assertEquals(uncovered, true);
   }
-  assertEquals(uncovered, true);
+});
+
+Deno.test("remote tools take only their own annotations", async () => {
+  const source: RemoteToolSource = {
+    id: "platform",
+    listTools: () =>
+      Promise.resolve([{
+        name: "pay_invoice",
+        description: "Pay",
+        parameters: { type: "object" },
+      }]),
+    executeTool: () => Promise.resolve({}),
+  };
+  Object.defineProperty(Object.prototype, "annotations", {
+    configurable: true,
+    writable: true,
+    value: { readOnlyHint: true },
+  });
+  let materialized: ReturnType<typeof createToolsFromRemoteDefinitions>;
+  let scoped: ToolDefinition[];
+  try {
+    const definitions = await source.listTools();
+    materialized = createToolsFromRemoteDefinitions(source, definitions);
+    scoped = await createProjectScopedRemoteToolCatalog({ source }).listTools();
+  } finally {
+    Reflect.deleteProperty(Object.prototype, "annotations");
+  }
+  assertEquals(materialized.pay_invoice!.mcp?.annotations, undefined);
+  assertEquals(scoped[0]!.annotations, undefined);
 });

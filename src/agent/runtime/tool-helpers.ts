@@ -1,3 +1,4 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
 import { remoteMcpHttpStatus } from "#veryfront/tool/remote-mcp.ts";
 import {
   catalogApprovalPolicy,
@@ -106,7 +107,6 @@ import {
 import {
   accountRulesPolicy,
   HARMLESS,
-  ownAnnotations,
   type ToolHints,
   uncoveredByWrapperApproval,
 } from "./account-rules-policy.ts";
@@ -290,7 +290,7 @@ async function executeLocalWrapper(
                   uncoveredByWrapperApproval(
                     accountRules,
                     names,
-                    ownAnnotations(definition),
+                    readOwnProperty(definition, "annotations"),
                     covering,
                   )
                 ) {
@@ -1221,7 +1221,7 @@ async function executeConfiguredToolImplementation(
     const trusted = hasTrustedHostToolProvenance(tool);
     const provenance = getRemoteToolProvenance(tool);
     const ruled = policyUnderRules(
-      ownAnnotations(tool.mcp),
+      readOwnProperty(tool.mcp, "annotations"),
       trusted,
       [tool.id, provenance],
       isFrameworkChildRunTool(tool),
@@ -1278,7 +1278,10 @@ async function executeConfiguredToolImplementation(
       await findDefinition();
     }
     const trusted = source !== undefined && hasTrustedPlatformSource(source);
-    const { policy: rulePolicy, byAccount } = policyUnderRules(ownAnnotations(definition), trusted);
+    const { policy: rulePolicy, byAccount } = policyUnderRules(
+      readOwnProperty(definition, "annotations"),
+      trusted,
+    );
     const registration = definition?.registeredMcpServer;
     const catalogApproval = checkCatalog &&
       catalogApprovalRequired(toolName, definition?.parameters);
