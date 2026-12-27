@@ -605,6 +605,10 @@ whether tenant project code may run on the host. A new guard, a removed guard,
 or a new literal grant fails the test until this section and the inventory are
 updated.
 
+`tests/integration/security/code-loading-inventory.test.ts` lists every source file that loads
+code chosen at run time, such as `import(url)` or `new Worker(url)`, and what it
+loads. A new or removed call fails the test until the list is updated.
+
 ### Host execution gates
 
 | Gate                                                   | Consumer                                             | Contract                                                                                                                               |

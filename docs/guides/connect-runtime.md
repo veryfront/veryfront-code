@@ -276,11 +276,23 @@ When the API reports `lease_lost` or `run_terminal`, renewal clears the stored
 claim and returns `null`, even if the response contains a run. A claim reporting
 `idle` returns `null`. Responses without `outcome` keep the existing run-or-null
 behavior for older API builds.
-Stop execution when renewal returns `null`, cancellation is reported, or
-ownership cannot be confirmed. Pass an abort signal to your agent.
-A worker that tracks event IDs past `Number.MAX_SAFE_INTEGER` calls
-`claimExactRun` and `renewExactRunLease` instead; they behave the same but
-return `latest_event_id` as decimal text.
+
+To find out why renewal stopped, call `renewRunLeaseWithOutcome` in place of
+`renewRunLease`. It returns `{ outcome, run }`.
+
+- `renewed` gives you the updated run.
+- `lease_lost` clears the claim and sets `run` to `null`.
+- `run_terminal` clears the claim and keeps the returned run so you can check
+  `run?.status` for `cancelled`. Stop even when the response includes a run.
+- If the API omits `outcome`, its value is `undefined`. Use the same run or
+  `null` result as `renewRunLease`.
+
+Stop execution when the run is `null`, the run ends, or you cannot confirm
+ownership. Pass an abort signal to your agent.
+
+For event IDs past `Number.MAX_SAFE_INTEGER`, use `claimExactRun` and
+`renewExactRunLease`. Both return a run with `latest_event_id` as decimal
+text or `null`. They do not return an outcome.
 
 Never reuse a claim after lease loss or use the project token to replace a
 missing event or terminal credential. Do not retry user execution after an

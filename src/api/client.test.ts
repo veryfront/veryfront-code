@@ -17,6 +17,19 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
+  it("sends the exact environment name with the pagination cursor", async () => {
+    const { createRuntimeApi } = await import("./runtime.generated.ts");
+    const { config, calls } = recorder();
+    await createRuntimeApi(config).listEnvironments({
+      path: { project_reference: "my-project" },
+      query: { name: "QA + Preview", cursor: "page-2" },
+    });
+    assertEquals(
+      calls[0]?.path,
+      "/projects/my-project/environments?cursor=page-2&name=QA+%2B+Preview",
+    );
+  });
+
   it("reads conversation records without a category or responder across the execution API", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Conversation =

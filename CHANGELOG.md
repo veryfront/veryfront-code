@@ -152,6 +152,21 @@ Affected exports
 - `./conversations#ListConversationsParams changed`
 - `src/api/contract/api.generated#operations changed`
 
+### Added
+
+#### Filter environments by exact name
+
+Pass `query.name` to `listEnvironments` for a case-sensitive match. Existing
+calls without a name work as before. Keep the name on each page because several
+environments can match.
+
+`veryfront deploy` and connected `veryfront dev` now stop if multiple
+environments have the requested name. Rename duplicates before retrying.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Changed
 
 #### Worker claim and lease results include an outcome

@@ -20,7 +20,7 @@ export const deployHelp: CommandHelp = {
     },
     {
       flag: "-e, --env, --environment <name>",
-      description: "Environment to deploy to (default: production)",
+      description: "Exact name of one environment to deploy to (default: production)",
     },
     {
       flag: "--release-name <name>",
