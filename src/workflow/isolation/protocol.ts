@@ -26,14 +26,19 @@ import {
   readSchemaValidationErrors,
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
+import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { markWorkflowToolStepContext } from "#veryfront/tool/workflow-step-context.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { MAX_WORKFLOW_DEFINITION_DEPTH } from "../limits.ts";
 import type { WorkflowDefinition, WorkflowNodeConfig } from "../types.ts";
 
 export const WORKFLOW_CALL_PROTOCOL_VERSION = 1;
 
-/** Largest JSON string one message carries. */
-export const MAX_WORKFLOW_CALL_JSON_BYTES = 16 * 1024 * 1024;
+/** Room for what a work request adds around a message. */
+const WORK_ENVELOPE_BYTES = 64 * 1024;
+
+/** Largest JSON string one message carries, so that it fits in a request to a project worker. */
+export const MAX_WORKFLOW_CALL_JSON_BYTES = MAX_PROJECT_WORK_JSON_BYTES - WORK_ENVELOPE_BYTES;
 
 /** Longest reference. The deepest definition that can be captured stays below it. */
 export const MAX_WORKFLOW_REFERENCE_CODE_UNITS = 4_096;
@@ -100,6 +105,23 @@ export interface RetrySkeleton {
   backoff?: string;
   retryIf?: FunctionReference;
 }
+
+/** Node settings without project code. */
+export const PLAIN_NODE_SETTINGS: readonly string[] = [
+  "description",
+  "checkpoint",
+  "timeout",
+  "strategy",
+  "waitType",
+  "message",
+  "approvers",
+  "eventName",
+  "_waitKind",
+  "concurrency",
+  "maxIterations",
+  "iterationTimeout",
+  "delay",
+];
 
 /** A node configuration as data. Which fields it has depends on `type`. */
 export interface NodeConfigSkeleton {
@@ -301,7 +323,18 @@ export function assertCallJsonSize(text: string, label: string): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** Check the whole request: a chain of recipes carries its arguments again at each level. */
+export function assertCallRequestSize(request: WorkflowCallRequest): void {
+  let depth = 0;
+  for (let recipe = request.within; recipe; recipe = recipe.within) {
+    if (++depth > MAX_WORKFLOW_DEFINITION_DEPTH) {
+      throw INVALID_ARGUMENT.create({ detail: "Step lists are nested too deeply" });
+    }
+  }
+  assertCallJsonSize(JSON.stringify(request), "A workflow call");
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
