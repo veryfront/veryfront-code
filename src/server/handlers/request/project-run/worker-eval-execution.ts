@@ -20,7 +20,11 @@ import {
   classifyEvalModelAccessDenial,
   createModelAccessDenialReport,
 } from "#veryfront/eval/model-access.ts";
-import { emitEvalRuntimeMetrics } from "#veryfront/eval/runner.ts";
+import {
+  emitEvalRuntimeMetrics,
+  type EvalRecordTiming,
+  readEvalRecordTiming,
+} from "#veryfront/eval/runner.ts";
 import type {
   EvalDefinition,
   EvalExample,
@@ -178,6 +182,7 @@ interface EvalProgress {
   started: boolean;
   /** Each record of the report as JSON text: parsed, one can take many times the memory. */
   records: string[];
+  timings: EvalRecordTiming[];
   failedRecords: number;
 }
 
@@ -247,6 +252,7 @@ function createEvalHostServices(
         });
       }
       progress.records.push(text);
+      progress.timings.push(readEvalRecordTiming(record));
       if (options.isFailedRecord(record)) progress.failedRecords++;
       return Promise.resolve(null);
     }),
@@ -339,7 +345,7 @@ export async function runWorkerEval(
   if (!target || !definition.source) {
     throw INVALID_ARGUMENT.create({ detail: "This eval was not described by the project worker" });
   }
-  const progress: EvalProgress = { started: false, records: [], failedRecords: 0 };
+  const progress: EvalProgress = { started: false, records: [], timings: [], failedRecords: 0 };
   const work: WorkerEvalWorkInput = {
     op: "run",
     exportName: target.exportName,
@@ -383,7 +389,7 @@ export async function runWorkerEval(
     targetKind: definition.targetKind,
     target: definition.target,
   };
-  emitEvalRuntimeMetrics(report);
+  emitEvalRuntimeMetrics(report, progress.timings);
   return {
     outcome: "report",
     report,

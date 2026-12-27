@@ -56,6 +56,8 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { runTask } from "#veryfront/task/runner.ts";
+import { type MetricsAPI, setGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
+import { metrics as runtimeMetrics } from "#veryfront/metrics";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -430,6 +432,32 @@ describe("eval runs in the project worker", () => {
       }
     });
   }
+
+  it("records how long each case took", async () => {
+    const durations: unknown[] = [];
+    const ignored = { add() {}, addCallback() {}, record() {} };
+    setGlobalMetricsAPI({
+      getMeter: () => ({
+        createCounter: () => ignored,
+        createUpDownCounter: () => ignored,
+        createObservableGauge: () => ignored,
+        createHistogram: (name: string) => ({
+          record(value: number, attributes?: Record<string, unknown>) {
+            if (name === "vf_eval_duration_ms") durations.push([value, attributes?.outcome]);
+          },
+        }),
+      }),
+    } as unknown as MetricsAPI);
+    try {
+      await run("capital", {}, {
+        createEvalAgentAdapter: () => ({ example }) =>
+          Promise.resolve({ text: example.id === "one" ? "Paris" : "Madrid", durationMs: 42 }),
+      });
+      assertEquals(durations, [[42, "pass"], [42, "fail"]]);
+    } finally {
+      runtimeMetrics.__resetForTests();
+    }
+  });
 
   it("blames a refused model on the judge that called it", async () => {
     seedServedCatalogForTests();
