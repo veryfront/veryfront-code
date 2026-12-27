@@ -6,11 +6,17 @@
  * project worker.
  */
 import "#veryfront/schemas/_test-setup.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createAgentServiceEvalAdapter } from "#veryfront/eval/agent-service.ts";
 import { findEvalById } from "#veryfront/eval/discovery.ts";
 import type { EvalReport, RunEvalOptions } from "#veryfront/eval/types.ts";
+import { DenoFileSystemAdapter } from "#veryfront/platform/adapters/runtime/deno/filesystem-adapter.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
@@ -36,6 +42,7 @@ import {
   type ProjectRunExecuteHandlerDeps,
 } from "#veryfront/server/handlers/request/project-run-execute.handler.ts";
 import {
+  createDatasetFileReader,
   createWorkerEvalLoader,
   runWorkerEval,
   type WorkerEvalRunOptions,
@@ -415,6 +422,28 @@ describe("eval runs in the project worker", () => {
       uploaded[0]?.records.map((record) => (record.output as { text: string }).text === text),
       Array(4).fill(true),
     );
+  });
+
+  it("reads dataset files on disk only inside the project", async () => {
+    const root = await Deno.makeTempDir({ prefix: "vf-eval-dataset-" });
+    try {
+      const project = `${root}/project`;
+      await Deno.mkdir(`${project}/data`, { recursive: true });
+      await Deno.mkdir(`${root}/other`);
+      await Deno.writeTextFile(`${project}/data/own.json`, "[1]");
+      await Deno.writeTextFile(`${root}/other/secret.json`, "[2]");
+      await Deno.symlink(`${root}/other/secret.json`, `${project}/data/link.json`);
+      await Deno.symlink(`${root}/other`, `${project}/linked`);
+      await Deno.writeTextFile(`${project}/data/large.json`, "a".repeat(10 * 1024 * 1024 + 1));
+
+      const read = createDatasetFileReader(new DenoFileSystemAdapter(), project);
+      assertEquals(await read("data/own.json"), "[1]");
+      for (const path of ["data/link.json", "linked/secret.json", "data/large.json"]) {
+        await assertRejects(() => read(path), Error, "Cannot read the dataset file");
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
   });
 
   it("refuses a run that has neither a runner process nor host execution", async () => {

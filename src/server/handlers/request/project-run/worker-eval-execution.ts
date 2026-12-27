@@ -47,6 +47,8 @@ import {
   type WorkerEvalOutcome,
   type WorkerEvalWorkInput,
 } from "#veryfront/eval/worker-eval-protocol.ts";
+import { captureSnapshotTextReader } from "#veryfront/platform/adapters/bounded-text-reader.ts";
+import { join } from "#veryfront/platform/compat/path/index.ts";
 import {
   MAX_PROJECT_WORK_JSON_BYTES,
   type WorkerHostServices,
@@ -141,6 +143,33 @@ export function createWorkerEvalLoader(ctx: HandlerContext): {
         throw new WorkerEvalUnavailableError(unavailable.message, { cause: unavailable });
       }
     },
+  };
+}
+
+/**
+ * Read dataset files from disk for the worker. The project chooses the path and
+ * may hold links, so the read follows none and stays inside the project.
+ */
+export function createDatasetFileReader(
+  fs: unknown,
+  projectDir: string,
+): (path: string) => Promise<string> {
+  return async (path) => {
+    try {
+      const { content } = await captureSnapshotTextReader(fs, "Project files").readUtf8(
+        join(projectDir, path),
+        projectDir,
+        MAX_PROJECT_WORK_JSON_BYTES,
+        "Dataset file",
+      );
+      return content;
+    } catch (cause) {
+      throw INVALID_ARGUMENT.create({
+        detail: `Cannot read the dataset file "${path}": it must be a file inside the project, ` +
+          "not a link, of at most 10 MiB of UTF-8 text",
+        cause,
+      });
+    }
   };
 }
 

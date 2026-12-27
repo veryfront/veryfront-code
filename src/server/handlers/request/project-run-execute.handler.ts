@@ -105,7 +105,6 @@ import {
   readSchemaValidationErrors,
   type SchemaValidationError,
 } from "#veryfront/schemas/validation-errors.ts";
-import { join as joinPath } from "#veryfront/compat/path";
 import { CONTROL_PLANE_RUNS_PATH_PREFIX } from "#veryfront/channels/control-plane.ts";
 import {
   requireHostPrivateApiHttps,
@@ -5862,7 +5861,7 @@ async function runEvalRequest(
       signal: options.signal,
       recordTimeoutMs: runOptions.recordTimeoutMs,
       readTextFile: runOptions.readTextFile ??
-        ((path) => projectFs.readFile(joinPath(ctx.projectDir, path))),
+        workerEvals.createDatasetFileReader(projectFs, ctx.projectDir),
       ...(options.summaryOnly ? { onProgress: logFinishedCase } : {}),
       context: {
         authToken: getRuntimeApiToken(req, ctx),
