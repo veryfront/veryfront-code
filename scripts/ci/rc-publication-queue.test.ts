@@ -269,6 +269,9 @@ describe("publishing the newest RC again", () => {
     ["retries a first failure after deferrals", [
       { number: 1, state: "failed", earlier: ["deferred", "deferred"] },
     ], [12]],
+    ["does not count skipped or cancelled attempts as failures", [
+      { number: 1, state: "failed", earlier: ["stable", "cancelled"] },
+    ], [12]],
     ["leaves a run whose registry gate was cancelled to its own recovery", [
       { number: 1, state: "superseded" },
       { number: 2, state: "superseded", gateCancelled: true },

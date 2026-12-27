@@ -134,7 +134,9 @@ export async function recoverNewest(
       const failures = new Set(
         (await client.allJobs(run.id))
           .filter((job) =>
-            job.name === PUBLICATION && outcome(job) === "failed"
+            job.name === PUBLICATION && outcome(job) === "failed" &&
+            // These attempts never tried to publish, or were stopped.
+            !["skipped", "cancelled"].includes(job.conclusion ?? "")
           )
           .map((job) => job.started_at),
       );
