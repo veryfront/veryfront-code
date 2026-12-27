@@ -114,7 +114,8 @@ Object.assign(adapter.fs, {
 
 // Run from source, project code also reads the framework from disk. A compiled
 // server embeds it. The process a worker runs in stays the pool's decision.
-const frameworkPaths = ["src", "extensions", "node_modules"].map((dir) =>
+// `node_modules` can hold links into `npm/node_modules`.
+const frameworkPaths = ["src", "extensions", "node_modules", "npm/node_modules"].map((dir) =>
   fromFileUrl(new URL(`../../../${dir}`, import.meta.url))
 );
 __setWorkerPoolForTests(

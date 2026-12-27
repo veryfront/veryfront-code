@@ -54,7 +54,7 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
     project: "app-router",
     runs: "own process",
     answer: "agent output",
-    answerWithoutIsolation: "error",
+    answerWithoutIsolation: "#initialization-error",
   },
   tool: {
     project: "app-router",
