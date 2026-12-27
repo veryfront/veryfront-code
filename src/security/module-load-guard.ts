@@ -12,14 +12,15 @@
  * project worker script: it belongs in the project process, which does not
  * install the guard.
  *
- * Not seen: WebAssembly compiled from bytes, native libraries opened directly,
- * `node:vm`, `Module.prototype._compile`, and other programs the server starts.
+ * It covers `import`, `require` and workers, and nothing else that can evaluate
+ * code. A module that does not exist fails as it does without the guard.
  *
  * @module security/module-load-guard
  */
 
 import { statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { WorkerOptions as NodeWorkerOptions } from "node:worker_threads";
 import { CONFIG_INVALID } from "#veryfront/errors";
@@ -44,7 +45,7 @@ export function readModuleLoadGuardMode(
   });
 }
 
-/** What a load outside the release looked like. Never holds a URL or a file name. */
+/** What a load outside the release looked like. It never names that module. */
 export interface OutsideLoad {
   via: "import" | "require" | "worker";
   kind: "data" | "blob" | "remote" | "file" | "code" | "project-worker" | "other";
@@ -60,6 +61,8 @@ export interface ModuleLoadGuardOptions {
   releaseRoot: string;
   /** Whether a file below the release root is embedded in this binary. */
   isEmbeddedFile: (path: string) => boolean;
+  /** Whether the runtime has a `node:` module. */
+  hasBuiltin: (url: string) => boolean;
   temporaryFolder: string;
   /** The script that evaluates project modules. */
   projectWorkerUrl: string;
@@ -72,7 +75,7 @@ interface HookContext {
   conditions?: readonly string[];
   parentURL?: string;
 }
-type ResolveResult = { url: string; format?: string | null; shortCircuit?: boolean };
+type ResolveResult = { url: string | null; format?: string | null; shortCircuit?: boolean };
 type LoadResult = { source: null; format?: string; shortCircuit: true };
 
 export interface ModuleLoadGuard {
@@ -141,7 +144,14 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
     resolve(specifier, context, next) {
       const result = next(specifier, context);
       const url = result.url;
+      // Not a valid URL. The import fails after this hook.
+      if (url === null) return result;
       const via = context.conditions?.includes("require") ? "require" : "import";
+      if (via === "import" && isUnresolved(specifier, url, context.parentURL)) {
+        // With a hook, the runtime turns a package it cannot find into a path
+        // next to the importer. Keep the error it has without one.
+        throw Object.assign(new TypeError(`Import "${specifier}" not a dependency`), { name: "" });
+      }
       if (url === "node:worker_threads") {
         return via === "import" && context.parentURL !== options.workerThreadsUrl
           ? { url: options.workerThreadsUrl, shortCircuit: true }
@@ -164,6 +174,12 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
       const result: LoadResult = required
         ? { source: null, format: "builtin", shortCircuit: true }
         : { source: null, shortCircuit: true };
+      if (required && url.startsWith("node:") && !options.hasBuiltin(url)) {
+        // The default loader would return an empty module here.
+        throw Object.assign(new Error(`No such built-in module: ${url}`), {
+          code: "ERR_UNKNOWN_BUILTIN_MODULE",
+        });
+      }
       if (url.startsWith("node:") || isEmbedded(url)) return result;
       const importer = importers.get(url);
       importers.delete(url);
@@ -176,8 +192,12 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
     },
 
     admitWorker(script) {
-      const url = parseUrl(script);
-      if (url === undefined) return String(script);
+      const text = String(script);
+      const url = parseUrl(text);
+      if (url === undefined) {
+        outside({ via: "worker", kind: "other" });
+        return text;
+      }
       if (filePath(url) === projectWorkerPath) {
         outside({ via: "worker", kind: "project-worker" });
       } else if (!isEmbedded(url)) {
@@ -191,7 +211,8 @@ export function createModuleLoadGuard(options: ModuleLoadGuardOptions): ModuleLo
         outside({ via: "worker", kind: "code" });
         return script;
       }
-      const url = parseUrl(script) ?? pathToFileURL(String(script)).href;
+      const text = String(script);
+      const url = parseUrl(text) ?? pathToFileURL(text).href;
       return new URL(this.admitWorker(url));
     },
   };
@@ -206,10 +227,16 @@ function isBelow(path: string, folder: string): boolean {
     candidate.startsWith("/tmp/");
 }
 
-function parseUrl(value: string | URL): string | undefined {
-  const text = String(value);
+function parseUrl(value: string): string | undefined {
+  const url = URL.parse(value);
   // One letter before the colon is a Windows drive, not a scheme.
-  return /^[a-z][a-z0-9+.-]+:/i.test(text) ? new URL(text).href : undefined;
+  return url !== null && url.protocol.length > 2 ? url.href : undefined;
+}
+
+/** Whether `url` is only a package name placed next to its importer. */
+function isUnresolved(specifier: string, url: string, parentUrl: string | undefined): boolean {
+  return !/^(?:\.{0,2}\/|\.{1,2}$|[a-z][a-z0-9+.-]*:)/i.test(specifier) &&
+    url === URL.parse(specifier, parentUrl)?.href;
 }
 
 const MAX_REPORTS = 100;
@@ -222,7 +249,7 @@ export function createLoadReporter(
   const seen = new Set<string>();
   const [write, message] = mode === "block"
     ? [log.error.bind(log), "Refused a module outside the server release"] as const
-    : [log.warn.bind(log), "Loaded a module outside the server release"] as const;
+    : [log.warn.bind(log), "Asked for a module outside the server release"] as const;
   return (load) => {
     if (seen.size > MAX_REPORTS) return;
     const key = JSON.stringify([load.via, load.kind, load.folder, load.importer]);
@@ -287,6 +314,7 @@ export async function installModuleLoadGuard(
     releaseRoot: new URL("../../", import.meta.url).href,
     // Below the release root, the compiled runtime's file system only has embedded files.
     isEmbeddedFile: (path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true,
+    hasBuiltin: (url) => process.getBuiltinModule(url) !== undefined,
     temporaryFolder: tmpdir(),
     projectWorkerUrl: new URL("./sandbox/worker-script.ts", import.meta.url).href,
     workerThreadsUrl,

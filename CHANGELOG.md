@@ -6,6 +6,20 @@ versions are listed at
 
 ## Unreleased
 
+### Breaking: Shared servers with worker isolation need the project process
+
+A server in proxy mode that does not run project code itself and has a
+`WORKER_ISOLATION_*` surface on now needs `WORKER_ISOLATION_PROCESS=1`, and does
+not start without it. Set it on the Deno or compiled server, or turn worker
+isolation off. Dedicated servers and servers without worker isolation are not
+affected.
+
+### Added: Module load guard for the compiled server
+
+`VERYFRONT_MODULE_LOAD_GUARD` reports (`report`) or refuses (`block`) modules
+that are not part of the compiled server. It is off by default and applies only
+to a server that does not run project code itself.
+
 ### Breaking: Worker claim and lease renewal timestamps
 
 The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,

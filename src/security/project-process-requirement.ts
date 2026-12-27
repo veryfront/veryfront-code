@@ -1,9 +1,6 @@
 /**
  * A server that does not run project code itself, but has isolation on, must run
- * it in a separate process.
- *
- * Without the process setting, isolated project code runs in a worker thread of
- * the server process. That choice is made per request, so check it at startup.
+ * it in a separate process. The server checks this once, at startup.
  *
  * @module security/project-process-requirement
  */
@@ -34,6 +31,6 @@ export function requireProjectProcess(
   if (serverRunsProjectCode || !isolationInForce || projectProcess) return;
   throw CONFIG_INVALID.create({
     detail: "Worker isolation is on and this server does not run project code itself, " +
-      `so it needs ${WORKER_ISOLATION_PROCESS_ENV}=1`,
+      `so it needs ${WORKER_ISOLATION_PROCESS_ENV}=1 on the Deno or compiled server`,
   });
 }

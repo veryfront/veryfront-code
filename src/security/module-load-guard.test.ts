@@ -28,6 +28,7 @@ function createGuard(mode: "report" | "block") {
     mode,
     releaseRoot: ROOT,
     isEmbeddedFile: (path) => EMBEDDED.has(path),
+    hasBuiltin: (url) => url === "node:os",
     temporaryFolder: "/var/folders/T",
     projectWorkerUrl: PROJECT_WORKER,
     workerThreadsUrl: WORKER_THREADS,
@@ -97,6 +98,47 @@ describe("module load guard", () => {
     });
   });
 
+  describe("missing modules", () => {
+    const beside = (specifier: string, context: { parentURL?: string }) => ({
+      url: URL.parse(specifier, context.parentURL)?.href ?? null,
+    });
+
+    for (const specifier of ["pkg", "@scope/pkg/part", "#name", ""]) {
+      it(`keeps the runtime's error for the package name ${JSON.stringify(specifier)}`, () => {
+        const { guard, loads } = createGuard("block");
+        const error = assertThrows(() => guard.resolve(specifier, IMPORT, beside), TypeError);
+        // The runtime puts the text of this error in its own.
+        assertEquals(String(error), `Import "${specifier}" not a dependency`);
+        assertEquals(loads, []);
+      });
+    }
+
+    it("leaves paths, URLs and resolved packages alone", () => {
+      const { guard, loads } = createGuard("block");
+      for (const specifier of ["./start.ts", "../server/start.ts", "."]) {
+        assertEquals(
+          guard.resolve(specifier, IMPORT, beside).url,
+          beside(specifier, IMPORT).url,
+        );
+      }
+      assertEquals(guard.resolve("http://[", IMPORT, beside).url, null);
+      const url = `${ROOT}node_modules/pkg/index.js`;
+      assertEquals(guard.resolve("pkg", IMPORT, () => ({ url })).url, url);
+      assertEquals(loads, []);
+    });
+
+    it("keeps the runtime's error for an unknown built-in module", () => {
+      const { load } = createGuard("report");
+      const error = assertThrows(
+        () => load("node:unknown", REQUIRE),
+        Error,
+        "No such built-in module: node:unknown",
+      );
+      assertEquals(Reflect.get(error as Error, "code"), "ERR_UNKNOWN_BUILTIN_MODULE");
+      assertEquals(load("node:os", REQUIRE).format, "builtin");
+    });
+  });
+
   describe("other modules", () => {
     const file = (folder: string) => ({ kind: "file", folder });
     const cases: Array<[string, Record<string, string>]> = [
@@ -149,6 +191,8 @@ describe("module load guard", () => {
     for (
       const [script, kind] of [
         ["data:text/javascript,1", "data"],
+        [" data:text/javascript,1", "data"],
+        ["da\nta:text/javascript,1", "data"],
         ["blob:null/6b7f", "blob"],
         [`${ROOT}src/planted.ts`, "file"],
         [PROJECT_WORKER, "project-worker"],
@@ -165,6 +209,12 @@ describe("module load guard", () => {
         ]);
       });
     }
+
+    it("refuses a script that is not a URL", () => {
+      const { guard, loads } = createGuard("block");
+      assertThrows(() => guard.admitWorker("./worker.mjs"), TypeError, REFUSED);
+      assertEquals(loads, [{ via: "worker", kind: "other" }]);
+    });
 
     it("refuses source code and unknown paths for a Node worker", () => {
       const { guard } = createGuard("block");
@@ -203,7 +253,7 @@ describe("module load guard", () => {
       }
     }
     assertEquals(lines.length, 101);
-    assertEquals(lines[0], ["Loaded a module outside the server release", {
+    assertEquals(lines[0], ["Asked for a module outside the server release", {
       via: "import",
       kind: "data",
       importer: "src/0.ts",

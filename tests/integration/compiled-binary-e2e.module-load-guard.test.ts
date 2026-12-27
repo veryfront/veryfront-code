@@ -37,7 +37,24 @@ const OUTSIDE_PROBES = [
 ] as const;
 
 /** Loads that must keep working. */
-const RELEASE_PROBES = ["import release module", "import node module", "require node module"];
+const RELEASE_PROBES = [
+  "import release module",
+  "import release package",
+  "import node module",
+  "require node module",
+  "require release package",
+  "require release json",
+  "worker release script",
+] as const;
+
+/** Loads that fail, with the same error in every mode. */
+const MISSING_PROBES = {
+  "import missing package": `Import "missing-package" not a dependency`,
+  "import missing private name": `Import "#missing" not a dependency`,
+  "import invalid address": "invalid URL",
+  "require missing node module": "No such built-in module: node:missing",
+  "require missing package": "Cannot find module 'missing-package'",
+};
 
 const PROBE_EXTENSION = `
 import { createRequire } from "node:module";
@@ -68,6 +85,7 @@ async function runProbes() {
   const planted = (name) => new URL("file://" + release + "/src/" + name).href;
   const module = 'export default "loaded"';
   const post = 'postMessage("loaded")';
+  const requireInRelease = createRequire(planted("probe.cjs"));
   const probes = {
     "import data": async () => (await load("data:text/javascript," + module)).default,
     "import blob": async () =>
@@ -94,6 +112,23 @@ async function runProbes() {
     },
     "import release module": async () =>
       typeof (await load(planted("utils/clsx.ts"))).clsx === "function" ? loaded : "missing",
+    "import release package": async () =>
+      typeof (await load(new URL("file://" + requireInRelease.resolve("react")).href)).default
+          .createElement === "function" ? loaded : "missing",
+    "require release package": () =>
+      typeof requireInRelease("react").createElement === "function" ? loaded : "missing",
+    "require release json": () =>
+      requireInRelease("react/package.json").name === "react" ? loaded : "missing",
+    "worker release script": () => {
+      new Worker(planted("config/declarative-evaluator-worker-entry.ts"), { type: "module" })
+        .terminate();
+      return loaded;
+    },
+    "import missing package": () => load("missing-package"),
+    "import missing private name": () => load("#missing"),
+    "import invalid address": () => load("http://["),
+    "require missing node module": () => require("node:missing"),
+    "require missing package": () => require("missing-package"),
     "import node module": async () =>
       typeof (await load("node:zlib")).gzipSync === "function" ? loaded : "missing",
     "require node module": () =>
@@ -259,11 +294,20 @@ describe("Compiled Binary Module Load Guard", COMPILED_BINARY_E2E_OPTIONS, () =>
     const loaded = { ...all(OUTSIDE_PROBES, "loaded"), ...all(RELEASE_PROBES, "loaded") };
 
     // Control: without the guard, each probe can load its module.
-    assertEquals(off.results, loaded, off.logs);
+    for (const [name, result] of Object.entries(loaded)) {
+      assertEquals(off.results[name], result, `${name}\n${off.logs}`);
+    }
     assert(!off.logs.includes("module outside the server release"), off.logs);
 
-    assertEquals(report.results, loaded, report.logs);
-    assertStringIncludes(report.logs, "Loaded a module outside the server release");
+    // A report changes nothing else, not even the error of a module that is missing.
+    for (const [name, error] of Object.entries(MISSING_PROBES)) {
+      assertStringIncludes(report.results[name] ?? "no result", error, name);
+      assertEquals(block.results[name], report.results[name], name);
+    }
+    const { "import missing private name": _, ...unchanged } = off.results;
+    const { "import missing private name": __, ...reported } = report.results;
+    assertEquals(reported, unchanged, report.logs);
+    assertStringIncludes(report.logs, "Asked for a module outside the server release");
 
     for (const name of RELEASE_PROBES) assertEquals(block.results[name], "loaded", block.logs);
     for (const name of OUTSIDE_PROBES) {

@@ -51,7 +51,7 @@ type CodeLoader =
     | { code: "project"; runsIn: "server" | "project process" }
   );
 
-/** Lower this when a loader moves to the project process. Never raise it. */
+/** Project loaders that run in the server process. A new one runs in the project process. */
 const MAX_PROJECT_LOADERS_IN_SERVER = 15;
 
 const CODE_LOADERS: Record<string, CodeLoader> = {
