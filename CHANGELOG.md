@@ -6,6 +6,26 @@ versions are listed at
 
 ## Unreleased
 
+### Changed: Fewer exports are covered by the stability promise
+
+Your imports keep working. These entry points now list the exports that follow
+semantic versioning. Every other name on them can change or move in a minor
+release:
+
+- `veryfront/errors`, `veryfront/security`, `veryfront/tool`, `veryfront/skill`
+- `veryfront/workflow`, `veryfront/eval`, `veryfront/provider`
+- `veryfront/knowledge`, `veryfront/testing`
+
+A few names on `veryfront/integrations`, `veryfront/mcp`, `veryfront/oauth`,
+`veryfront/sandbox`, `veryfront/schedule`, `veryfront/task` and
+`veryfront/webhook` are no longer stable either. They serve hosts and Veryfront's
+own tools.
+
+The API reference marks the status of each name. If you import a name that is not
+stable, pin the framework version or move to a stable one.
+
+@@KEYS@@
+
 ### Breaking: API key creation can return metadata without a secret
 
 `createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
