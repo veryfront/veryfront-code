@@ -5,6 +5,7 @@
  */
 
 import { PERMISSION_DENIED } from "#veryfront/errors";
+import { recordToolDispatchNotStarted } from "./dispatch-attempt.ts";
 import {
   getCurrentToolCallInvocation,
   wasApprovedInAnotherDispatch,
@@ -204,7 +205,12 @@ export function createApprovedToolStarts(
  * when the call used no approval or its start is confirmed, and rejects otherwise.
  */
 export async function confirmApprovedToolStart(call: StartingCall): Promise<void> {
-  const scope = currentStarts.getStore();
-  if (scope) await scope.confirm(call);
-  else if (confirmsStarts && (call.approved || call.gated)) refuseUntracked(call.toolName);
+  try {
+    const scope = currentStarts.getStore();
+    if (scope) await scope.confirm(call);
+    else if (confirmsStarts && (call.approved || call.gated)) refuseUntracked(call.toolName);
+  } catch (error) {
+    recordToolDispatchNotStarted(error, call.context);
+    throw error;
+  }
 }

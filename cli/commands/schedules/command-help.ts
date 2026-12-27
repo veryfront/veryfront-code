@@ -12,6 +12,10 @@ export const schedulesHelp: CommandHelp = {
       description: "Output discovered schedules and errors as JSON",
     },
   ],
+  notes: [
+    "Listings show the stored schedule status on the main branch when Cloud is available.",
+    "In JSON, storedSchedule contains id and status, is null if no match exists, and is omitted if the lookup is unavailable.",
+  ],
   examples: [
     "veryfront schedules",
     "veryfront schedules --json",
