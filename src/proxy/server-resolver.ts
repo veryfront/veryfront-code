@@ -26,6 +26,8 @@ const DEFAULT_CACHE_TTL_MS = 30_000;
 const NOT_RUNNING_CACHE_TTL_MS = 1_000;
 // How long a confirmed assignment may stand in for a lookup that fails.
 const LAST_CONFIRMED_MAX_AGE_MS = 60 * 60 * 1_000;
+/** Shorter for "no server", because a server may be assigned meanwhile. */
+const NO_SERVER_MAX_AGE_MS = 5 * 60 * 1000;
 const DEFAULT_MAX_CACHE_ENTRIES = 10_000;
 const DEFAULT_MAX_INFLIGHT = 200;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000;
@@ -480,14 +482,16 @@ export class ServerResolver {
   /**
    * Forget what is known about one environment, so the next request looks up
    * its current assignment. A lookup already in flight still answers its
-   * callers but no longer writes to the cache. A cached assignment is marked
-   * old instead of dropped, so a failing lookup can still use it.
+   * callers but no longer writes to the cache. A cached server is marked old
+   * instead of dropped, so a failing lookup can still use it. A cached "no
+   * server" is dropped: the invalidation may mean that one was just assigned.
    */
   invalidate(environmentId: string | undefined): void {
     if (this.closed || environmentId === undefined) return;
     const cached = this.cacheAssignments ? this.cache.get(environmentId) : undefined;
-    if (cached) this.cache.set(environmentId, Object.freeze({ ...cached, expiresAt: 0 }));
-    else this.cache.delete(environmentId);
+    if (cached?.targetUrl) {
+      this.cache.set(environmentId, Object.freeze({ ...cached, expiresAt: 0 }));
+    } else this.cache.delete(environmentId);
     this.pending.delete(environmentId);
   }
 
@@ -520,7 +524,12 @@ export class ServerResolver {
         if (this.requireAssignment) throw new DedicatedServerLookupUnavailable();
         return null;
       }
-      if (this.usesCache() && this.isCurrentLookup(environmentId, controller)) {
+      const current = this.isCurrentLookup(environmentId, controller);
+      // "No server" read before an invalidation may be out of date: ask again.
+      if (this.cacheAssignments && !current && result.targetUrl === null) {
+        return await this.resolve(environmentId);
+      }
+      if (this.usesCache() && current) {
         this.remember(
           environmentId,
           result.targetUrl,
@@ -695,7 +704,8 @@ export class ServerResolver {
     if (ttlMs === 0 || this.maxEntries === 0) return;
     const now = this.readClock();
     const expiresAt = now + ttlMs;
-    const reusableUntil = now + LAST_CONFIRMED_MAX_AGE_MS;
+    const reusableUntil = now +
+      (targetUrl === null ? NO_SERVER_MAX_AGE_MS : LAST_CONFIRMED_MAX_AGE_MS);
     if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(reusableUntil)) {
       throw new RangeError("Server resolver cache expiry is outside the safe range");
     }

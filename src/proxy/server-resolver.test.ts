@@ -1226,7 +1226,12 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
   });
 
   await t.step("uses the last confirmed answer while lookups fail", async () => {
-    for (const [answer, target] of [[running, DEDICATED], [none, null]] as const) {
+    for (
+      const [answer, target, limit] of [
+        [running, DEDICATED, HOUR],
+        [none, null, 5 * 60_000],
+      ] as const
+    ) {
       const { state, resolver } = createCached();
       try {
         state.answer = () => Response.json(answer);
@@ -1236,7 +1241,9 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
         assertEquals(await resolver.resolve("env"), target);
         assertEquals(await resolver.resolve("env"), target);
         assertEquals(state.calls, 2, "a failed lookup is not repeated at once");
-        state.now = HOUR;
+        state.now = limit - 1;
+        assertEquals(await resolver.resolve("env"), target);
+        state.now = limit;
         await refuses(resolver);
       } finally {
         resolver.close();
@@ -1282,21 +1289,24 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
     }
   });
 
-  await t.step("invalidation looks again but keeps the answer for a failed lookup", async () => {
-    const { state, resolver } = createCached();
-    try {
-      state.answer = () => Response.json(none);
-      assertEquals(await resolver.resolve("env"), null);
-      resolver.invalidate("env");
-      state.answer = fail;
-      assertEquals(await resolver.resolve("env"), null);
-      assertEquals(state.calls, 2);
-      resolver.invalidate("env");
-      state.answer = () => Response.json(running);
-      assertEquals(await resolver.resolve("env"), DEDICATED);
-      assertEquals(state.calls, 3);
-    } finally {
-      resolver.close();
+  await t.step("after an invalidation a failed lookup reuses only a server", async () => {
+    for (const [answer, target] of [[running, DEDICATED], [none, null]] as const) {
+      const { state, resolver } = createCached();
+      try {
+        state.answer = () => Response.json(answer);
+        assertEquals(await resolver.resolve("env"), target);
+        resolver.invalidate("env");
+        state.answer = fail;
+        if (target) assertEquals(await resolver.resolve("env"), target);
+        else await refuses(resolver);
+        assertEquals(state.calls, 2);
+        resolver.invalidate("env");
+        state.answer = () => Response.json(running);
+        assertEquals(await resolver.resolve("env"), DEDICATED);
+        assertEquals(state.calls, 3);
+      } finally {
+        resolver.close();
+      }
     }
   });
 
@@ -1311,7 +1321,7 @@ Deno.test("cached dedicated assignment resolution", async (t) => {
       state.answer = () => Response.json(running);
       assertEquals(await resolver.resolve("env"), DEDICATED);
       gate.resolve(Response.json(none));
-      assertEquals(await early, null);
+      assertEquals(await early, DEDICATED, "the old answer is not served");
       assertEquals(await resolver.resolve("env"), DEDICATED);
       assertEquals(state.calls, 2);
     } finally {
