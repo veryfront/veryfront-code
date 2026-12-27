@@ -5,9 +5,12 @@ import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { computeHash } from "#veryfront/utils";
 import { VeryfrontError } from "#veryfront/errors";
 import type { WorkerAgentWorkInput } from "#veryfront/agent/hosted/worker-agent-work-protocol.ts";
-import { ProjectWorker, type ProjectWorkerExecuteOptions } from "./project-worker.ts";
-import { WorkerPool } from "./worker-pool.ts";
-import type { RunWorkRequest } from "./worker-types.ts";
+import {
+  ProjectWorker,
+  type ProjectWorkerExecuteOptions,
+} from "#veryfront/security/sandbox/project-worker.ts";
+import { WorkerPool } from "#veryfront/security/sandbox/worker-pool.ts";
+import type { RunWorkRequest } from "#veryfront/security/sandbox/worker-types.ts";
 
 // Project workers are Deno Workers.
 const workerSuite = isDeno ? describe : describe.skip;
