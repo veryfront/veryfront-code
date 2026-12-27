@@ -5,9 +5,9 @@
  * the project's worker. With the flag on, no host path may render (and so
  * evaluate) a project page: pages render in the project worker
  * (`orchestrator/isolated-page-render.ts`), as do custom 404 and error pages
- * (`isolated-component-render.ts`), and every remaining host render path (SPA
- * page data) is refused. Requesting SSR isolation therefore never silently leaves
- * project code on the host realm.
+ * (`isolated-component-render.ts`) and the render page data takes its styles
+ * from. Every remaining host render path is refused. Requesting SSR isolation
+ * therefore never silently leaves project code on the host realm.
  *
  * @module rendering/ssr-isolation-gate
  */
