@@ -4,12 +4,8 @@
  */
 import { rememberRegisteredToolApproval } from "./registered-mcp-server.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors";
-import { privateJsonParse, privateJsonStringify } from "#veryfront/security/private-json.ts";
-import {
-  chainPrivatePromise,
-  observePrivatePromise,
-  resolvePrivatePromise,
-} from "#veryfront/security/private-promise.ts";
+import { privateJsonStringify } from "#veryfront/security/private-json.ts";
+import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { isWellFormedString } from "#veryfront/utils/is-well-formed-string.ts";
 import {
@@ -31,10 +27,17 @@ import {
 import {
   bindAccountApprovalRules,
   cacheAccountApprovalRules,
-  notThenable,
   parseAccountApprovalRules,
   type ReadAccountApprovalRules,
 } from "./account-approval-rules.ts";
+import {
+  connectApprovalApi,
+  isRetryableFailure,
+  isTransientStatus,
+  isTransportFailure,
+  TransientApprovalFailure,
+  wait,
+} from "./approval-api.ts";
 import { fillToolApprovalSummary } from "./approval-summary.ts";
 import { sensitiveArgumentsOf } from "./sensitive-arguments.ts";
 
@@ -113,10 +116,8 @@ interface InputRequestPage {
   page_info?: { next?: string | null };
 }
 
-const DEFAULT_POLL_INTERVAL_MS = 1000;
 /** Tries to read the account's rules before the call that needs them is refused. */
 const RULES_READ_ATTEMPTS = 3;
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 /** How long a status check asks the API to hold it while the request stays open (RFC 7240 `Prefer: wait`). */
 const HELD_POLL_SECONDS = 20;
 /** Room a held check leaves under the request timeout for the API's answer to arrive. */
@@ -141,9 +142,7 @@ function withinWindow(item: InputRequestResource, windowMs: number): boolean {
 
 // Captured before project code runs: what the checker sees, what recovery compares and where the gate
 // sends its requests must not depend on globals project code can replace.
-const nativeFetch = fetch;
 const encodeSegment = encodeURIComponent;
-const responseText = Response.prototype.text;
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get as (
   this: Response,
 ) => Headers;
@@ -162,14 +161,7 @@ const dateParse = Date.parse;
 const dateNow = Date.now;
 const IntrinsicDate = Date;
 const dateToISOString = Date.prototype.toISOString;
-const signalTimeout = AbortSignal.timeout;
-const signalAny = AbortSignal.any;
-const nativeSetTimeout = setTimeout;
-const nativeClearTimeout = clearTimeout;
-const numberIsFinite = Number.isFinite;
 const stringStartsWith = String.prototype.startsWith;
-const stringEndsWith = String.prototype.endsWith;
-const stringSlice = String.prototype.slice;
 const stringToLowerCase = String.prototype.toLowerCase;
 const objectHasOwn = Object.hasOwn;
 const NativeSet = Set;
@@ -252,55 +244,7 @@ function createGate(
   options: InputRequestApprovalGateOptions,
   serveRules: (read: ReadAccountApprovalRules) => void,
 ): ToolApprovalGate {
-  const doFetch = options.fetch ?? nativeFetch;
-  let base = options.apiUrl;
-  while (apply(stringEndsWith, base, ["/"])) base = apply(stringSlice, base, [0, -1]) as string;
-  const pollIntervalMs = positiveMs(
-    "pollIntervalMs",
-    options.pollIntervalMs,
-    DEFAULT_POLL_INTERVAL_MS,
-  );
-  const requestTimeoutMs = positiveMs(
-    "requestTimeoutMs",
-    options.requestTimeoutMs,
-    DEFAULT_REQUEST_TIMEOUT_MS,
-  );
-  const send = async (path: string, init: RequestInit = {}) => {
-    // A response that never completes fails after the timeout instead of holding the call forever.
-    const timeout = apply(signalTimeout, AbortSignal, [requestTimeoutMs]) as AbortSignal;
-    const response = await chainPrivatePromise(
-      resolvePrivatePromise(),
-      () =>
-        doFetch(`${base}${path}`, {
-          ...init,
-          signal: init.signal
-            ? apply(signalAny, AbortSignal, [[init.signal, timeout]]) as AbortSignal
-            : timeout,
-          headers: {
-            Authorization: `Bearer ${options.authToken}`,
-            "Content-Type": "application/json",
-            ...init.headers,
-          },
-        }),
-    );
-    // A body that fails to arrive is a transport failure, never an empty answer.
-    const text = await observePrivatePromise(apply(responseText, response, []) as Promise<string>);
-    let body: unknown = {};
-    try {
-      const parsed = privateJsonParse(text);
-      body = typeof parsed === "object" && parsed !== null ? notThenable(parsed) : parsed;
-    } catch (error) {
-      // Only an error response may carry a body that is not JSON.
-      if (response.ok) throw error;
-    }
-    return notThenable({ response, body });
-  };
-  const failure = (response: Response, body: unknown) =>
-    INVALID_ARGUMENT.create({
-      detail: `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    });
+  const { failure, pollIntervalMs, requestTimeoutMs, send } = connectApprovalApi(options);
   const call = async (path: string, init: RequestInit = {}): Promise<unknown> => {
     const { response, body } = await observePrivatePromise(send(path, init));
     if (isTransientStatus(response.status)) throw new TransientApprovalFailure(response, body);
@@ -800,30 +744,6 @@ export function toolCallRequestSha256(toolName: string, input: unknown): Promise
   return computeHash(canonicalJson({ name: toolName, arguments: input }));
 }
 
-function positiveMs(name: string, value: number | undefined, fallback: number): number {
-  const ms = value ?? fallback;
-  // Zero, negative or non-finite values would poll back to back or never wait at all.
-  if (!numberIsFinite(ms) || ms <= 0) {
-    throw INVALID_ARGUMENT.create({
-      detail: `Approval ${name} must be a positive, finite number of milliseconds`,
-    });
-  }
-  return ms;
-}
-
-/** A failure to reach the API at all (network or timeout), which a later poll may not hit. */
-/** A 429 or 5xx answer, which a later attempt may not get. */
-class TransientApprovalFailure extends Error {
-  constructor(response: Response, body: unknown) {
-    super(
-      `Approval request failed: HTTP ${response.status} ${
-        (body as { detail?: string }).detail ?? ""
-      }`.trim(),
-    );
-    this.name = "TransientApprovalFailure";
-  }
-}
-
 /** The API refused to open a request because of the approvers the tool named. */
 class ApproversRefused extends Error {
   constructor(readonly reason: string) {
@@ -871,20 +791,6 @@ function wireApproverKey(approver: WireApprover): string {
 function approversKey(approvers: readonly WireApprover[] | undefined): string | null {
   if (!isArray(approvers)) return null;
   return apply(arrayJoin, apply(arrayMap, approvers, [wireApproverKey]), ["|"]) as string;
-}
-
-function isTransientStatus(status: number): boolean {
-  return status === 429 || status >= 500;
-}
-
-function isRetryableFailure(error: unknown): boolean {
-  return isTransportFailure(error) || error instanceof TransientApprovalFailure;
-}
-
-function isTransportFailure(error: unknown): boolean {
-  return error instanceof TypeError ||
-    (error instanceof DOMException &&
-      (error.name === "TimeoutError" || error.name === "AbortError"));
 }
 
 function toDecision(request: InputRequestResource): ToolApprovalDecision {
@@ -954,19 +860,4 @@ function canonicalJson(value: unknown): string {
     return `{${apply(arrayJoin, entries, [","])}}`;
   }
   return privateJsonStringify(value) ?? "undefined";
-}
-
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(signal.reason);
-    const timer = nativeSetTimeout(() => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    const abort = () => {
-      nativeClearTimeout(timer);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-  });
 }
