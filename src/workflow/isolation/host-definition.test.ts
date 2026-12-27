@@ -176,9 +176,11 @@ describe("a workflow built from its description", () => {
 
     assertEquals(sent.length, 2);
     assertEquals(JSON.stringify(sent.map(({ request }) => request)).includes("credential"), false);
-    assertEquals([received?.projectSlug, received?.authToken], ["slug", undefined]);
+    const credentialOf = (context: object | undefined) =>
+      context && Reflect.get(context, "authToken");
+    assertEquals([received?.projectSlug, credentialOf(received)], ["slug", undefined]);
     // Only the function that sends the call gets it, for requests the server makes for the tool.
-    assertEquals(sent.map(({ options }) => options.toolContext?.authToken), [
+    assertEquals(sent.map(({ options }) => credentialOf(options.toolContext)), [
       undefined,
       "run-credential",
     ]);
@@ -216,7 +218,7 @@ describe("a description that cannot be trusted", () => {
     "gives data where only a function fits": node({
       type: "branch",
       fields: { condition: { kind: "data", value: true } },
-      lists: Object.fromEntries([["then", []]]),
+      lists: JSON.parse('{"then":[]}'),
     }),
     "has an empty reference": node({ type: "step", tool, fields: { skip: fn("context", "") } }),
     "has an overlong reference": node({
