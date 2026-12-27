@@ -2654,8 +2654,12 @@ function buildTranspiledModuleSourceUncached(options: {
       // functions are seen to use it (see createDataGraphPlugin).
       const resolvedDataImports = new Set<string>();
       // The import map plugin does not see a package loaded natively.
-      const mappedTarget = (args: OnResolveArgs, name: string): string | null =>
-        commonJSDeps.has(name) ? null : importMapTarget(denoImports, config, args) || null;
+      const mappedTarget = (args: OnResolveArgs, name: string): string | null => {
+        if (commonJSDeps.has(name)) return null;
+        const target = importMapTarget(denoImports, config, args);
+        // The import map plugin ignores an empty target.
+        return target === "" ? null : target;
+      };
       const request: BundleOptions = {
         bundle: true,
         write: false,
