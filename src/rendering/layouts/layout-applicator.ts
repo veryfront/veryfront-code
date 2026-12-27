@@ -120,6 +120,7 @@ export class LayoutApplicator {
   private readonly signal?: AbortSignal;
   private readonly componentSourceLoader?: typeof loadComponentFromSource;
   private reactVersionPromise: Promise<string> | null = null;
+  private readonly frameworkProviders?: FrameworkProviders;
   private frameworkProviderModulesPromise?: Promise<FrameworkProviders>;
 
   constructor(
@@ -150,9 +151,7 @@ export class LayoutApplicator {
     this.dependencyPinningSource = options.dependencyPinningSource;
     this.isLocalProject = options.isLocalProject === true;
     this.signal = options.signal;
-    if (options.frameworkProviders) {
-      this.frameworkProviderModulesPromise = Promise.resolve(options.frameworkProviders);
-    }
+    this.frameworkProviders = options.frameworkProviders;
     this.componentSourceLoader = dependencies.loadComponentFromSource;
   }
 
@@ -371,6 +370,7 @@ export class LayoutApplicator {
 
   /** Load the context and router providers that wrap every page. */
   async loadFrameworkProviders(): Promise<FrameworkProviders> {
+    if (this.frameworkProviders) return this.frameworkProviders;
     if (!this.frameworkProviderModulesPromise) {
       this.frameworkProviderModulesPromise = this.loadFrameworkProvidersInternal();
     }

@@ -1226,15 +1226,16 @@ export class RenderPipeline {
           : Promise.resolve();
       // An earlier failure leaves this unawaited; a cancelled preload rejects.
       layoutPreloadPromise.catch(() => {});
+      const pagePreloadSignal = options?.abortSignal
+        ? joinPrivateAbortSignals(options.abortSignal, pagePreloadAbort.signal)
+        : pagePreloadAbort.signal;
       const pagePreloadPromise: Promise<PreloadedPageModules> = isolatedRender
         ? Promise.resolve({})
         : this.preloadPageModules(
           pageInfo,
           cacheResult?.cachedModule,
           options,
-          options?.abortSignal
-            ? joinPrivateAbortSignals(options.abortSignal, pagePreloadAbort.signal)
-            : pagePreloadAbort.signal,
+          pagePreloadSignal,
         );
 
       let dataFetchingProps: Record<string, unknown> | undefined;
