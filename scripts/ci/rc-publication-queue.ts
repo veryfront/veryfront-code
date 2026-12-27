@@ -17,6 +17,7 @@ export interface QueueJob {
   status: string;
   conclusion: string | null;
   started_at: string | null;
+  completed_at: string | null;
   steps?: { name: string; conclusion: string | null }[];
 }
 export interface QueueClient {
@@ -34,8 +35,10 @@ export interface QueueClient {
 export const PUBLICATION = "npm RC publication";
 /** The step that marks a run that gave way; its result is read from the API. */
 export const SUPERSEDED_STEP = "Record superseded RC publication";
+/** The step that publishes; a deferred RC skips it. */
+export const PUBLISH_STEP = "Publish tested RC npm artifact";
 const ADMISSION = "prerelease";
-const RETRIED_RESULTS = new Set(["failure", "timed_out"]);
+const DEFERRED_RETRY_MS = 60 * 60_000;
 
 function mainPushes(runs: QueueRun[]): QueueRun[] {
   return runs
@@ -43,11 +46,22 @@ function mainPushes(runs: QueueRun[]): QueueRun[] {
     .sort((left, right) => right.run_number - left.run_number);
 }
 
-function hasGivenWay(publication: QueueJob): boolean {
-  return publication.conclusion === "success" &&
-    publication.steps?.some((step) =>
-        step.name === SUPERSEDED_STEP && step.conclusion === "success"
-      ) === true;
+function stepSucceeded(job: QueueJob, name: string): boolean {
+  return job.steps?.some((step) =>
+    step.name === name && step.conclusion === "success"
+  ) === true;
+}
+
+/**
+ * What a finished publication job did. A job that succeeded without its
+ * publish step kept its RC off npm because an earlier one is unsettled.
+ */
+function outcome(
+  job: QueueJob,
+): "published" | "superseded" | "deferred" | "failed" {
+  if (job.conclusion !== "success") return "failed";
+  if (stepSucceeded(job, SUPERSEDED_STEP)) return "superseded";
+  return stepSucceeded(job, PUBLISH_STEP) ? "published" : "deferred";
 }
 
 /** Admitted (its own checks passed) and still waiting for the npm lock. */
@@ -84,13 +98,15 @@ export async function supersededBy(
 
 /**
  * After giving way, a run no longer publishes by itself. When the run it gave
- * way to failed or was cancelled, publishes the newest passed commit again:
- * the failed publication once, then the runs that gave way, newest first.
+ * way to did not publish, publishes the newest passed commit again: a failed
+ * publication once, a deferred one every hour until npm settles the earlier
+ * RC, and after a second failure or a cancellation the newest run that gave way.
  */
 export async function recoverNewest(
   client: QueueClient,
-  options: { dryRun: boolean },
+  options: { dryRun: boolean; now?: number },
 ): Promise<string> {
+  const now = options.now ?? Date.now();
   let failedTwice = false;
   for (const run of mainPushes(await client.runs())) {
     const jobs = await client.jobs(run.id);
@@ -98,34 +114,40 @@ export async function recoverNewest(
     if (run.status !== "completed" && publication?.status !== "completed") {
       return `run ${run.id} can still publish, no action`;
     }
-    // Its checks failed, it is a stable release, or a person cancelled it.
+    // Its checks failed, it is a stable release, or it was cancelled. A run
+    // with another cancelled job may belong to the registry gate recovery,
+    // which a new attempt would end.
     if (
-      !publication ||
-      ["skipped", "cancelled"].includes(publication.conclusion ?? "")
+      !publication || publication.conclusion === "skipped" ||
+      jobs.some((job) => job.conclusion === "cancelled")
     ) continue;
-    const gaveWay = hasGivenWay(publication);
-    if (publication.conclusion === "success" && !gaveWay) {
+    const result = outcome(publication);
+    if (result === "published") {
       return `run ${run.id} published the newest RC, no action`;
     }
-    if (!gaveWay && !RETRIED_RESULTS.has(publication.conclusion ?? "")) {
-      return `run ${run.id} ended ${publication.conclusion}, no action`;
+    if (result === "failed") {
+      // npm refuses more than one commit: rerunning older failures cannot help.
+      if (failedTwice) {
+        return `run ${run.id} failed before a newer RC did, no action`;
+      }
+      // A job the API copies into a later attempt keeps its start time.
+      const failures = new Set(
+        (await client.allJobs(run.id))
+          .filter((job) =>
+            job.name === PUBLICATION && outcome(job) === "failed"
+          )
+          .map((job) => job.started_at),
+      );
+      if (failures.size > 1) {
+        failedTwice = true;
+        continue;
+      }
     }
-    // npm refuses more than one commit: rerunning older failures cannot help.
-    if (!gaveWay && failedTwice) {
-      return `run ${run.id} failed before a newer RC did, no action`;
-    }
-    // A job the API copies into a later attempt keeps its start time.
-    const attempts = new Set(
-      (await client.allJobs(run.id))
-        .filter((job) =>
-          job.name === PUBLICATION && job.started_at !== null &&
-          !hasGivenWay(job)
-        )
-        .map((job) => job.started_at),
-    );
-    if (attempts.size > 1) {
-      failedTwice = true;
-      continue;
+    if (result === "deferred") {
+      const waited = now - Date.parse(publication.completed_at ?? "");
+      if (!(waited >= DEFERRED_RETRY_MS)) {
+        return `run ${run.id} waits for an earlier RC on npm, no action yet`;
+      }
     }
     // GitHub reruns a job only in a finished run.
     if (run.status !== "completed") {
@@ -134,7 +156,7 @@ export async function recoverNewest(
     if (!options.dryRun) await client.rerunJob(publication.id);
     return `run ${run.id} (${run.head_sha}): ${
       options.dryRun ? "would publish" : "publishing"
-    } again, no newer RC reached npm`;
+    } again (${result}), no newer RC reached npm`;
   }
   return "no RC publication found, no action";
 }

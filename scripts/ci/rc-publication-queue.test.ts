@@ -3,6 +3,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   createQueueClient,
   PUBLICATION,
+  PUBLISH_STEP,
   type QueueClient,
   type QueueJob,
   type QueueRun,
@@ -16,6 +17,7 @@ type State =
   | "running"
   | "published"
   | "superseded"
+  | "deferred"
   | "failed"
   | "cancelled"
   | "checks failed"
@@ -29,11 +31,18 @@ interface Entry {
   earlier?: State[];
   /** False for a commit that does not contain the others. */
   onMain?: boolean;
+  /** When the publication job finished; two hours ago by default. */
+  completedAt?: string;
+  /** Another job of the run was cancelled. */
+  gateCancelled?: boolean;
 }
+
+const NOW = Date.parse("2026-12-27T12:00:00Z");
 
 const CONCLUSIONS: Partial<Record<State, string>> = {
   published: "success",
   superseded: "success",
+  deferred: "success",
   failed: "failure",
   cancelled: "cancelled",
   stable: "skipped",
@@ -51,10 +60,21 @@ function publication(entry: Entry, state: State, start: number): QueueJob {
       : "pending",
     conclusion,
     started_at: conclusion === "skipped" ? null : `start-${start}`,
+    completed_at: conclusion
+      ? entry.completedAt ?? "2026-12-27T10:00:00Z"
+      : null,
     steps: state === "waiting" ? [] : [
       {
         name: SUPERSEDED_STEP,
         conclusion: state === "superseded" ? "success" : "skipped",
+      },
+      {
+        name: PUBLISH_STEP,
+        conclusion: state === "published"
+          ? "success"
+          : state === "failed"
+          ? "failure"
+          : "skipped",
       },
     ],
   };
@@ -74,7 +94,18 @@ function fixture(entries: Entry[]) {
         ? "skipped"
         : "success",
       started_at: "admitted",
+      completed_at: "admitted",
     },
+    ...(entry.gateCancelled
+      ? [{
+        id: entry.number * 10 + 8,
+        name: "quality gate (registry)",
+        status: "completed",
+        conclusion: "cancelled",
+        started_at: null,
+        completed_at: null,
+      }]
+      : []),
     ...(entry.state === "checks failed"
       ? []
       : [publication(entry, entry.state, entry.earlier?.length ?? 0)]),
@@ -219,6 +250,30 @@ describe("publishing the newest RC again", () => {
       { number: 1, state: "failed" },
       { number: 2, state: "failed", earlier: ["failed"] },
     ], []],
+    ["publishes a newest RC that was deferred", [
+      { number: 1, state: "superseded" },
+      { number: 2, state: "deferred" },
+    ], [20]],
+    ["leaves an hour between attempts of a deferred RC", [
+      { number: 1, state: "superseded" },
+      { number: 2, state: "deferred", completedAt: "2026-12-27T11:30:00Z" },
+    ], []],
+    ["keeps retrying a fallback that was deferred behind the failed RC", [
+      {
+        number: 1,
+        state: "deferred",
+        earlier: ["superseded", "deferred", "deferred"],
+      },
+      { number: 2, state: "failed", earlier: ["failed"] },
+    ], [13]],
+    ["retries a first failure after deferrals", [
+      { number: 1, state: "failed", earlier: ["deferred", "deferred"] },
+    ], [12]],
+    ["leaves a run whose registry gate was cancelled to its own recovery", [
+      { number: 1, state: "superseded" },
+      { number: 2, state: "superseded", gateCancelled: true },
+      { number: 3, state: "cancelled" },
+    ], [10]],
     ["waits for the failed run to finish", [
       { number: 1, state: "failed", finished: false },
     ], []],
@@ -226,7 +281,7 @@ describe("publishing the newest RC again", () => {
   for (const [name, entries, expected] of cases) {
     it(name, async () => {
       const { client, reruns } = fixture(entries);
-      await recoverNewest(client, { dryRun: false });
+      await recoverNewest(client, { dryRun: false, now: NOW });
       assertEquals(reruns, expected);
     });
   }
@@ -235,15 +290,15 @@ describe("publishing the newest RC again", () => {
     const { client, reruns } = fixture([{ number: 1, state: "failed" }]);
     const jobs = client.allJobs;
     client.allJobs = async (id) => [...await jobs(id), ...await jobs(id)];
-    await recoverNewest(client, { dryRun: false });
+    await recoverNewest(client, { dryRun: false, now: NOW });
     assertEquals(reruns, [10]);
   });
 
   it("changes nothing in a dry run", async () => {
     const { client, reruns } = fixture([{ number: 1, state: "failed" }]);
     assertEquals(
-      await recoverNewest(client, { dryRun: true }),
-      "run 1 (sha-1): would publish again, no newer RC reached npm",
+      await recoverNewest(client, { dryRun: true, now: NOW }),
+      "run 1 (sha-1): would publish again (failed), no newer RC reached npm",
     );
     assertEquals(reruns, []);
   });

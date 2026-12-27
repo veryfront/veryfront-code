@@ -20,7 +20,11 @@ npm stays the public channel:
   the check for a newer RC fails, the run publishes.
 - If that newer publication then fails, the registry gate watchdog runs it once more. If
   it fails again or was cancelled, the watchdog publishes the newest run that gave way.
-  Setting the Actions variable `REGISTRY_WATCHDOG_DISABLED` to `true` turns both off.
+  A publication that npm refused partway may still land, so that run can stay off npm
+  until the failed version settles or is treated as abandoned after 48 hours. The
+  watchdog tries a publication that was kept off npm again every hour, unless a newer
+  RC publishes. Setting the Actions variable `REGISTRY_WATCHDOG_DISABLED` to `true`
+  turns giving way and these retries off.
 - An acknowledged version npm still does not show after 48 hours is treated as
   abandoned, and later RCs publish again.
 
@@ -35,12 +39,11 @@ record expires. Nothing else is needed while npm reviews a version.
 
 If npm reports that it blocked a version, run the `Record an npm block` workflow
 with that version. It attaches `veryfront-<version>.npm-blocked.json` to the release.
-Framework pins refuse a release that carries it, and also any release whose packages
-npm still does not show 48 hours after it was published.
+Framework pins refuse a release that carries it.
 
 ## Production
 
-Staging may run a version npm holds. Production promotion of an image built on a
-framework version waits until npm shows every first-party package the image installs
-at that version, and a recorded or automatic block stops it. The index field
-`npm_core_suspended` exempts the core package while its npm publication is suspended.
+Staging and production may run a version npm holds or never received: an image that
+installs every first-party package from its attested release asset does not need npm. An
+image that still installs one from npm waits until npm shows that exact version. A
+recorded block stops both.

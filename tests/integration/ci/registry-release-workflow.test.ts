@@ -2,7 +2,11 @@ import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/a
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { withTempDir } from "#veryfront/testing/deno-compat.ts";
 import { fromFileUrl } from "#std/path";
-import { PUBLICATION, SUPERSEDED_STEP } from "../../../scripts/ci/rc-publication-queue.ts";
+import {
+  PUBLICATION,
+  PUBLISH_STEP,
+  SUPERSEDED_STEP,
+} from "../../../scripts/ci/rc-publication-queue.ts";
 import { parse } from "#std/yaml/parse";
 import {
   readPropagationBudget,
@@ -1324,6 +1328,7 @@ printf '%064d  %s\n' 0 "$1"
     assertEquals(record.if, "${{ steps.superseded.outputs.by != '' }}");
     assertStringIncludes(String(record.run), "superseded by ${SUPERSEDED_BY}");
     assertEquals(npm.name, PUBLICATION);
+    assertEquals(namedStep(npm, PUBLISH_STEP).id, "publish");
     // Every later step that can run without an earlier one's output is skipped.
     for (const step of npmSteps.slice(npmSteps.indexOf(record) + 1)) {
       if (
