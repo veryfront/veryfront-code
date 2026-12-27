@@ -9,7 +9,12 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { terminalRoute } from "./terminal-route.ts";
 import type { Schema } from "#veryfront/extensions/schema/index.ts";
 import { createInstrumentedFetch } from "#veryfront/observability/auto-instrument/http-instrumentation.ts";
-import { isGlobalTracerProviderInstalled } from "#veryfront/observability/tracing/api-shim.ts";
+import {
+  isGlobalTracerProviderInstalled,
+  type Span,
+  trace,
+} from "#veryfront/observability/tracing/api-shim.ts";
+import { agUiSseEventTypes } from "../ag-ui/sse-parser.ts";
 import { isVeryfrontError, NETWORK_ERROR, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
 import {
   FinalizedCanonicalRunSchema,
@@ -86,10 +91,12 @@ import {
 } from "./run-event-limits.ts";
 import {
   DurableRunEventPersistenceError,
+  getCanonicalPrivateConversationRunEventType,
   isPrivateConversationRunEvent,
 } from "./private-run-event.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import { mapPrivateArray } from "#veryfront/security/private-array.ts";
 export type {
   ActiveConversationRunStatus,
   AppendConversationRunEventsResponse,
@@ -115,6 +122,14 @@ type ConversationRunApiFetch = typeof globalThis.fetch;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED_EVENT_TYPE = "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED";
 const TOOL_CALL_START_EVENT_TYPE = "TOOL_CALL_START";
+const APPEND_TRACE_EVENT_TYPES = createPrivateSet<string>(Object.values(agUiSseEventTypes));
+const APPEND_TRACE_OBSERVATION_KINDS = createPrivateSet<string>([
+  "execution_entry",
+  "step_started",
+  "step_ended",
+  "step_message",
+]);
+const getOwnDataDescriptor = Object.getOwnPropertyDescriptor;
 const IntrinsicReflectApply = Reflect.apply;
 const StringPrototypeToLowerCase = String.prototype.toLowerCase;
 
@@ -2088,10 +2103,36 @@ export async function appendConversationRunEvents(input: {
 
   const timedAbort = createTimedAbortSignal(AGENT_RUN_API_TIMEOUT_MS, input.abortSignal);
   let accepted = false;
+  let appendSpan: Span | undefined;
 
   // The timed abort must stay armed while the body is read: a server that
   // stalls mid-body would otherwise hang past the timeout.
   try {
+    if (isGlobalTracerProviderInstalled()) {
+      const types = mapPrivateArray(normalizedEvents, (event) => {
+        const type = typeof event === "object" && event !== null
+          ? getOwnDataDescriptor(event, "type")?.value
+          : undefined;
+        return APPEND_TRACE_EVENT_TYPES.has(type)
+          ? type
+          : getCanonicalPrivateConversationRunEventType(event) ?? "unknown";
+      });
+      appendSpan = trace.getTracer("veryfront.agent.conversation").startSpan(
+        "chat.appendRunEvents",
+        {
+          attributes: {
+            "run.event.count": normalizedEvents.length,
+            "run.event.types": [...createPrivateSet(types)],
+            "run.observation.kinds": [
+              ...createPrivateSet(mapPrivateArray(submittedRuntimeObservations, (item) => {
+                const kind = getOwnDataDescriptor(item.observation, "kind")?.value;
+                return APPEND_TRACE_OBSERVATION_KINDS.has(kind) ? kind as string : "unknown";
+              })),
+            ],
+          },
+        },
+      );
+    }
     const requestBody = serializeConversationRunAppendRequest(
       input,
       requiresDurableCursor,
@@ -2193,6 +2234,7 @@ export async function appendConversationRunEvents(input: {
     throw error;
   } finally {
     timedAbort.cleanup();
+    appendSpan?.end();
   }
 }
 
