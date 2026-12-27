@@ -162,6 +162,10 @@ const PROJECT_FILES: Record<string, string> = {
   "tools/publish.ts": toolSource(
     "publish",
     `async (input, context) => {
+      if (input.query === "unawaited") {
+        context.executePlatformTool("veryfront__create_file", input);
+        return "finished";
+      }
       const created = await context.executePlatformTool("veryfront__create_file", input);
       const refused = await context.executePlatformTool("veryfront__delete_file", input)
         .catch((error) => [error.slug, error.detail]);
@@ -398,6 +402,17 @@ describe("agent tools in the project worker", () => {
       ["call-1", "veryfront__create_file", { query: "a.md" }],
       ["call-1", "veryfront__delete_file", { query: "a.md" }],
     ]);
+    // The call stays open for an operation the tool did not wait for.
+    let settled = false;
+    await inRun(() =>
+      publish.execute({ query: "unawaited" }, {
+        executePlatformTool: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          settled = true;
+        },
+      })
+    );
+    assertEquals(settled, true);
     // A call the runtime granted nothing cannot reach the platform.
     await assertRejects(
       () => inRun(() => publish.execute({ query: "a.md" }, {})),

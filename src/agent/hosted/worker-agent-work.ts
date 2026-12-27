@@ -25,7 +25,7 @@ import { toolToProviderDefinition } from "#veryfront/tool/registry.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import { AsyncLocalStorage } from "#veryfront/platform/compat/async-context.ts";
-import { callAgentHostService } from "./worker-agent-host-service.ts";
+import { callAgentHostService, MAX_ORDINARY_HOST_CALLS } from "./worker-agent-host-service.ts";
 import {
   AGENT_KNOWLEDGE_SEARCH_SERVICE,
   AGENT_SANDBOX_CANCEL_SERVICE,
@@ -279,11 +279,18 @@ function createToolContext(call: ToolCall, signal: AbortSignal): ToolExecutionCo
       approved = false;
       return NativePromise.resolve({ approved: true, outcome: "approved" });
     },
-    executePlatformTool: (name, input) =>
-      callAgentHostService(AGENT_TOOL_PLATFORM_CALL_SERVICE, { name, input }),
-    // Tools may publish without waiting, so the call stays open until each event is delivered.
+    // A tool may leave an operation or an event unawaited. The call stays open until each settles.
+    executePlatformTool: (name, input) => {
+      const operation = callAgentHostService(AGENT_TOOL_PLATFORM_CALL_SERVICE, { name, input });
+      holdWorkerRequest(operation);
+      return operation;
+    },
     publishDataEvent: (event) => {
-      const published = callWorkerHost(AGENT_TOOL_DATA_EVENT_SERVICE, stringify(event));
+      const published = callWorkerHost(
+        AGENT_TOOL_DATA_EVENT_SERVICE,
+        stringify(event),
+        MAX_ORDINARY_HOST_CALLS,
+      );
       holdWorkerRequest(published);
       return published.then(() => {});
     },

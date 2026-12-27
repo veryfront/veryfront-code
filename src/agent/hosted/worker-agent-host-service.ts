@@ -21,6 +21,8 @@ import {
   type WorkerHostServices,
 } from "#veryfront/security/sandbox/worker-types.ts";
 
+/** Calls in flight that leave a place free for one that cancels another. */
+export const MAX_ORDINARY_HOST_CALLS = MAX_WORKER_HOST_CALLS_PER_REQUEST - 1;
 const encoder = new TextEncoder();
 
 type HostService = WorkerHostServices[string];
@@ -82,7 +84,7 @@ export async function callAgentHostService(
   input: unknown,
   { urgent = false } = {},
 ): Promise<unknown> {
-  const maxActive = MAX_WORKER_HOST_CALLS_PER_REQUEST - (urgent ? 0 : 1);
+  const maxActive = urgent ? MAX_WORKER_HOST_CALLS_PER_REQUEST : MAX_ORDINARY_HOST_CALLS;
   const text = await callWorkerHost(service, JSON.stringify(input), maxActive) as string;
   const answer = JSON.parse(text) as {
     result?: unknown;

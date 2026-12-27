@@ -3,6 +3,7 @@ import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { deleteEnv, setEnv } from "#veryfront/testing/deno-compat.ts";
 import { createAgentHostService } from "#veryfront/agent/hosted/worker-agent-host-service.ts";
+import { runWithTrustedProjectEnv } from "#veryfront/server/project-env/storage.ts";
 import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import {
   createWorkerSandboxServices,
@@ -97,6 +98,18 @@ describe("agent/hosted/worker-agent-project-services", () => {
     assertEquals(await create({ project_reference: "two" }), "refused");
     assertEquals(await create({ project_reference: "one" }), "sent");
     assertEquals(await create({}), "sent");
+    // A run whose context has only the id takes the slug of its own project's environment.
+    const byIdentity = (projectId: string) =>
+      runWithTrustedProjectEnv({}, { projectId, projectSlug: "one" }, () =>
+        runWorkerSandboxRequest(
+          { method: "POST", path: "/sandboxes", body: '{"project_reference":"one"}' },
+          { ...RUN, projectId: "project-1" },
+          signal,
+        ).then(() => "sent", (error) => error.slug === "permission-denied" ? "refused" : "sent"));
+    assertEquals([await byIdentity("project-1"), await byIdentity("project-2")], [
+      "sent",
+      "refused",
+    ]);
     const list = (query: string) => send({ method: "GET", path: `/sandboxes?${query}` });
     assertEquals(await list("project_reference=one&project_reference=two"), "refused");
     assertEquals(await list("project_reference=project-1"), "sent");

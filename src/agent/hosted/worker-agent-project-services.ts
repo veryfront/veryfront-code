@@ -20,6 +20,7 @@ import {
   type HostSandboxResponse,
   resolveSandboxAuthToken,
 } from "#veryfront/sandbox/config.ts";
+import { getTrustedProjectEnvIdentity } from "#veryfront/server/project-env/storage.ts";
 import { MAX_PROJECT_WORK_JSON_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
 import {
@@ -86,7 +87,13 @@ function assertOwnProject(url: URL, body: string | undefined, context: ToolExecu
       named.push(fields.project_reference);
     }
   }
-  const own: unknown[] = [context.projectId, context.projectSlug].filter(Boolean);
+  const identity = getTrustedProjectEnvIdentity();
+  const own: unknown[] = [
+    context.projectId,
+    context.projectSlug,
+    // The run's context may have the project's id only.
+    identity?.projectId === context.projectId ? identity?.projectSlug : undefined,
+  ].filter(Boolean);
   if (named.some((reference) => !own.includes(reference))) {
     throw PERMISSION_DENIED.create({
       detail: "A tool in the project worker can only use sandboxes of its own project",

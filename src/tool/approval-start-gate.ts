@@ -6,7 +6,7 @@
 
 import { PERMISSION_DENIED } from "#veryfront/errors";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
-import { observePrivatePromise } from "#veryfront/security/private-promise.ts";
+import { chainPrivatePromise, createPrivateDeferred } from "#veryfront/security/private-promise.ts";
 import { inheritAccountApprovalRules } from "./account-approval-rules.ts";
 import type { ToolApprovalGate } from "./approval.ts";
 
@@ -22,6 +22,9 @@ export interface ApprovedToolStart {
 /**
  * Records the start with whoever keeps the approvals. Resolves to `"confirmed"`
  * when the call may run; any other answer, or a rejection, keeps it from running.
+ *
+ * It is asked as each approval is given. A call that needs two approvals thus
+ * records the first one while it may still wait for the second.
  */
 export type ConfirmApprovedToolStart = (
   start: Readonly<ApprovedToolStart>,
@@ -44,18 +47,16 @@ const randomUUID = crypto.randomUUID.bind(crypto);
 
 /** Settles with `answer`, or rejects once `signal` aborts, whether or not `answer` heeds it. */
 function untilAborted<T>(answer: Promise<T>, signal: AbortSignal): Promise<T> {
-  return observePrivatePromise(
-    new Promise<T>((resolve, reject) => {
-      const abort = () => reject(apply(signalReason, signal, []));
-      const settle = <V>(finish: (value: V) => void) => (value: V) => {
-        apply(removeListener, signal, ["abort", abort]);
-        finish(value);
-      };
-      if (apply(signalAborted, signal, [])) abort();
-      else apply(addListener, signal, ["abort", abort, { once: true }]);
-      answer.then(settle(resolve), settle(reject));
-    }),
-  );
+  const outcome = createPrivateDeferred<T>();
+  const abort = () => outcome.reject(apply(signalReason, signal, []));
+  const settle = <V>(finish: (value: V) => void) => (value: V) => {
+    apply(removeListener, signal, ["abort", abort]);
+    finish(value);
+  };
+  if (apply(signalAborted, signal, [])) abort();
+  else apply(addListener, signal, ["abort", abort, { once: true }]);
+  void chainPrivatePromise(answer, settle(outcome.resolve), settle(outcome.reject));
+  return outcome.promise;
 }
 
 /**
