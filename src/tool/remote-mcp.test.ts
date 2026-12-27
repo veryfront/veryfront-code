@@ -1854,7 +1854,7 @@ describe("tool/remote-mcp", () => {
       endpoint: "https://93.184.216.34",
     });
     const emptyValue: unknown[] = [];
-    const inputSchema = { enum: new Array(4_096).fill(emptyValue) };
+    const inputSchema = { enum: Array.from({ length: 4_096 }, () => emptyValue) };
 
     await assertRejects(
       () =>
@@ -1895,8 +1895,8 @@ describe("tool/remote-mcp", () => {
         async () => await source.listTools(),
       );
 
-    const wide = { enum: new Array(4_094).fill(0) };
-    const over = { enum: new Array(4_095).fill(0) };
+    const wide = { enum: Array.from({ length: 4_094 }, () => 0) };
+    const over = { enum: Array.from({ length: 4_095 }, () => 0) };
     const [accepted] = await list(nested(64), wide);
     assertEquals(accepted?.parameters, nested(64));
     assertEquals(accepted?.outputSchema, wide);
