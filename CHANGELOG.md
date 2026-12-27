@@ -17,6 +17,7 @@ is still in progress. `getApiKeySelf` returns the calling key's metadata.
 
 Affected exports
 
+- `./api/identity-access#createIdentityAccessApi changed`
 - `src/api/contract/api.generated#operations changed`
 
 ### Breaking: Shared servers with worker isolation need the project process
