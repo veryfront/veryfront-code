@@ -18,8 +18,7 @@
 import { PROJECT_EXECUTION_UNAVAILABLE } from "#veryfront/errors";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
-import type { EntityInfo, LayoutItem, MdxBundle, PageBundle } from "#veryfront/types";
-import { getExtensionName } from "#veryfront/utils/path-utils.ts";
+import type { EntityInfo, LayoutItem, PageBundle } from "#veryfront/types";
 import { throwIfAborted } from "#veryfront/utils/abort.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { flattenRouteParams } from "#veryfront/routing/flatten-route-params.ts";
@@ -37,14 +36,14 @@ import {
   type PreparedRenderModule,
   prepareRenderModule,
 } from "#veryfront/routing/api/module-loader/loader.ts";
-import {
-  ISOLATED_LAYOUT_PROPS_KEY,
-  UNSUPPORTED_RENDER_IMPORT_PREFIX,
-} from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
+import { ISOLATED_LAYOUT_PROPS_KEY } from "#veryfront/routing/api/module-loader/isolated-page-entry.ts";
+import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-loader/worker-render-plugin.ts";
 import { collectHeadFromWorkerRegistrations } from "#veryfront/react/head-collector.ts";
 import { TimeoutError, withTimeoutThrow } from "../utils/stream-utils.ts";
-import { resolveRouterModeForPage } from "../router-detection.ts";
-import { resolveAppComponentPath } from "../layouts/utils/app-resolver.ts";
+import {
+  firstIsolatedRenderBlocker,
+  type IsolatedRenderSupportInput,
+} from "./isolated-render-blockers/index.ts";
 import type { SSROrchestrator, SSRRenderingResult } from "./ssr-orchestrator.ts";
 import type { PageRenderer } from "../page-renderer.ts";
 import type { RenderOptions } from "./types.ts";
@@ -84,55 +83,13 @@ async function ensureIsolatedSsrRendererProvider(): Promise<void> {
   }
 }
 
-export interface IsolatedRenderSupportInput {
-  pageInfo: EntityInfo;
-  nestedLayouts: readonly LayoutItem[];
-  layoutBundle: MdxBundle | undefined;
-  projectDir: string;
-  adapter: RuntimeAdapter;
-  config: VeryfrontConfig | undefined;
-  options: RenderOptions;
-  /** Whether the page is a client page island ('use client'). */
-  hasClientPageIsland: () => Promise<boolean>;
-}
-
-/**
- * The first feature of this page that isolated rendering cannot serve yet, or
- * `undefined` when the page can render in the project worker.
- */
-export async function isolatedRenderBlocker(
-  input: IsolatedRenderSupportInput,
-): Promise<string | undefined> {
-  const extension = getExtensionName(input.pageInfo.entity.path);
-  if (extension !== "tsx" && extension !== "jsx") {
-    return extension === "ts" || extension === "js" ? "script pages" : "MDX and Markdown pages";
-  }
-  if (input.layoutBundle) return "frontmatter layouts";
-  if (input.nestedLayouts.some((layout) => layout.kind !== "tsx" || !layout.componentPath)) {
-    return "MDX layouts";
-  }
-  const config = input.config ?? ({} as VeryfrontConfig);
-  if (resolveRouterModeForPage(input.projectDir, input.pageInfo.entity.path, config) === "app") {
-    return "App Router pages";
-  }
-  const dependencyPinning = input.options.dependencyPinningCacheKey;
-  if (dependencyPinning !== undefined && dependencyPinning !== "off") {
-    return "dependency-pinned React versions";
-  }
-  if (await resolveAppComponentPath(input.projectDir, input.adapter, config)) {
-    return "a custom App component";
-  }
-  if (await input.hasClientPageIsland()) return "client page islands";
-  return undefined;
-}
-
 /**
  * Refuse, before any data or render work, every page this slice cannot render.
  */
 export async function assertIsolatedRenderSupported(
   input: IsolatedRenderSupportInput,
 ): Promise<void> {
-  const feature = await isolatedRenderBlocker(input);
+  const feature = await firstIsolatedRenderBlocker(input);
   if (feature !== undefined) throw isolatedRenderUnsupported(feature);
 }
 
