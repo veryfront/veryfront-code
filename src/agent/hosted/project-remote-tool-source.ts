@@ -1,4 +1,9 @@
 import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
+import {
+  inheritRemoteCallPreparation,
+  prepareInnerRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
 import type { HostToolTraceRunner } from "#veryfront/tool/tracing.ts";
 import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import {
@@ -17,11 +22,13 @@ import {
   markTrustedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
 import {
+  assertPreparedRemoteToolCall,
   createScopedCatalogWithVisibility,
   isProjectNavigationRemoteTool,
   type ProjectScopedRemoteToolCatalogOptions,
   type ProjectScopedRemoteToolDefaultProjectId,
   type ProjectScopedRemoteToolOptions,
+  withActiveProjectContext,
   withProjectNameReader,
 } from "#veryfront/tool/project-scoped-remote-tools.ts";
 import {
@@ -502,17 +509,13 @@ function createRunCachedHostedProjectRemoteToolSource(
   async function executeWithRetry(inputExecution: {
     toolName: string;
     toolInput: Record<string, unknown>;
-    executeContext?: ToolExecutionContext;
     activeProjectId: string | null;
     activeBranchId: string | null;
     context?: ToolExecutionContext;
+    send: () => Promise<unknown>;
   }): Promise<unknown> {
     try {
-      return await input.source.executeTool(
-        inputExecution.toolName,
-        inputExecution.toolInput,
-        inputExecution.executeContext,
-      );
+      return await inputExecution.send();
     } catch (error) {
       if (
         input.shouldRetryWithTool?.({
@@ -532,6 +535,148 @@ function createRunCachedHostedProjectRemoteToolSource(
     }
   }
 
+  /** Everything that decides what is sent: the tool's listed name, its arguments and its project. */
+  async function prepareCall(
+    toolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) {
+    if (currentPlatformToolName(toolName) !== toolName) {
+      // A call under the previous name of a renamed platform tool.
+      toolName = await resolveCalledPlatformToolName(
+        toolName,
+        hasTrustedPlatformSource(input.source),
+        () => toolCatalog.listTools(context),
+      );
+    }
+    const normalizedToolInput = (input.prepareToolInput
+      ? await input.prepareToolInput({
+        toolName: hasTrustedPlatformSource(input.source)
+          ? platformMcpLegacyName(toolName)
+          : toolName,
+        toolInput: toChildRunToolInputRecord(args),
+        context,
+      })
+      : undefined) ?? toChildRunToolInputRecord(args);
+    const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
+    const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
+    const prepare = () =>
+      toolCatalog.prepareExecution({
+        toolName,
+        toolInput: trustedToolInput,
+        context,
+      });
+    const {
+      activeProjectId,
+      toolInput: hydratedToolInput,
+      executeContext,
+    } = await (trace ? trace("chat.prepareRemoteTool", prepare) : prepare());
+    return {
+      toolName,
+      hostResolvedProject,
+      trustedToolInput,
+      activeProjectId,
+      hydratedToolInput,
+      executeContext,
+    };
+  }
+
+  /** Send a prepared call and act on its result. */
+  async function runCall(
+    call: Omit<Awaited<ReturnType<typeof prepareCall>>, "executeContext">,
+    context: ToolExecutionContext | undefined,
+    send: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const { toolName, hostResolvedProject, trustedToolInput, activeProjectId, hydratedToolInput } =
+      call;
+    const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
+    let result: unknown;
+    try {
+      const execute = () =>
+        executeWithRetry({
+          toolName,
+          toolInput: hydratedToolInput,
+          activeProjectId,
+          activeBranchId,
+          context,
+          send,
+        });
+      result = await (trace ? trace("chat.executeRemoteTool", execute) : execute());
+    } catch (error) {
+      if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
+      throw error;
+    }
+    // The server no longer serves a tool the cached catalog advertised:
+    // the next listing refetches the catalog.
+    if (isUnknownRemoteToolAnswer(result)) cachedCatalog.invalidate();
+
+    if (
+      input.shouldRetryWithTool?.({
+        toolName: hasTrustedPlatformSource(input.source)
+          ? platformMcpLegacyName(toolName)
+          : toolName,
+        toolInput: hydratedToolInput,
+        activeProjectId,
+        activeBranchId,
+        error: result,
+      }) && await accountRulesAllowFallback(context, retryToolName)
+    ) {
+      result = await executeRetryTool({
+        toolInput: trustedToolInput,
+        context,
+      });
+    }
+
+    if (!isSuccessfulProjectSteeringMutationResult(result)) {
+      return result;
+    }
+
+    if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
+      const requestedProjectReference = trustedToolInput.project_reference;
+      // A project the host resolved itself is confirmed against that
+      // resolution alone: Studio only has to open it, may answer without
+      // naming it, and cannot retarget the run by naming another one.
+      const confirmedProject = hostResolvedProject
+        ? getProjectContextSwitchConfirmedByResolution(result, hostResolvedProject)
+        : typeof requestedProjectReference === "string"
+        ? getConfirmedProjectContextSwitch(result, requestedProjectReference)
+        : null;
+
+      if (confirmedProject) {
+        await input.onProjectSwitch?.(confirmedProject.projectId, confirmedProject);
+        return result;
+      }
+
+      return isClaimedSuccessfulProjectContextSwitchResult(result)
+        ? createUnconfirmedProjectContextSwitchResult()
+        : result;
+    }
+
+    if (hostResolvedProject) {
+      // Any other Studio call whose project the host resolved, such as
+      // studio_navigate, moved Studio to that project once it succeeded.
+      // Only a run with a delegated grant resolves projects, and its handler
+      // compares the target to the run's project and ends the turn when
+      // they differ. The resolution, not Studio's answer, names the target.
+      await input.onProjectSwitch?.(hostResolvedProject.projectId, hostResolvedProject);
+      return result;
+    }
+
+    const mutation = getProjectSteeringMutation({
+      toolName: hasTrustedPlatformSource(input.source) ? platformMcpLegacyName(toolName) : toolName,
+      toolInput: hydratedToolInput,
+      activeProjectId,
+      activeBranchId,
+      steeringPaths: input.steeringPaths,
+    });
+
+    if (mutation.instructionsChanged || mutation.skillsChanged) {
+      await input.onSteeringMutation?.(mutation);
+    }
+
+    return result;
+  }
+
   const hosted: RemoteToolSource = inheritTrustedPlatformSource(input.source, {
     id: input.source.id,
     ...forwardDispose(catalogSource),
@@ -540,125 +685,33 @@ function createRunCachedHostedProjectRemoteToolSource(
         ? trace("chat.listRemoteTools", () => toolCatalog.listTools(context))
         : toolCatalog.listTools(context),
     async executeTool(toolName, args, context) {
-      if (currentPlatformToolName(toolName) !== toolName) {
-        // A call under the previous name of a renamed platform tool.
-        toolName = await resolveCalledPlatformToolName(
-          toolName,
-          hasTrustedPlatformSource(input.source),
-          () => toolCatalog.listTools(context),
-        );
-      }
-      const normalizedToolInput = (input.prepareToolInput
-        ? await input.prepareToolInput({
-          toolName: hasTrustedPlatformSource(input.source)
-            ? platformMcpLegacyName(toolName)
-            : toolName,
-          toolInput: toChildRunToolInputRecord(args),
-          context,
-        })
-        : undefined) ?? toChildRunToolInputRecord(args);
-      const hostResolvedProject = hostResolvedProjects.get(normalizedToolInput);
-      const trustedToolInput = normalizeProjectToolInput(toolName, normalizedToolInput);
-      const prepare = () =>
-        toolCatalog.prepareExecution({
-          toolName,
-          toolInput: trustedToolInput,
-          context,
-        });
-      const {
-        activeProjectId,
-        toolInput: hydratedToolInput,
-        executeContext,
-      } = await (trace ? trace("chat.prepareRemoteTool", prepare) : prepare());
-      const activeBranchId = resolveActiveBranchId(input.getActiveBranchId);
-      let result: unknown;
-      try {
-        const execute = () =>
-          executeWithRetry({
-            toolName,
-            toolInput: hydratedToolInput,
-            executeContext,
-            activeProjectId,
-            activeBranchId,
-            context,
-          });
-        result = await (trace ? trace("chat.executeRemoteTool", execute) : execute());
-      } catch (error) {
-        if (isUnknownRemoteToolAnswer(error)) cachedCatalog.invalidate();
-        throw error;
-      }
-      // The server no longer serves a tool the cached catalog advertised:
-      // the next listing refetches the catalog.
-      if (isUnknownRemoteToolAnswer(result)) cachedCatalog.invalidate();
-
-      if (
-        input.shouldRetryWithTool?.({
-          toolName: hasTrustedPlatformSource(input.source)
-            ? platformMcpLegacyName(toolName)
-            : toolName,
-          toolInput: hydratedToolInput,
-          activeProjectId,
-          activeBranchId,
-          error: result,
-        }) && await accountRulesAllowFallback(context, retryToolName)
-      ) {
-        result = await executeRetryTool({
-          toolInput: trustedToolInput,
-          context,
-        });
-      }
-
-      if (!isSuccessfulProjectSteeringMutationResult(result)) {
-        return result;
-      }
-
-      if (isProjectNavigationRemoteTool(toolName, input.projectScopedRemoteToolOptions)) {
-        const requestedProjectReference = trustedToolInput.project_reference;
-        // A project the host resolved itself is confirmed against that
-        // resolution alone: Studio only has to open it, may answer without
-        // naming it, and cannot retarget the run by naming another one.
-        const confirmedProject = hostResolvedProject
-          ? getProjectContextSwitchConfirmedByResolution(result, hostResolvedProject)
-          : typeof requestedProjectReference === "string"
-          ? getConfirmedProjectContextSwitch(result, requestedProjectReference)
-          : null;
-
-        if (confirmedProject) {
-          await input.onProjectSwitch?.(confirmedProject.projectId, confirmedProject);
-          return result;
-        }
-
-        return isClaimedSuccessfulProjectContextSwitchResult(result)
-          ? createUnconfirmedProjectContextSwitchResult()
-          : result;
-      }
-
-      if (hostResolvedProject) {
-        // Any other Studio call whose project the host resolved, such as
-        // studio_navigate, moved Studio to that project once it succeeded.
-        // Only a run with a delegated grant resolves projects, and its handler
-        // compares the target to the run's project and ends the turn when
-        // they differ. The resolution, not Studio's answer, names the target.
-        await input.onProjectSwitch?.(hostResolvedProject.projectId, hostResolvedProject);
-        return result;
-      }
-
-      const mutation = getProjectSteeringMutation({
-        toolName: hasTrustedPlatformSource(input.source)
-          ? platformMcpLegacyName(toolName)
-          : toolName,
-        toolInput: hydratedToolInput,
-        activeProjectId,
-        activeBranchId,
-        steeringPaths: input.steeringPaths,
-      });
-
-      if (mutation.instructionsChanged || mutation.skillsChanged) {
-        await input.onSteeringMutation?.(mutation);
-      }
-
-      return result;
+      const { executeContext, ...call } = await prepareCall(toolName, args, context);
+      return await runCall(
+        call,
+        context,
+        () => input.source.executeTool(call.toolName, call.hydratedToolInput, executeContext),
+      );
     },
+  });
+  registerRemoteCallPreparation(hosted, async (calledName, args, context) => {
+    const { executeContext, ...call } = await prepareCall(calledName, args, context);
+    const inner = await prepareInnerRemoteToolCall(
+      input.source,
+      call.toolName,
+      call.hydratedToolInput,
+      executeContext,
+    );
+    return {
+      ...inner,
+      execute: async (current) => {
+        await assertPreparedRemoteToolCall(toolCatalog, call, current, input.defaultProjectId);
+        return await runCall(
+          call,
+          current,
+          () => inner.execute(withActiveProjectContext(current, call.activeProjectId)),
+        );
+      },
+    };
   });
   return withProjectNameReader(
     toolCatalog,
@@ -731,20 +784,23 @@ function createHostedProjectRemoteToolSourceFromConfig(
   const isPlatform = server.kind === "veryfront-api" || server.kind === "veryfront-studio";
   let accessProfileToolName = "veryfront__get_tool_access_profile";
   const discoverySource = server.kind === "veryfront-api"
-    ? inheritTrustedPlatformSource(source, {
-      id: source.id,
-      ...forwardDispose(source),
-      async listTools(context?: ToolExecutionContext) {
-        const definitions = await source.listTools(context);
-        accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
-        return definitions;
-      },
-      executeTool: (
-        name: string,
-        args: Record<string, unknown>,
-        context?: ToolExecutionContext,
-      ) => source.executeTool(name, args, context),
-    })
+    ? inheritRemoteCallPreparation(
+      source,
+      inheritTrustedPlatformSource(source, {
+        id: source.id,
+        ...forwardDispose(source),
+        async listTools(context?: ToolExecutionContext) {
+          const definitions = await source.listTools(context);
+          accessProfileToolName = resolveVeryfrontApiToolAccessProfileToolName(definitions);
+          return definitions;
+        },
+        executeTool: (
+          name: string,
+          args: Record<string, unknown>,
+          context?: ToolExecutionContext,
+        ) => source.executeTool(name, args, context),
+      }),
+    )
     : source;
   const wireSource = isPlatform ? createLivePlatformMcpSource(discoverySource) : source;
   const policySource = createHostedMcpToolPolicySource(
@@ -759,6 +815,10 @@ function createHostedProjectRemoteToolSourceFromConfig(
     if (!allowedNames || allowedNames.has(name)) return true;
     const renamed = isPlatform ? renamedPlatformToolNameCounterpart(name) : undefined;
     return renamed !== undefined && allowedNames.has(renamed);
+  };
+  const assertAllowedName = (name: string): void => {
+    if (isAllowedName(name)) return;
+    throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not allowed for this run` });
   };
   const runtimeHookOptions = () => ({
     ...(input.prepareToolInput !== undefined ? { prepareToolInput: input.prepareToolInput } : {}),
@@ -815,12 +875,11 @@ function createHostedProjectRemoteToolSourceFromConfig(
     listTools: async (context) =>
       (await platformSource.listTools(context)).filter(({ name }) => isAllowedName(name)),
     executeTool: (name, args, context) => {
-      if (!isAllowedName(name)) {
-        throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not allowed for this run` });
-      }
+      assertAllowedName(name);
       return platformSource.executeTool(name, args, context);
     },
   });
+  inheritRemoteCallPreparation(platformSource, filtered, { check: assertAllowedName });
   return withProjectNameReader(
     platformSource,
     inheritConfirmingSource(platformSource, filtered),

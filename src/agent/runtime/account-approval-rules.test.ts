@@ -324,8 +324,8 @@ describe("account approval rules on a call", () => {
     assertEquals(ran, []);
   });
 
-  it("asks once when the host adds the project to an approved call, again when it replaces one", async () => {
-    for (const [input, asks] of [[{}, 1], [{ project_reference: "other" }, 2]] as const) {
+  it("asks once, for the project the call goes to, when the host adds or replaces it", async () => {
+    for (const input of [{}, { project_reference: "other" }]) {
       const ran: string[] = [];
       const run = platformRun(rules(PAY_RULE));
       const source = createHostedSource(
@@ -342,7 +342,7 @@ describe("account approval rules on a call", () => {
         ["pay_remote"],
         [source],
       );
-      assertEquals(run.asked.length, asks);
+      assertEquals(run.asked.map((request) => request.input), [{ project_reference: "project-1" }]);
       assertEquals(ran, ["pay_remote"]);
     }
   });
@@ -367,7 +367,9 @@ describe("account approval rules on a call", () => {
       ["delete_file"],
       [source],
     );
-    assertEquals(run.asked.map(({ input }) => input), [{ path: "a.ts" }]);
+    assertEquals(run.asked.map(({ input }) => input), [
+      { file_path: "a.ts", project_reference: "project-1" },
+    ]);
     assertEquals(ran, ["delete_file"]);
   });
 

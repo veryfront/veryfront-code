@@ -42,6 +42,8 @@ import {
   isRunEventWriterTool,
 } from "#veryfront/tool/platform-tool-policy.ts";
 import { createSharedPlatformMCPConfig } from "#veryfront/tool/remote-mcp.ts";
+import { snapshotToolApprovalArguments } from "#veryfront/tool/approval.ts";
+import { registerRemoteCallPreparation } from "#veryfront/tool/prepared-remote-call.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { INGRESS_RUN_EVENT_TOKEN_HEADER } from "#veryfront/security/http/ingress-credentials.ts";
 import { createVeryfrontCloudInferenceModelResolver } from "./inference-credential.ts";
@@ -271,6 +273,10 @@ export function createHostedApiDiscovery(
   return { shared, liveHeaders, ordinary };
 }
 
+function isInputObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /** The credential only reaches the bound platform endpoint through the trusted deployment transport. */
 export function hostedTerminalToolSourceFactory(
   request: HostedPlatformDependencyOwner | undefined,
@@ -341,45 +347,67 @@ export function hostedTerminalToolSourceFactory(
         return headers;
       },
     }, server);
-    return {
+    /** The child-run call completed with the run and the call that start it, or undefined for any other call. */
+    const childRunCall = (
+      name: string,
+      args: Record<string, unknown>,
+      context: ToolExecutionContext | undefined,
+    ) => {
+      const toolCallId = terminalToolCallIdHeaderValue(context);
+      if (
+        (name !== "create_run" && name !== "veryfront__create_run") ||
+        context?.runId !== authority.runId || !hasCurrentTerminalRunCredentialAuthority(context) ||
+        !toolCallId || !isInputObject(args) || !isInputObject(args.input) ||
+        !("target" in args.input)
+      ) return undefined;
+      const { input } = args;
+      return {
+        toolCallId,
+        args: {
+          ...args,
+          input: {
+            ...input,
+            ...(input.parent_run_id === undefined
+              ? { parent_run_id: terminalRoute(authority.token, authority.runId).id }
+              : {}),
+            ...(input.tool_call_id === undefined ? { tool_call_id: toolCallId } : {}),
+          },
+        },
+      };
+    };
+    const source: RemoteToolSource = {
       id: ordinary.id,
       dispose: (context) => disposeRemoteToolSources([ordinary, mutation, terminal], context),
       listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
       executeTool: async (name, args, context) => {
         if (isTerminalRunToolName(name)) return terminal.executeTool(name, args, context);
-        if (
-          (name === "create_run" || name === "veryfront__create_run") &&
-          context?.runId === authority.runId && hasCurrentTerminalRunCredentialAuthority(context) &&
-          terminalToolCallIdHeaderValue(context) &&
-          typeof args === "object" && args !== null && !Array.isArray(args) && "input" in args &&
-          typeof args.input === "object" && args.input !== null && !Array.isArray(args.input) &&
-          "target" in args.input
-        ) {
+        const child = childRunCall(name, args, context);
+        if (child) {
           // Runtime-owned invocation identity reaches ordinary admission; the API
           // still verifies the authenticated parent and its recorded tool start.
           await waitForHostedParentToolStart(
             parentEventWriter,
             authority.runId,
-            terminalToolCallIdHeaderValue(context)!,
+            child.toolCallId,
           );
-          const parentRunId = terminalRoute(authority.token, authority.runId).id;
-          const input = args.input as Record<string, unknown>;
-          return ordinary.executeTool(name, {
-            ...args,
-            input: {
-              ...input,
-              ...(input.parent_run_id === undefined ? { parent_run_id: parentRunId } : {}),
-              ...(input.tool_call_id === undefined
-                ? { tool_call_id: terminalToolCallIdHeaderValue(context) }
-                : {}),
-            },
-          }, context);
+          return ordinary.executeTool(name, child.args, context);
         }
         return isCanonicalFileMutationTool(name) || isCurrentRunProjectCall(name, context)
           ? mutation.executeTool(name, args, context)
           : ordinary.executeTool(name, args, context);
       },
     };
+    return registerRemoteCallPreparation(source, (name, args, context) => {
+      const child = childRunCall(name, args, context);
+      if (!child) return Promise.resolve(undefined);
+      const input = snapshotToolApprovalArguments(name, child.args);
+      return Promise.resolve({
+        toolName: name,
+        input,
+        // The completed input names both already, so sending it adds nothing.
+        execute: (current) => source.executeTool(name, input, current),
+      });
+    });
   };
 }
 
