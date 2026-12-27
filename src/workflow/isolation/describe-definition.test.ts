@@ -44,7 +44,7 @@ describe("describing a workflow", () => {
       });
       const references = referencesIn(JSON.parse(message.skeleton));
       assertEquals(new Set(references).size, references.length);
-      assertEquals(references.sort(), [...callables.keys()].sort());
+      assertEquals(new Set(references), new Set(callables.keys()));
     }
   });
 

@@ -294,7 +294,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function withoutTenant(context: unknown): Record<string, unknown> {
-  const { _tenant: _tenant, ...shared } = context as Record<string, unknown>;
+  const shared = { ...context as Record<string, unknown> };
+  delete shared._tenant;
   return shared;
 }
 

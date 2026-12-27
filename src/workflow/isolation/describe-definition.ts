@@ -214,6 +214,9 @@ class SkeletonWriter {
     skeleton: NodeConfigSkeleton,
     field: (name: string, call?: WorkflowCallKind, mayBeAsync?: boolean) => void,
   ): void {
+    const list = (name: string, nodes: WorkflowNode[]) => {
+      skeleton.lists[name] = this.nodes(nodes, `${path}${name}`);
+    };
     switch (config.type) {
       case "step":
         field("input");
@@ -221,12 +224,12 @@ class SkeletonWriter {
         if (config.tool !== undefined) skeleton.tool = this.#tool(config.tool, `${path}tool`);
         return;
       case "parallel":
-        skeleton.lists.nodes = this.nodes(config.nodes, `${path}nodes`);
+        list("nodes", config.nodes);
         return;
       case "branch":
         field("condition");
-        skeleton.lists.then = this.nodes(config.then, `${path}then`);
-        if (config.else) skeleton.lists.else = this.nodes(config.else, `${path}else`);
+        list("then", config.then);
+        if (config.else) list("else", config.else);
         return;
       case "wait":
         field("payload");
@@ -263,7 +266,7 @@ class SkeletonWriter {
             true,
           );
         } else {
-          skeleton.lists.steps = this.nodes(config.steps, `${path}steps`);
+          list("steps", config.steps);
         }
     }
   }
