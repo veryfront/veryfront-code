@@ -19,6 +19,7 @@ import { getAgent } from "#veryfront/agent/composition/index.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent, AgentConfig, AgentSystem } from "#veryfront/agent/types.ts";
 import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-types.ts";
+import { confirmApprovedToolStart } from "#veryfront/tool/approval-start-gate.ts";
 import { isToolVisibleTo } from "#veryfront/tool/executor.ts";
 import { dynamicTool, type DynamicToolConfig } from "#veryfront/tool/factory.ts";
 import { toolRegistry } from "#veryfront/tool/registry.ts";
@@ -175,6 +176,7 @@ function createToolStandIn(
       if (unsupported.length > 0) {
         throw NOT_SUPPORTED.create({ detail: `This tool ${cannotRun(unsupported)}` });
       }
+      await confirmApprovedToolStart(description.id ?? source.exportName, context);
       const output = await run({
         op: "call-tool",
         ...source,

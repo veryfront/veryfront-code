@@ -12,7 +12,7 @@ import {
   assertStringIncludes,
   assertThrows,
 } from "#veryfront/testing/assert.ts";
-import type { Tool } from "#veryfront/tool/types.ts";
+import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { afterEach, beforeEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
@@ -28,7 +28,8 @@ import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source
 import { registerModelProvider } from "#veryfront/provider";
 import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
 import { isAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
-import { confirmApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
+import { requireToolApproval, type ToolApprovalDecision } from "#veryfront/tool/approval.ts";
+import { createApprovedToolStarts } from "#veryfront/tool/approval-start-gate.ts";
 import { hasTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import { scriptedModel } from "#veryfront/agent/runtime/model-runtime.test-helpers.ts";
 import {
@@ -340,33 +341,44 @@ describe("agent tools in the project worker", () => {
     await assertRejects(() => inRun(() => transfer.execute({ query: "10" }, {})));
   });
 
-  it("runs an approved call once when its run is resumed twice", async () => {
+  /** Resumes of one run whose `pay` call needs two approvals. Each resume is one attempt. */
+  async function payWithTwoApprovals() {
     const { tools } = await discover(createSharedServerContext());
-    const pay = tools.get("pay")!;
     const events: string[] = [];
     const startedBy = new Map<string, string>();
-    // One resume is one attempt with its own gate. Both find the same decided approval.
-    const resume = () => {
-      const requestToolApproval = confirmApprovedToolStarts(
-        () => Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" }),
-        async ({ approvalId, attemptId }) => {
-          events.push("asked");
-          const owner = startedBy.get(approvalId) ?? attemptId;
-          startedBy.set(approvalId, owner);
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          events.push(owner === attemptId ? "confirmed" : "refused");
-          return owner === attemptId ? "confirmed" : "refused";
-        },
-      );
+    const resume = (decide: (approvalId: string) => Promise<ToolApprovalDecision>) => {
+      const starts = createApprovedToolStarts(async ({ approvalIds, attemptId }) => {
+        events.push(`asked ${approvalIds}`);
+        const free = approvalIds.every((id) => (startedBy.get(id) ?? attemptId) === attemptId);
+        if (free) { for (const id of approvalIds) startedBy.set(id, attemptId); }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        events.push(free ? "confirmed" : "refused");
+        return free ? "confirmed" : "refused";
+      });
+      const pending = ["approval-1", "approval-2"];
+      const requestToolApproval = starts.gate(() => decide(pending.shift()!));
+      const context: ToolExecutionContext = {
+        toolCallId: "call-1",
+        requestToolApproval,
+        publishDataEvent: ({ type }) => void events.push(type),
+      };
       return inRun(() =>
-        pay.execute({ query: "10" }, {
-          toolCallId: "call-1",
-          requestToolApproval,
-          publishDataEvent: ({ type }) => void events.push(type),
+        starts.run(async () => {
+          // A rule of the account asks first, and then the tool itself.
+          const refusal = await requireToolApproval("pay", {}, { query: "10" }, context);
+          return refusal ?? await tools.get("pay")!.execute({ query: "10" }, context);
         })
       );
     };
-    const [first, second] = await Promise.allSettled([resume(), resume()]);
+    return { events, resume };
+  }
+
+  const approve = (approvalId: string): Promise<ToolApprovalDecision> =>
+    Promise.resolve({ approved: true, outcome: "approved", approvalId });
+
+  it("runs an approved call once when its run is resumed twice", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const [first, second] = await Promise.allSettled([resume(approve), resume(approve)]);
     assertEquals(first, { status: "fulfilled", value: "paid 10" });
     assertEquals(second.status, "rejected");
     assertStringIncludes(
@@ -375,6 +387,30 @@ describe("agent tools in the project worker", () => {
     );
     assertEquals(events.filter((event) => event === "data-paid").length, 1);
     assert(events.indexOf("data-paid") > events.indexOf("confirmed"));
+  });
+
+  it("confirms nothing when the second of two approvals is denied", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const result = await resume((approvalId) =>
+      approvalId === "approval-1"
+        ? approve(approvalId)
+        : Promise.resolve({ approved: false, outcome: "denied", approvalId })
+    );
+    assertEquals((result as { status: string }).status, "not_approved");
+    assertEquals(events, []);
+  });
+
+  it("confirms two approvals together after a resume between them", async () => {
+    const { events, resume } = await payWithTwoApprovals();
+    const interrupted = resume((approvalId) =>
+      approvalId === "approval-1"
+        ? approve(approvalId)
+        : Promise.reject(new Error("the run was interrupted"))
+    );
+    await assertRejects(() => interrupted, Error, "interrupted");
+    assertEquals(events, []);
+    assertEquals(await resume(approve), "paid 10");
+    assertEquals(events, ["asked approval-1,approval-2", "confirmed", "data-paid"]);
   });
 
   it("sends a tool's platform calls through the server's own checks", async () => {
