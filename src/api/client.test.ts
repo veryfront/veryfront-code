@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
+import apiContract from "./contract/openapi.sdk.json" with { type: "json" };
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -139,10 +140,9 @@ describe("generated API request transport", () => {
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
   });
 
-  it("describes no operation or name that the API has removed", async () => {
-    const contract = JSON.parse(
-      await Deno.readTextFile(new URL("./contract/openapi.sdk.json", import.meta.url)),
-    );
+  it("describes no operation or name that the API has removed", () => {
+    type Operation = { parameters: { name?: string }[]; requestBody?: unknown };
+    const paths = apiContract.paths as unknown as Record<string, Record<string, Operation>>;
     for (
       const path of [
         "/agent-labels",
@@ -153,16 +153,17 @@ describe("generated API request transport", () => {
         "/projects/{project_reference}/environments/{environment_id}/servers",
       ]
     ) {
-      assertEquals(contract.paths[path], undefined, path);
+      assertEquals(paths[path], undefined, path);
     }
     const names = (path: string, method: string) =>
-      JSON.stringify(contract.paths[path][method].requestBody);
+      JSON.stringify(paths[path]?.[method]?.requestBody);
     const uploads = names("/projects/{project_reference}/uploads", "post");
     assert(uploads.includes('"size_bytes"') && !uploads.includes('"file_path":'));
     const create = names("/conversations", "post");
     assert(create.includes('"project_reference"'));
-    const list = contract.paths["/conversations"].get.parameters
-      .map((parameter: { name?: string }) => parameter.name);
+    const list = (paths["/conversations"]?.get?.parameters ?? []).map((parameter) =>
+      parameter.name
+    );
     assert(list.includes("project_reference") && !list.includes("project_id"));
   });
 
