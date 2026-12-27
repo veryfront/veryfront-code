@@ -564,15 +564,16 @@ and logged; absent and malformed values fail closed. On its own it does not
 restrict which projects the runtime accepts requests for.
 
 `VERYFRONT_HOST_ASSIGNED_PROJECTS_ONLY=1` adds that restriction. The runtime
-then answers `project-execution-unavailable` (503) before it reads the source of
-a project that is not assigned to it. Assigned are the pinned project and every
+then answers `project-execution-unavailable` (503) to a request for a project
+that is not assigned to it, before it enters that project's source. Assigned are the pinned project and every
 environment listed in `ENVIRONMENT_IDS` (comma-separated ids), which may belong
 to another project linked to the same server. Both request identities come from
 the trusted proxy. A request without a project id is refused; health checks are
-not. The setting is off by default and read once at startup from the host
+not. A changed list applies after a restart, so route a newly linked environment
+to the runtime only then. The setting is off by default and read once at startup from the host
 environment, not from a project env file. The server does not start when the
 setting has another value, when the pin is missing or malformed, or outside
-proxy mode. Malformed entries in `ENVIRONMENT_IDS` are ignored.
+proxy mode, and the setting cannot be combined with a managed broker. Malformed entries in `ENVIRONMENT_IDS` are ignored.
 
 `VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
 runtime that holds the execution override report version 2 for every project

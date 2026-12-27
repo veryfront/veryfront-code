@@ -738,6 +738,10 @@ export function createVeryfrontHandler(
       typeof opts.projectRuns.handle !== "function" || typeof opts.projectRuns.close !== "function"
     )
   ) throw new TypeError("Project run broker requires a proxy without host project execution");
+  if (opts.projectAssignment && (opts.managedAgents || opts.projectRuns)) {
+    // Their routes answer before a request's project is known.
+    throw new TypeError("A runtime limited to assigned projects cannot serve as a broker");
+  }
   const projectRunHandle = opts.projectRuns?.handle.bind(opts.projectRuns);
   const projectRunClose = opts.projectRuns?.close.bind(opts.projectRuns);
   const projectRunCapabilities = opts.projectRuns?.capabilities?.handle.bind(
@@ -1244,10 +1248,11 @@ export function createVeryfrontHandler(
           );
           updateRequestProfileContext({ projectSlug: projectRes.projectSlug });
           // A domain lookup can name a different project than the headers did.
+          // The environment id belongs to the project in the headers only.
           const refusal = refuseUnassignedProject(
             opts.projectAssignment,
             projectRes.projectId,
-            headers.environmentId,
+            projectRes.projectId === headers.projectId ? headers.environmentId : undefined,
           );
           if (refusal) return refusal.response;
 

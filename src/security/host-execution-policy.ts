@@ -53,6 +53,7 @@ const hostApply = Reflect.apply;
 const hostTrim = String.prototype.trim;
 const hostToLowerCase = String.prototype.toLowerCase;
 const hostSplit = String.prototype.split;
+const hostFreeze = Object.freeze;
 
 function normalizeHostSetting(value: string): string {
   return hostApply(hostToLowerCase, hostApply(hostTrim, value, []), []) as string;
@@ -146,7 +147,10 @@ export function readHostProjectAssignment(
     const id = canonicalId(entries[index]!);
     if (id !== undefined) environmentIds[environmentIds.length] = id;
   }
-  return Object.freeze({ projectId, environmentIds: Object.freeze(environmentIds) });
+  hostFreeze(environmentIds);
+  const assignment = { projectId, environmentIds };
+  hostFreeze(assignment);
+  return assignment;
 }
 
 /**

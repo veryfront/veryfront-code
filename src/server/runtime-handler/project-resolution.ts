@@ -20,6 +20,7 @@ import { SpanNames, withSpan } from "./tracing.ts";
 import { isInternalHost } from "./request-utils.ts";
 import { getClassificationRequestHost } from "../utils/request-host.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { readIngressHeader } from "#veryfront/security/http/ingress-credentials.ts";
 import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
 
 // Source labels remain host-owned after project modules run in this process.
@@ -111,14 +112,16 @@ export function extractRequestHeaders(
   proxyTrusted?: boolean,
   identityHeadersTrusted = trustForwardedHeaders(),
 ): RequestHeaders {
+  // Project code may share this process, so identity is read through captured
+  // accessors, never through `Headers.prototype`.
   const host = getEffectiveHost(req, url, proxyTrusted);
   const parsedDomain = parseProjectDomain(host);
-  const projectSlugHeader = normalizeIdentityLabel(req.headers.get("x-project-slug"));
+  const projectSlugHeader = normalizeIdentityLabel(readIngressHeader(req, "x-project-slug"));
   // Routing identity supplied in a header or query is meaningful only behind
   // the operator-declared sanitising edge. WebSocket query parameters are
   // browser-controlled and must not independently unlock preview behavior.
   const environment = (proxyTrusted ?? trustForwardedHeaders())
-    ? req.headers.get("x-environment") ?? url.searchParams.get("x-environment") ?? undefined
+    ? readIngressHeader(req, "x-environment") ?? url.searchParams.get("x-environment") ?? undefined
     : undefined;
 
   // `x-release-id`, `x-content-source-id`, and `x-project-path` are read
@@ -130,25 +133,29 @@ export function extractRequestHeaders(
   // without gating them on identityHeadersTrusted.
   return {
     projectSlug: projectSlugHeader ?? parsedDomain.slug ?? undefined,
-    projectId: identityHeadersTrusted ? req.headers.get("x-project-id") ?? undefined : undefined,
-    releaseId: req.headers.get("x-release-id") ?? undefined,
-    branchId: identityHeadersTrusted ? req.headers.get("x-branch-id") ?? undefined : undefined,
+    projectId: identityHeadersTrusted ? readIngressHeader(req, "x-project-id") : undefined,
+    releaseId: readIngressHeader(req, "x-release-id"),
+    branchId: identityHeadersTrusted ? readIngressHeader(req, "x-branch-id") : undefined,
     branchName: identityHeadersTrusted
-      ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-branch-name")))
+      ? normalizeIdentityLabel(
+        decodeIdentityHeaderValue(readIngressHeader(req, "x-branch-name") ?? null),
+      )
       : undefined,
     defaultBranchName: identityHeadersTrusted
-      ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-default-branch-name")))
+      ? normalizeIdentityLabel(
+        decodeIdentityHeaderValue(readIngressHeader(req, "x-default-branch-name") ?? null),
+      )
       : undefined,
     environment,
-    environmentId: identityHeadersTrusted
-      ? req.headers.get("x-environment-id") ?? undefined
-      : undefined,
+    environmentId: identityHeadersTrusted ? readIngressHeader(req, "x-environment-id") : undefined,
     environmentName: identityHeadersTrusted
-      ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-environment-name")))
+      ? normalizeIdentityLabel(
+        decodeIdentityHeaderValue(readIngressHeader(req, "x-environment-name") ?? null),
+      )
       : undefined,
     token: undefined, // Extracted separately from request context
-    contentSourceId: req.headers.get("x-content-source-id") ?? undefined,
-    projectPath: req.headers.get("x-project-path") ?? undefined,
+    contentSourceId: readIngressHeader(req, "x-content-source-id"),
+    projectPath: readIngressHeader(req, "x-project-path"),
   };
 }
 

@@ -9,11 +9,14 @@ import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.t
 import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { BootstrapResult } from "#veryfront/server/bootstrap.ts";
+import { __injectDepsForTests } from "#veryfront/server/runtime-handler/project-resolution.ts";
+import type { lookupProjectByDomain } from "#veryfront/server/utils/domain-lookup.ts";
 import { startProductionServerWithDependencies } from "#veryfront/server/production-server.ts";
 
 const limited = Deno.args[0] === "limited";
 const PINNED = "10000000-1000-4000-8000-10000000000a";
 const OTHER = "20000000-2000-4000-8000-20000000000b";
+const THIRD = "50000000-5000-4000-8000-50000000000e";
 const LINKED_ENVIRONMENT = "30000000-3000-4000-8000-30000000000c";
 const UNLINKED_ENVIRONMENT = "40000000-4000-4000-8000-40000000000d";
 const MARKER = "__evaluatedFor";
@@ -74,7 +77,8 @@ adapter.serve = (handler, options) => {
     addr: { hostname: "127.0.0.1", port: 0 },
   });
 };
-const start = () =>
+const broker = () => Promise.resolve(new Response());
+const start = (options: { projectRuns?: { handle: typeof broker; close(): Promise<void> } } = {}) =>
   startProductionServerWithDependencies({
     projectDir,
     port: 0,
@@ -87,9 +91,15 @@ const start = () =>
       extensionLoader: {} as BootstrapResult["extensionLoader"],
     },
     unhandledRejectionGuard: false,
+    ...options,
   }, { bootstrap: () => Promise.reject(new Error("Unexpected bootstrap")) });
 
-async function get(path: string, project?: string, environment?: string) {
+async function get(
+  path: string,
+  project?: string,
+  environment?: string,
+  extra: Record<string, string> = {},
+) {
   const response = await served!(
     new Request(`http://127.0.0.1${path}`, {
       headers: {
@@ -101,6 +111,7 @@ async function get(path: string, project?: string, environment?: string) {
         ...(environment
           ? { "x-environment-id": environment, "x-environment-name": "production" }
           : {}),
+        ...extra,
       },
     }),
   );
@@ -114,6 +125,29 @@ if (limited) {
   Deno.env.set("VERYFRONT_HOST_DEDICATED_PROJECT_ID", "malformed");
   await assertRejects(start, Error, "VERYFRONT_HOST_DEDICATED_PROJECT_ID");
   Deno.env.set("VERYFRONT_HOST_DEDICATED_PROJECT_ID", PINNED);
+}
+if (limited) {
+  // Project code that ran during bootstrap must not be able to lift the limit.
+  const { freeze } = Object;
+  Object.freeze = (() => undefined) as unknown as typeof Object.freeze;
+  try {
+    served = undefined;
+    const patched = await start();
+    await patched.ready;
+    assertEquals((await hello(OTHER, UNLINKED_ENVIRONMENT)).status, 503);
+    await patched.stop();
+  } finally {
+    Object.freeze = freeze;
+  }
+}
+if (limited) {
+  Deno.env.delete("VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION");
+  await assertRejects(
+    () => start({ projectRuns: { handle: broker, close: () => Promise.resolve() } }),
+    TypeError,
+    "limited to assigned projects",
+  );
+  Deno.env.set("VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION", "1");
 }
 const server = await start();
 await server.ready;
@@ -131,6 +165,44 @@ if (limited) {
     assertEquals(refused.status, 503, refused.body);
     assert(refused.body.includes("does not serve the requested project"), refused.body);
     assertEquals(refused.headers.get("cache-control"), "no-store");
+  }
+
+  // Project code replaced the header reader to claim an assigned identity.
+  const { get: readHeader } = Headers.prototype;
+  for (
+    const [header, value] of [["x-project-id", PINNED], ["x-environment-id", LINKED_ENVIRONMENT]]
+  ) {
+    Headers.prototype.get = function (name: string) {
+      return name === header ? value! : readHeader.call(this, name);
+    };
+    try {
+      assertEquals((await hello(OTHER, UNLINKED_ENVIRONMENT)).status, 503);
+    } finally {
+      Headers.prototype.get = readHeader;
+    }
+  }
+
+  let lookedUp = 0;
+  // A domain lookup names another project than the linked environment's.
+  __injectDepsForTests({
+    lookupProjectByDomain: () => {
+      lookedUp++;
+      return Promise.resolve({
+        project_id: THIRD,
+        project_slug: "other",
+        release_id: "release-1",
+      } as Awaited<ReturnType<typeof lookupProjectByDomain>>);
+    },
+  });
+  try {
+    const moved = await get("/api/hello", OTHER, LINKED_ENVIRONMENT, {
+      "x-release-id": "",
+      "x-forwarded-host": "other.production.veryfront.com",
+    });
+    assertEquals(moved.status, 503, moved.body);
+    assertEquals(lookedUp, 1);
+  } finally {
+    __injectDepsForTests(null);
   }
   assertEquals(entered, []);
   assertEquals(Reflect.get(globalThis, MARKER), undefined);
