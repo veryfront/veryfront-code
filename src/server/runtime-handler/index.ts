@@ -190,6 +190,7 @@ import {
   resolveProjectRuntimeContext,
 } from "./project-runtime-context.ts";
 import { runWithRetainedPreviewDocumentSourceSnapshot } from "#veryfront/server/handlers/request/source-snapshot-freshness.ts";
+import { parseIdentityLabelHeader } from "./project-resolution.ts";
 import { parseProxyEnvironment } from "./proxy-environment.ts";
 import { isSharedProjectRuntime } from "#veryfront/security/project-locality.ts";
 import {
@@ -869,10 +870,13 @@ export function createVeryfrontHandler(
     // have replaced Headers.prototype methods, and every later read on a
     // request that still carries run credentials would expose them.
     const req = sealIngressCredentials(incoming);
-    // Read here for the assignment checks: project code can change the headers,
-    // and every value derived from them, from the next call on.
-    const requestedProjectId = projectAssignment && readIngressHeader(req, "x-project-id");
-    const requestedEnvironmentId = projectAssignment && readIngressHeader(req, "x-environment-id");
+    // Read here when the server is limited to assigned projects: project code can
+    // change the headers, and every value derived from them, from the next call on.
+    const requested = projectAssignment && {
+      projectId: readIngressHeader(req, "x-project-id"),
+      environmentId: readIngressHeader(req, "x-environment-id"),
+      environmentName: parseIdentityLabelHeader(readIngressHeader(req, "x-environment-name")),
+    };
     const url = new URL(req.url);
     // Stop admission before project resolution can load more tenant code.
     // Existing response bodies keep draining; kubelet probes remain reachable.
@@ -1033,7 +1037,9 @@ export function createVeryfrontHandler(
       endRequestLifecycle(lifecycle);
       return buildRuntimeShuttingDownResponse();
     }
-    const { headers, requestContext: reqCtx } = preparedRequest;
+    // The request runs with the identity that is checked, not with a later reading of it.
+    const headers = { ...preparedRequest.headers, ...requested };
+    const { requestContext: reqCtx } = preparedRequest;
     const { proxyTrusted } = preparedRequest.proxyTrust;
 
     const loggerContext: RequestContext = {
@@ -1069,7 +1075,7 @@ export function createVeryfrontHandler(
       // state on first access; admitting attacker-controlled slugs there would
       // let rejected requests grow shared-process state indefinitely.
       const refusal = preparedRequest.proxyGuard ??
-        refuseUnassignedProject(projectAssignment, requestedProjectId, requestedEnvironmentId);
+        refuseUnassignedProject(projectAssignment, requested?.projectId, requested?.environmentId);
       if (refusal) {
         try {
           logger.warn(refusal.detail, {
@@ -1258,9 +1264,16 @@ export function createVeryfrontHandler(
           const refusal = refuseUnassignedProject(
             projectAssignment,
             projectRes.projectId,
-            projectRes.projectId === requestedProjectId ? requestedEnvironmentId : undefined,
+            projectRes.projectId === requested?.projectId ? requested?.environmentId : undefined,
           );
-          if (refusal) return refusal.response;
+          if (refusal) {
+            logger.warn(refusal.detail, {
+              pathname: url.pathname,
+              requestedProjectId: requested?.projectId,
+              resolvedProjectId: projectRes.projectId,
+            });
+            return refusal.response;
+          }
 
           setProjectAttributes(
             spanInfo.span,

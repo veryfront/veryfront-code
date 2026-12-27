@@ -573,7 +573,7 @@ not. A changed list applies after a restart, so route a newly linked environment
 to the runtime only then. The setting is off by default and read once at startup from the host
 environment, not from a project env file. The server does not start when the
 setting has another value, when the pin is missing or malformed, or outside
-proxy mode, and the setting cannot be combined with a managed broker. Malformed entries in `ENVIRONMENT_IDS` are ignored.
+proxy mode, and the setting cannot be combined with a managed broker. Malformed entries in `ENVIRONMENT_IDS` are ignored, with a warning in the log.
 
 `VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
 runtime that holds the execution override report version 2 for every project

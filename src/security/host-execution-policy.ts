@@ -95,6 +95,8 @@ export interface HostProjectAssignment {
   readonly projectId: string;
   /** Linked environments. They may belong to other projects than the pinned one. */
   readonly environmentIds: readonly string[];
+  /** Entries of the environment list that are not ids. None of them is assigned. */
+  readonly ignoredEnvironments: number;
 }
 
 function canonicalId(value: string): string | undefined {
@@ -142,13 +144,15 @@ export function readHostProjectAssignment(
   }
 
   const environmentIds: string[] = [];
+  let ignoredEnvironments = 0;
   const entries = hostApply(hostSplit, linkedEnvironments ?? "", [","]) as string[];
   for (let index = 0; index < entries.length; index++) {
     const id = canonicalId(entries[index]!);
     if (id !== undefined) environmentIds[environmentIds.length] = id;
+    else if (normalizeHostSetting(entries[index]!) !== "") ignoredEnvironments++;
   }
   hostFreeze(environmentIds);
-  const assignment = { projectId, environmentIds };
+  const assignment = { projectId, environmentIds, ignoredEnvironments };
   hostFreeze(assignment);
   return assignment;
 }

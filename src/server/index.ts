@@ -49,6 +49,7 @@ import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { isWebSocketUpgradeResponse } from "#veryfront/platform/adapters/base.ts";
 import { recordHandlerRequestPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
+import { readHostProjectAssignment } from "#veryfront/security/host-execution-policy.ts";
 import { bootstrapProd } from "./bootstrap.ts";
 import { createVeryfrontHandler } from "./runtime-handler/index.ts";
 import { addClient, getClient, removeClient } from "./handlers/preview/hmr-client-manager.ts";
@@ -274,7 +275,13 @@ export async function createHandler(
   if (options.mode === "production") {
     const adapter = await runtime.get();
     const bootstrap = await bootstrapProd(projectDir, adapter);
-    const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
+    const projectAssignment = readHostProjectAssignment(
+      bootstrap.config.fs?.veryfront?.proxyMode === true,
+    );
+    const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, {
+      projectDir,
+      projectAssignment,
+    });
     const handler = async (req: Request, info?: unknown) => {
       recordHandlerRequestPeer(req, info);
       return toNativeResponse(await internalHandler(req));

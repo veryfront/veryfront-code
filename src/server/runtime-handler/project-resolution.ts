@@ -59,6 +59,11 @@ function getDeps(): Required<ProjectResolutionDeps> {
   };
 }
 
+/** The label a trusted proxy encoded in an identity header. */
+export function parseIdentityLabelHeader(value: string | null | undefined): string | undefined {
+  return normalizeIdentityLabel(decodeIdentityHeaderValue(value ?? null));
+}
+
 interface RequestHeaders {
   /** Project slug from x-project-slug header */
   projectSlug: string | undefined;
@@ -144,7 +149,7 @@ export function extractRequestHeaders(
       ? req.headers.get("x-environment-id") ?? undefined
       : undefined,
     environmentName: identityHeadersTrusted
-      ? normalizeIdentityLabel(decodeIdentityHeaderValue(req.headers.get("x-environment-name")))
+      ? parseIdentityLabelHeader(req.headers.get("x-environment-name"))
       : undefined,
     token: undefined, // Extracted separately from request context
     contentSourceId: req.headers.get("x-content-source-id") ?? undefined,

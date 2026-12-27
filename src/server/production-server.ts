@@ -48,6 +48,7 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
 import { snapshotNodeWebSocketServerProvider } from "#veryfront/extensions/websocket";
 import {
   HOST_DEDICATED_PROJECT_ENV,
+  HOST_LINKED_ENVIRONMENTS_ENV,
   HOST_PROJECT_EXECUTION_OVERRIDE_ENV,
   HOST_SHARED_ACCOUNT_AGENTS_ENV,
   isHostProjectExecutionOverrideEnabled,
@@ -496,6 +497,12 @@ export function startProductionServerWithDependencies(
           });
         }
 
+        if (projectAssignment?.ignoredEnvironments) {
+          logger.warn("Ignoring malformed entries in the list of linked environments", {
+            linkedEnvironmentsEnv: HOST_LINKED_ENVIRONMENTS_ENV,
+            ignored: projectAssignment.ignoredEnvironments,
+          });
+        }
         if (dedicatedProjectId) {
           logger.info("Runtime is pinned to one tenant project", {
             dedicatedProjectId,

@@ -141,7 +141,7 @@ describe("security/host-execution-policy assigned projects", () => {
     for (const value of ["1", "true", "yes", " ON "]) {
       assertEquals(
         readHostProjectAssignment(true, value, pinned, ` ${linked.toUpperCase()} ,,nope`),
-        { projectId: pinned, environmentIds: [linked] },
+        { projectId: pinned, environmentIds: [linked], ignoredEnvironments: 1 },
       );
     }
     assertEquals(readHostProjectAssignment(true, "1", pinned, "")?.environmentIds, []);
@@ -171,7 +171,7 @@ describe("security/host-execution-policy assigned projects", () => {
   });
 
   it("assigns the pinned project and linked environments only", () => {
-    const assignment = { projectId: pinned, environmentIds: [linked] };
+    const assignment = { projectId: pinned, environmentIds: [linked], ignoredEnvironments: 1 };
     const cases: Array<[string | undefined, string | undefined, boolean]> = [
       [pinned, undefined, true],
       [pinned.toUpperCase(), unlinked, true],

@@ -21,9 +21,13 @@ const LINKED_ENVIRONMENT = "30000000-3000-4000-8000-30000000000c";
 const UNLINKED_ENVIRONMENT = "40000000-4000-4000-8000-40000000000d";
 const MARKER = "__evaluatedFor";
 
+const requestedUrls: string[] = [];
 const control = Deno.serve(
   { hostname: "127.0.0.1", port: 0, onListen() {} },
-  () => Response.json({ data: [] }, { headers: { connection: "close" } }),
+  (request) => {
+    requestedUrls.push(request.url);
+    return Response.json({ data: [] }, { headers: { connection: "close" } });
+  },
 );
 const origin = `http://127.0.0.1:${control.addr.port}`;
 for (
@@ -46,6 +50,7 @@ const projectDir = "/virtual/app";
 const adapter = createMockAdapter();
 adapter.env.set("VERYFRONT_API_BASE_URL", `${origin}/api`);
 const entered: string[] = [];
+const environments: (string | null | undefined)[] = [];
 Object.assign(adapter.fs, {
   isMultiProjectMode: () => true,
   runWithContext: (
@@ -53,9 +58,10 @@ Object.assign(adapter.fs, {
     _token: string,
     operation: () => Promise<unknown>,
     projectId: string,
-    options: { releaseId: string },
+    options: { releaseId: string; environmentName?: string | null },
   ) => {
     entered.push(projectId);
+    environments.push(options.environmentName);
     return runWithCacheKeyContext(
       { projectId, mode: "production", versionId: options.releaseId },
       operation,
@@ -261,6 +267,25 @@ assertEquals((await hello(PINNED, UNLINKED_ENVIRONMENT)).body, "served");
 assertEquals((await hello(OTHER, LINKED_ENVIRONMENT)).body, "served");
 assert(entered.includes(PINNED) && entered.includes(OTHER));
 assert(Reflect.get(globalThis, MARKER) > 0);
+
+if (limited) {
+  // An assigned request keeps the environment it was checked for.
+  const { get: readHeader } = Headers.prototype;
+  environments.length = 0;
+  requestedUrls.length = 0;
+  Headers.prototype.get = function (name: string) {
+    if (name === "x-environment-id") return UNLINKED_ENVIRONMENT;
+    return name === "x-environment-name" ? "staging" : readHeader.call(this, name);
+  };
+  try {
+    assertEquals((await hello(OTHER, LINKED_ENVIRONMENT)).body, "served");
+  } finally {
+    Headers.prototype.get = readHeader;
+  }
+  assert(environments.length > 0);
+  assert(environments.every((name) => name === "production"), environments.join());
+  assertEquals(requestedUrls.filter((url) => url.includes(UNLINKED_ENVIRONMENT)), []);
+}
 
 await server.stop();
 await control.shutdown();
