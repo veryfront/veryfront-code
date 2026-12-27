@@ -98,7 +98,9 @@ store need no confirmation.
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads.
 
-The project worker also runs the project's tasks. The host starts their child
+The project worker also runs the project's tasks. A module's tasks are listed
+without the project's environment variables, so which tasks it exports cannot
+depend on them. The host starts their child
 runs, sends their knowledge and sandbox requests, and records their steps. In
 the worker, `ctx.dataDir` is not set, and a task that calls a Veryfront Cloud
 model through an agent fails with an error that names the reason. Use

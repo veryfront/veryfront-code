@@ -37,6 +37,7 @@ import {
   WorkerPoolLimitError,
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
+import type { WorkerRequest } from "#veryfront/security/sandbox/worker-types.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -143,7 +144,7 @@ function createSharedServerContext(): HandlerContext {
 
 /** A source run also needs the framework's source, which a compiled worker embeds. */
 async function useWorkersThatReadTheFramework(
-  onWork: (input: string) => void = () => {},
+  onWork: (request: ProjectWorkRequest) => void = () => {},
 ): Promise<void> {
   const candidates = ["src", "extensions", "node_modules", "npm/node_modules"]
     .map((dir) => `${REPOSITORY_ROOT}/${dir}`);
@@ -162,7 +163,7 @@ async function useWorkersThatReadTheFramework(
         });
         const execute = worker.execute.bind(worker);
         worker.execute = (request, ...rest) => {
-          if (request.type === "run-work") onWork(request.input);
+          if (request.type === "run-work") onWork(request);
           return execute(request, ...rest);
         };
         return worker;
@@ -171,6 +172,7 @@ async function useWorkersThatReadTheFramework(
   );
 }
 
+type ProjectWorkRequest = Extract<WorkerRequest, { type: "run-work" }>;
 type RunOptions = Partial<Parameters<typeof executeDiscoveredTaskRun>[0]>;
 
 describe("task runs in the project worker", () => {
@@ -317,6 +319,51 @@ describe("task runs in the project worker", () => {
     assertEquals((await run("closes")).error, "Task not found: closes");
   });
 
+  /** Start a task that stays open until `finish` is called. */
+  async function holdTaskOpen() {
+    const started = Promise.withResolvers<void>();
+    const child = Promise.withResolvers<unknown>();
+    const response = run("parent", {}, {
+      runChild: () => {
+        started.resolve();
+        return child.promise;
+      },
+    });
+    await Promise.race([
+      started.promise,
+      response.then(() => {
+        throw new Error("the task ended early");
+      }),
+    ]);
+    return {
+      finish: () => {
+        child.resolve("done");
+        return response;
+      },
+    };
+  }
+
+  it("runs as many tasks at a time beside a module that fails to load", async () => {
+    // Each start describes the broken module again, since a preview may have fixed it.
+    const open = [];
+    for (let count = 0; count < 6; count++) open.push(await holdTaskOpen());
+    const responses = await Promise.all(open.map((task) => task.finish()));
+    assertEquals(responses.map((response) => response.result), Array(6).fill(["done", "done"]));
+  });
+
+  it("keeps a running task when another module stops the worker that describes it", async () => {
+    const { files } = (ctx.adapter as ReturnType<typeof createMockAdapter>).fs;
+    // It would replace the worker before the other module loads.
+    files.delete(`${PROJECT_DIR}/tasks/broken.ts`);
+    files.set(
+      `${PROJECT_DIR}/tasks/closes.ts`,
+      "self.close(); await new Promise(() => {}); export default { run: () => 1 };",
+    );
+    const open = await holdTaskOpen();
+    assertEquals((await run("second")).result, "second");
+    assertEquals((await open.finish()).result, ["done", "done"]);
+  });
+
   it("keeps the failure of a run whose end cannot be recorded", async () => {
     const response = await run("second", {}, {
       lifecycle: {
@@ -359,8 +406,11 @@ describe("task runs in the project worker", () => {
   it("describes a release with a broken module once", async () => {
     let described = 0;
     await __resetPoolForTests();
-    await useWorkersThatReadTheFramework((input) => {
-      if (input === `{"op":"describe-module"}`) described++;
+    await useWorkersThatReadTheFramework(({ input, projectEnv }) => {
+      if (input !== `{"op":"describe-module"}`) return;
+      described++;
+      // Environments of a release share its descriptions, so none shapes them.
+      assertEquals(projectEnv, {});
     });
     const release = { ...ctx, releaseId: "release-1", resolvedEnvironment: "production" };
     const runRelease = () =>

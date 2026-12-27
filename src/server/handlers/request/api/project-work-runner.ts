@@ -50,7 +50,10 @@ async function snapshotWorkerContext(describes: boolean) {
 
 export interface ProjectWorkOptions extends Omit<WorkerExecuteOptions, "projectKey"> {
   timeoutMs: number;
-  /** The work only describes the module, so it gets no project environment. */
+  /**
+   * The work only describes the module. It gets no project environment, and a
+   * worker of its own: a module that fails to load ends no other work there.
+   */
   describes?: boolean;
 }
 
@@ -82,7 +85,7 @@ export async function prepareProjectWork(
       await snapshotWorkerContext(describes);
     const identity = snapshotWorkerGenerationIdentity(
       scopeId,
-      JSON.stringify([environment.environmentId ?? null, generation]),
+      JSON.stringify([describes, environment.environmentId ?? null, generation]),
     );
     if (!identity) throw UNKNOWN_ERROR.create({ detail: "The project worker has no identity" });
     const { workerId } = await resolveWorkerGeneration("work", identity);
@@ -109,16 +112,17 @@ export async function prepareProjectWork(
 }
 
 /**
- * Ask the module's handler to describe it, in the worker its work runs in, so
- * that this needs no worker of its own.
+ * Ask the module's handler to describe it, in a worker that runs no other work.
  */
 export async function requestModuleDescription(run: RunProjectWork): Promise<unknown> {
-  const describe = () => run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS });
+  const describe = () =>
+    run({ op: "describe-module" }, { timeoutMs: PREPARATION_TIMEOUT_MS, describes: true });
   try {
     return await describe();
   } catch (error) {
     if (!isVeryfrontError(error) || error.slug !== PROJECT_WORKER_RESTARTED.slug) throw error;
-    // Another module may have stopped the shared worker. One that stops it itself does so again.
+    // Another module may have stopped the worker that describes them. One that stops it
+    // itself does so again.
     return await describe();
   }
 }
