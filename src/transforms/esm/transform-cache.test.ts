@@ -1,10 +1,12 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { FakeTime } from "#std/testing/time";
-import type { CacheBackend } from "#veryfront/cache/backend.ts";
+import { type CacheBackend, createTokenizingGateway } from "#veryfront/cache/backend.ts";
 import { CACHE_DIR_TOKEN } from "#veryfront/cache/paths.ts";
-import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
+import { getCacheBaseDir, runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import {
   __injectCachesForTests,
   destroyTransformCache,
@@ -1417,5 +1419,213 @@ describe("transforms/esm/transform-cache", () => {
         await pending;
       }
     });
+  });
+});
+
+describe("transform cache request batches", () => {
+  it("batches concurrent raw entries without retaining misses or crossing requests", async () => {
+    const batches: string[][] = [];
+    const singles: string[] = [];
+    const backend: CacheBackend = {
+      type: "api",
+      get: (key) => {
+        singles.push(key);
+        return Promise.resolve(null);
+      },
+      getBatch: (keys) => {
+        batches.push(keys);
+        return Promise.resolve(
+          new Map(keys.map((key) => [
+            key,
+            key === "hit"
+              ? JSON.stringify({
+                code: `export const path = "file://${CACHE_DIR_TOKEN}/bundle.js";`,
+                hash: "h",
+                timestamp: 1,
+              })
+              : null,
+          ])),
+        );
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    __injectCachesForTests({ cacheBackend: createTokenizingGateway(backend, "test-transform") });
+    const request = (fn: () => Promise<void>) =>
+      runWithRuntimeRequestContext({
+        projectSlug: "project",
+        projectId: "project",
+        token: "token",
+        productionMode: true,
+      }, () => runWithCacheBatching(fn));
+    try {
+      await request(async () => {
+        const [hit, miss] = await Promise.all([
+          getCachedTransformAsync("hit"),
+          getCachedTransformAsync("miss"),
+        ]);
+        assertEquals(hit?.code, `export const path = "file://${getCacheBaseDir()}/bundle.js";`);
+        assertEquals(miss, undefined);
+        assertEquals(batches, [["hit", "miss"]]);
+        await getCachedTransformAsync("miss");
+        assertEquals(singles, ["miss"]);
+      });
+      await request(async () => {
+        await getCachedTransformAsync("hit");
+      });
+      assertEquals(singles, ["miss", "hit"]);
+    } finally {
+      __injectCachesForTests(null);
+    }
+  });
+  it("keeps gateways and ambient projects in separate pending batches", async () => {
+    const calls: string[] = [];
+    let forbiddenBatches = 0;
+    const backend: CacheBackend = {
+      type: "api",
+      get: (key) => {
+        calls.push(key);
+        return Promise.resolve(null);
+      },
+      getBatch: () => {
+        forbiddenBatches++;
+        throw new Error("Different projects must not share a batch");
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    __injectCachesForTests({ cacheBackend: backend });
+    try {
+      await runWithCacheBatching(async () => {
+        await Promise.all(
+          ["one", "two"].map((projectId) =>
+            runWithRuntimeRequestContext({
+              projectId,
+              projectSlug: projectId,
+              token: "token",
+              productionMode: true,
+            }, async () => {
+              await getCachedTransformAsync(projectId);
+            })
+          ),
+        );
+      });
+      assertEquals(calls.sort(), ["one", "two"]);
+      assertEquals(forbiddenBatches, 0);
+    } finally {
+      __injectCachesForTests(null);
+    }
+  });
+  it("keeps credentials and gateway identities separate and uses singles outside requests", async () => {
+    let batches = 0;
+    const calls: string[] = [];
+    const makeBackend = (name: string): CacheBackend => ({
+      type: "api",
+      get: (key) => {
+        calls.push(`${name}:${key}`);
+        return Promise.resolve(null);
+      },
+      getBatch: () => {
+        batches++;
+        return Promise.resolve(new Map());
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    });
+    const first = makeBackend("first"), second = makeBackend("second");
+    const context = (token: string, fn: () => Promise<unknown>) =>
+      runWithRuntimeRequestContext({
+        projectId: "same",
+        projectSlug: "same",
+        token,
+        productionMode: true,
+      }, fn);
+    try {
+      __injectCachesForTests({ cacheBackend: first });
+      await runWithCacheBatching(async () => {
+        await Promise.all([
+          context("one", () => getCachedTransformAsync("a")),
+          context("two", () => getCachedTransformAsync("b")),
+        ]);
+        const a = context("one", () => getCachedTransformAsync("c"));
+        __injectCachesForTests({ cacheBackend: second });
+        await Promise.all([a, context("one", () => getCachedTransformAsync("d"))]);
+        await Promise.all(
+          ["dir-one", "dir-two"].map((dir) =>
+            runWithCacheDir(`/tmp/${dir}`, () => context("one", () => getCachedTransformAsync(dir)))
+          ),
+        );
+      });
+      await getCachedTransformAsync("outside");
+      assertEquals(batches, 0);
+      assertEquals(calls.sort(), [
+        "first:a",
+        "first:b",
+        "first:c",
+        "second:d",
+        "second:dir-one",
+        "second:dir-two",
+        "second:outside",
+      ]);
+    } finally {
+      __injectCachesForTests(null);
+    }
+  });
+  it("retries rejected batches and coalesces identical pending keys", async () => {
+    let batches = 0;
+    const backend: CacheBackend = {
+      type: "api",
+      get: () => {
+        throw new Error("expected a batch");
+      },
+      getBatch: (keys) => {
+        batches++;
+        if (batches === 1) return Promise.reject(new Error("unavailable"));
+        return Promise.resolve(
+          new Map(keys.map((key) => [key, JSON.stringify({ code: key, hash: "h", timestamp: 1 })])),
+        );
+      },
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    __injectCachesForTests({ cacheBackend: backend, localFallback: new Map() });
+    try {
+      await runWithRuntimeRequestContext({
+        projectId: "same",
+        projectSlug: "same",
+        token: "token",
+        productionMode: true,
+      }, () =>
+        runWithCacheBatching(async () => {
+          assertEquals(
+            await Promise.all([getCachedTransformAsync("a"), getCachedTransformAsync("b")]),
+            [undefined, undefined],
+          );
+          const values = await Promise.all([
+            getCachedTransformAsync("a"),
+            getCachedTransformAsync("a"),
+            getCachedTransformAsync("b"),
+          ]);
+          assertEquals(values.map((value) => value?.code), ["a", "a", "b"]);
+          assertEquals(batches, 2);
+        }));
+    } finally {
+      __injectCachesForTests(null);
+    }
+  });
+  it("gateway raw batches preserve JSON tokens with and without backend batching", async () => {
+    const raw = JSON.stringify({ code: `${CACHE_DIR_TOKEN}/bundle.js` });
+    const backend: CacheBackend = {
+      type: "api",
+      get: () => Promise.resolve(raw),
+      set: () => Promise.resolve(),
+      del: () => Promise.resolve(),
+    };
+    const gateway = createTokenizingGateway(backend, "raw-test");
+    assertEquals(await gateway.getBatch(["a", "b"]), new Map([["a", raw], ["b", raw]]));
+    backend.getBatch = (keys) =>
+      Promise.resolve(new Map(keys.map((key) => [key, key === "a" ? raw : null])));
+    assertEquals(await gateway.getBatch(["a", "b"]), new Map([["a", raw], ["b", null]]));
+    assertEquals(await gateway.getBatch([]), new Map());
   });
 });

@@ -1,3 +1,8 @@
+import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
+import { resolveCacheRequestAuthority } from "#veryfront/cache/request-authority.ts";
+import { buildImmutableL1Scope } from "#veryfront/cache/immutable-l1.ts";
+import { getCacheBaseDir } from "#veryfront/utils/cache-dir.ts";
+import { MAX_BATCH_SIZE } from "#veryfront/utils/constants/limits.ts";
 import { registerCache } from "#veryfront/utils/memory/index.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { buildTransformCacheKey } from "#veryfront/cache/keys.ts";
@@ -351,6 +356,74 @@ export function generateCacheKey(
   return buildTransformCacheKey(filePath, contentHash, ssr, studioEmbed, options);
 }
 
+/** Only concurrent reads share a result; later reads observe writes and retries.
+ * Scope queues by request, gateway, authority and cache directory.
+ */
+type TransformGateway = NonNullable<ReturnType<typeof getEffectiveCacheGateway>>;
+interface PendingTransformRead {
+  promise: Promise<string | null>;
+  resolve: (value: string | null) => void;
+  reject: (error: unknown) => void;
+}
+interface TransformReadQueue {
+  pending: Map<string, PendingTransformRead>;
+  waiting: Map<string, PendingTransformRead>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+const transformReads = new WeakMap<object, WeakMap<object, Map<string, TransformReadQueue>>>();
+
+async function getRawTransform(gateway: TransformGateway, key: string): Promise<string | null> {
+  const request = getRequestCacheContext();
+  const authority = resolveCacheRequestAuthority();
+  const scope = buildImmutableL1Scope(gateway.type, authority);
+  if (!request || scope === null || gateway.type === "memory" || !gateway.getBatch) {
+    return await gateway.get(key);
+  }
+  const scopeKey = `${getCacheBaseDir()}\0${authority.tokenSource}\0${scope}`;
+  let gateways = transformReads.get(request);
+  if (!gateways) transformReads.set(request, gateways = new WeakMap());
+  let scopes = gateways.get(gateway);
+  if (!scopes) gateways.set(gateway, scopes = new Map());
+  let queue = scopes.get(scopeKey);
+  if (!queue) scopes.set(scopeKey, queue = { pending: new Map(), waiting: new Map(), timer: null });
+  const reads = queue;
+  const existing = reads.pending.get(key);
+  if (existing) return await existing.promise;
+  let resolve!: PendingTransformRead["resolve"];
+  let reject!: PendingTransformRead["reject"];
+  const promise = new Promise<string | null>((accept, fail) => {
+    resolve = accept;
+    reject = fail;
+  });
+  const read = { promise, resolve, reject };
+  reads.pending.set(key, read);
+  reads.waiting.set(key, read);
+  const flush = async (): Promise<void> => {
+    if (reads.timer) clearTimeout(reads.timer);
+    reads.timer = null;
+    const pending = new Map(reads.waiting);
+    reads.waiting.clear();
+    const keys = [...pending.keys()];
+    try {
+      const values = keys.length === 1
+        ? new Map([[keys[0]!, await gateway.get(keys[0]!)]])
+        : await gateway.getBatch!(keys);
+      for (const [key, read] of pending) {
+        if (reads.pending.get(key) === read) reads.pending.delete(key);
+        read.resolve(values.get(key) ?? null);
+      }
+    } catch (error) {
+      for (const [key, read] of pending) {
+        if (reads.pending.get(key) === read) reads.pending.delete(key);
+        read.reject(error);
+      }
+    }
+  };
+  if (reads.waiting.size >= MAX_BATCH_SIZE) void flush();
+  else reads.timer ??= setTimeout(() => void flush(), 1);
+  return await promise;
+}
+
 export async function getCachedTransformAsync(
   key: string,
 ): Promise<TransformCacheEntry | undefined> {
@@ -358,8 +431,8 @@ export async function getCachedTransformAsync(
 
   if (gateway) {
     try {
-      // Use raw get() since we store JSON and handle tokenization at the entry level
-      const raw = await gateway.get(key);
+      // Batch raw JSON envelopes; detokenize only their code field below.
+      const raw = await getRawTransform(gateway, key);
       if (raw) {
         const entry = JSON.parse(raw) as TransformCacheEntry;
         if (!entry.code) {

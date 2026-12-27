@@ -70,6 +70,9 @@ export interface CodeCacheGateway {
    */
   get(key: string): Promise<string | null>;
 
+  /** Get raw entries without detokenizing their JSON envelopes. */
+  getBatch?(keys: string[]): Promise<Map<string, string | null>>;
+
   /**
    * Store raw data in cache (no tokenization).
    * Use for metadata, manifests, etc.
@@ -242,6 +245,13 @@ export class TokenizingCacheGateway implements CodeCacheGateway {
    */
   async get(key: string): Promise<string | null> {
     return this.backend.get(key);
+  }
+
+  /** Get raw entries without changing tokenized values inside JSON envelopes. */
+  async getBatch(keys: string[]): Promise<Map<string, string | null>> {
+    if (this.backend.getBatch) return await this.backend.getBatch(keys);
+    const values = await Promise.all(keys.map((key) => this.backend.get(key)));
+    return new Map(keys.map((key, index) => [key, values[index] ?? null]));
   }
 
   /**
