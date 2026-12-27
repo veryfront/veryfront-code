@@ -106,42 +106,43 @@ it("MarkdownPreviewHandler admits the resolver result before reading", async () 
   assertEquals(reads, 0);
 });
 
-it("MarkdownPreviewHandler fails closed before shared source reads", async () => {
-  let reads = 0;
-  const ctx = {
-    projectDir: "/project",
-    isLocalProject: false,
-    requestContext: { mode: "preview" },
-    adapter: {
-      fs: {
-        isMultiProjectMode: () => true,
-        readFile: () => {
-          reads++;
-          throw new Error("shared markdown preview read project source");
-        },
-      },
-    },
-    securityConfig: null,
-  } as unknown as HandlerContext;
+it("MarkdownPreviewHandler renders sanitized HTML without the host-execution grant", async () => {
+  const adapter = createMockAdapter();
+  adapter.fs.files.set(
+    "/project/README.md",
+    [
+      "---",
+      'title: "</title><script>titleScript()</script>"',
+      'description: "\\"><script>descriptionScript()</script>"',
+      "---",
+      "# Readme",
+      "<script>bodyScript()</script>",
+      '<img src="x" onerror="imageScript()">',
+      "",
+      "[link](javascript:linkScript())",
+    ].join("\n"),
+  );
+  Object.assign(adapter.fs, {
+    isMultiProjectMode: () => true,
+    runWithContext: (_slug: string, _token: string, fn: () => Promise<unknown>) => fn(),
+  });
 
   const result = await new MarkdownPreviewHandler().handle(
     new Request("https://tenant.example/README.md"),
-    ctx,
+    makeCtx({ adapter, isLocalProject: false, securityConfig: null }),
   );
 
-  assertEquals(result.response?.status, 503);
-  assertEquals(result.response?.headers.get("content-type"), "application/problem+json");
-  assertEquals(reads, 0);
+  assertEquals(result.response?.status, 200);
+  const html = await result.response!.text();
+  assertStringIncludes(html, "Readme</h1>");
+  assertStringIncludes(html, "<a>link</a>");
+  for (const unsafe of ["<script>", "bodyScript", "onerror", "linkScript"]) {
+    assertEquals(html.includes(unsafe), false, unsafe);
+  }
 });
 
 describe("MarkdownPreviewHandler host-execution capability", () => {
   it("renders once the host grants execution", async () => {
-    // The granted counterpart of the shared-runtime denial above. #3364
-    // collapsed the execution surfaces onto requiresIsolatedProjectRuntime so
-    // they could not drift apart, but markdown preview kept a bare
-    // isSharedProjectRuntime check and denied unconditionally. Without this
-    // case, an unconditional denial here is indistinguishable from a correct
-    // fail-closed guard.
     let reads = 0;
     const ctx = {
       projectDir: "/remote/project",

@@ -14,6 +14,10 @@ import { DEPENDENCY_PINNING_ENV_FLAG } from "#veryfront/release-assets/constants
 import { deleteEnv, getHostEnv, setEnv } from "#veryfront/platform/compat/process.ts";
 import { getProdHydrationModulePath } from "#veryfront/html/hydration-script-builder/prod-scripts.ts";
 import {
+  __setHostPageRenderingRefusedForTests,
+  SSR_ISOLATION_UNAVAILABLE_DETAIL,
+} from "./ssr-isolation-gate.ts";
+import {
   buildSnippetModuleUrl,
   clearSnippetCache,
   clearSnippetCacheForProject,
@@ -227,6 +231,32 @@ describe("rendering/snippet-renderer", () => {
       });
       assertEquals(compileCalls, 0);
       assertEquals(accessorCalls, 0);
+    });
+
+    it("refuses before compiling when host page rendering is refused", async () => {
+      let compileCalls = 0;
+      __setHostPageRenderingRefusedForTests(true);
+      try {
+        await withContentProcessor(() => {
+          compileCalls++;
+          throw new Error("Refused snippet must not compile");
+        }, async () => {
+          await assertRejects(
+            () =>
+              renderSnippet("# refused", {
+                mode: "development",
+                projectDir: "/refused-snippet",
+                adapter: createMockAdapter(),
+                isLocalProject: true,
+              }),
+            undefined,
+            SSR_ISOLATION_UNAVAILABLE_DETAIL,
+          );
+        });
+      } finally {
+        __setHostPageRenderingRefusedForTests(undefined);
+      }
+      assertEquals(compileCalls, 0);
     });
 
     it("honors an explicit host grant for shared snippet compilation", async () => {

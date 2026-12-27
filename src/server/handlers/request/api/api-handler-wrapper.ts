@@ -11,6 +11,7 @@ import {
   ensurePreviewSourceSnapshotFresh,
   preparePreviewDocumentSourceSnapshot,
 } from "../source-snapshot-freshness.ts";
+import { markdownPreviewOwnsDocumentPathname } from "../ssr/document-ownership.ts";
 import { PRIORITY_MEDIUM_API } from "#veryfront/utils/constants/index.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { ensureProjectDiscovery, ensureProjectSkills } from "./project-discovery.ts";
@@ -229,7 +230,8 @@ export class ApiHandlerWrapper extends BaseHandler {
             canResolveAsPage,
             execution,
           );
-          return result.continue && execution === "runner"
+          return result.continue && execution === "runner" &&
+              !this.isMarkdownPreview(req, ctx, pathname)
             ? this.runnerServesApiRoutesOnly(req, ctx, pathname)
             : result;
         } catch (error) {
@@ -284,6 +286,15 @@ export class ApiHandlerWrapper extends BaseHandler {
     return pathname !== "/api" &&
       !pathname.startsWith("/api/") &&
       (req.method === "GET" || req.method === "HEAD");
+  }
+
+  /**
+   * The preview handler renders a Markdown file without running project code.
+   * An address with no such file goes on to page rendering, which refuses it.
+   */
+  private isMarkdownPreview(req: Request, ctx: HandlerContext, pathname: string): boolean {
+    return req.method === "GET" && ctx.requestContext?.mode === "preview" &&
+      markdownPreviewOwnsDocumentPathname(pathname);
   }
 
   private async prepareApiSourceSnapshot(
