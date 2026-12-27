@@ -9,7 +9,10 @@
  * types are not added implicitly. The deprecated executeIntegrationTool alias is
  * always excluded.
  */
-import type { GraphqlSchemaSnapshot, GraphqlSchemaType } from "./guide-snippets.ts";
+import type {
+  GraphqlSchemaSnapshot,
+  GraphqlSchemaType,
+} from "./guide-snippets.ts";
 
 const SNAPSHOT = new URL(
   "./fixtures/integrations-graphql-schema.json",
@@ -21,7 +24,11 @@ const TYPE = String
 
 function sorted<T>(entries: [string, T][]): Record<string, T> {
   return Object.fromEntries(
-    entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0),
+    entries.toSorted(([a], [b]) => {
+      if (a < b) return -1;
+      if (a > b) return 1;
+      return 0;
+    }),
   );
 }
 
@@ -53,6 +60,58 @@ function declarations(body: string, argumentsAllowed: boolean) {
   return fields;
 }
 
+function selectedOperations(
+  body: string,
+  name: string,
+  previous: GraphqlSchemaSnapshot,
+): string {
+  // Read only the selected operations, not the rest of the API surface.
+  const selected = new Set(Object.keys(previous[name]?.fields ?? {}));
+  selected.delete("executeIntegrationTool");
+  const operations = [...body.matchAll(
+    new RegExp(
+      String.raw`\b([_A-Za-z]\w*)\s*(\([^)]*\))?\s*:\s*${TYPE}`,
+      "g",
+    ),
+  )].filter((match) => selected.has(match[1]!)).map((match) => match[0]).join(
+    "\n",
+  );
+  for (const field of selected) {
+    const declaration = new RegExp(String.raw`\b${field}\s*(?=[(:])`);
+    if (declaration.test(body) && !declaration.test(operations)) {
+      throw new Error(`Unsupported SDL operation ${name}.${field}`);
+    }
+  }
+  return operations;
+}
+
+function snapshotType(
+  name: string,
+  definition: { kind: string; body: string },
+  previous: GraphqlSchemaSnapshot,
+): GraphqlSchemaType {
+  if (definition.kind === "scalar" || definition.kind === "enum") {
+    return { kind: definition.kind.toUpperCase() };
+  }
+  if (definition.kind === "input") {
+    return {
+      inputFields: sorted(
+        declarations(definition.body, false).map((
+          [field, value],
+        ) => [field, value.type]),
+      ),
+      kind: "INPUT_OBJECT",
+    };
+  }
+  if (!definition.body.trim()) {
+    throw new Error(`Unsupported SDL type declaration ${name}`);
+  }
+  const body = name === "Query" || name === "Mutation"
+    ? selectedOperations(definition.body, name, previous)
+    : definition.body;
+  return { fields: sorted(declarations(body, true)), kind: "OBJECT" };
+}
+
 export function generateIntegrationSnapshot(
   sdl: string,
   previous: GraphqlSchemaSnapshot,
@@ -63,14 +122,15 @@ export function generateIntegrationSnapshot(
   }
   // Descriptions are strings, not declarations (and may contain braces or #).
   const source = sdl.replace(
-    /"""(?:\\[\s\S]|(?!""")[\s\S])*"""|"(?:\\.|[^"\\])*"|#[^\n]*/g,
+    /"""(?:\\[\s\S]|[^\\])*?"""|"(?:\\.|[^"\\])*"|#[^\n]*/g,
     " ",
   );
   const types = new Map(
     [...source.matchAll(
-      /\b(type|input|scalar|enum)\s+([_A-Za-z][_0-9A-Za-z]*)\s*(?:\{([^{}]*)\})?/g,
-    )]
-      .map((match) => [match[2]!, { kind: match[1]!, body: match[3] ?? "" }] as const),
+      /\b(type|input|scalar|enum)\s+([_A-Za-z]\w*)\s*(?:\{([^{}]*)\})?/g,
+    )].map((match) =>
+      [match[2]!, { kind: match[1]!, body: match[3] ?? "" }] as const
+    ),
   );
   const result: [string, GraphqlSchemaType][] = [];
   for (
@@ -82,48 +142,7 @@ export function generateIntegrationSnapshot(
     }
     const definition = types.get(name);
     if (!definition) throw new Error(`SDL has no type ${name}`);
-    if (definition.kind === "scalar" || definition.kind === "enum") {
-      result.push([name, { kind: definition.kind.toUpperCase() }]);
-    } else if (definition.kind === "input") {
-      result.push([name, {
-        inputFields: sorted(
-          declarations(definition.body, false).map((
-            [field, value],
-          ) => [field, value.type]),
-        ),
-        kind: "INPUT_OBJECT",
-      }]);
-    } else {
-      let body = definition.body;
-      if (!body.trim()) {
-        throw new Error(`Unsupported SDL type declaration ${name}`);
-      }
-      if (name === "Query" || name === "Mutation") {
-        // Read only the selected operations, not the rest of the API surface.
-        const selected = new Set(Object.keys(previous[name]?.fields ?? {}));
-        selected.delete("executeIntegrationTool");
-        const originalBody = body;
-        body = [
-          ...body.matchAll(
-            new RegExp(
-              String
-                .raw`\b([_A-Za-z][_0-9A-Za-z]*)\s*(\([^)]*\))?\s*:\s*${TYPE}`,
-              "g",
-            ),
-          ),
-        ]
-          .filter((match) => selected.has(match[1]!)).map((match) => match[0])
-          .join("\n");
-        for (const field of selected) {
-          const declaration = new RegExp(String.raw`\b${field}\s*(?=[(:])`);
-          if (declaration.test(originalBody) && !declaration.test(body)) {
-            throw new Error(`Unsupported SDL operation ${name}.${field}`);
-          }
-        }
-      }
-      const fields = declarations(body, true);
-      result.push([name, { fields: sorted(fields), kind: "OBJECT" }]);
-    }
+    result.push([name, snapshotType(name, definition, previous)]);
   }
   return {
     _source:

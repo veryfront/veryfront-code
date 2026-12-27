@@ -221,7 +221,8 @@ describe("guide snippet checks", () => {
     ].join("\n");
 
     assertEquals(extractNodeFirstCall(guide), {
-      script: 'import { createIntegrationClient } from "veryfront/integrations";',
+      script:
+        'import { createIntegrationClient } from "veryfront/integrations";',
       setup:
         "mkdir first-call && cd first-call\nnpm init -y\nnpm pkg set type=module\nnpm install veryfront",
       fileName: "first-call.ts",
@@ -259,10 +260,20 @@ describe("guide snippet checks", () => {
   });
 
   it("knows which Node versions run .ts files without flags", () => {
-    for (const version of ["v22.18.0", "v22.23.2", "v23.6.0", "v24.0.0", "v25.9.0"]) {
+    for (
+      const version of ["v22.18.0", "v22.23.2", "v23.6.0", "v24.0.0", "v25.9.0"]
+    ) {
       assertEquals(nodeStripsTypes(version), true, version);
     }
-    for (const version of ["v20.19.0", "v22.3.0", "v22.17.1", "v23.5.0", "not a version"]) {
+    for (
+      const version of [
+        "v20.19.0",
+        "v22.3.0",
+        "v22.17.1",
+        "v23.5.0",
+        "not a version",
+      ]
+    ) {
       assertEquals(nodeStripsTypes(version), false, version);
     }
   });
@@ -339,7 +350,9 @@ Deno.test("SDL refresh retains the type subset and excludes the legacy mutation"
 });
 
 Deno.test("SDL refresh fails for missing types, unsupported declarations and missing provenance", () => {
-  assertThrows(() => generateIntegrationSnapshot("", { Missing: { kind: "OBJECT" } }, COMMIT));
+  assertThrows(() =>
+    generateIntegrationSnapshot("", { Missing: { kind: "OBJECT" } }, COMMIT)
+  );
   assertThrows(() =>
     generateIntegrationSnapshot("input Input { limit: Int = 20 }", {
       Input: { kind: "INPUT_OBJECT" },
@@ -360,4 +373,25 @@ Deno.test("SDL refresh rejects unsupported selected root declarations", () => {
   ) {
     assertThrows(() => generateIntegrationSnapshot(sdl, previous, COMMIT));
   }
+});
+
+describe("SDL description parsing", () => {
+  it("keeps escaped description delimiters and comments out of fields", () => {
+    const sdl = [
+      '"""Block description with # and {',
+      String.raw`Escaped \""" delimiter and }`,
+      '"""',
+      "type Page {",
+      String.raw`  "Quoted \" description with # and {"`,
+      "  value: String # type Ignored { field: String }",
+      "}",
+    ].join("\n");
+    const snapshot = generateIntegrationSnapshot(sdl, {
+      Page: { kind: "OBJECT", fields: {} },
+    }, COMMIT);
+    assertEquals(snapshot.Page, {
+      kind: "OBJECT",
+      fields: { value: { type: "String", args: {} } },
+    });
+  });
 });
