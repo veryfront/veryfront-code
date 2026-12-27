@@ -11,7 +11,8 @@ import {
   getCurrentRequestContext,
   runWithRequestContext,
 } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
-import { loadMiddlewareFile } from "./middleware.ts";
+import { FILE_NOT_FOUND } from "#veryfront/errors";
+import { loadMiddlewareFile, ProjectMiddlewareHostExecutionDeniedError } from "./middleware.ts";
 
 type FileAccess = "exists" | "stat" | "read";
 
@@ -38,7 +39,9 @@ function createVirtualAdapter(
     },
     stat: (path: string) => {
       fileAccess?.("stat");
-      if (!isFile(path) && !isDirectory(path)) return Promise.reject(new Error("not found"));
+      if (!isFile(path) && !isDirectory(path)) {
+        return Promise.reject(FILE_NOT_FOUND.create({ detail: path }));
+      }
       return Promise.resolve({
         isFile: isFile(path),
         isDirectory: !isFile(path),
@@ -107,6 +110,17 @@ describe("loadMiddlewareFile", () => {
 
     assertEquals(await loadMiddlewareFile("/app", adapter), []);
     assertEquals(sourceReads, 0);
+  });
+
+  it("does not take a failed lookup for a project without middleware", async () => {
+    const adapter = createVirtualAdapter(undefined);
+    // Like the hosted adapter, `exists` hides the failure.
+    adapter.fs.stat = () => Promise.reject(new Error("source unavailable"));
+
+    await assertRejects(
+      () => loadMiddlewareFile("/app", adapter),
+      ProjectMiddlewareHostExecutionDeniedError,
+    );
   });
 
   it("fails closed for invalid production middleware", async () => {
