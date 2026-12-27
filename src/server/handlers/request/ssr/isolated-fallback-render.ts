@@ -50,6 +50,34 @@ function attemptsFor(req: Request, timeoutMs: number): FallbackAttempts {
 }
 
 /**
+ * The worker a page of the same request uses, so its error page needs no
+ * second one. A page render takes these values from the enriched context.
+ */
+export function isolatedFallbackWorkerIdentity(
+  ctx: HandlerContext,
+): { workerScope: string; sourceGeneration: string } {
+  const { enriched } = ctx;
+  const environment = enriched?.environment ?? ctx.resolvedEnvironment ??
+    ctx.requestContext?.mode ?? "preview";
+  const releaseId = enriched?.releaseId ?? ctx.releaseId;
+  return {
+    // Projects can share one directory, so the slug comes before it.
+    workerScope: enriched?.projectId ?? ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir,
+    sourceGeneration: preparedSourceGeneration({
+      releaseId,
+      contentSourceId: enriched?.contentSourceId ??
+        computeContentSourceId(
+          !!ctx.isLocalProject,
+          environment,
+          ctx.requestContext?.branch ?? null,
+          releaseId,
+        ),
+      environment,
+    }),
+  };
+}
+
+/**
  * Render a project's 404 or error page in its worker. Any failure is logged
  * and answered with `null`, so the caller serves the framework's own page.
  * Every render for one request shares one deadline.
@@ -60,14 +88,6 @@ export function createIsolatedFallbackRender(
   options: IsolatedFallbackOptions,
 ): IsolatedFallbackRender {
   const attempts = attemptsFor(req, options.timeoutMs ?? FALLBACK_RENDER_TIMEOUT_MS);
-  const environment = ctx.resolvedEnvironment ?? ctx.requestContext?.mode ?? "preview";
-  const contentSourceId = ctx.enriched?.contentSourceId ??
-    computeContentSourceId(
-      !!ctx.isLocalProject,
-      environment,
-      ctx.requestContext?.branch ?? null,
-      ctx.releaseId,
-    );
   return async (modulePath, props, error) => {
     if (attempts.overloaded || req.signal.aborted) return null;
     try {
@@ -78,13 +98,7 @@ export function createIsolatedFallbackRender(
         projectDir: ctx.projectDir,
         adapter: ctx.adapter,
         config: ctx.config,
-        // Projects can share one directory, so the slug comes before it.
-        workerScope: ctx.projectId ?? ctx.projectSlug ?? ctx.projectDir,
-        // As a page's is, so the project's worker can serve both.
-        sourceGeneration: preparedSourceGeneration({
-          contentSourceId,
-          environment: ctx.requestContext?.mode,
-        }),
+        ...isolatedFallbackWorkerIdentity(ctx),
         dependencyPinningCacheKey: options.dependencyPinningCacheKey,
         budget: attempts.budget,
         nonce: options.nonce,

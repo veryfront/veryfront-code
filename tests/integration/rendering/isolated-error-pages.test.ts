@@ -20,7 +20,11 @@ import { ResponseBuilder } from "#veryfront/security/http/response/builder.ts";
 import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
 import { tryErrorPageFallback } from "#veryfront/server/handlers/request/ssr/error-page-fallback.ts";
 import { tryNotFoundFallback } from "#veryfront/server/handlers/request/ssr/not-found-fallback.ts";
-import { createIsolatedFallbackRender } from "#veryfront/server/handlers/request/ssr/isolated-fallback-render.ts";
+import {
+  createIsolatedFallbackRender,
+  isolatedFallbackWorkerIdentity,
+} from "#veryfront/server/handlers/request/ssr/isolated-fallback-render.ts";
+import { preparedSourceGeneration } from "#veryfront/rendering/isolated-worker-render.ts";
 import {
   __setProjectBuildLimiterForTests,
   ProjectBuildLimiter,
@@ -81,6 +85,34 @@ describe("custom 404 and error pages in the project worker", () => {
     for (const flag of ISOLATION_FLAGS) Deno.env.delete(flag);
     await __resetPoolForTests();
     delete (globalThis as Record<string, unknown>)[HOST_MARKER];
+  });
+
+  it("uses the worker of the page it replaces", () => {
+    // What a page render reads, and the same release before that is known.
+    const page = {
+      projectId: "project-a",
+      environment: "production",
+      contentSourceId: "release-r1",
+      releaseId: "r1",
+    } as unknown as NonNullable<HandlerContext["enriched"]>;
+    const ctx: HandlerContext = {
+      projectDir: "/project",
+      adapter: denoAdapter,
+      securityConfig: null,
+      projectId: "project-a",
+      releaseId: "r1",
+      resolvedEnvironment: "production",
+    };
+    const expected = {
+      workerScope: "project-a",
+      sourceGeneration: preparedSourceGeneration({
+        releaseId: "r1",
+        contentSourceId: "release-r1",
+        environment: "production",
+      }),
+    };
+    assertEquals(isolatedFallbackWorkerIdentity({ ...ctx, enriched: page }), expected);
+    assertEquals(isolatedFallbackWorkerIdentity(ctx), expected);
   });
 
   it("renders the nearest not-found page", async () => {
