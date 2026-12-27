@@ -84,6 +84,9 @@ delegated integration tools.
 Knowledge search and the sandbox API work in a tool: the host sends their
 requests with the credential of the run. Output of a sandbox command arrives
 when the command ends. A tool cannot open a direct connection to a sandbox.
+An approved tool call runs only after the platform confirms its start. Without
+that confirmation, for example from a platform that does not support it, the
+call fails and the tool does not run.
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads. The host evaluates no other project primitive
 while the setting is on: runs of tasks, workflows and evals fail with an error,
