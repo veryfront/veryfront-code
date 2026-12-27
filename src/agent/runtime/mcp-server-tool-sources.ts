@@ -32,6 +32,15 @@ import {
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
 import {
+  inheritRemoteCallPreparation,
+  prepareInnerRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
+import {
+  assertPreparedRemoteToolCall,
+  withActiveProjectContext,
+} from "#veryfront/tool/project-scoped-remote-tools.ts";
+import {
   createProjectScopedRemoteToolCatalog,
   createRemoteMCPToolSource,
   isToolVisibleTo,
@@ -640,21 +649,16 @@ function bindRemoteToolSourceToCredentialOwner(
   source: RemoteToolSource,
   context: ToolExecutionContext,
 ): RemoteToolSource {
+  const bindContext = (nestedContext: ToolExecutionContext | undefined) =>
+    withBoundRemoteToolContext(nestedContext, context, REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS);
   const bound = propagateBootstrapIdentity(source, {
     id: source.id,
     listTools: (nestedContext) =>
       source.listTools(withBoundRemoteToolContext(nestedContext, context, ["authToken"])),
     executeTool: (toolName, args, nestedContext) =>
-      source.executeTool(
-        toolName,
-        args,
-        withBoundRemoteToolContext(
-          nestedContext,
-          context,
-          REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS,
-        ),
-      ),
+      source.executeTool(toolName, args, bindContext(nestedContext)),
   });
+  inheritRemoteCallPreparation(source, bound, { bind: bindContext });
   return inheritConfirmingSource(source, bound);
 }
 
@@ -691,6 +695,26 @@ export function bindRemoteToolSourceToProject(
     defaultProjectId: projectId,
   });
 
+  const prepareExecution = async (
+    calledToolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) => {
+    const toolName = currentPlatformToolName(calledToolName) === calledToolName
+      ? calledToolName
+      : await resolveCalledPlatformToolName(
+        calledToolName,
+        hasTrustedPlatformSource(source),
+        () => catalog.listTools(withServerProject(context, projectId)),
+      );
+    const execution = await catalog.prepareExecution({
+      toolName,
+      toolInput: withoutProjectReference(args),
+      context: withServerProject(context, projectId),
+    });
+    return { toolName, execution };
+  };
+
   const bound: RemoteToolSource = inheritTrustedPlatformSource(source, {
     id: source.id,
     ...(source.dispose
@@ -701,24 +725,36 @@ export function bindRemoteToolSourceToProject(
       : {}),
     listTools: (context) => catalog.listTools(withServerProject(context, projectId)),
     async executeTool(calledToolName, args, context) {
-      const toolName = currentPlatformToolName(calledToolName) === calledToolName
-        ? calledToolName
-        : await resolveCalledPlatformToolName(
-          calledToolName,
-          hasTrustedPlatformSource(source),
-          () => catalog.listTools(withServerProject(context, projectId)),
-        );
-      const execution = await catalog.prepareExecution({
-        toolName,
-        toolInput: withoutProjectReference(args),
-        context: withServerProject(context, projectId),
-      });
+      const { toolName, execution } = await prepareExecution(calledToolName, args, context);
       return await source.executeTool(
         toolName,
         execution.toolInput,
         execution.executeContext,
       );
     },
+  });
+  registerRemoteCallPreparation(bound, async (calledToolName, args, context) => {
+    const { toolName, execution } = await prepareExecution(calledToolName, args, context);
+    const { activeProjectId } = execution;
+    const inner = await prepareInnerRemoteToolCall(
+      source,
+      toolName,
+      execution.toolInput,
+      execution.executeContext,
+    );
+    return {
+      ...inner,
+      execute: async (current) => {
+        const boundContext = withServerProject(current, projectId);
+        await assertPreparedRemoteToolCall(
+          catalog,
+          { toolName, activeProjectId },
+          boundContext,
+          projectId,
+        );
+        return await inner.execute(withActiveProjectContext(boundContext, activeProjectId));
+      },
+    };
   });
   return inheritConfirmingSource(source, bound);
 }
@@ -837,24 +873,25 @@ function guardFrameworkKnowledgeSourceCatalog(
   source: RemoteToolSource,
   siblingSources: readonly RemoteToolSource[],
 ): RemoteToolSource {
+  const assertNoCollision = (context: ToolExecutionContext | undefined) =>
+    assertNoRemoteToolNameCollision({
+      sources: siblingSources,
+      toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
+      context,
+    });
   const guarded = inheritAgentKnowledgeSource(source, {
     id: source.id,
     async listTools(context) {
-      await assertNoRemoteToolNameCollision({
-        sources: siblingSources,
-        toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
-        context,
-      });
+      await assertNoCollision(context);
       return await source.listTools(context);
     },
     async executeTool(name, input, context) {
-      await assertNoRemoteToolNameCollision({
-        sources: siblingSources,
-        toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
-        context,
-      });
+      await assertNoCollision(context);
       return await source.executeTool(name, input, context);
     },
+  });
+  inheritRemoteCallPreparation(source, guarded, {
+    check: (_toolName, context) => assertNoCollision(context),
   });
   return inheritConfirmingSource(source, guarded);
 }

@@ -5,6 +5,7 @@ import {
   hasHostedToolRunAuthorization,
 } from "./tool-run-authorization.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import { prepareRemoteToolCall } from "#veryfront/tool/prepared-remote-call.ts";
 import {
   createHostedConversationRunChunkMirrorFromCapability,
   createHostedRunEventWriterCapability,
@@ -389,6 +390,16 @@ describe("private terminal credential routing", () => {
         input: { ...args.input, parent_run_id: canonicalRunId, tool_call_id: "call-task" },
       });
       assertEquals(calls.at(-1)!.headers.get(RUN_TERMINAL_TOKEN_HEADER), null);
+
+      // The prepared call names the same input before anything is sent, and sends it.
+      const sent = calls.at(-1)!.args;
+      const before = calls.length;
+      const context = rootContext({ toolCallId: "call-task" });
+      const prepared = await prepareRemoteToolCall(source, name, args, context);
+      assertEquals(prepared?.input, sent);
+      assertEquals(calls.length, before);
+      await prepared!.execute(context);
+      assertEquals(calls.at(-1)!.args, sent);
     }
     assertEquals(args.input, {
       project_id: "project-1",

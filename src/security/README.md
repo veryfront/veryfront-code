@@ -560,9 +560,21 @@ control-plane request was authenticated for. For a shared account agent that is
 the publishing project, whose environment the API probes and dispatches to; the
 run itself belongs to the consuming project. The multi-project filesystem can
 load the agent's pinned release. Other projects keep version 1. The setting is read from the host environment once at startup
-and logged; absent and malformed values fail closed. It does not restrict which
-projects the runtime accepts requests for; the deployment's routing must send
-it only the pinned project's traffic.
+and logged; absent and malformed values fail closed. On its own it does not
+restrict which projects the runtime accepts requests for.
+
+`VERYFRONT_HOST_ASSIGNED_PROJECTS_ONLY=1` adds that restriction. The runtime
+then answers `project-execution-unavailable` (503) to a request for a project
+that is not assigned to it, before it enters that project's source. Assigned are the pinned project and every
+environment listed in `ENVIRONMENT_IDS` (comma-separated ids), which may belong
+to another project linked to the same server. Both request identities come from
+the trusted proxy. A request without a project id is refused; health checks are
+not. A changed list applies after a restart, so route a newly linked environment
+to the runtime only then. The setting is off by default and read once at startup from the host
+environment, not from a project env file. The server does not start when the
+setting has another value, when the pin is missing or malformed, or outside
+proxy mode, and the setting cannot be combined with a managed broker. `createHandler`
+has no trusted proxy, so in production mode it refuses to start with the setting on. Malformed entries in `ENVIRONMENT_IDS` are ignored, with a warning in the log.
 
 `VERYFRONT_HOST_SHARED_ACCOUNT_AGENTS=1` lets an unpinned multi-project
 runtime that holds the execution override report version 2 for every project
