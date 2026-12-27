@@ -12,10 +12,10 @@ import {
   type ProjectCallable,
 } from "./describe-definition.ts";
 import {
+  assertCallJsonSize,
   type ContextWrites,
   decodeCallArguments,
   encodeProjectError,
-  MAX_WORKFLOW_CALL_JSON_BYTES,
   MAX_WORKFLOW_REFERENCE_CODE_UNITS,
   type StepListRecipe,
   toCallJson,
@@ -87,21 +87,28 @@ async function run(callable: ProjectCallable, args: unknown[]): Promise<Outcome>
   }
 }
 
-/** A chain of recipes carries its arguments again at each level. */
-function assertRecipeSize(request: WorkflowCallRequest): void {
-  let size = request.args.length;
+/** Check the whole request: a chain of recipes carries its arguments again at each level. */
+function assertRequestSize(request: WorkflowCallRequest): void {
   let depth = 0;
   for (let recipe = request.within; recipe; recipe = recipe.within) {
-    size += recipe.args.length;
     if (++depth > MAX_WORKFLOW_DEFINITION_DEPTH) {
       throw INVALID_ARGUMENT.create({ detail: "Step lists are nested too deeply" });
     }
   }
-  if (size > MAX_WORKFLOW_CALL_JSON_BYTES) {
-    throw INVALID_ARGUMENT.create({
-      detail: `A workflow call exceeds ${MAX_WORKFLOW_CALL_JSON_BYTES} bytes`,
-    });
-  }
+  assertCallJsonSize(JSON.stringify(request), "A workflow call");
+}
+
+/** Check the whole reply. Its parts can fit alone and be too large together. */
+function sendableReply(reply: WorkflowCallReply): WorkflowCallReply {
+  assertCallJsonSize(JSON.stringify(reply), "The answer of a workflow function");
+  return reply;
+}
+
+/** A call was cancelled before the step list it needs was built, so no project code ran. */
+class BuildCancelled extends Error {}
+
+function assertBuildWanted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new BuildCancelled("The call that builds this list was cancelled");
 }
 
 /** Answers calls to one described workflow definition. */
@@ -152,9 +159,9 @@ export class WorkflowInvoker {
     ) {
       throw INVALID_ARGUMENT.create({ detail: "The call is for another workflow description" });
     }
-    assertRecipeSize(request);
+    assertRequestSize(request);
     signal?.throwIfAborted();
-    const callable = await this.#resolve(request.ref, request.within);
+    const callable = await this.#resolve(request.ref, request.within, signal);
     if (callable.returnsSteps && !request.buildId) {
       throw INVALID_ARGUMENT.create({ detail: "A call that builds a step list needs a build id" });
     }
@@ -170,7 +177,7 @@ export class WorkflowInvoker {
     if (!outcome.ok) {
       const error = encodeProjectError(outcome.error);
       try {
-        return { status: "threw", error, ...changes() };
+        return sendableReply({ status: "threw", error, ...changes() });
       } catch {
         // The error matters more than changes that cannot be sent.
         return { status: "threw", error };
@@ -180,7 +187,11 @@ export class WorkflowInvoker {
       return await this.#stepsReply(request, outcome.value as WorkflowNode[], changes());
     }
     const value = toCallJson(outcome.value, "Result of a workflow function");
-    return { status: "returned", ...(value === undefined ? {} : { value }), ...changes() };
+    return sendableReply({
+      status: "returned",
+      ...(value === undefined ? {} : { value }),
+      ...changes(),
+    });
   }
 
   async #stepsReply(
@@ -191,13 +202,23 @@ export class WorkflowInvoker {
     const described = await describeWorkflowSteps(steps, this.options);
     const { skeleton, sha256 } = described.message;
     const { ref, within, args, buildId = "" } = request;
+    const reply = sendableReply({
+      status: "returned",
+      value: skeleton,
+      stepListSha256: sha256,
+      ...changes,
+    });
     const key = await this.#key({ buildId, ref, within, args, sha256 });
     this.#remember(key, Promise.resolve(described));
-    return { status: "returned", value: skeleton, stepListSha256: sha256, ...changes };
+    return reply;
   }
 
-  async #resolve(ref: string, within?: StepListRecipe): Promise<ProjectCallable> {
-    const { callables } = within ? await this.#stepList(within) : this.definition;
+  async #resolve(
+    ref: string,
+    within?: StepListRecipe,
+    signal?: AbortSignal,
+  ): Promise<ProjectCallable> {
+    const { callables } = within ? await this.#stepList(within, signal) : this.definition;
     const callable = typeof ref === "string" && ref.length <= MAX_WORKFLOW_REFERENCE_CODE_UNITS
       ? callables.get(ref)
       : undefined;
@@ -207,25 +228,36 @@ export class WorkflowInvoker {
     return callable;
   }
 
-  async #stepList(recipe: StepListRecipe): Promise<DescribedWorkflow> {
+  async #stepList(recipe: StepListRecipe, signal?: AbortSignal): Promise<DescribedWorkflow> {
     const key = await this.#key(recipe);
-    const known = this.#stepLists.get(key);
-    const list = known ?? this.#build(recipe);
-    this.#remember(key, list);
-    try {
-      return await list;
-    } catch (error) {
-      if (this.#stepLists.get(key) === list) this.#stepLists.delete(key);
-      throw error;
+    while (true) {
+      signal?.throwIfAborted();
+      const list = this.#stepLists.get(key) ?? this.#build(recipe, signal);
+      this.#remember(key, list);
+      try {
+        return await list;
+      } catch (error) {
+        if (this.#stepLists.get(key) === list) this.#stepLists.delete(key);
+        // Calls share a build. When the call that started it is cancelled, another one builds.
+        if (!(error instanceof BuildCancelled)) throw error;
+      }
     }
   }
 
-  async #build(recipe: StepListRecipe): Promise<DescribedWorkflow> {
-    const builder = await this.#resolve(recipe.ref, recipe.within);
+  async #build(recipe: StepListRecipe, signal?: AbortSignal): Promise<DescribedWorkflow> {
+    let builder: ProjectCallable;
+    try {
+      builder = await this.#resolve(recipe.ref, recipe.within, signal);
+    } catch (error) {
+      assertBuildWanted(signal);
+      throw error;
+    }
     if (!builder.returnsSteps) {
       throw INVALID_ARGUMENT.create({ detail: "The reference does not build a step list" });
     }
-    const outcome = await run(builder, decodeCallArguments(builder.call, recipe.args).args);
+    const { args } = decodeCallArguments(builder.call, recipe.args);
+    assertBuildWanted(signal);
+    const outcome = await run(builder, args);
     if (!outcome.ok) throw outcome.error;
     const described = await describeWorkflowSteps(
       outcome.value as WorkflowNode[],

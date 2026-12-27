@@ -241,7 +241,15 @@ function isEmptiedByJson(value: unknown): boolean {
     (typeof value === "number" && !Number.isFinite(value)) ||
     value instanceof Map || value instanceof Set || value instanceof Promise ||
     value instanceof Error || value instanceof RegExp ||
-    value instanceof ArrayBuffer || ArrayBuffer.isView(value);
+    value instanceof ArrayBuffer || ArrayBuffer.isView(value) || isOpaque(value);
+}
+
+/** An instance without a field that JSON can see, such as a `Blob`, a stream or a `WeakMap`. */
+function isOpaque(value: unknown): boolean {
+  if (!isRecord(value) || Object.keys(value).length > 0) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  // A plain object, also one of another realm, may be empty.
+  return prototype !== null && Object.getPrototypeOf(prototype) !== null;
 }
 
 function messageValue(_key: string, value: unknown): unknown {

@@ -500,6 +500,74 @@ describe("a call that gets no answer from project code", () => {
     assert(unanswered(reply).includes("exceeds"));
   });
 
+  it("is refused when the parts fit alone but not together", async () => {
+    let calls = 0;
+    const part = "x".repeat(MAX_WORKFLOW_CALL_JSON_BYTES * 0.6);
+    const caller = await Caller.create({
+      id: "parts",
+      steps: [step("one", {
+        tool: "registered",
+        input: (context: WorkflowContext) => {
+          calls++;
+          context.added = part;
+          return { part };
+        },
+      })],
+    });
+    const reply = await caller.call("steps/0/input", "context", [{ input: {} }]);
+    assert(unanswered(reply).includes("exceeds"));
+    assertEquals(calls, 1);
+
+    // Two bytes for each character, so counting characters would not find it.
+    const wide = "é".repeat(MAX_WORKFLOW_CALL_JSON_BYTES * 0.3);
+    const within = { buildId: "1", ref: "steps", args: JSON.stringify([[wide]]), sha256: "0" };
+    const request = await caller.call("steps/0/input", "context", [{ input: { wide } }], {
+      within,
+    });
+    assert(unanswered(request).includes("A workflow call exceeds"));
+    assertEquals(calls, 1);
+  });
+
+  it("does not build a list for a call that is cancelled first", async () => {
+    let onOuterBuild = () => {};
+    const builds = { outer: 0, inner: 0 };
+    const caller = await Caller.create({
+      id: "nested",
+      steps: () => {
+        builds.outer++;
+        onOuterBuild();
+        return [loop("again", {
+          maxIterations: 1,
+          while: () => true,
+          steps: () => {
+            builds.inner++;
+            return [step("work", { tool: toolOf(() => "done") })];
+          },
+        })];
+      },
+    });
+    const outer = await caller.build("steps", "builder", [{ input: {}, context: { input: {} } }]);
+    const iteration = { iteration: 0, totalIterations: 0, previousResults: [] };
+    const within = await caller.build("steps/0/steps", "loop", [{ input: {} }, iteration], outer);
+    const call = (signal?: AbortSignal) =>
+      caller.call("steps/0/tool", "tool", [{}, {}], { within, signal });
+
+    caller.invoker.clearStepLists();
+    const early = new AbortController();
+    const cancelled = call(early.signal);
+    early.abort(new Error("stopped early"));
+    assertEquals(unanswered(await cancelled), "stopped early");
+    assertEquals(builds, { outer: 1, inner: 1 });
+
+    // Another call waits for the same lists and still gets them.
+    const late = new AbortController();
+    onOuterBuild = () => late.abort(new Error("stopped late"));
+    const [first, second] = await Promise.all([call(late.signal), call()]);
+    assertEquals(unanswered(first), "stopped late");
+    assertEquals(valueOf(second), "done");
+    assertEquals(builds, { outer: 2, inner: 2 });
+  });
+
   it("is reported when JSON cannot hold the result", async () => {
     let result: unknown;
     const caller = await Caller.create(oneStep(toolOf(() => result)));
@@ -512,13 +580,16 @@ describe("a call that gets no answer from project code", () => {
         new Error("no"),
         Number.NaN,
         new Uint8Array(1),
+        new Blob(["text"]),
+        [new SharedArrayBuffer(1)],
+        { nested: new WeakMap() },
       ]
     ) {
       assert(unanswered(await call()).includes("cannot be sent as JSON"));
     }
     // As a stored run reads it back.
-    result = { at: new Date(0), absent: undefined };
-    assertEquals(valueOf(await call()), { at: "1970-01-01T00:00:00.000Z" });
+    result = { at: new Date(0), absent: undefined, empty: {}, bare: Object.create(null) };
+    assertEquals(valueOf(await call()), { at: "1970-01-01T00:00:00.000Z", empty: {}, bare: {} });
   });
 
   it("reports a promise from a function that must answer at once as an error", async () => {
