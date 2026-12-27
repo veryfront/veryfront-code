@@ -146,10 +146,14 @@ export function answerProjectUnavailable(
  * Register the project's agents for an API route that handed its request to one.
  * Returns the reason when this server cannot.
  */
-export async function prepareAgentHandoff(ctx: HandlerContext): Promise<string | undefined> {
+export async function prepareAgentHandoff(
+  ctx: HandlerContext,
+  { startsAgent }: { startsAgent: boolean },
+): Promise<string | undefined> {
   if (resolveProjectExecution(ctx, "agent") !== "runner") {
     return "This runtime does not run a project's agents for an API route";
   }
+  if (!startsAgent) return undefined;
   try {
     const discovery = await discoverProjectAgents(ctx, ensureProjectDiscovery);
     assertAgentsListable(discovery);

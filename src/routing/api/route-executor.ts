@@ -1,5 +1,6 @@
 import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
+import { formAnswerHeader } from "#veryfront/chat/form-answer.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
 import {
@@ -1038,13 +1039,9 @@ function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
  * the project does not register answers 404, as on the host path.
  */
 async function runAgentHandoffOnHost(
-  handoff: WorkerAgentHandoffResponse,
+  snapshot: AgentHandoffSnapshot,
   clientRequest: Request,
 ): Promise<Response> {
-  const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
-  if (!snapshot) {
-    throw createRequestBodyReadError("Worker returned an invalid agent handoff");
-  }
   const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
   const options = snapshot.context === undefined ? undefined : { context: snapshot.context };
   // A route that named no agent is answered by the same unbound handler on the
@@ -1060,24 +1057,51 @@ async function runAgentHandoffOnHost(
 
 /**
  * Registers the project's agents before the server runs one that a route handed
- * back. Returns the reason when it cannot.
+ * back. Returns the reason when it cannot. A form answer starts no agent, so it
+ * needs none registered.
  */
-export type PrepareAgentHandoff = () => Promise<string | undefined>;
+export type PrepareAgentHandoff = (
+  handoff: { startsAgent: boolean },
+) => Promise<string | undefined>;
 
 /** For a server that discovered the project before it dispatched the route. */
 export const agentsAlreadyRegistered: PrepareAgentHandoff = () => resolvePromise(undefined);
 
-/** Run a handed-back agent request on the host, or refuse it before reading it. */
+/**
+ * What a route may set of the run's context on a server that does not run the
+ * project's code: its own user. The run takes everything else, such as the
+ * project, the credential and the API address, from the server's request. A
+ * list of what is allowed also covers fields that are added later.
+ */
+function selectRouteContext(
+  context: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const userId = context && dataField(getOwnPropertyDescriptors(context), "userId");
+  return typeof userId === "string" ? { userId } : undefined;
+}
+
+/** Run a handed-back agent request on the host, or refuse it before running it. */
 async function answerAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   clientRequest: Request,
   pathname: string,
   prepareAgentHandoff: PrepareAgentHandoff | undefined,
 ): Promise<Response> {
+  const snapshot = snapshotAgentHandoff(handoff, getRequestSignal(clientRequest));
+  if (!snapshot) {
+    throw createRequestBodyReadError("Worker returned an invalid agent handoff");
+  }
+  const startsAgent = snapshot.request.headers.get(formAnswerHeader) !== "1";
   const refusal = prepareAgentHandoff
-    ? await prepareAgentHandoff()
+    ? await prepareAgentHandoff({ startsAgent })
     : "This runtime does not run a project's agents for an API route";
-  if (refusal === undefined) return await runAgentHandoffOnHost(handoff, clientRequest);
+  if (refusal === undefined) {
+    // Only a server that may run the project's code itself takes the route's whole context.
+    const context = prepareAgentHandoff === agentsAlreadyRegistered
+      ? snapshot.context
+      : selectRouteContext(snapshot.context);
+    return await runAgentHandoffOnHost({ ...snapshot, context }, clientRequest);
+  }
   const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
     detail: refusal,
     instance: pathname,
@@ -1088,10 +1112,16 @@ async function answerAgentHandoff(
 
 const MAX_WORKER_HANDOFF_HEADERS = 1_024;
 
+interface AgentHandoffSnapshot {
+  agentId?: string;
+  request: Request;
+  context?: Record<string, unknown>;
+}
+
 function snapshotAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   signal: AbortSignal,
-): { agentId?: string; request: Request; context?: Record<string, unknown> } | null {
+): AgentHandoffSnapshot | null {
   const descriptors = getDataDescriptors(handoff);
   if (!descriptors || dataField(descriptors, "type") !== "agent-handoff") return null;
 

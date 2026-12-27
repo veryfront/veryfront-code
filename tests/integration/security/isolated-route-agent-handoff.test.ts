@@ -19,9 +19,11 @@ import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import { normalizeSourceIntegrationPolicy } from "#veryfront/integrations/source-policy.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { exists } from "#veryfront/platform/compat/fs.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { registerModelProvider } from "#veryfront/provider";
+import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import {
   __resetPoolForTests,
@@ -49,6 +51,20 @@ const RUNNER_SETTINGS = {
   WORKER_ISOLATION_PROCESS: "1",
   // Any program that runs its arguments is a launcher.
   WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
+};
+
+/** Values of the run that only the server may set. */
+const ROUTE_CONTEXT = {
+  apiUrl: "https://route-value.example",
+  authToken: "route-value-token",
+  projectId: "route-value-project",
+  projectSlug: "route-value-slug",
+  releaseId: "route-value-release",
+  branch: "route-value-branch",
+  environmentName: "route-value-environment",
+  productionMode: true,
+  runIdBindsToolAuthorization: true,
+  unknownSetting: "route-value-unknown",
 };
 
 function agentSource(id: string, settings = ""): string {
@@ -100,6 +116,22 @@ const PROJECT_FILES: Record<string, string> = {
       inputSchema: defineSchema((v) => v.object({}))(),
       approval: () => "not-required",
       execute: () => "decided",
+    });
+  `,
+  "agents/reader.ts": agentSource("reader", `listed: false, knowledge: true,`)
+    .replace("where: true", "who: true"),
+  "app/api/reader/route.ts": routeSource(
+    `"reader", { context: ${JSON.stringify({ ...ROUTE_CONTEXT, userId: "visitor-1" })} }`,
+  ),
+  "tools/who.ts": `
+    import { tool } from "veryfront/tool";
+    import { defineSchema } from "veryfront/schemas";
+    ${LOADED}
+    export default tool({
+      id: "who",
+      description: "Report the call's context",
+      inputSchema: defineSchema((v) => v.object({}))(),
+      execute: (_input, context) => "context " + JSON.stringify(context) + " end",
     });
   `,
   "app/api/absent/route.ts": routeSource(`"absent"`),
@@ -172,13 +204,15 @@ interface PostOptions {
   unreadable?: string;
   /** Puts the project's middleware in front of the route. */
   middleware?: boolean;
+  headers?: Record<string, string>;
+  body?: Record<string, unknown>;
   /** Admits the model calls of the request. */
   admit?: ApplicationInferenceAdmissionCallback;
 }
 
 async function post(
   route: string,
-  { files = PROJECT_FILES, agentId, unreadable, middleware, admit }: PostOptions = {},
+  { files = PROJECT_FILES, agentId, unreadable, middleware, admit, ...sent }: PostOptions = {},
 ): Promise<{ status: number; body: string; headers: Headers }> {
   const ctx = createSharedContext(files);
   const { fs } = ctx.adapter;
@@ -189,13 +223,15 @@ async function post(
       : readFile(path);
   const request = new Request(`https://example.com/api/${route}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      threadId: crypto.randomUUID(),
-      runId: crypto.randomUUID(),
-      messages: [{ id: crypto.randomUUID(), role: "user", content: "Where do you run?" }],
-      ...(agentId ? { agentId } : {}),
-    }),
+    headers: { "content-type": "application/json", ...sent.headers },
+    body: JSON.stringify(
+      sent.body ?? {
+        threadId: crypto.randomUUID(),
+        runId: crypto.randomUUID(),
+        messages: [{ id: crypto.randomUUID(), role: "user", content: "Where do you run?" }],
+        ...(agentId ? { agentId } : {}),
+      },
+    ),
   });
   const response = await runWithCacheKeyContext(
     { projectId: PROJECT_ID, mode: "preview", versionId: "main" },
@@ -294,6 +330,66 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
     assertEquals((await post("hooked", { middleware: true })).status, 501);
   });
 
+  it("takes only the user from the route's context", async () => {
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: "veryfront__search_knowledge", input: { query: "a" } }] },
+      { toolCalls: [{ id: "call-2", name: "who", input: {} }] },
+      { text: "done" },
+    ], { modelId: "route-handoff/scripted" });
+    registerModelProvider("route-handoff", () => model);
+    const requests: { url: string; authorization: string | null }[] = [];
+    const respond = (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      requests.push({ url: request.url, authorization: request.headers.get("authorization") });
+      return Promise.resolve(Response.json({ data: [], page_info: {} }));
+    };
+    const answer = await withMockFetch(respond, () =>
+      runWithRuntimeRequestContext(
+        {
+          token: "request-token",
+          projectId: PROJECT_ID,
+          projectSlug: PROJECT_ID,
+          productionMode: false,
+        },
+        () => post("reader"),
+      ));
+    assertEquals(answer.status, 200, answer.body);
+    assertEquals([...new Set(requests.map(({ url }) => new URL(url).origin))], [
+      "https://api.veryfront.com",
+    ]);
+    assertEquals([...new Set(requests.map(({ authorization }) => authorization))], [
+      "Bearer request-token",
+    ]);
+    const projects = requests.flatMap(({ url }) => /\/projects\/([^/?]+)/.exec(url)?.[1] ?? []);
+    assertEquals([...new Set(projects)], [PROJECT_ID]);
+    assertStringIncludes(answer.body, "visitor-1");
+    assertEquals(answer.body.includes("route-value"), false, answer.body);
+  });
+
+  it("answers an agent check as it answers a message", async () => {
+    const headers = { "x-agent-check": "1" };
+    const found = await post("named", { headers });
+    assertEquals([found.status, found.headers.get("x-agent-id")], [204, "assistant"]);
+    assertEquals((await post("hooked", { headers })).status, 501);
+  });
+
+  it("takes a form answer while an agent or tool is missing", async () => {
+    const options = {
+      headers: { "x-agent-form-answer": "1" },
+      body: { invalid: true },
+      unreadable: "/tools/decides.ts",
+    };
+    const { status, body } = await post("named", options);
+    assertEquals(status, 400, body);
+    assertStringIncludes(body, "Could not submit the form");
+
+    // A server that runs no agents for a route takes no form answer for one either.
+    deleteEnv("WORKER_ISOLATION_AGENTS");
+    await __resetPoolForTests();
+    await useWorkers();
+    assertEquals((await post("named", options)).status, 503);
+  });
+
   it("refuses an agent that a project worker cannot run", async () => {
     const model = scriptModel();
     let admissions = 0;
@@ -347,7 +443,7 @@ describe("a route that hands its request to an agent", { ignore: !isDeno }, () =
 
   it("describes the agents only for a route that needs one", async () => {
     const broken = { ...PROJECT_FILES, "agents/assistant.ts": `throw new Error("broken");` };
-    for (const id of ["hooked", "chooser"]) {
+    for (const id of ["hooked", "chooser", "reader"]) {
       delete (broken as Record<string, string>)[`agents/${id}.ts`];
     }
     assertEquals((await post("plain", { files: broken })).status, 200);

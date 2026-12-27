@@ -363,7 +363,7 @@ export class ApiHandlerWrapper extends BaseHandler {
             {
               ...(isOptionsRequest ? { beforeOptionsDispatch: discover } : {}),
               // Only a route that hands its request to an agent needs the agents.
-              prepareAgentHandoff: () => prepareAgentHandoff(ctx),
+              prepareAgentHandoff: (handoff) => prepareAgentHandoff(ctx, handoff),
             },
           ),
         { sourceSnapshotReady: true },

@@ -1415,15 +1415,15 @@ export function createAgUiHandler(
     if (!agent) {
       return Response.json({ error: "Agent not found" }, { status: 404 });
     }
-    if (isAgentCheckRequest(applicationRequest)) {
-      return new Response(null, {
-        status: 204,
-        headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
-      });
-    }
 
     try {
       checkAgentCanStart(agent);
+      if (isAgentCheckRequest(applicationRequest)) {
+        return new Response(null, {
+          status: 204,
+          headers: { [AGENT_CHECK_ID_HEADER]: encodeURIComponent(agent.id) },
+        });
+      }
       const parsed = await parseAgUiRequestOrError(applicationRequest);
       if (isResponseLike(parsed)) {
         return parsed;
