@@ -183,19 +183,20 @@ export function getHostedProjectToolApprovalCapability(
     runInCallDispatch(request.toolCallId, () =>
       starts.run(async () => {
         const decision = await gate(request, signal);
-        if (!decision.approved) return decision;
-        const abortSignal = lifetime && signal
-          ? joinPrivateAbortSignals(lifetime, signal)
-          : lifetime ?? signal;
-        await confirmApprovedToolStart({
-          toolName: request.toolName,
-          approved: true,
-          gated: true,
-          context: {
-            ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
-            ...(abortSignal === undefined ? {} : { abortSignal }),
-          },
-        });
+        if (decision.approved) {
+          const abortSignal = lifetime && signal
+            ? joinPrivateAbortSignals(lifetime, signal)
+            : lifetime ?? signal;
+          await confirmApprovedToolStart({
+            toolName: request.toolName,
+            approved: true,
+            gated: true,
+            context: {
+              ...(request.toolCallId === undefined ? {} : { toolCallId: request.toolCallId }),
+              ...(abortSignal === undefined ? {} : { abortSignal }),
+            },
+          });
+        }
         return decision;
       }));
   return inheritAccountApprovalRules(confirming, gate);
