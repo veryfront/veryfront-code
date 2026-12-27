@@ -1,4 +1,3 @@
-import { readCredentialClaim } from "../../credential-claim.ts";
 import { logger as baseLogger } from "#veryfront/utils/logger/logger.ts";
 import { CACHE_INVARIANT_VIOLATION } from "#veryfront/errors/error-registry.ts";
 import { INVALID_ARGUMENT } from "#veryfront/errors/error-registry/general.ts";
@@ -29,6 +28,7 @@ const DEFAULT_MAX_IDLE_MS = 30 * 60 * 1_000;
  */
 const ADAPTER_IN_USE_WINDOW_MS = 60 * 1_000;
 const SHA256_DIGEST_BYTES = 32;
+const MAX_CREDENTIAL_CLAIMS_LENGTH = 8_192;
 
 function requirePositiveSafeInteger(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value <= 0) {
@@ -93,6 +93,12 @@ const NumberPrototypeToFixed = Number.prototype.toFixed;
 const NumberPrototypeToString = Number.prototype.toString;
 const StringPrototypePadStart = String.prototype.padStart;
 const StringPrototypeTrim = String.prototype.trim;
+const StringPrototypeSplit = String.prototype.split;
+const StringPrototypeReplaceAll = String.prototype.replaceAll;
+const IntrinsicAtob = atob;
+const JsonParse = JSON.parse;
+const IntrinsicArrayIsArray = Array.isArray;
+const IntrinsicObjectHasOwn = Object.hasOwn;
 const NumberIsSafeInteger = Number.isSafeInteger;
 const VeryfrontFSAdapterPrototype = VeryfrontFSAdapter.prototype;
 const VeryfrontFSAdapterDispose = VeryfrontFSAdapterPrototype.dispose;
@@ -267,7 +273,24 @@ async function hashCredentialPrincipal(token: string): Promise<string> {
  * whether the credential is accepted, so an unreadable claim means no expiry.
  */
 function readCredentialExpiresAt(token: string): number | undefined {
-  const exp = readCredentialClaim(token, "exp");
+  const segments = IntrinsicReflectApply(StringPrototypeSplit, token, ["."]) as string[];
+  const claimsSegment = segments.length === 3 ? segments[1]! : "";
+  if (claimsSegment.length === 0 || claimsSegment.length > MAX_CREDENTIAL_CLAIMS_LENGTH) {
+    return undefined;
+  }
+  let claims: unknown;
+  try {
+    const base64 = IntrinsicReflectApply(StringPrototypeReplaceAll, claimsSegment, ["-", "+"]);
+    claims = JsonParse(
+      IntrinsicAtob(IntrinsicReflectApply(StringPrototypeReplaceAll, base64, ["_", "/"])),
+    );
+  } catch {
+    return undefined;
+  }
+  if (claims === null || typeof claims !== "object" || IntrinsicArrayIsArray(claims)) {
+    return undefined;
+  }
+  const exp = IntrinsicObjectHasOwn(claims, "exp") ? (claims as { exp: unknown }).exp : undefined;
   if (typeof exp !== "number") return undefined;
   const expiresAt = exp * 1_000;
   return NumberIsSafeInteger(expiresAt) ? expiresAt : undefined;

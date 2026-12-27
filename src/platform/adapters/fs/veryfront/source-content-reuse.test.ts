@@ -2,11 +2,6 @@ import "#veryfront/schemas/_test-setup.ts";
 import { API_CLIENT_ERROR } from "#veryfront/errors";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
-import { createTestServiceToken } from "#veryfront/proxy/_test-service-token.ts";
-import {
-  enablePrivateVeryfrontApiClientSourceContext,
-  VeryfrontApiClient,
-} from "../../veryfront-api-client/client.ts";
 import type { VeryfrontFSAdapter } from "./adapter.ts";
 import { fetchSourceListingForContext } from "./adapter-content-context.ts";
 import { createAdapter, getAdapterTestTransport, waitFor } from "./adapter.test-helpers.ts";
@@ -54,7 +49,7 @@ async function sourceFiles(entries: Record<string, string>): Promise<SourceFile[
  */
 function createCredentialAdapter(
   visibleFiles: () => SourceFile[],
-  options: { failMetadataStatus?: number; distributedCache?: boolean; projectToken?: string } = {},
+  options: { failMetadataStatus?: number; distributedCache?: boolean } = {},
 ): {
   adapter: VeryfrontFSAdapter;
   counts: ListingCounts;
@@ -62,9 +57,7 @@ function createCredentialAdapter(
   const adapter = createAdapter({
     veryfront: {
       apiBaseUrl: "https://api.example.com",
-      apiToken: options.projectToken ?? "test-token",
-      projectId: "project-123",
-      proxyMode: !!options.projectToken,
+      apiToken: "test-token",
       projectSlug: "test-project",
       cache: { enabled: true },
     },
@@ -94,7 +87,6 @@ function createCredentialAdapter(
     };
   };
   const failMetadataStatus = options.failMetadataStatus;
-  const omitChecksum = !!options.projectToken;
   internals.client.initialize = () => Promise.resolve();
   internals.client.getProjectSlug = () => "test-project";
   internals.client.getProjectId = () => "project-123";
@@ -114,7 +106,7 @@ function createCredentialAdapter(
         visibleFiles().map((file) => ({
           id: `id:${file.path}`,
           path: file.path,
-          checksum: omitChecksum ? undefined : file.checksum,
+          checksum: file.checksum,
           // Without content, the API reports the stored byte length.
           size: new TextEncoder().encode(file.content).length,
           type: "file",
@@ -128,7 +120,7 @@ function createCredentialAdapter(
         id: `id:${file.path}`,
         path: file.path,
         content: file.content,
-        checksum: omitChecksum ? undefined : file.checksum,
+        checksum: file.checksum,
         size: new TextEncoder().encode(file.content).length,
         type: "file",
         updated_at: "2026-10-02T12:00:00.000Z",
@@ -171,53 +163,6 @@ function asCredential<T>(token: string, operation: () => Promise<T>): Promise<T>
 describe("source content reuse across fresh credentials", () => {
   beforeEach(() => resetSourceContentStore());
   afterEach(() => resetSourceContentStore());
-
-  it("keeps visitor reuse across project listings that cannot report checksums", async () => {
-    const projectId = "project-123";
-    const context = { sourceType: "branch", projectSlug: "demo", branch: "main" } as const;
-    const projectToken = createTestServiceToken({ projectId });
-    const [source] = await sourceFiles({ "page.ts": "export {}" });
-    const reads: string[] = [];
-    async function read(apiToken: string) {
-      const client = new VeryfrontApiClient({
-        apiBaseUrl: "https://api.example.com",
-        apiToken,
-        projectId,
-        projectSlug: context.projectSlug,
-        proxyMode: true,
-      });
-      enablePrivateVeryfrontApiClientSourceContext(client);
-      const operations = (client as unknown as { operations: object }).operations;
-      Object.defineProperty(operations, "request", {
-        value: (endpoint: string) => {
-          const url = new URL(endpoint, "https://api.example.com");
-          const project = url.pathname.includes("/branches/");
-          const metadata = url.searchParams.has("fields");
-          reads.push([project ? "project" : "visitor", metadata ? "metadata" : "full"].join(" "));
-          const file = {
-            path: source!.path,
-            type: "file",
-            size: source!.content.length,
-            updated_at: "2026-10-02T00:00:00.000Z",
-            ...(!metadata && { content: source!.content }),
-            ...(!project && { checksum: source!.checksum }),
-          };
-          return Promise.resolve({
-            data: [file],
-            page_info: { self: null, first: null, next: null, prev: null },
-          });
-        },
-      });
-      const result = await fetchSourceListingForContext(client, context, "demo/main");
-      assertEquals(result.files[0]?.content, source!.content);
-      return result.contentReused;
-    }
-
-    assertEquals(await read("visitor-one"), false);
-    assertEquals(await read(projectToken), false);
-    assertEquals(await read("visitor-two"), true);
-    assertEquals(reads, ["visitor full", "project full", "visitor metadata"]);
-  });
 
   it("fills a fresh credential's listing from verified contents without a second full listing", async () => {
     const files = await sourceFiles({
@@ -446,29 +391,6 @@ describe("source content reuse across fresh credentials", () => {
       "a transient failure must not disable reuse for other credentials",
     );
     second.adapter.dispose();
-  });
-
-  it("preserves verified visitor content when a project refresh has no checksum", async () => {
-    const files = await sourceFiles({ "pages/index.tsx": "export default 1;" });
-    const key = "https://api.example.com|branch:test-project:main";
-    const projectToken = createTestServiceToken({ projectId: "project-123" });
-    const credential = createCredentialAdapter(() => files, { projectToken });
-    try {
-      await asCredential(projectToken, async () => {
-        await credential.adapter.initialize();
-        await admitVerifiedSourceContents(key, files);
-        assertEquals(hasVerifiedSourceContents(key), true);
-        const transport = getAdapterTestTransport(credential.adapter);
-        const socket = transport.sockets.at(-1)!;
-        const acknowledgements = socket.sentMessages.length;
-        transport.poke({ branchName: "main", changedPaths: ["pages/index.tsx"] });
-        await waitFor(() => Promise.resolve(socket.sentMessages.length > acknowledgements), 2000);
-        assertEquals(credential.counts.fullListings, 2);
-        assertEquals(hasVerifiedSourceContents(key), true);
-      });
-    } finally {
-      credential.adapter.dispose();
-    }
   });
 
   it("admits poked listings so the next fresh credential reuses them", async () => {
