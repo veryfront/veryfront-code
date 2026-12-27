@@ -10,9 +10,19 @@ import {
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
 
+export const INTEGRATION_SUBCOMMANDS = [
+  "list",
+  "get",
+  "connections",
+  "tools",
+  "status",
+  "connect",
+  "call",
+] as const;
+
 const schema = defineSchema((v) =>
   v.object({
-    subcommand: v.enum(["list", "get", "connections", "tools", "status", "connect", "call"]),
+    subcommand: v.enum(INTEGRATION_SUBCOMMANDS),
     target: v.string().min(1).optional(),
     projectReference: v.string().min(1).optional(),
     projectDir: v.string().optional(),
