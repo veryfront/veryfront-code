@@ -296,12 +296,23 @@ describe("integration discovery output", () => {
   for (const json of [false, true]) {
     for (const subcommand of ["list", "tools"] as const) {
       for (const empty of [false, true]) {
+        const first = subcommand === "list" ? integration : tool;
+        const emptyMessage = subcommand === "list" ? "No integrations found." : "No tools found.";
+        const textRows = empty ? [emptyMessage] : [
+          `${first.name} - ${first.description}`,
+          "another",
+          "multiline - A short description here",
+          "control [2Jname - A [2J description here",
+        ];
         it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
-          const first = subcommand === "list" ? integration : tool;
           const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
             ...first,
             name: "multiline",
             description: " A short\n description\t here ",
+          }, {
+            ...first,
+            name: "control\x1b[2Jname",
+            description: " A\x1b[2J description\x07 here ",
           }];
           const output: string[] = [];
           const prior = console.log;
@@ -331,29 +342,11 @@ describe("integration discovery output", () => {
                 } as unknown as IntegrationClient),
               registerSignals: () => () => {},
             });
-            assertEquals(
-              output,
-              json
-                ? [
-                  JSON.stringify(
-                    {
-                      success: true,
-                      command: "integration",
-                      data: { [subcommand === "list" ? "integrations" : "tools"]: rows },
-                    },
-                    null,
-                    2,
-                  ),
-                ]
-                : [
-                  empty
-                    ? subcommand === "list" ? "No integrations found." : "No tools found."
-                    : subcommand === "list"
-                    ? "github - Browse repositories"
-                    : "github__get_current_user - Get the current user",
-                  ...(empty ? [] : ["another", "multiline - A short description here"]),
-                ],
-            );
+            const data = { [subcommand === "list" ? "integrations" : "tools"]: rows };
+            const jsonRows = [
+              JSON.stringify({ success: true, command: "integration", data }, null, 2),
+            ];
+            assertEquals(output, json ? jsonRows : textRows);
           } finally {
             console.log = prior;
             setJsonMode(false);
@@ -403,7 +396,11 @@ describe("integration discovery output", () => {
                 2,
               ),
             ]
-            : ["No tools found.", next],
+            : [
+              "No tools found.",
+              "Catalog tools are available. Use --json to inspect catalog_tools before connecting.",
+              next,
+            ],
         );
       } finally {
         console.log = prior;
