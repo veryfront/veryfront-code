@@ -104,6 +104,85 @@ export async function supersededBy(
   return undefined;
 }
 
+/** False for a missing or malformed time. */
+function isOlderThan(time: string | null, age: number, now: number): boolean {
+  return Date.parse(time ?? "") + age <= now;
+}
+
+/** How often this run tried to publish and failed. */
+async function failedAttempts(client: QueueClient, run: number) {
+  const failures = (await client.allJobs(run)).filter((job) =>
+    job.name === PUBLICATION && outcome(job) === "failed" &&
+    // These attempts never tried to publish, or were stopped.
+    !["skipped", "cancelled"].includes(job.conclusion ?? "")
+  );
+  // A job the API copies into a later attempt keeps its start time.
+  return new Set(failures.map((job) => job.started_at)).size;
+}
+
+/** Why this run cannot be rerun, now or at all; undefined when it can. */
+function rerunRefusal(
+  run: QueueRun,
+  jobs: QueueJob[],
+  publication: QueueJob,
+  now: number,
+): string | undefined {
+  if (
+    outcome(publication) === "deferred" &&
+    !isOlderThan(publication.completed_at, DEFERRED_RETRY_MS, now)
+  ) return "waits for an earlier RC on npm, no action yet";
+  if (
+    jobs.some((job) =>
+      job.conclusion === "cancelled" &&
+      !isOlderThan(job.completed_at, GATE_RECOVERY_MS, now)
+    )
+  ) return "may still be recovered, no action yet";
+  if (run.run_attempt >= MAX_ATTEMPTS) {
+    return `reached ${run.run_attempt} attempts; the next RC publishes instead`;
+  }
+  // GitHub reruns a job only in a finished run.
+  if (run.status !== "completed") return "has not finished, no action yet";
+  return undefined;
+}
+
+type Verdict =
+  | { rerun: QueueJob }
+  | { stop: string }
+  | "older"
+  | "failed twice";
+
+/** What the newest run not yet ruled out means for the runs below it. */
+async function judge(
+  client: QueueClient,
+  run: QueueRun,
+  failedTwice: boolean,
+  now: number,
+): Promise<Verdict> {
+  const jobs = await client.jobs(run.id);
+  const publication = jobs.find((job) => job.name === PUBLICATION);
+  if (run.status !== "completed" && publication?.status !== "completed") {
+    return { stop: "can still publish, no action" };
+  }
+  // Its checks failed, it is a stable release, or a person cancelled it.
+  if (
+    !publication ||
+    ["skipped", "cancelled"].includes(publication.conclusion ?? "")
+  ) return "older";
+  const result = outcome(publication);
+  if (result === "published") {
+    return { stop: "published the newest RC, no action" };
+  }
+  if (result === "failed") {
+    // npm refuses more than one commit: rerunning older failures cannot help.
+    if (failedTwice) {
+      return { stop: "failed before a newer RC did, no action" };
+    }
+    if (await failedAttempts(client, run.id) > 1) return "failed twice";
+  }
+  const refusal = rerunRefusal(run, jobs, publication, now);
+  return refusal ? { stop: refusal } : { rerun: publication };
+}
+
 /**
  * After giving way, a run no longer publishes by itself. When the run it gave
  * way to did not publish, publishes the newest passed commit again: a failed
@@ -117,65 +196,17 @@ export async function recoverNewest(
   const now = options.now ?? Date.now();
   let failedTwice = false;
   for (const run of mainPushes(await client.runs())) {
-    const jobs = await client.jobs(run.id);
-    const publication = jobs.find((job) => job.name === PUBLICATION);
-    if (run.status !== "completed" && publication?.status !== "completed") {
-      return `run ${run.id} can still publish, no action`;
+    const verdict = await judge(client, run, failedTwice, now);
+    if (verdict === "older") continue;
+    if (verdict === "failed twice") {
+      failedTwice = true;
+      continue;
     }
-    // Its checks failed, it is a stable release, or a person cancelled it.
-    if (
-      !publication ||
-      ["skipped", "cancelled"].includes(publication.conclusion ?? "")
-    ) continue;
-    const result = outcome(publication);
-    if (result === "published") {
-      return `run ${run.id} published the newest RC, no action`;
-    }
-    if (result === "failed") {
-      // npm refuses more than one commit: rerunning older failures cannot help.
-      if (failedTwice) {
-        return `run ${run.id} failed before a newer RC did, no action`;
-      }
-      // A job the API copies into a later attempt keeps its start time.
-      const failures = new Set(
-        (await client.allJobs(run.id))
-          .filter((job) =>
-            job.name === PUBLICATION && outcome(job) === "failed" &&
-            // These attempts never tried to publish, or were stopped.
-            !["skipped", "cancelled"].includes(job.conclusion ?? "")
-          )
-          .map((job) => job.started_at),
-      );
-      if (failures.size > 1) {
-        failedTwice = true;
-        continue;
-      }
-    }
-    if (result === "deferred") {
-      const waited = now - Date.parse(publication.completed_at ?? "");
-      if (!(waited >= DEFERRED_RETRY_MS)) {
-        return `run ${run.id} waits for an earlier RC on npm, no action yet`;
-      }
-    }
-    if (
-      jobs.some((job) =>
-        job.conclusion === "cancelled" &&
-        !(now - Date.parse(job.completed_at ?? "") >= GATE_RECOVERY_MS)
-      )
-    ) {
-      return `run ${run.id} may still be recovered, no action yet`;
-    }
-    if (run.run_attempt >= MAX_ATTEMPTS) {
-      return `run ${run.id} reached ${run.run_attempt} attempts; the next RC publishes instead`;
-    }
-    // GitHub reruns a job only in a finished run.
-    if (run.status !== "completed") {
-      return `run ${run.id} has not finished, no action yet`;
-    }
-    if (!options.dryRun) await client.rerunJob(publication.id);
+    if ("stop" in verdict) return `run ${run.id} ${verdict.stop}`;
+    if (!options.dryRun) await client.rerunJob(verdict.rerun.id);
     return `run ${run.id} (${run.head_sha}): ${
       options.dryRun ? "would publish" : "publishing"
-    } again (${result}), no newer RC reached npm`;
+    } again (${outcome(verdict.rerun)}), no newer RC reached npm`;
   }
   return "no RC publication found, no action";
 }

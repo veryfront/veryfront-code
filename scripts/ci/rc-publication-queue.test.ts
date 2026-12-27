@@ -49,16 +49,25 @@ const CONCLUSIONS: Partial<Record<State, string>> = {
   stable: "skipped",
 };
 
+const JOB_STATUS: Partial<Record<State, string>> = {
+  running: "in_progress",
+  waiting: "pending",
+};
+const PUBLISH_RESULT: Partial<Record<State, string>> = {
+  published: "success",
+  failed: "failure",
+};
+const ADMISSION_RESULT: Partial<Record<State, string>> = {
+  "checks failed": "failure",
+  stable: "skipped",
+};
+
 function publication(entry: Entry, state: State, start: number): QueueJob {
   const conclusion = CONCLUSIONS[state] ?? null;
   return {
     id: entry.number * 10 + start,
     name: PUBLICATION,
-    status: conclusion
-      ? "completed"
-      : state === "running"
-      ? "in_progress"
-      : "pending",
+    status: JOB_STATUS[state] ?? "completed",
     conclusion,
     started_at: conclusion === "skipped" ? null : `start-${start}`,
     completed_at: conclusion
@@ -71,11 +80,7 @@ function publication(entry: Entry, state: State, start: number): QueueJob {
       },
       {
         name: PUBLISH_STEP,
-        conclusion: state === "published"
-          ? "success"
-          : state === "failed"
-          ? "failure"
-          : "skipped",
+        conclusion: PUBLISH_RESULT[state] ?? "skipped",
       },
     ],
   };
@@ -89,11 +94,7 @@ function fixture(entries: Entry[]) {
       id: entry.number * 10 + 9,
       name: "prerelease",
       status: "completed",
-      conclusion: entry.state === "checks failed"
-        ? "failure"
-        : entry.state === "stable"
-        ? "skipped"
-        : "success",
+      conclusion: ADMISSION_RESULT[entry.state] ?? "success",
       started_at: "admitted",
       completed_at: "admitted",
     },
