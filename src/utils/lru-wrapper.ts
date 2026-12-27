@@ -12,6 +12,7 @@ interface LRUOptions<K, V> {
   /** Byte cap for stored values. Defaults to the adapter's 50 MiB limit. */
   maxSizeBytes?: number;
   ttlMs?: number;
+  /** Set to zero for owner-scoped caches that expire on access without a timer. */
   cleanupIntervalMs?: number;
   /** Called whenever an entry leaves the cache, including delete/clear/expiry. */
   onEvict?: LRUCacheOptions["onEvict"];
@@ -40,7 +41,7 @@ export class LRUCache<K, V> {
     this.ttlMs = options.ttlMs;
     this.cleanupIntervalMs = options.cleanupIntervalMs ?? DEFAULT_CLEANUP_INTERVAL_MS;
 
-    if (this.ttlMs && this.ttlMs > 0) {
+    if (this.ttlMs && this.ttlMs > 0 && this.cleanupIntervalMs > 0) {
       this.startPeriodicCleanup();
     }
   }

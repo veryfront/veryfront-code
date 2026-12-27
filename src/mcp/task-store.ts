@@ -1,4 +1,8 @@
-/** Public API contract for task. */
+/**
+ * Public API contract for task.
+ *
+ * @beta
+ */
 export interface Task {
   taskId: string;
   status: "working" | "input_required" | "completed" | "failed" | "cancelled";
@@ -16,7 +20,11 @@ const DEFAULT_POLL_INTERVAL = 2000;
 const SWEEP_INTERVAL_MS = 30_000;
 const MAX_TASKS = 1000;
 
-/** Implement task store. */
+/**
+ * Implement task store.
+ *
+ * @beta
+ */
 export class TaskStore {
   private tasks = new Map<string, Task>();
   private results = new Map<string, unknown>();

@@ -3049,6 +3049,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
   async function run(
     asks: { approval?: true; agentApproval?: true },
     answerStart?: (body: { attempt_id: string }) => Response,
+    observeModel?: (prompt: string) => void,
   ): Promise<string[]> {
     const events: string[] = [];
     const f = trustedFixture(
@@ -3098,6 +3099,7 @@ describe("confirmed starts of approved calls in broker runs", () => {
       }) as typeof fetch,
     });
     await drainTrustedFixture(f);
+    observeModel?.(JSON.stringify(f.model.calls.at(-1)?.prompt));
     return events;
   }
   const confirmed = ({ attempt_id }: { attempt_id: string }) => Response.json({ attempt_id });
@@ -3120,6 +3122,22 @@ describe("confirmed starts of approved calls in broker runs", () => {
       });
       it(`does not run a project tool that another attempt started (${name})`, async () => {
         assertEquals(await run(asks, alreadyStarted), ["approval 1", "start of 1"]);
+      });
+    }
+    for (const [name, asks] of routes) {
+      it(`tells the model a refused approved call may already have run (${name})`, async () => {
+        let prompt = "";
+        assertEquals(await run(asks, alreadyStarted, (value) => prompt = value), [
+          "approval 1",
+          "start of 1",
+        ]);
+        assert(
+          prompt.includes("call was not started, because its start was not confirmed."),
+          prompt,
+        );
+        assert(prompt.includes("It may already have run."), prompt);
+        assert(!prompt.includes("approval_already_started"), prompt);
+        assert(!prompt.includes("synthetic-private-approval-token"), prompt);
       });
     }
     // The tool asks once the call reached its executor, and may decide per call not to ask at all.
