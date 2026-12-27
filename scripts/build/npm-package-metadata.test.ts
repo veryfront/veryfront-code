@@ -1,4 +1,5 @@
 import { firstPartyVersions } from "../../src/extensions/first-party-versions.ts";
+import { compactNpmIndentation } from "./npm-indentation.ts";
 import { prunePrivateDeclarations } from "./npm-declarations.ts";
 import { normalizeBrowserModule } from "./browser-package.ts";
 import { assertRejects, assertThrows } from "#std/assert";
@@ -31,6 +32,45 @@ import {
 } from "./npm-extension-package-metadata.ts";
 
 const repoRoot = new URL("../../", import.meta.url);
+
+it("root npm output drops indentation only between tokens", async () => {
+  await withTempDir(async (root) => {
+    const dir = `${root}/esm/src`;
+    await Deno.mkdir(dir, { recursive: true });
+    const runtime = [
+      '"use client";',
+      "export function render(name) {",
+      "    /* Note:",
+      "       preserve this layout. */",
+      "    const text = `first",
+      "    second ${name}",
+      "    third`;",
+      '    return text + "line\\',
+      '    continuation";',
+      "}",
+    ];
+    const types = [
+      '/// <reference path="./ambient.d.ts" />',
+      "export interface Options {",
+      "    /** Render mode */",
+      "    mode: `first",
+      "    second`;",
+      "}",
+    ];
+    const js = `${dir}/index.js`;
+    const dts = `${dir}/index.d.ts`;
+    const copied = `${dir}/client.ts`;
+    await Deno.writeTextFile(js, runtime.join("\n"));
+    await Deno.writeTextFile(dts, types.join("\r\n"));
+    await Deno.writeTextFile(copied, "    export {};");
+    compactNpmIndentation(`${root}/esm`);
+    for (const index of [2, 4, 7]) runtime[index] = runtime[index].trimStart();
+    for (const index of [2, 3]) types[index] = types[index].trimStart();
+    assertEquals(await Deno.readTextFile(js), runtime.join("\n"));
+    assertEquals(await Deno.readTextFile(dts), types.join("\r\n"));
+    assertEquals(await Deno.readTextFile(copied), "    export {};");
+  });
+});
 
 describe("root npm declarations", () => {
   it("fails before pruning when a public declaration is missing", async () => {
