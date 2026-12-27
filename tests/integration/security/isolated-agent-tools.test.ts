@@ -41,7 +41,7 @@ import {
 } from "#veryfront/security/sandbox/worker-pool.ts";
 import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { discoverAll, type DiscoveryResult } from "#veryfront/discovery";
-import { discoverTasks } from "#veryfront/task/discovery.ts";
+import { discoverEvals } from "#veryfront/eval/discovery.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -147,6 +147,7 @@ const PROJECT_FILES: Record<string, string> = {
     `async () => "decided"`,
     `approval: () => "not-required",`,
   ),
+  "evals/check.ts": "globalThis.__vfProjectCodeRan = true; export default {};",
   "tasks/nightly.ts": `globalThis.__vfProjectCodeRan = true; export default {};`,
 };
 
@@ -364,7 +365,7 @@ describe("agent tools in the project worker", () => {
       prepareHostedConfigContext: undefined,
     });
     assertEquals([agents.has("assistant"), tasks.size], [true, 0]);
-    const { errors } = await discoverTasks({
+    const { errors } = await discoverEvals({
       projectDir: PROJECT_DIR,
       adapter: createSharedServerContext().adapter,
       allowHostProjectCodeExecution: true,

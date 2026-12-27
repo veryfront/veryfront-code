@@ -261,11 +261,8 @@ function selectedTools(agent: Agent): Map<string, Tool> {
   }
   const tools = new Map<string, Tool>();
   for (const [name, value] of Object.entries(selection || {})) {
-    const tool = typeof value === "object"
-      ? value
-      : value
-      ? resolveVisibleRegistryTool(name, agent.id)
-      : undefined;
+    const byName = value === true ? resolveVisibleRegistryTool(name, agent.id) : undefined;
+    const tool = typeof value === "object" ? value : byName;
     if (tool) tools.set(name, tool);
   }
   return tools;
