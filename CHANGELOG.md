@@ -6,6 +6,18 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Conditional branch source checks
+
+Branch agent startup revalidates unchanged source snapshots instead of listing
+all files at every setup boundary. Each credential still obtains its own listing,
+and source changes still trigger the existing consistency checks.
+
+`ListFilesOptions.sourceRevision` is optional. Existing callers need no changes.
+
+Affected exports
+
+- `src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed`
+
 ### Breaking: Internal import paths and names left the package
 
 The package now exports only what we support for your code. If TypeScript or your
