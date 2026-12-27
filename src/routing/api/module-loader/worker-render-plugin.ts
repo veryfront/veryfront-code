@@ -47,7 +47,7 @@ import { resolveFrameworkSourcePath } from "#veryfront/platform/compat/framework
 import {
   FRAMEWORK_CONFIG_KEY,
   FRAMEWORK_CONFIG_SOURCE,
-  GENERATED_FRAMEWORK_SOURCES,
+  generatedFrameworkSource,
   renderedFrameworkKey,
   resolveFrameworkImport,
 } from "./worker-render-framework-imports.ts";
@@ -508,7 +508,7 @@ export function createWorkerRenderPlugin(
         if (args.path === FRAMEWORK_CONFIG_KEY) {
           return { contents: FRAMEWORK_CONFIG_SOURCE, loader: "json" };
         }
-        const generated = GENERATED_FRAMEWORK_SOURCES.get(args.path);
+        const generated = generatedFrameworkSource(args.path);
         if (generated !== undefined) return { contents: generated, loader: "js" };
         const found = await resolveFrameworkSourcePath(args.path, {
           includeIndexFallback: false,

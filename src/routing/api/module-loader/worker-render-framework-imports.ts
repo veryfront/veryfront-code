@@ -11,6 +11,7 @@
 import denoConfig from "#deno-config" with { type: "json" };
 import * as pathHelper from "#veryfront/compat/path";
 import { isSafeFrameworkSourceKey } from "#veryfront/platform/compat/framework-source-resolver.ts";
+import { getEnvironment } from "#veryfront/platform/environment.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 
 const frameworkImports: Readonly<Record<string, string>> = denoConfig.imports;
@@ -48,7 +49,7 @@ function sourceKeyOf(target: string): string {
 }
 
 /** Key of the module a page's `veryfront` import binds. */
-export const PAGE_ROOT_KEY = "#page-root";
+const PAGE_ROOT_KEY = "#page-root";
 const WITHHELD_EXPORTS_KEY = "#withheld-exports";
 
 /**
@@ -56,7 +57,7 @@ const WITHHELD_EXPORTS_KEY = "#withheld-exports";
  * `getEnv` would answer wrongly. A name two `export *` provide is ambiguous,
  * and importing it fails the build.
  */
-export const GENERATED_FRAMEWORK_SOURCES: ReadonlyMap<string, string> = new Map([
+const PAGE_ROOT_SOURCES: ReadonlyMap<string, string> = new Map([
   [PAGE_ROOT_KEY, `export * from "./index.client";\nexport * from "${WITHHELD_EXPORTS_KEY}";`],
   [WITHHELD_EXPORTS_KEY, "export const getEnv = undefined;"],
 ]);
@@ -96,9 +97,24 @@ export const FRAMEWORK_CONFIG_KEY = "#deno-config";
 /** What of its configuration the framework's page modules read, as on the host. */
 export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION });
 
+/**
+ * The source of a module that is not read from the framework: the page's root
+ * import, and one whose answer depends on the server process. The worker cannot read the server's environment, so it is given the server's
+ * answer; a production page would otherwise render its development view.
+ */
+export function generatedFrameworkSource(key: string): string | undefined {
+  if (key !== "platform/environment") return PAGE_ROOT_SOURCES.get(key);
+  const environment = getEnvironment();
+  return `export const getEnvironment = () => ${JSON.stringify(environment)};
+export const isDevelopment = () => ${environment === "development"};
+export const isProduction = () => ${environment === "production"};
+export const isTest = () => ${environment === "test"};
+`;
+}
+
 /** Resolve an import made by bundled framework source to a framework key. */
 export function resolveFrameworkImport(specifier: string, importerKey: string): string | null {
-  if (specifier === FRAMEWORK_CONFIG_KEY || GENERATED_FRAMEWORK_SOURCES.has(specifier)) {
+  if (specifier === FRAMEWORK_CONFIG_KEY || PAGE_ROOT_SOURCES.has(specifier)) {
     return specifier;
   }
   let key: string;

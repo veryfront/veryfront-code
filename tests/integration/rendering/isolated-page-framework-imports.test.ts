@@ -12,7 +12,10 @@ import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  __resetPoolForTests,
+  isSSRIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { MAX_WORKER_MODULE_SOURCE_BYTES } from "#veryfront/security/sandbox/worker-types.ts";
 import { denoAdapter } from "#veryfront/platform/adapters/deno.ts";
 import { prepareRenderModule } from "#veryfront/routing/api/module-loader/loader.ts";
@@ -39,16 +42,19 @@ async function inProject(
   });
 }
 
-function setIsolation(on: boolean): void {
+async function setIsolation(on: boolean): Promise<void> {
   for (const flag of ISOLATION_FLAGS) {
     if (on) Deno.env.set(flag, "1");
     else Deno.env.delete(flag);
   }
+  // The flags are read once per pool.
+  await __resetPoolForTests();
+  assertEquals(isSSRIsolationEnabled(), on);
 }
 
 /** The markup inside the page's `main`, rendered on the host or in the worker. */
 async function renderMain(projectDir: string, isolated: boolean): Promise<string> {
-  setIsolation(isolated);
+  await setIsolation(isolated);
   const url = new URL("http://localhost/");
   const renderer = await createRenderer({ projectDir, mode: "production" });
   const { html } = await runWithExactSourceIntegrationPolicy(
@@ -79,10 +85,7 @@ async function assertSameAsHost(files: Record<string, string>): Promise<string> 
 describe("framework imports of pages rendered in the project worker", () => {
   beforeEach(() => __resetPoolForTests());
 
-  afterEach(async () => {
-    setIsolation(false);
-    await __resetPoolForTests();
-  });
+  afterEach(() => setIsolation(false));
 
   it("renders a chat page as the host does", async () => {
     const main = await assertSameAsHost({
@@ -94,6 +97,30 @@ export default function Page() {
 `,
     });
     assertStringIncludes(main, "Ask anything");
+  });
+
+  it("shows readers of a production page no tool input or error", async () => {
+    const previous = Deno.env.get("NODE_ENV");
+    Deno.env.set("NODE_ENV", "production");
+    try {
+      const main = await assertSameAsHost({
+        "pages/index.tsx": `import { Chat, ToolCall } from "veryfront/chat";
+const tool = {
+  type: "tool-search", toolCallId: "1", toolName: "search", state: "output-error",
+  input: { query: "input-value" }, errorText: "error-value",
+};
+const messages = [{ id: "m1", role: "assistant", parts: [tool] }];
+export default function Page() {
+  return <main><ToolCall tool={tool} /><Chat messages={messages} /></main>;
+}
+`,
+      });
+      assertStringIncludes(main, "Search failed");
+      assertEquals(main.includes("input-value") || main.includes("error-value"), false, main);
+    } finally {
+      if (previous === undefined) Deno.env.delete("NODE_ENV");
+      else Deno.env.set("NODE_ENV", previous);
+    }
   });
 
   it("shares a component's context between a layout and its page", async () => {
@@ -142,7 +169,7 @@ export default function Page() {
 }
 `,
     }, async (projectDir) => {
-      setIsolation(true);
+      await setIsolation(true);
       const url = new URL("http://localhost/");
       const renderer = await createRenderer({ projectDir, mode: "production" });
       const { html } = await runWithExactSourceIntegrationPolicy(
@@ -174,7 +201,7 @@ export default function Page() {
 }
 `,
     }, async (projectDir) => {
-      setIsolation(true);
+      await setIsolation(true);
       const { module } = await prepareRenderModule({
         projectDir,
         modulePath: join(projectDir, "pages/index.tsx"),
@@ -189,7 +216,6 @@ export default function Page() {
 
   for (
     const specifier of [
-      "veryfront",
       "veryfront/agent",
       "veryfront/platform/env",
       "veryfront/server",

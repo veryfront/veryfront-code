@@ -12,7 +12,7 @@ import {
 /** Page prop carrying each layout's data props, innermost layout first. */
 export const ISOLATED_LAYOUT_PROPS_KEY = "__veryfrontIsolatedLayoutProps";
 
-/** Page prop set when the innermost layout is the route's `loading` component. */
+/** Page prop set when the last wrapper is the route's `loading` component. */
 export const ISOLATED_LOADING_KEY = "__veryfrontIsolatedLoading";
 
 /**
@@ -28,9 +28,9 @@ export const ISOLATED_ERROR_KEY = "__veryfrontIsolatedError";
  * is the same object for the layout that provides it and the page that reads
  * it. Each module's component is chosen as on the host (`default`, else the
  * first renderable named export; see `selectComponentExport`). The default
- * export renders the page wrapped in its layouts (innermost first), the first
- * of which can be the fallback of a Suspense boundary; it renders no markup of
- * its own. Specifiers are relative to the page's directory.
+ * export renders the page wrapped in its layouts (innermost first), and all of
+ * that in a Suspense boundary when the last one is the route's `loading`
+ * component; it renders no markup of its own. Specifiers are relative to the page's directory.
  */
 export function createIsolatedPageEntrySource(
   pageSpecifier: string,
@@ -73,11 +73,14 @@ export default function VeryfrontIsolatedPage(props) {
     else pageProps.err = shown;
   }
   let element = createElement(Page, pageProps);
-  if (loading) element = createElement(Suspense, { fallback: createElement(layouts[0], {}) }, element);
-  for (let index = loading ? 1 : 0; index < layouts.length; index++) {
+  const Loading = loading ? layouts.at(-1) : undefined;
+  const count = Loading ? layouts.length - 1 : layouts.length;
+  for (let index = 0; index < count; index++) {
     element = createElement(layouts[index], layoutProps[index] ?? {}, element);
   }
-  return element;
+  return Loading
+    ? createElement(Suspense, { fallback: createElement(Loading, {}) }, element)
+    : element;
 }
 `;
 }

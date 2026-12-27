@@ -6,12 +6,15 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/rendering/isolated-app-router
  */
 
-import { assertEquals, assertRejects, assertStringIncludes } from "#veryfront/testing/assert.ts";
-import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
 import { runWithExactSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
-import { __resetPoolForTests } from "#veryfront/security/sandbox/worker-pool.ts";
+import {
+  __resetPoolForTests,
+  isSSRIsolationEnabled,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import { createRenderer } from "../../../src/rendering/index.ts";
 import { resolveSSRFailure } from "../../../src/rendering/ssr-outcome.ts";
 import { withTestContext } from "../../_helpers/context.ts";
@@ -37,11 +40,14 @@ const REALM = `const realm = (() => {
 })();
 `;
 
-function setIsolation(on: boolean): void {
+async function setIsolation(on: boolean): Promise<void> {
   for (const flag of ISOLATION_FLAGS) {
     if (on) Deno.env.set(flag, "1");
     else Deno.env.delete(flag);
   }
+  // The flags are read once per pool.
+  await __resetPoolForTests();
+  assertEquals(isSSRIsolationEnabled(), on);
 }
 
 async function inProject(
@@ -58,7 +64,7 @@ async function inProject(
 }
 
 async function render(projectDir: string, slug: string, isolated: boolean): Promise<string> {
-  setIsolation(isolated);
+  await setIsolation(isolated);
   const url = new URL(`http://localhost/${slug}`);
   const renderer = await createRenderer({ projectDir, mode: "production" });
   const { html } = await runWithExactSourceIntegrationPolicy(
@@ -90,12 +96,7 @@ async function thrownBy(projectDir: string, slug: string, isolated: boolean): Pr
 }
 
 describe("App Router pages rendered in the project worker", () => {
-  beforeEach(() => __resetPoolForTests());
-
-  afterEach(async () => {
-    setIsolation(false);
-    await __resetPoolForTests();
-  });
+  afterEach(() => setIsolation(false));
 
   it("renders a page in its nested layouts as the host does", async () => {
     await inProject({
@@ -142,20 +143,45 @@ export default function Loading() { return <p>Loading</p>; }
     });
   });
 
-  it("shows the nearest loading component where the page suspends", async () => {
+  it("streams a page that suspends inside its loading boundary as the host does", async () => {
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
       "app/loading.tsx": `export default function Loading() { return <p>Outer</p>; }`,
       "app/slow/loading.tsx": `export default function Loading() { return <p>Inner</p>; }`,
       "app/slow/page.tsx": `import { use } from "react";
-const later = new Promise((resolve) => setTimeout(() => resolve("Ready"), 50));
-export default function Page() { return <p>{use(later)}</p>; }
+let later;
+export default function Page() {
+  later ??= new Promise((resolve) => setTimeout(() => resolve("Ready"), 50));
+  return <p>{use(later)}</p>;
+}
 `,
     }, async (projectDir) => {
       const host = await render(projectDir, "slow", false);
       const isolated = await render(projectDir, "slow", true);
-      assertEquals(mainOf(isolated), mainOf(host));
-      assertStringIncludes(isolated, "Ready");
+      assertEquals(isolated, host);
+      assertStringIncludes(mainOf(isolated), "Ready");
+    });
+  });
+
+  it("shows the nearest loading component where the page throws while loading", async () => {
+    const layout =
+      `export default function Layout({ children }) { return <main>{children}</main>; }`;
+    await inProject({
+      "app/layout.tsx": layout,
+      "app/loading.tsx": `export default function Loading() { return <p>Outer</p>; }`,
+      "app/slow/loading.tsx": `export default function Loading() { return <p>Inner</p>; }`,
+      "app/slow/page.tsx": `import { use } from "react";
+let later;
+export default function Page() {
+  later ??= new Promise((_, reject) => setTimeout(() => reject(new Error("late")), 50));
+  return <p>{use(later)}</p>;
+}
+`,
+    }, async (projectDir) => {
+      const host = await render(projectDir, "slow", false);
+      const isolated = await render(projectDir, "slow", true);
+      assertEquals(isolated, host);
+      assertStringIncludes(isolated, "Inner");
       assertEquals(isolated.includes("Outer"), false);
     });
   });

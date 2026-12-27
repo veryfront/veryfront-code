@@ -37,3 +37,28 @@ Deno.test("React worker renderer publishes one react-dom that cannot be replaced
   assertEquals(typeof published?.value.createPortal, "function");
   assertEquals([published?.writable, published?.configurable], [false, false]);
 });
+
+Deno.test("React worker renderer answers a thrown control result as output", async () => {
+  const renderer = createIsolatedSsrRenderer();
+  const render = async (thrown: unknown) => {
+    const element = renderer.createElement(() => {
+      throw thrown;
+    }, {});
+    return await new Response(await renderer.renderToReadableStream(element)).text();
+  };
+  const redirect = Object.defineProperty(
+    { redirect: { destination: "/next?token=1", permanent: false } },
+    Symbol.for("veryfront.dataControlResult"),
+    { value: true },
+  );
+  const answer =
+    '<!--veryfront-control-result-->{"redirect":{"destination":"/next?token=1","permanent":false}}';
+  assertEquals(await render(redirect), answer);
+  assertEquals(await render(new Error("wrapped", { cause: redirect })), answer);
+
+  const failure = new Error("page failed");
+  assertEquals(await render(failure).catch((error) => error), failure);
+  // The mark counts, not the shape.
+  const lookalike = { notFound: true };
+  assertEquals(await render(lookalike).catch((error) => error), lookalike);
+});

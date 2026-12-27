@@ -75,7 +75,6 @@ describe("isolated render readiness census", () => {
       isolatedRenderBlockers: [
         "frontmatter layouts",
         "MDX layouts",
-        "App Router pages",
         REACT_18,
         "client page islands",
       ],
@@ -84,9 +83,10 @@ describe("isolated render readiness census", () => {
 
   it("keeps the features found before a check that fails", async () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
+      nestedLayouts: [{ kind: "mdx", path: "app/layout.mdx" }] as unknown as LayoutItem[],
       hasClientPageIsland: () => Promise.reject(new Error("unreadable layout")),
     }));
-    assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["App Router pages"]);
+    assertEquals(logged[0]?.context?.isolatedRenderBlockers, ["MDX layouts"]);
   });
 
   it("notes a supported page as ready", async () => {
@@ -132,7 +132,6 @@ describe("the first isolated render blocker", () => {
     ["MDX layouts", "pages/index.tsx", {
       nestedLayouts: [{ kind: "mdx", path: "pages/layout.mdx" }] as unknown as LayoutItem[],
     }],
-    ["App Router pages", "app/page.tsx", {}],
     [REACT_18, "pages/index.tsx", {
       options: {
         dependencyPinningCacheKey: "on:1",
@@ -199,7 +198,7 @@ describe("the first isolated render blocker", () => {
 
   it("stops at the first feature, without running the later checks", async () => {
     let planned = 0;
-    await firstIsolatedRenderBlocker(input("app/page.tsx", {
+    await firstIsolatedRenderBlocker(input("app/page.mdx", {
       hasClientPageIsland: () => {
         planned++;
         return Promise.resolve(false);

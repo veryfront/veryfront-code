@@ -177,10 +177,10 @@ export function renderPageInProjectWorker(
       adapter: input.adapter,
       config: input.config,
     }));
-    // The layouts arrive outermost first; they wrap the page innermost first,
-    // around the fallback of its Suspense boundary.
+    // The layouts arrive outermost first; they wrap the page innermost first.
+    // The loading component is the fallback around all of them.
     const layoutPaths = [...input.nestedLayouts].reverse().map((layout) => layout.componentPath!);
-    const wrapperPaths = loadingPath ? [loadingPath, ...layoutPaths] : layoutPaths;
+    const wrapperPaths = loadingPath ? [...layoutPaths, loadingPath] : layoutPaths;
     // One module holds the page and its layouts, so modules they share
     // (a context a layout provides and the page reads) exist once.
     const build = async (modulePath: string): Promise<PreparedRenderModule> => {

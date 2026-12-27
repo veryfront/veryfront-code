@@ -64,7 +64,7 @@ export async function ensureIsolatedSsrRendererProvider(): Promise<void> {
  */
 export function unsupportedImportRefusal(error: unknown): Error | undefined {
   const message = error instanceof Error ? error.message : String(error);
-  // The bundler's error for a name `GENERATED_FRAMEWORK_SOURCES` withholds.
+  // The bundler's error for a name the page's `veryfront` import withholds.
   if (message.includes('Ambiguous import "getEnv"')) {
     return isolatedRenderUnsupported('the import "getEnv" of "veryfront"');
   }
