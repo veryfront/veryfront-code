@@ -1,6 +1,7 @@
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { isSamePlatformToolName } from "./platform-tool-renames.ts";
 import type { ToolDefinition } from "./types.ts";
 
 const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
@@ -40,7 +41,9 @@ export function readRegisteredMcpServer(value: unknown): ToolDefinition["registe
 }
 
 // Only the dispatch that waited on this request can carry its correlation to the API.
-// The API verifies the stored decision, registration and arguments before consuming it.
+// The API verifies the stored decision and arguments, and any registration, before consuming it.
+// A call made inside the approved tool carries it only when both have the same name, and then
+// the arguments must still be the approved ones.
 const approvals = createPrivateWeakStore<
   object,
   { name: string; toolCallId: string; occurrenceId: string }
@@ -73,10 +76,10 @@ export function registeredToolCall(name: string): RegisteredToolCall | undefined
   const dispatch = getCurrentToolCallOccurrenceIdentity();
   if (dispatch) {
     const approval = approvals.get(dispatch);
-    return approval?.name === name
+    return approval && isSamePlatformToolName(approval.name, name)
       ? { tool_call_id: approval.toolCallId, occurrence_id: approval.occurrenceId }
       : undefined;
   }
   const broker = brokerCall.getStore();
-  return broker?.name === name ? broker.call : undefined;
+  return broker && isSamePlatformToolName(broker.name, name) ? broker.call : undefined;
 }
