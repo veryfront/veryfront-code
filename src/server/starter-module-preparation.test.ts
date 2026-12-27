@@ -4,8 +4,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { loadTemplateFromDirectory } from "#veryfront/templates/loader.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
+import { __runWithOutboundFetchTransportForTests } from "#veryfront/security/http/outbound-fetch.ts";
 import { transformToESM } from "#veryfront/transforms/pipeline/index.ts";
 import { frameworkFileCache } from "#veryfront/transforms/pipeline/stages/ssr-vf-modules/constants.ts";
+import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import {
   getStarterPreparations,
   prepareStarterModules,
@@ -13,9 +15,6 @@ import {
   STARTER_PACKAGES,
 } from "./starter-module-preparation.ts";
 
-const hangingAdapter = {
-  fs: { readFile: () => new Promise<string>(() => {}) },
-} as unknown as RuntimeAdapter;
 const config = {} as VeryfrontConfig;
 
 describe("server/starter-module-preparation", () => {
@@ -52,7 +51,7 @@ describe("server/starter-module-preparation", () => {
     } as unknown as RuntimeAdapter;
     // The unit suite has no network, so the packages after the framework step
     // cannot download. The framework modules are compiled by then.
-    await prepareStarterModules({ projectDir, adapter, config });
+    await prepareStarterModules({ projectDir, config });
     const compiled = frameworkFileCache.size;
     assert(compiled > 0);
 
@@ -68,23 +67,36 @@ describe("server/starter-module-preparation", () => {
     assertEquals(frameworkFileCache.size, compiled);
   });
 
-  it("gives up at the time limit instead of holding back the server", async () => {
-    assertEquals(
-      await prepareStarterModules({
-        projectDir: "/srv/app",
-        adapter: hangingAdapter,
-        config,
-        timeoutMs: 5,
-      }),
-      false,
-    );
+  it("gives up at the time limit when package downloads never answer", async () => {
+    let requests = 0;
+    // Ignores its abort signal too, so only the time limit can end the wait.
+    const hang = () => {
+      requests++;
+      return new Promise<Response>(() => {});
+    };
+    // Empty, so a package another test downloaded cannot answer instead.
+    const cacheDir = await Deno.makeTempDir({ prefix: "veryfront-starter-modules-" });
+    await __runWithOutboundFetchTransportForTests(
+      { fetch: hang, pinnedFetch: hang },
+      async () => {
+        const startedAt = performance.now();
+        assertEquals(
+          await runWithCacheDir(
+            cacheDir,
+            () => prepareStarterModules({ projectDir: "/srv/app", config, timeoutMs: 3_000 }),
+          ),
+          false,
+        );
+        assert(requests > 0, "preparation must have reached the downloads");
+        assert(performance.now() - startedAt < 5_000);
+      },
+    ).finally(() => Deno.remove(cacheDir, { recursive: true }));
   });
 
   it("stops when the server shuts down", async () => {
     const controller = new AbortController();
     const prepared = prepareStarterModules({
       projectDir: "/srv/app",
-      adapter: hangingAdapter,
       config,
       signal: controller.signal,
     });

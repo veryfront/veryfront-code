@@ -12,9 +12,8 @@
  * keeps getting its own.
  */
 
-import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { loadImportMap } from "#veryfront/modules/import-map/loader.ts";
+import { buildConfiguredImportMap } from "#veryfront/modules/import-map/loader.ts";
 import { transformToESM } from "#veryfront/transforms/pipeline/index.ts";
 import { hashDependencyPins } from "#veryfront/transforms/esm/dependency-snapshot.ts";
 import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
@@ -45,8 +44,7 @@ const PREPARATION_ID = "veryfront-starter-modules";
 export interface StarterModulePreparationInput {
   /** Directory hosted requests render from; it scopes compiled framework files. */
   projectDir: string;
-  /** Adapter for the server's own disk, not for a project's files. */
-  adapter: RuntimeAdapter;
+  /** The server's own configuration, not a project's. */
   config: VeryfrontConfig;
   /** Stops preparation when the server shuts down. */
   signal?: AbortSignal;
@@ -90,7 +88,7 @@ async function compileStarterModules(
   input: StarterModulePreparationInput,
   abortSignal: AbortSignal,
 ): Promise<void> {
-  const importMap = await loadImportMap(input.projectDir, input.adapter, input.config);
+  const importMap = buildConfiguredImportMap(input.config);
   for (const [index, { source, pinning }] of getStarterPreparations().entries()) {
     abortSignal.throwIfAborted();
     await transformToESM(

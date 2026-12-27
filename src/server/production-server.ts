@@ -557,7 +557,6 @@ export function startProductionServerWithDependencies(
           bootstrap.config.fs?.veryfront?.proxyMode === true && !localCliProxyMode
             ? dependencies.prepareStarterModules?.({
               projectDir,
-              adapter: baseAdapter,
               config: bootstrap.config,
               signal: preparationStop.signal,
             })
