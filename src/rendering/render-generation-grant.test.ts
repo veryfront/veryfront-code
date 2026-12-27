@@ -1020,6 +1020,66 @@ describe("renderer generation grant consumption", () => {
     }
   });
 
+  for (const timing of ["before drain", "during drain"]) {
+    it(`stops on exit ${timing} even when source cancellation stalls`, async () => {
+      const { input, events, fixture } = await preparedFixture(1);
+      using time = new FakeTime(fixture.now * 1000);
+      const cancelled = Promise.withResolvers<void>();
+      const stopped = Promise.withResolvers<void>();
+      let reportExit!: () => Promise<void>;
+      const dispatch = {
+        ...input.dispatch,
+        drainTimeoutMs: 10_000,
+        createExecutor: () => ({
+          ...input.dispatch.createExecutor(),
+          async start(onExit: () => Promise<void>) {
+            reportExit = onExit;
+          },
+          async render() {
+            return new Response(
+              new ReadableStream({
+                cancel() {
+                  events.push("cancel");
+                  return cancelled.promise;
+                },
+              }),
+            );
+          },
+          stop() {
+            events.push("stop");
+            return stopped.promise;
+          },
+        }),
+      };
+      const response = await renderPreparedGenerationWithGrant({ ...input, dispatch });
+      const cancelling = response.body!.cancel();
+      try {
+        const retirement = timing === "during drain"
+          ? input.pool.retire(fixture.identity)
+          : undefined;
+        await time.runMicrotasks();
+        assertEquals(events, ["prepare", "start", "cancel"]);
+        const exit = reportExit();
+        await time.runMicrotasks();
+        assertEquals(events, ["prepare", "start", "cancel", "stop"]);
+        await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "capacity");
+        stopped.resolve();
+        await Promise.all([exit, retirement]);
+        assertEquals(events, ["prepare", "start", "cancel", "stop", "release"]);
+        const replacement = await renderPreparedGenerationWithGrant(input);
+        cancelled.resolve();
+        await cancelling;
+        await assertRejects(() => renderPreparedGenerationWithGrant(input), Error, "capacity");
+        assertEquals(await replacement.text(), "rendered");
+      } finally {
+        cancelled.resolve();
+        stopped.resolve();
+        await cancelling;
+        await input.pool.close();
+      }
+    });
+  }
+
   it("interrupts pending headers and body on confirmed stop before the exit report", async () => {
     const { input, events, fixture } = await preparedFixture();
     using time = new FakeTime(fixture.now * 1000);

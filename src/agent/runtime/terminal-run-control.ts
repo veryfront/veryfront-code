@@ -1,4 +1,5 @@
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { createToolDispatchAttempt } from "#veryfront/tool/dispatch-attempt.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
 import { filterPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
@@ -294,13 +295,17 @@ class TerminalRunControl {
     try {
       await dispatch.prepare();
       let result: unknown;
+      const attempt = createToolDispatchAttempt(context);
       try {
-        result = await execute();
-      } catch {
+        result = await attempt.run(execute);
+        if (attempt.didNotStart(result)) return result;
+      } catch (error) {
+        if (attempt.didNotStart(error)) throw error;
         // The first write may have committed before its reply was lost. The
         // same authenticated call reconciles through the idempotent API kernel.
         try {
-          result = await execute();
+          const reconciliation = createToolDispatchAttempt(context);
+          result = await reconciliation.run(execute);
         } catch {
           const error = terminalOutcome(
             dispatch,

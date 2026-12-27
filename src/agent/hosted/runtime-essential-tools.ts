@@ -41,7 +41,8 @@ const SKILL_SCRIPT_TOOL_NAMES = [
   "execute_skill_script",
   "veryfront__execute_skill_script",
 ] as const;
-const EMPTY_SKILL_MANIFEST_TOOL_NAMES = [
+/** Skill tools a run with a known empty skill manifest does not get. */
+export const EMPTY_SKILL_MANIFEST_TOOL_NAMES = [
   ...SKILL_RUNTIME_TOOL_NAMES,
   ...SKILL_SCRIPT_TOOL_NAMES,
 ] as const;

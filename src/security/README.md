@@ -655,7 +655,7 @@ already admitted.
 | `src/workflow/worker/dynamic-run-entrypoint.ts`        | Workflow run process for one tenant                                     | Single-project process              | 1      |
 | `cli/commands/chat/command.ts`                         | `veryfront chat` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/eval/command.ts`                         | `veryfront eval` on a local project                                     | Trusted local execution             | 1      |
-| `cli/commands/schedule/handler.ts`                     | `veryfront schedule` on a local project                                 | Trusted local execution             | 2      |
+| `cli/commands/schedule/handler.ts`                     | `veryfront schedule` on a local project                                 | Trusted local execution             | 1      |
 | `cli/commands/schedules/handler.ts`                    | `veryfront schedules` on a local project                                | Trusted local execution             | 1      |
 | `cli/commands/task/command.ts`                         | `veryfront task` on a local project                                     | Trusted local execution             | 1      |
 | `cli/commands/webhook/handler.ts`                      | `veryfront webhook` on a local project                                  | Trusted local execution             | 2      |
