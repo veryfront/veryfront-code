@@ -22,6 +22,12 @@
  * @see docs/security.md
  */
 
+import {
+  createIncomingRequest,
+  createUpgradeId,
+  incomingRequestUrl,
+  NativeAbortController,
+} from "#veryfront/platform/adapters/runtime/node/incoming-request.ts";
 import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   getWebSocketUpgradeIdleTimeout,
@@ -335,7 +341,7 @@ export async function createHandler(
       head: Uint8Array,
     ): void => {
       let releaseSocket: (() => void) | undefined;
-      const requestAbort = new AbortController();
+      const requestAbort = new NativeAbortController();
       let requestId = "";
       let rejectWebSocketUpgrade:
         | ((requestId: string, error: Error) => boolean)
@@ -370,36 +376,21 @@ export async function createHandler(
             return;
           }
 
-          const key = request.headers["sec-websocket-key"];
-          const webSocketKey = typeof key === "string"
-            ? key
-            : Array.isArray(key)
-            ? key[0] ?? ""
-            : "";
           const upgradeRegistry = await import(
             "#veryfront/platform/adapters/runtime/node/http-server.ts"
           );
-          requestId = crypto.randomUUID();
+          requestId = createUpgradeId();
           rejectWebSocketUpgrade = upgradeRegistry.rejectWebSocketUpgrade;
           handshakeController ??= new upgradeRegistry.NodeWebSocketHandshakeController();
 
           // The application request pipeline is the authorization boundary.
-          const url = new URL(
-            request.url ?? "/",
-            `http://${request.headers.host ?? "localhost"}`,
+          const webRequest = createIncomingRequest(
+            request,
+            incomingRequestUrl(request, "localhost"),
+            "GET",
+            requestAbort.signal,
+            requestId,
           );
-          const headersRecord: Record<string, string> = {};
-          for (const [headerName, value] of Object.entries(request.headers)) {
-            if (typeof value === "string") headersRecord[headerName] = value;
-            else if (Array.isArray(value)) headersRecord[headerName] = value[0] ?? "";
-          }
-          if (webSocketKey) headersRecord["sec-websocket-key"] = webSocketKey;
-          headersRecord[upgradeRegistry.NODE_WEBSOCKET_UPGRADE_ID_HEADER] = requestId;
-          const webRequest = new Request(url.toString(), {
-            method: "GET",
-            headers: headersRecord,
-            signal: requestAbort.signal,
-          });
           recordNodeWebSocketUpgradeRequest(webRequest, requestId);
           const upgradeResponse = await (async () => {
             try {
