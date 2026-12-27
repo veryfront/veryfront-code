@@ -121,8 +121,6 @@ export function createApprovedToolStarts(
   const attemptId = randomUUID();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const calls = createPrivateMap<string, ApprovedCall>();
-  /** The call ids of approved calls that did not start yet, with the call each belongs to. */
-  const waiting = createPrivateMap<string, string>();
 
   const askToStart = async (
     { toolName, approvalIds }: ApprovedCall,
@@ -142,43 +140,34 @@ export function createApprovedToolStarts(
     if (answer !== "confirmed") refuseStart(toolName);
   };
 
-  const stopWaiting = (toolCallId: string | undefined, key: string | undefined) => {
-    if (toolCallId !== undefined && waiting.get(toolCallId) === key) waiting.delete(toolCallId);
-  };
-
   const scope: StartScope = {
     confirm: async ({ toolName, approved, gated, toolCallId, abortSignal }) => {
-      const key = getCurrentToolCallInvocation();
+      const key = getCurrentToolCallInvocation(toolCallId);
       const call = key === undefined ? undefined : calls.get(key);
       if (call) {
-        stopWaiting(toolCallId, key);
         return await (call.start ??= askToStart(call, toolCallId, abortSignal));
       }
-      // Without its identity, or while an approved call with its id waits, this may be that call.
-      if (
-        approved || (gated && key === undefined) ||
-        (toolCallId !== undefined && waiting.get(toolCallId) !== undefined)
-      ) refuseUntracked(toolName);
+      // The call runs outside its own dispatch, so an approval of it could not be found.
+      if (approved || (gated && key === undefined)) refuseUntracked(toolName);
     },
   };
   /** Forget the approvals of a call that will not start. */
-  const forget = (key: string | undefined, toolCallId: string | undefined) => {
+  const forget = (key: string | undefined) => {
     if (key === undefined || calls.get(key)?.start !== undefined) return;
     calls.delete(key);
-    stopWaiting(toolCallId, key);
   };
 
   return {
     gate: (gate) =>
       inheritAccountApprovalRules(async (request, signal) => {
         // Not the call id: a provider may reuse it, also for calls that run side by side.
-        const key = getCurrentToolCallInvocation();
+        const key = getCurrentToolCallInvocation(request.toolCallId);
         let decision: ToolApprovalDecision | undefined;
         try {
           decision = await gate(request, signal);
         } finally {
           if (decision?.approved !== true || decision.outcome !== "approved") {
-            forget(key, request.toolCallId);
+            forget(key);
           }
         }
         if (decision.approved !== true || decision.outcome !== "approved") return decision;
@@ -195,7 +184,6 @@ export function createApprovedToolStarts(
         if (!known || known.start) known = { toolName: request.toolName, approvalIds: [] };
         pushPrivateArray(known.approvalIds, approvalId);
         calls.set(key, known);
-        if (request.toolCallId !== undefined) waiting.set(request.toolCallId, key);
         return decision;
       }, gate),
     run: (operation) => currentStarts.run(scope, operation),

@@ -243,7 +243,16 @@ describe("createApprovedToolStarts", () => {
       "the whole context": (start: () => Promise<void>) => outside(start),
       "the identity of the call": (start: () => Promise<void>) => outside(() => starts.run(start)),
       "the identity, back to an outer call": (start: () => Promise<void>) =>
-        outside(() => inCall(() => starts.run(start), { id: "outer" })),
+        outside(() =>
+          inCall(() =>
+            starts.run(async () => {
+              await starts.gate(() => Promise.resolve(approval("outer")))({
+                ...REQUEST,
+                toolCallId: "outer",
+              });
+              await start();
+            }), { id: "outer" })
+        ),
     };
     for (const [name, lost] of Object.entries(lose)) {
       await inCall(() =>
@@ -262,5 +271,19 @@ describe("createApprovedToolStarts", () => {
     assertEquals(asked.length, 3);
     // Without a gate nobody could have approved the call, so it starts.
     await outside(() => confirmApprovedToolStart({ ...CALL, gated: false }));
+  });
+
+  it("does not hold an approved call that never confirms against a reused call id", async () => {
+    const asked: unknown[] = [];
+    const starts = createApprovedToolStarts((start) => {
+      asked.push(start);
+      return Promise.resolve("confirmed");
+    });
+    // Tools outside the worker are approved, but do not ask to start.
+    await inCall(() =>
+      starts.run(() => starts.gate(() => Promise.resolve(approval("a")))(REQUEST))
+    );
+    await inCall(() => starts.run(() => confirmApprovedToolStart(CALL)));
+    assertEquals(asked, []);
   });
 });
