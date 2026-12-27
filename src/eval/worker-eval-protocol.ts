@@ -164,6 +164,11 @@ function isEvalReport(value: unknown): value is EvalReport {
   return getReadReportPartsSchema().safeParse(value).success;
 }
 
+/** Memory the records of one report may take in the server, which keeps them as JSON text. */
+export const MAX_REPORT_RECORDS_LENGTH = 32 * 1024 * 1024;
+export const REPORT_TOO_LARGE =
+  "The eval's report is too large. Split its dataset into several evals";
+
 const getWorkerEvalOutcomeSchema = defineSchema((v) =>
   v.discriminatedUnion("outcome", [
     v.object({ outcome: v.literal("report"), report: v.unknown() }).strict(),

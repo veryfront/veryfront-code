@@ -58,6 +58,7 @@ import { ProjectWorker } from "#veryfront/security/sandbox/project-worker.ts";
 import { runTask } from "#veryfront/task/runner.ts";
 import { type MetricsAPI, setGlobalMetricsAPI } from "#veryfront/observability/tracing/api-shim.ts";
 import { metrics as runtimeMetrics } from "#veryfront/metrics";
+import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
 import { installMockFetch, restoreMockFetch } from "#veryfront/testing/mock-fetch.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
@@ -83,6 +84,27 @@ const PROJECT_FILES: Record<string, string> = {
       description: "Look up a city",
       inputSchema: defineSchema((v) => v.object({ country: v.string() }))(),
       execute: ({ country }) => ({ city: country === "France" ? "Paris" : "Madrid" }),
+    });
+  `,
+  "tools/ask.ts": `
+    import { agent } from "veryfront/agent";
+    import { tool } from "veryfront/tool";
+    import { defineSchema } from "veryfront/schemas";
+    const helper = agent({ id: "tool-helper", system: "Help.", skills: false });
+    export default tool({
+      id: "ask",
+      description: "Ask an agent",
+      inputSchema: defineSchema((v) => v.object({ question: v.string() }))(),
+      execute: ({ question }) => helper.generate({ input: question }),
+    });
+  `,
+  "evals/asking-tool.eval.ts": `
+    import { datasets, evalTool } from "veryfront/eval";
+    export default evalTool({
+      target: "tool:ask",
+      dataset: datasets.inline([{ id: "one", input: "France" }]),
+      input: (example) => ({ question: example.input }),
+      metrics: [],
     });
   `,
   "evals/capital.eval.ts": `
@@ -496,8 +518,31 @@ describe("eval runs in the project worker", () => {
     );
   });
 
+  it("stops at the case that makes the report too large", async () => {
+    let calls = 0;
+    const response = await run("capital", { config: { repetitions: 4 } }, {
+      createEvalAgentAdapter: () => () => {
+        calls++;
+        return Promise.resolve({ text: "a".repeat(9 * 1024 * 1024) });
+      },
+    });
+    assertEquals(response.success, false);
+    assertStringIncludes(response.error ?? "", "report is too large");
+    // The first four of eight cases pass the limit together.
+    assertEquals([calls, uploaded], [4, []]);
+  });
+
+  it("names the reason when a tool under test calls an agent", async () => {
+    const response = await run("asking-tool");
+    assertEquals(response.success, false);
+    assertStringIncludes(
+      uploaded[0]?.records[0]?.error ?? "",
+      "A tool in a project worker cannot call an agent directly",
+    );
+  });
+
   it("reads dataset files on disk only inside the project", async () => {
-    const root = await Deno.makeTempDir({ prefix: "vf-eval-dataset-" });
+    const root = await makeTempDir({ prefix: "vf-eval-dataset-" });
     try {
       const project = `${root}/project`;
       await Deno.mkdir(`${project}/data`, { recursive: true });

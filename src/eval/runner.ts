@@ -897,14 +897,17 @@ export async function runEval(
 export function runHostedEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
+  /** Sees each record as its case finishes. An error it throws ends the eval. */
+  onRecord?: (record: EvalRecord) => void,
 ): Promise<LocalEvalReport> {
-  return executeEval(definition, options, true);
+  return executeEval(definition, options, true, onRecord);
 }
 
 async function executeEval(
   definition: EvalDefinition,
   options: RunEvalOptions,
   hosted = false,
+  onRecord?: (record: EvalRecord) => void,
 ): Promise<LocalEvalReport> {
   if (!isEvalDefinition(definition)) {
     throw createEvalValidationError("runEval requires a valid eval definition");
@@ -984,6 +987,7 @@ async function executeEval(
       blocked,
     );
     throwIfEvalAborted(signal);
+    onRecord?.(record);
     records[index] = record;
     notifyEvalProgress(options, {
       type: "record-finished",

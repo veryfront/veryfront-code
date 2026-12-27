@@ -43,6 +43,7 @@ import {
   readSchemaValidationErrors,
 } from "#veryfront/schemas/validation-errors.ts";
 import type { WorkflowExecutionError } from "../executor/output-validation.ts";
+import { PendingProjectCall } from "../executor/project-callback.ts";
 
 /** The run error code of a workflow whose step calls an agent the project does not define. */
 export const AGENT_NOT_FOUND_CODE = "AGENT_NOT_FOUND";
@@ -106,11 +107,14 @@ export interface WorkflowRunControlExecuteInput {
   /**
    * The final output for a completed context. A throw fails the run, with the
    * completed context, instead of completing it. Defaults to the context minus
-   * `input`.
+   * `input`. A returned `PendingProjectCall` is awaited; any other value is used as it is.
    */
-  selectOutput?(context: WorkflowContext): unknown;
-  /** Parse and validate the selected or default final output before persistence. */
-  parseOutput?(output: unknown): unknown;
+  selectOutput?(context: WorkflowContext, signal?: AbortSignal): unknown;
+  /**
+   * Parse and validate the selected or default final output before persistence. A returned
+   * `PendingProjectCall` is awaited; any other value is used as it is.
+   */
+  parseOutput?(output: unknown, signal?: AbortSignal): unknown;
   onError?(
     run: WorkflowRun,
     error: Error,
@@ -1002,8 +1006,9 @@ export async function executeWorkflowRunControl(
     if (result.completed) {
       let output: unknown;
       try {
-        output = selectFinalOutput(input, result.context);
+        output = await selectFinalOutput(input, result.context, executionController.signal);
       } catch (selectionError) {
+        executionController.signal.throwIfAborted();
         // Fail with the completed context the selector saw, not the last
         // checkpoint, so the failed run keeps its final step outputs.
         const error = ensureError(selectionError);
@@ -1493,18 +1498,23 @@ export function toPersistedWorkflowContext(context: WorkflowContext): WorkflowCo
   return publicContext;
 }
 
-function selectFinalOutput(
+async function selectFinalOutput(
   input: WorkflowRunControlExecuteInput,
   context: WorkflowContext,
-): unknown {
+  signal: AbortSignal,
+): Promise<unknown> {
   const publicContext = toPersistedWorkflowContext(context);
   if (!input.selectOutput) {
     const output = determineOutput(publicContext);
-    input.parseOutput?.(output);
+    const checked = input.parseOutput?.(output, signal);
+    if (checked instanceof PendingProjectCall) await checked.answer;
     return output;
   }
-  const selected = input.selectOutput(publicContext);
-  return toJsonOutput(input.parseOutput ? input.parseOutput(selected) : selected);
+  const selection = input.selectOutput(publicContext, signal);
+  const selected = selection instanceof PendingProjectCall ? await selection.answer : selection;
+  if (!input.parseOutput) return toJsonOutput(selected);
+  const parsed = input.parseOutput(selected, signal);
+  return toJsonOutput(parsed instanceof PendingProjectCall ? await parsed.answer : parsed);
 }
 
 function determineOutput(context: WorkflowContext): unknown {
