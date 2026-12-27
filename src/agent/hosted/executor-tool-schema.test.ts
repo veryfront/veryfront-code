@@ -35,6 +35,7 @@ describe("executor tool schema", () => {
       ExecutorAgentError,
       "It may already have run.",
     );
+    assert(error instanceof ExecutorAgentError);
     assert(!error.message.includes("synthetic private diagnostic"));
     assertEquals(
       executorToolFailure({
