@@ -24,6 +24,8 @@ import { UNSUPPORTED_RENDER_IMPORT_PREFIX } from "#veryfront/routing/api/module-
 import { readIsolatedControlResult } from "./isolated-control-result.ts";
 import { TimeoutError, withTimeoutThrow } from "./utils/stream-utils.ts";
 
+/** How the worker reports a prepared module that failed to evaluate. */
+const MODULE_LOAD_FAILURE = "Prepared API route module import failed";
 const PREPARED_MODULE_CAPACITY_MESSAGE = "prepared-module retention capacity";
 
 /** A typed 503 naming what isolated rendering cannot serve yet. */
@@ -64,10 +66,6 @@ export async function ensureIsolatedSsrRendererProvider(): Promise<void> {
  */
 export function unsupportedImportRefusal(error: unknown): Error | undefined {
   const message = error instanceof Error ? error.message : String(error);
-  // The bundler's error for a name the page's `veryfront` import withholds.
-  if (message.includes('Ambiguous import "getEnv"')) {
-    return isolatedRenderUnsupported('the import "getEnv" of "veryfront"');
-  }
   const unsupported = message.indexOf(UNSUPPORTED_RENDER_IMPORT_PREFIX);
   if (unsupported === -1) return undefined;
   // "Isolated page rendering does not support <what> yet": name <what>.
@@ -232,6 +230,12 @@ export async function renderPreparedModuleInWorker(
   }
   throwIfAborted(signal);
   if (response.type === "error") {
+    const { message } = response.error;
+    // The module never loaded, so no component threw: a server error, which
+    // the route's error component does not present.
+    if (message.startsWith(MODULE_LOAD_FAILURE)) {
+      throw new Error(`The page failed to load${message.slice(MODULE_LOAD_FAILURE.length)}`);
+    }
     // The component threw while rendering: an application error, as on the host.
     throw new ProjectRenderError(response.error);
   }

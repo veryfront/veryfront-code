@@ -54,6 +54,16 @@ function findControlResult(thrown: unknown): ControlResult | undefined {
   return undefined;
 }
 
+/** JSON would turn a `Headers` or `Date` into something the host accepts. */
+function assertPlainData(value: unknown): void {
+  if (typeof value !== "object" || value === null) return;
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("The headers and cookies of a control result must be plain data");
+  }
+  for (const entry of Object.values(value)) assertPlainData(entry);
+}
+
 /**
  * Render, and answer a thrown `notFound()` or `redirect()` as output. Its brand
  * is a symbol, which a message to the host drops, so an error cannot carry it.
@@ -69,6 +79,7 @@ async function renderPage(
     const result = findControlResult(error);
     if (result === undefined) throw error;
     const { redirect, headers, cookies } = result;
+    assertPlainData([headers, cookies]);
     const body = new TextEncoder().encode(
       CONTROL_PREFIX + JSON.stringify({ redirect, headers, cookies }),
     );

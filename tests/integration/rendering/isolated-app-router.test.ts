@@ -6,7 +6,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/rendering/isolated-app-router
  */
 
-import { assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { mkdir, writeTextFile } from "#veryfront/compat/fs.ts";
 import { dirname, join } from "#veryfront/compat/path";
@@ -278,20 +278,85 @@ export default function Page() { throw redirect("/new"); }
     });
   });
 
-  it("refuses a page that reads the environment through the framework", async () => {
+  it("answers a control result with invalid headers or cookies as a server error", async () => {
+    const page = (metadata: string) =>
+      `import { notFound } from "veryfront";
+export default function Page() { throw notFound(${metadata}); }
+`;
     await inProject({
       "app/layout.tsx": ROOT_LAYOUT,
-      "app/page.tsx": `import { getEnv } from "veryfront";
-export default function Page() { return <p>{getEnv("GREETING")}</p>; }
+      "app/instance/page.tsx": page(`{ headers: new Headers({ "x-reason": "gone" }) }`),
+      "app/date/page.tsx": page(
+        `{ cookies: [{ name: "seen", value: "1", expires: new Date(0) }] }`,
+      ),
+      "app/owned/page.tsx": page(`{ headers: { "set-cookie": "a=1" } }`),
+    }, async (projectDir) => {
+      for (const slug of ["instance", "date", "owned"]) {
+        const failure = resolveSSRFailure(await thrownBy(projectDir, slug, true), {
+          isLocalProject: false,
+        });
+        assertEquals(failure.kind, "server-error", slug);
+      }
+    });
+  });
+
+  it("does not show the error component for a page that fails to load", async () => {
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "app/error.tsx":
+        `export default function Failed({ error }) { return <p>{error.message}</p>; }`,
+      "app/empty/page.tsx": `export const title = "No component";`,
+      "app/broken/page.tsx": `throw new Error("at load");
+export default function Page() { return null; }
 `,
     }, async (projectDir) => {
-      const answer = resolveSSRFailure(await thrownBy(projectDir, "", true), {
-        isLocalProject: false,
-      });
-      assertEquals(answer.kind, "overloaded");
+      for (const slug of ["empty", "broken"]) {
+        for (const isolated of [false, true]) {
+          const failure = resolveSSRFailure(await thrownBy(projectDir, slug, isolated), {
+            isLocalProject: false,
+          });
+          assertEquals(failure.kind, "server-error", `${slug}, isolated: ${isolated}`);
+        }
+      }
+    });
+  });
+
+  it("refuses a page that reads the environment through the framework", async () => {
+    const pages = {
+      named: `import { getEnv } from "veryfront";
+export default function Page() { return <p>{getEnv("GREETING")}</p>; }
+`,
+      namespace: `import * as framework from "veryfront";
+export default function Page() { return <p>{String(framework.getEnv?.("GREETING"))}</p>; }
+`,
+      whole: `import * as framework from "veryfront";
+export default function Page() { return <p>{Object.keys(framework).length}</p>; }
+`,
+      shared: `import { read } from "../../lib/env.ts";
+export default function Page() { return <p>{read("GREETING")}</p>; }
+`,
+    };
+    await inProject({
+      "app/layout.tsx": ROOT_LAYOUT,
+      "lib/env.ts": `export { getEnv as read, notFound } from "veryfront";`,
+      "app/unused/page.tsx": `import * as framework from "veryfront";
+import { notFound } from "../../lib/env.ts";
+export default function Page() { return <p>{typeof framework.redirect} {typeof notFound}</p>; }
+`,
+      ...Object.fromEntries(
+        Object.entries(pages).map(([slug, source]) => [`app/${slug}/page.tsx`, source]),
+      ),
+    }, async (projectDir) => {
+      for (const slug of Object.keys(pages)) {
+        const answer = resolveSSRFailure(await thrownBy(projectDir, slug, true), {
+          isLocalProject: false,
+        });
+        assert(answer.kind === "overloaded", `${slug}: ${answer.kind}`);
+        assertStringIncludes(answer.error.message, 'the import "getEnv" of "veryfront"');
+      }
       assertStringIncludes(
-        answer.kind === "overloaded" ? answer.error.message : "",
-        "getEnv",
+        await render(projectDir, "unused", true),
+        "function<!-- --> <!-- -->function",
       );
     });
   });

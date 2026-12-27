@@ -52,15 +52,30 @@ function sourceKeyOf(target: string): string {
 const PAGE_ROOT_KEY = "#page-root";
 const WITHHELD_EXPORTS_KEY = "#withheld-exports";
 
+/** What a built module contains when it uses an export a render cannot serve. */
+const WITHHELD_EXPORT_MARK = "vf-withheld-export:";
+
 /**
  * Generated modules. A render does not receive the project's environment, so
- * `getEnv` would answer wrongly. A name two `export *` provide is ambiguous,
- * and importing it fails the build.
+ * `getEnv` would answer wrongly. Its stand-in stays in the built module only
+ * when the page uses it, however it was imported; see `withheldExportOf`.
  */
 const PAGE_ROOT_SOURCES: ReadonlyMap<string, string> = new Map([
-  [PAGE_ROOT_KEY, `export * from "./index.client";\nexport * from "${WITHHELD_EXPORTS_KEY}";`],
-  [WITHHELD_EXPORTS_KEY, "export const getEnv = undefined;"],
+  [
+    PAGE_ROOT_KEY,
+    `export * from "./index.client";\nexport { getEnv } from "${WITHHELD_EXPORTS_KEY}";`,
+  ],
+  [
+    WITHHELD_EXPORTS_KEY,
+    `export function getEnv() { throw new Error("${WITHHELD_EXPORT_MARK}getEnv"); }`,
+  ],
 ]);
+
+/** The `veryfront` export a built render module uses and cannot be served. */
+export function withheldExportOf(code: string): string | undefined {
+  const mark = code.indexOf(WITHHELD_EXPORT_MARK);
+  return mark === -1 ? undefined : /^\w+/.exec(code.slice(mark + WITHHELD_EXPORT_MARK.length))?.[0];
+}
 
 const RENDERED_FRAMEWORK_KEYS: ReadonlyMap<string, string> = new Map([
   ...MAPPED_SPECIFIERS.map((specifier): [string, string] => [
@@ -99,8 +114,9 @@ export const FRAMEWORK_CONFIG_SOURCE: string = JSON.stringify({ version: VERSION
 
 /**
  * The source of a module that is not read from the framework: the page's root
- * import, and one whose answer depends on the server process. The worker cannot read the server's environment, so it is given the server's
- * answer; a production page would otherwise render its development view.
+ * import, and one whose answer depends on the server process. The worker cannot
+ * read the server's environment, so it is given the server's answer; a
+ * production page would otherwise render its development view.
  */
 export function generatedFrameworkSource(key: string): string | undefined {
   if (key !== "platform/environment") return PAGE_ROOT_SOURCES.get(key);
