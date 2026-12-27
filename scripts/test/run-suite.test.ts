@@ -112,7 +112,8 @@ describe("native filesystem watcher measurement isolation", () => {
 
 describe("worker memory accounting", () => {
   it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
-    const errorPages = "tests/integration/rendering/isolated-error-pages.test.ts";
+    const errorPages =
+      "tests/integration/rendering/isolated-error-pages.test.ts";
     const render = "tests/integration/rendering/isolated-page-render.test.ts";
     const pipeline =
       "tests/integration/rendering/pipeline-worker-isolation.test.ts";
