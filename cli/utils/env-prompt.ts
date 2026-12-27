@@ -5,7 +5,7 @@
 
 import { cliLogger as logger } from "#cli/utils";
 import { cyan, dim, green, yellow } from "#cli/ui";
-import { isInteractive as checkIsInteractive } from "veryfront/platform";
+import { isInteractive as checkIsInteractive } from "veryfront/internal/platform";
 import { isCiEnv, isDenoTestingEnv } from "veryfront/config";
 import type { EnvVarConfig } from "../../templates/index.ts";
 import { promptPassword, promptUser } from "./index.ts";

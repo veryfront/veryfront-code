@@ -310,3 +310,19 @@ it("markdown runtime agents preserve optional startup hints separately from requ
   assertEquals(runtime.config.bootstrapTools, ["read_state"]);
   assertEquals(runtime.config.optionalBootstrapTools, ["write_state"]);
 });
+
+it("markdown knowledge agents can opt out of searching first", () => {
+  const definition = parseRuntimeAgentMarkdownDefinition({
+    id: "librarian",
+    content: `---
+knowledge: true
+knowledge-search-first: false
+---
+Answer from the library.
+`,
+  });
+  const runtimeAgent = createRuntimeAgentFromMarkdownDefinition(definition);
+
+  assertEquals(definition.knowledgeSearchFirst, false);
+  assertEquals(runtimeAgent.config.knowledgeSearchFirst, false);
+});

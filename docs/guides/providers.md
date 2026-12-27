@@ -37,6 +37,19 @@ machine that is already signed in. `veryfront whoami` reports which credential
 is active. This is a separate credential from a model provider key: it selects
 the AI Gateway, it does not authenticate you to a vendor.
 
+For `veryfront serve`, set both `VERYFRONT_API_KEY` and
+`VERYFRONT_PROJECT_SLUG`. Unlike `veryfront dev`, `serve` does not load your
+stored login or local project link for gateway inference:
+
+```bash
+export VERYFRONT_API_KEY="<API_KEY>"
+export VERYFRONT_PROJECT_SLUG="<PROJECT_SLUG>"
+veryfront serve
+```
+
+A key without a project cannot use the AI Gateway. Direct provider keys do not
+need `VERYFRONT_PROJECT_SLUG`.
+
 `VERYFRONT_API_TOKEN` still works for existing setups and takes precedence when
 both variables are set.
 
@@ -299,6 +312,12 @@ export default agent({
   providerTools: ["web_search"],
 });
 ```
+
+This needs your own `OPENAI_API_KEY`. Without it, the runtime routes
+`openai/*` models through Veryfront Cloud, where the tool is not offered.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](./tools.md#web-search-and-web-fetch).
 
 This tool requires an OpenAI endpoint that implements the Responses and hosted
 web-search contracts. See the

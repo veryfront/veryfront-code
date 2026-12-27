@@ -497,6 +497,134 @@ it("capability phrase search orders all four match ranks before name tie-breakin
   );
 });
 
+it("ranks the complete namespaced action ahead of deferred extensions in both search modes", () => {
+  const actions = {
+    get_agent: "get_agent_capabilities",
+    get_run: "get_run_event",
+    get_file: "get_file_chunk",
+  };
+  for (const [action, extension] of Object.entries(actions)) {
+    const core = definition(`veryfront__${action}`, "Core reader");
+    const related = definition(`veryfront__${extension}`, "Related reader");
+    const query = action.replace("_", " ");
+    for (const authorized of [[related], [related, core]]) {
+      const input = { query, authorized, available: [core] };
+      const state = createToolExposureState();
+      const first = searchToolExposureMetadata(input).matches[0];
+      assertEquals(first?.name, core.name);
+      assertEquals(first?.status, "available");
+      assertEquals(searchToolExposure({ ...input, state }).matches.map((m) => m.name), [core.name]);
+      assertEquals(state.loadedToolNames.size, 0);
+    }
+  }
+});
+
+it("ranks action suffixes and prefixes before incidental name matches across apps", () => {
+  const authorized = [
+    definition("alpha__bulk_send_message", "Batch"),
+    definition("beta__send_message_later", "Schedule"),
+    definition("zeta__send_message", "Send now"),
+  ];
+  assertEquals(searchCatalog(authorized, "send message"), [
+    "zeta__send_message",
+    "beta__send_message_later",
+    "alpha__bulk_send_message",
+  ]);
+  assertEquals(searchCatalog(authorized, "alpha__send_message"), []);
+});
+
+it("keeps a parameter phrase from hiding a tool that names the requested capability", () => {
+  const authorized = [
+    definition("archive", "Archive an export", "Example label: list members"),
+    definition("veryfront__list_project_members", "Read the project roster"),
+  ];
+  const query = "list members";
+  const expected = ["veryfront__list_project_members", "archive"];
+  assertEquals(searchCatalog(authorized, query), expected);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+    expected,
+  );
+});
+
+it("loads a matching capability even when a visible tool mentions the phrase in a parameter", () => {
+  const state = createToolExposureState();
+  const result = searchToolExposure({
+    query: "list members",
+    available: [definition("archive", "Archive an export", "Example label: list members")],
+    authorized: [definition("veryfront__list_project_members", "Read the project roster")],
+    state,
+  });
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], ["veryfront__list_project_members"]);
+});
+
+it("ranks focused descriptions above verbose matches and rewards repeated query terms", () => {
+  const authorized = [
+    definition("a_reader", "Find messages for a team in a mailbox with optional filters by label"),
+    definition("b_reader", "Find messages by mailbox"),
+    definition("z_reader", "Mailbox messages by mailbox"),
+  ];
+  assertEquals(searchCatalog(authorized, "messages mailbox"), ["z_reader", "b_reader", "a_reader"]);
+});
+
+for (
+  const [query, visible, deferred] of [
+    [
+      "calendar event create",
+      definition("veryfront__create_event", "Make an entry in calendar"),
+      definition("gcal__create_event_with_guests", "Make an entry in calendar with guests"),
+    ],
+    [
+      "messages mailbox",
+      definition("a_reader", "Find messages by mailbox"),
+      definition("z_reader", "Find messages in any mailbox with filters"),
+    ],
+    [
+      "send message",
+      definition("veryfront__send_message_draft", "Prepare a draft"),
+      definition("slack__bulk_send_message", "Send in bulk"),
+    ],
+    [
+      "search",
+      definition("veryfront__search_docs", "Find documentation"),
+      definition("gmail__email_search", "Find email"),
+    ],
+  ] as const
+) {
+  it(`keeps an equally relevant deferred action loadable for "${query}"`, () => {
+    const input = { query, available: [visible], authorized: [deferred] };
+    const state = createToolExposureState();
+    assertEquals(searchToolExposureMetadata(input).matches.map((m) => m.name), [
+      visible.name,
+      deferred.name,
+    ]);
+    assertEquals(searchToolExposure({ ...input, state }).loadedCount, 1);
+    assertEquals([...state.loadedToolNames], [deferred.name]);
+  });
+}
+
+it("keeps a long capability description ahead of an incidental parameter match", () => {
+  const authorized = [
+    definition("archive", "Save", "Mailbox label"),
+    definition("reader", "Read a mailbox " + "with optional filters ".repeat(12)),
+    definition("draft", "Write"),
+    definition("sender", "Send"),
+    definition("deleter", "Delete"),
+  ];
+  const query = "mailbox quota";
+  assertEquals(searchCatalog(authorized, query), ["reader", "archive"]);
+  assertEquals(searchToolExposureMetadata({ query, authorized }).matches[0]?.name, "reader");
+  const result = searchToolExposure({
+    query,
+    authorized,
+    available: [authorized[1]!],
+    state: createToolExposureState(),
+  });
+  assertEquals(result.matches.map((m) => m.name), ["reader"]);
+  assertEquals(result.loadedCount, 0);
+});
+
 it("tool search normalizes ASCII case and underscores as spaces", () => {
   assertEquals(
     searchToolExposure({
@@ -561,6 +689,198 @@ it("tool search misses when a common verb is the only match in a realistic catal
       miss: true,
     },
   );
+});
+
+const chatCatalog = [
+  definition("list_project_members", "List the people who can use a project"),
+  definition("list_account_members", "List the people in this account"),
+  definition("list_account_invitations", "List pending invitations to the account"),
+  definition("invite_account_member", "Invite a person to the account"),
+  definition("get_project", "Read a project"),
+  definition("list_projects", "List the projects in the account"),
+  definition("list_files", "List the files in a project"),
+  definition("get_file", "Read one file in a project"),
+  definition("list_agents", "List the agents a project defines"),
+  definition("get_agent", "Read one agent in a project"),
+  definition("list_runs", "List the runs of a project agent"),
+  definition("get_run", "Read one agent run"),
+  definition("create_project", "Create a project in the account"),
+  definition("studio_navigate", "Navigate the studio to a page"),
+];
+
+// The same chat catalog with one account's connected apps, so the catalog is
+// larger than the selective-term minimum and the share governs again.
+const connectedCatalog = [
+  ...chatCatalog,
+  definition("gmail__list_messages", "List Gmail messages"),
+  definition("gmail__get_message", "Read one Gmail message"),
+  definition("gmail__send_message", "Send a Gmail message"),
+  definition("sheets__list_spreadsheets", "List the spreadsheets in a drive"),
+  definition("sheets__get_values", "Read values from a spreadsheet range"),
+  definition("sheets__update_values", "Write values to a spreadsheet range"),
+  definition("sheets__list_macros", "List spreadsheet macros"),
+  definition("slack__list_channels", "List Slack channels"),
+  definition("slack__post_message", "Post a Slack message"),
+  definition("drive__list_files", "List the files in a drive folder"),
+];
+
+function searchCatalog(authorized: readonly ToolDefinition[], query: string): string[] {
+  return searchToolExposure({
+    query,
+    authorized: authorized as ToolDefinition[],
+    state: createToolExposureState(),
+  }).matches.map((match) => match.name);
+}
+
+function chatSearch(query: string): string[] {
+  return searchCatalog(chatCatalog, query);
+}
+
+function connectedSearch(query: string): string[] {
+  return searchCatalog(connectedCatalog, query);
+}
+
+it("a question whose other words match nothing still finds the one tool that answers it", () => {
+  // `has` and `access` match no candidate, so they say nothing about how selective
+  // `who` is. Averaging them in put the floor below the only description that
+  // answers the question and reported the certain match as a miss.
+  assertEquals(chatSearch("who has access"), ["list_project_members"]);
+  assertEquals(chatSearch("what agents are defined"), ["list_agents"]);
+});
+
+it("function words alone do not admit an unrelated tool", () => {
+  // `studio_navigate` ("Navigate the studio to a page") matches `to` and `the`
+  // and nothing else about inviting anyone.
+  const matches = chatSearch("invite someone to the account");
+  assertEquals(matches.includes("studio_navigate"), false);
+  assertEquals(matches[0], "invite_account_member");
+});
+
+it("a common verb beside one specific noun returns the specific tool, not its siblings", () => {
+  // `list` names seven of these tools, so it does not choose between them;
+  // `projects` names one and does.
+  assertEquals(chatSearch("see the list of projects"), ["list_projects"]);
+  // `file` names the two file tools, which is the whole file capability, and the
+  // one that also matches `read` ranks first.
+  assertEquals(chatSearch("read a file"), ["get_file", "list_files"]);
+});
+
+it("function words cannot cover a capability the catalog does not carry", () => {
+  // `weather` and `email` match nothing, so the query is left with `the`, `a`, `is`
+  // and `to`, which match most of the catalog. Counting those as the full coverage
+  // the one content word asked for returned five unrelated tools for "the weather".
+  assertEquals(chatSearch("the weather"), []);
+  assertEquals(chatSearch("what is the weather"), []);
+  assertEquals(chatSearch("how to email"), []);
+  assertEquals(connectedSearch("what is the weather"), []);
+  assertEquals(connectedSearch("how to email"), []);
+});
+
+it("a noun shared by a sibling pair stays selective in a small catalog", () => {
+  // An eighth of fourteen tools is under two, so only a term matching exactly one
+  // tool was selective. `members` names two and `file` two, and one unmatched verb
+  // then defeated coverage, so every one of these queries missed.
+  assertEquals(chatSearch("manage project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  assertEquals(chatSearch("find project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  assertEquals(chatSearch("open the file"), ["list_files", "get_file"]);
+  assertEquals(connectedSearch("manage project members"), [
+    "list_project_members",
+    "list_account_members",
+  ]);
+  // The counterweights hold at both sizes: a common verb beside a capability the
+  // catalog does not carry is still a miss, and a named one still resolves.
+  assertEquals(chatSearch("list emails"), []);
+  assertEquals(connectedSearch("list emails"), []);
+  assertEquals(connectedSearch("list spreadsheet macros"), ["sheets__list_macros"]);
+});
+
+it("a pair is not selective in a catalog a pair is most of", () => {
+  // Admitting a sibling pair however small the catalog is made `loader` selective
+  // over three tools, where two hits leave one tool out and so discriminate
+  // nothing: "legacy loader" came back with the one unrelated project tool. A
+  // selective term has to leave at least as many candidates out as it admits.
+  const tinyCatalog = [
+    definition("project_loader", "Project loader"),
+    definition("skill_loader", "Canonical loader"),
+    definition("get_release", "Read one release"),
+  ];
+  assertEquals(searchCatalog(tinyCatalog, "legacy loader"), []);
+  // Both content words matched is still full coverage, and still resolves.
+  assertEquals(searchCatalog(tinyCatalog, "project loader"), ["project_loader"]);
+  // The pair governs again as soon as it is a minority of the catalog.
+  assertEquals(searchCatalog([...tinyCatalog, ...chatCatalog], "legacy loader"), [
+    "project_loader",
+    "skill_loader",
+  ]);
+});
+
+it("an inflected word finds the tool named by its stem", () => {
+  // Substring matching cannot see `invite` in "invited" or `navigate` in
+  // "navigating", so a model asking in ordinary English missed both tools.
+  assertEquals(chatSearch("who was invited").sort(), [
+    "invite_account_member",
+    "list_account_invitations",
+  ]);
+  assertEquals(chatSearch("navigating"), ["studio_navigate"]);
+  // `update_values` names the action the model asked for, so it outranks the
+  // sibling that only shares `spreadsheet` and `values`.
+  assertEquals(connectedSearch("updating spreadsheet values")[0], "sheets__update_values");
+});
+
+it("an -ied or -ies word finds its -y verb, and a short -y stem keeps its y", () => {
+  const verbCatalog = [
+    definition("send_reply", "Send a reply to a message"),
+    definition("replace_text", "Replace text in a file"),
+    definition("copy_file", "Copy a file"),
+    definition("apply_patch", "Apply a patch"),
+    definition("notify_user", "Notify a user"),
+    definition("get_policy", "Read one access policy"),
+  ];
+  // Stripping only `ed` left `repli`, `copi` and `appli`, which prefix nothing.
+  assertEquals(searchCatalog(verbCatalog, "replied"), ["send_reply"]);
+  assertEquals(searchCatalog(verbCatalog, "copies"), ["copy_file"]);
+  assertEquals(searchCatalog(verbCatalog, "applied"), ["apply_patch"]);
+  assertEquals(searchCatalog(verbCatalog, "notified"), ["notify_user"]);
+  // `repl` would also start `replace`; `reply` keeps its y and does not.
+  assertEquals(searchCatalog(verbCatalog, "replies"), ["send_reply"]);
+  assertEquals(searchCatalog(verbCatalog, "replying"), ["send_reply"]);
+  // A long -y stem drops it, so `policies` still reaches `policy`.
+  assertEquals(searchCatalog(verbCatalog, "policies"), ["get_policy"]);
+});
+
+it("a double consonant of the base word stays in the stem", () => {
+  const keyCatalog = [
+    definition("press_key", "Press a key"),
+    definition("create_presentation", "Create a presentation"),
+    definition("get_release", "Read one release"),
+  ];
+  // Undoubling `press` to `pres` also started `presentation`.
+  assertEquals(searchCatalog(keyCatalog, "pressing"), ["press_key"]);
+  assertEquals(searchCatalog(keyCatalog.slice(1), "pressing"), []);
+});
+
+it("a stem matches the start of a word, never its middle or a short stem", () => {
+  const reportCatalog = [
+    definition("export_report", "Export a report"),
+    definition("get_user", "Read one user"),
+    definition("get_release", "Read one release"),
+    definition("get_transport", "Read one transport schedule from Łódźport"),
+  ];
+  // `port` is the stem of "ported" but sits inside `export` and `report`, and a
+  // non-ASCII letter such as the `ź` of `Łódźport` is part of the word too.
+  assertEquals(searchCatalog(reportCatalog, "ported"), []);
+  // `us` is too short a stem to mean `user`.
+  assertEquals(searchCatalog(reportCatalog, "used"), []);
+  // The counterweights from term scoring hold with stems too.
+  assertEquals(chatSearch("list emails"), []);
+  assertEquals(connectedSearch("how to email"), []);
+  assertEquals(connectedSearch("the weather"), []);
 });
 
 it("veryfront__tool_search parameters are authored without root combinators", () => {
@@ -2294,4 +2614,539 @@ it("tool exposure caps eager schemas at the visible limit, keeping bootstrap too
 
   assertEquals(plan.visible.map((tool) => tool.name), ["alpha", "load_skill"]);
   assertEquals(plan.deferred, []);
+});
+
+it("loads an exact namespace group in one query without unrelated tools", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, index) => definition(`outlook__mail_${String(index).padStart(2, "0")}`, "Read mail"),
+  );
+  authorized.push(definition("outlook_extra__list", "Outlook examples"));
+  authorized.push(definition("local_mail", "Outlook mail"));
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query: "outlook__", authorized, state });
+  assertEquals(
+    result.matches.map((entry) => entry.name),
+    authorized.slice(0, 10).map((t) => t.name),
+  );
+  assertEquals(result.loadedCount, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals([...state.loadedToolNames], result.matches.map((entry) => entry.name));
+});
+
+it("group queries keep visible and deferred members and respect the schema limit", () => {
+  const available = [definition("outlook__a", "Already callable")];
+  const authorized = [definition("outlook__b", "Deferred"), definition("outlook__c", "Deferred")];
+  const result = searchToolExposure({
+    query: "outlook__",
+    available,
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => entry.name), ["outlook__a", "outlook__b"]);
+  assertEquals(result.remaining, 1);
+  assertEquals(result.notLoaded, ["outlook__c"]);
+});
+
+it("group metadata search stays bounded, authorized and does not load schemas", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, index) => definition(`slack__tool_${index}`, "Slack"),
+  );
+  const result = searchToolExposureMetadata({ query: "slack__", authorized });
+  assertEquals(result.matches.length, 10);
+  assertEquals(result.remaining, 2);
+  assertEquals(result.loadedCount, 0);
+  assertEquals(searchToolExposureMetadata({ query: "gmail__", authorized }).miss, true);
+});
+
+it("group loading never evicts a member it reports as available", () => {
+  const available = [definition("outlook__a", "Already loaded")];
+  const state = createToolExposureState(["outlook__a"]);
+  const result = searchToolExposure({
+    query: "outlook__",
+    available,
+    authorized: [definition("outlook__b", "Deferred")],
+    state,
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => entry.name), ["outlook__a"]);
+  assertEquals([...state.loadedToolNames], ["outlook__a"]);
+  assertEquals(result.remaining, 1);
+});
+
+it("group queries deduplicate available catalog members without consuming a loaded slot", () => {
+  const available = [definition("outlook__a", "Already callable")];
+  const result = searchToolExposure({
+    query: " OUTLOOK__ ",
+    available,
+    authorized: [...available, definition("outlook__b", "Deferred")],
+    state: createToolExposureState(),
+    maxLoadedTools: 1,
+  });
+  assertEquals(result.matches.map((entry) => [entry.name, entry.status]), [[
+    "outlook__a",
+    "available",
+  ], ["outlook__b", "loaded"]]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(result.remaining, 0);
+});
+
+it("repeated group queries load remaining members across model steps", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, i) => definition(`outlook__mail_${String(i).padStart(2, "0")}`, "Read mail"),
+  );
+  const state = createToolExposureState();
+  for (const limit of [undefined, 30, 11]) {
+    state.loadedToolNames.clear();
+    const first = createToolExposurePlan({
+      authorized,
+      mode: "deferred",
+      state,
+      maxVisibleTools: limit,
+    });
+    searchToolExposure({
+      query: "outlook__",
+      authorized: first.deferred,
+      available: first.visible,
+      state,
+      step: first,
+      maxLoadedTools: first.maxLoadedTools,
+    });
+    const second = createToolExposurePlan({
+      authorized,
+      mode: "deferred",
+      state,
+      maxVisibleTools: limit,
+    });
+    const result = searchToolExposure({
+      query: "outlook__",
+      // Catalog callers can include already visible definitions too.
+      authorized,
+      available: second.visible,
+      state,
+      step: second,
+      maxLoadedTools: second.maxLoadedTools,
+    });
+    assertEquals(state.loadedToolNames.size, limit === 11 ? 10 : 12);
+    assertEquals(result.remaining, limit === 11 ? 2 : 0);
+  }
+});
+
+it("unmatched namespace searches preserve integration catalog guidance", () => {
+  const authorized = [definition("veryfront__list_integrations", "Find Outlook integrations")];
+  assertEquals(
+    searchToolExposure({ query: "outlook__", authorized, state: createToolExposureState() }).matches
+      .map((m) => m.name),
+    ["veryfront__list_integrations"],
+  );
+  assertEquals(
+    searchToolExposureMetadata({ query: "outlook__", authorized }).matches.map((m) => m.name),
+    ["veryfront__list_integrations"],
+  );
+});
+
+it("ranks questions like their unpunctuated phrase for metadata and deferred tools", () => {
+  const authorized = [definition("email_replay_list_attachments", "Read attachment ids")];
+  for (
+    const query of [
+      "How can I list attachments?",
+      "How can I list attachments？？ ",
+      "list attachments?",
+    ]
+  ) {
+    const state = createToolExposureState();
+    const expected = ["email_replay_list_attachments"];
+    assertEquals(
+      searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+      expected,
+    );
+    assertEquals(
+      searchToolExposure({ query, authorized, state }).matches.map((m) => m.name),
+      expected,
+    );
+    assertEquals([...state.loadedToolNames], expected);
+  }
+});
+
+it("keeps question punctuation out of namespace routing and rejects empty questions", () => {
+  const authorized = [definition("jira_list_projects", "List projects")];
+  for (const query of ["jira__list_projects?", "?", "？？"]) {
+    const state = createToolExposureState();
+    assertEquals(searchToolExposureMetadata({ query, authorized }).matches, []);
+    assertEquals(searchToolExposure({ query, authorized, state }).matches, []);
+    assertEquals(state.loadedToolNames.size, 0);
+  }
+});
+
+it("loads a platform resource group from catalog metadata without sibling resources", () => {
+  const authorized = [
+    {
+      ...definition("veryfront__list_project_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__get_project_member", "Get member"),
+      discovery: platform("projects", "members"),
+    },
+    {
+      ...definition("veryfront__list_files", "List files"),
+      discovery: platform("projects", "files"),
+    },
+    {
+      ...definition("outlook__list_members", "List members"),
+      discovery: platform("projects", "members"),
+    },
+    definition("veryfront__unclassified", "No metadata"),
+  ];
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query: "veryfront__projects__members__", authorized, state });
+  assertEquals(result.matches.map((entry) => entry.name), [
+    "veryfront__get_project_member",
+    "veryfront__list_project_members",
+  ]);
+  assertEquals(result.remaining, 0);
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__members__", authorized }).matches.map(
+      (entry) => entry.name,
+    ),
+    result.matches.map((entry) => entry.name),
+  );
+  assertEquals(
+    searchToolExposureMetadata({ query: "veryfront__projects__missing__", authorized }).miss,
+    true,
+  );
+});
+
+it("loads title-case catalog resources through the advertised lowercase group", () => {
+  const authorized = [{
+    ...definition("veryfront__list_project_members", "List project members"),
+    discovery: platform("identity-access", "Users"),
+  }, {
+    ...definition("veryfront__get_project", "Get project"),
+    discovery: platform("projects", "Projects"),
+  }];
+  const query = "veryfront__identity-access__users__";
+  const result = searchToolExposure({ query, authorized, state: createToolExposureState() });
+  assertEquals(result.matches.map((entry) => entry.name), ["veryfront__list_project_members"]);
+  assertEquals(result.loadedCount, 1);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((entry) => entry.name),
+    ["veryfront__list_project_members"],
+  );
+});
+
+it("platform resource groups paginate through the same bounded loading path as apps", () => {
+  const authorized = Array.from(
+    { length: 12 },
+    (_, i) => ({
+      ...definition(`veryfront__member_${i}`, "Member"),
+      discovery: platform("projects", "members"),
+    }),
+  );
+  const result = searchToolExposure({
+    query: "veryfront__projects__members__",
+    authorized,
+    state: createToolExposureState(),
+  });
+  assertEquals(result.loadedCount, 10);
+  assertEquals(result.remaining, 2);
+});
+
+it("directs the model to the listed group instead of inventing a staging resource", () => {
+  const search = createToolSearchDefinition();
+  assertEquals(search.description.includes("veryfront__projects__members__"), false);
+  assert(search.description.includes("listed group prefix"));
+});
+
+it("loads an advertised app resource without sibling apps, hidden tools or local aliases", () => {
+  const names = ["outlook__get_calendar", "outlook__list_calendars"];
+  const authorized = [...names, "outlook__get_event", "gmail__get_calendar", "outlook_calendar"]
+    .map((name) => definition(name, "Calendar"));
+  authorized.push(hiddenDefinition("outlook__delete_calendar", "Hidden"));
+  const query = "outlook__#calendar";
+  const metadata = searchToolExposureMetadata({ query, authorized });
+  assertEquals(metadata.matches.map((m) => m.name), names);
+  assertEquals(metadata.loadedCount, 0);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state, maxLoadedTools: 1 });
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], names.slice(0, 1));
+  assertEquals(result.remaining, 1);
+  assertEquals(searchToolExposureMetadata({ query: "outlook__#missing", authorized }).miss, true);
+});
+
+it("loads the requested app slice in both modes and preserves exact names", () => {
+  const names = Array.from(
+    { length: 11 },
+    (_, i) => `outlook__op${String(i).padStart(2, "0")}_email`,
+  );
+  const authorized = [...names, "outlook__op04_draft"].map((name) => definition(name, "Mail"));
+  const query = "outlook__#email:op01_email..op09_email";
+  const state = createToolExposureState();
+  const expected = names.slice(1, 10);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+    expected,
+  );
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals(result.matches.map((m) => m.name), expected);
+  assertEquals(result.remaining, 0);
+  assertEquals(
+    searchToolExposureMetadata({ query: names[0]!, authorized }).matches.map((m) => m.name),
+    names.slice(0, 1),
+  );
+});
+
+it("keeps deferred app tools in the first batch when earlier names are already loaded", () => {
+  const available = Array.from({ length: 10 }, (_, i) => definition(`gmail__a${i}_draft`, "Draft"));
+  const deferred = definition("gmail__send_draft", "Send");
+  const input = { query: "gmail__#draft", available, authorized: [...available, deferred] };
+  const metadata = searchToolExposureMetadata(input);
+  assertEquals(metadata.matches[0]?.name, deferred.name);
+  assertEquals(metadata.remaining, 1);
+  const loaded = searchToolExposure({ ...input, state: createToolExposureState() });
+  assertEquals(loaded.matches[0]?.name, deferred.name);
+  assertEquals(loaded.loadedCount, 1);
+  assertEquals(loaded.remaining, 0);
+});
+
+it("loads only authorized platform range members in the requested domain and resource", () => {
+  const query = "veryfront__projects__members__#veryfront__member_1..veryfront__member_9";
+  const discovery = platform("projects", "Members");
+  const authorized = [
+    ...Array.from(
+      { length: 10 },
+      (_, i) => ({ ...definition(`veryfront__member_${i}`, "Member"), discovery }),
+    ),
+    Object.assign(hiddenDefinition("veryfront__member_2_hidden", "Hidden"), { discovery }),
+    {
+      ...definition("veryfront__member_2_other", "Other"),
+      discovery: platform("users", "Members"),
+    },
+    {
+      ...definition("veryfront__member_3_other", "Other"),
+      discovery: platform("projects", "Files"),
+    },
+    definition("veryfront__member_4_other", "No metadata"),
+  ];
+  const expected = authorized.slice(1, 10).map((t) => t.name);
+  const metadata = searchToolExposureMetadata({ query, authorized });
+  assertEquals(metadata.matches.map((m) => m.name), expected);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals([...state.loadedToolNames], expected);
+  assertEquals(result.remaining, 0);
+  const limited = searchToolExposure({
+    query,
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 3,
+  });
+  assertEquals(limited.loadedCount, 3);
+  assertEquals(limited.remaining, 6);
+});
+
+it("keeps all deferred platform range members ahead of visible siblings", () => {
+  const member = (name: string) => ({
+    ...definition(name, "Member"),
+    discovery: platform("projects", "Members"),
+  });
+  const available = Array.from({ length: 10 }, (_, i) => member(`veryfront__member_${i}`));
+  const pending = member("veryfront__member_z");
+  const input = {
+    query: "veryfront__projects__members__#veryfront__member_0..veryfront__member_z",
+    authorized: [...available, pending],
+    available,
+  };
+  assertEquals(searchToolExposureMetadata(input).matches[0]?.name, pending.name);
+  const state = createToolExposureState();
+  assertEquals(searchToolExposure({ ...input, state }).remaining, 0);
+  assertEquals([...state.loadedToolNames], [pending.name]);
+});
+
+it("suggests a unique authorized group on a miss without loading it", () => {
+  const authorized = [
+    {
+      ...definition("list_people", "List people"),
+      discovery: platform("identity-access", "Users"),
+    },
+    definition("outlook__get_calendar", "Calendar"),
+    definition("outlook__list_calendars", "Calendars"),
+    hiddenDefinition("outlokx__read", "Hidden"),
+  ];
+  for (
+    const [query, expected] of [
+      ["veryfront__identity-access__usres__", "veryfront__identity-access__users__"],
+      ["OUTLOK__", "outlook__"],
+      ["outloook__", "outlook__"],
+      ["outlook__#calender", "outlook__#calendar"],
+    ] as const
+  ) {
+    const state = createToolExposureState();
+    const input = { query, authorized };
+    for (
+      const result of [searchToolExposureMetadata(input), searchToolExposure({ ...input, state })]
+    ) {
+      assertEquals(result, {
+        matches: [],
+        resultCount: 0,
+        loadedCount: 0,
+        miss: true,
+        remaining: 0,
+        suggestedGroup: expected,
+      }, query);
+    }
+    assertEquals(state.loadedToolNames.size, 0);
+    assert(searchToolExposure({ query: expected, authorized, state }).loadedCount > 0);
+  }
+});
+
+it("keeps ambiguous, hidden, distant, range and exact action misses literal", () => {
+  const authorized = [
+    definition("mail__list_items", "List"),
+    definition("main__list_items", "List"),
+    hiddenDefinition("slack__list_items", "Hidden"),
+  ];
+  for (const query of ["maix__", "slak__", "outlook__", "mail__#item:a..b", "mail__list_item"]) {
+    const result = searchToolExposureMetadata({ query, authorized });
+    assertEquals(result.miss, true, query);
+    assertEquals(Object.hasOwn(result, "suggestedGroup"), false, query);
+  }
+  const limited = searchToolExposure({
+    query: "mail__",
+    authorized,
+    state: createToolExposureState(),
+    maxLoadedTools: 0,
+  });
+  assertEquals(Object.hasOwn(limited, "suggestedGroup"), false);
+});
+
+it("does not suggest a resource shadowed by a visible definition of the same name", () => {
+  const available = [definition("list_people", "Visible reader")];
+  const authorized = [{
+    ...definition("list_people", "Deferred reader"),
+    discovery: platform("identity-access", "Users"),
+  }];
+  const result = searchToolExposureMetadata({
+    query: "veryfront__identity-access__usres__",
+    authorized,
+    available,
+  });
+  assertEquals(result.miss, true);
+  assertEquals(Object.hasOwn(result, "suggestedGroup"), false);
+});
+
+it("fits the list query guidance and search contract within the startup budget", () => {
+  const search = createToolSearchDefinition();
+  assert(JSON.stringify(search).length <= 1800);
+  assert(search.description.includes("list only"));
+});
+
+it("resolves compact platform queries like their full forms in previews and loads", () => {
+  const discovery = platform("projects", "Files");
+  const authorized = [
+    ...["veryfront__Read", "veryfront__read", "local"].map((name) => ({
+      ...definition(name, "Document"),
+      discovery,
+    })),
+    { ...definition("veryfront__Read_other", "Other"), discovery: platform("agents", "Files") },
+    { ...definition("outlook__read", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__Read_hidden", "Hidden"), { discovery }),
+  ];
+  for (
+    const [query, full, expected] of [
+      ["@projects/files", "veryfront__projects__files__", [
+        "local",
+        "veryfront__Read",
+        "veryfront__read",
+      ]],
+      [
+        "projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
+        "@projects/files#Read..Read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__Read",
+        ["veryfront__Read"],
+      ],
+      [
+        "@projects/files#Read..read",
+        "veryfront__projects__files__#veryfront__Read..veryfront__read",
+        ["veryfront__Read", "veryfront__read"],
+      ],
+    ] satisfies [string, string, string[]][]
+  ) {
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), expected);
+    assertEquals(preview, searchToolExposureMetadata({ query: full, authorized }));
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals(
+      result,
+      searchToolExposure({ query: full, authorized, state: createToolExposureState() }),
+    );
+    assertEquals([...state.loadedToolNames], expected);
+  }
+  assertEquals(
+    searchToolExposureMetadata({ query: "@projects/fiels", authorized }).suggestedGroup,
+    "veryfront__projects__files__",
+  );
+});
+
+it("loads all eight eval tools on the first agents/evals search without the map marker", () => {
+  const discovery = platform("agents", "Evals");
+  const names = [
+    "create_eval",
+    "create_eval_run",
+    "get_eval",
+    "get_eval_run",
+    "get_eval_run_report",
+    "get_eval_source",
+    "list_evals",
+    "update_eval",
+  ].map((id) => "veryfront__" + id);
+  const authorized = [
+    ...names.map((name) => ({ ...definition(name, "Eval"), discovery })),
+    { ...definition("outlook__get_eval", "Mail"), discovery },
+    Object.assign(hiddenDefinition("veryfront__delete_eval", "Hidden"), { discovery }),
+  ];
+  const query = "agents/evals";
+  const preview = searchToolExposureMetadata({ query, authorized });
+  assertEquals(preview.matches.map((m) => m.name), names);
+  assertEquals(preview.remaining, 0);
+  const state = createToolExposureState();
+  const result = searchToolExposure({ query, authorized, state });
+  assertEquals(result.loadedCount, 8);
+  assertEquals(result.remaining, 0);
+  assertEquals([...state.loadedToolNames], names);
+});
+
+it("preserves literal names and ordinary text searches for slash paths", () => {
+  const groupTool = {
+    ...definition("veryfront__list_evals", "List evals"),
+    discovery: platform("agents", "Evals"),
+  };
+  const authorized = [
+    groupTool,
+    definition("agents/evals", "Local"),
+    definition("read_docs", "Read docs/agents"),
+  ];
+  for (
+    const [query, expected] of [["agents/evals", "agents/evals"], [
+      "docs/agents",
+      "read_docs",
+    ]] as const
+  ) {
+    const state = createToolExposureState();
+    const result = searchToolExposure({ query, authorized, state });
+    assertEquals([...state.loadedToolNames], [expected]);
+    assertEquals(result.remaining, undefined);
+    const preview = searchToolExposureMetadata({ query, authorized });
+    assertEquals(preview.matches.map((m) => m.name), [expected]);
+    assertEquals(preview.remaining, undefined);
+  }
 });

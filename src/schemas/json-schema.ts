@@ -48,6 +48,24 @@ export function schemaToJsonSchema(schema: Schema<unknown>): JsonSchema {
 }
 
 /**
+ * Convert an opaque `Schema<T>` to a JSON Schema document of what parsing it
+ * accepts, never stricter than the schema itself except that an unknown
+ * object key it would strip is refused; `undefined` when the
+ * registered `SchemaValidator` cannot say.
+ */
+export function schemaToInputJsonSchema(schema: Schema<unknown>): JsonSchema | undefined {
+  const validator = resolveSchemaValidator();
+  if (typeof validator.toInputJsonSchema !== "function") return undefined;
+  const jsonSchema = snapshotBoundedJsonSchemaObject(validator.toInputJsonSchema(schema));
+  if (!jsonSchema) {
+    throw new TypeError(
+      "SchemaValidator.toInputJsonSchema() must return a bounded JSON Schema object",
+    );
+  }
+  return jsonSchema;
+}
+
+/**
  * Returns `true` when the schema permits `undefined`.
  *
  * Resolves the registered `SchemaValidator` and delegates to its

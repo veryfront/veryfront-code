@@ -8,10 +8,12 @@ import {
 import { describe, it } from "#veryfront/testing/bdd";
 import { DEFAULT_MAX_BODY_SIZE_BYTES } from "#veryfront/utils/constants/index.ts";
 import {
+  describeUpstreamErrorCause,
   getReplayableRequestBodies,
   getUpstreamRetryCount,
   isConnectionRefusedError,
-  isRefusedRunExecuteDispatch,
+  isEveryAttemptUnconnected,
+  isRefusedRunDispatch,
   isRetryableConnectionError,
   shouldRetryUpstreamRequest,
   waitForUpstreamRetryDelay,
@@ -453,58 +455,99 @@ describe("upstream retry delay cancellation", () => {
   });
 });
 
-describe("isRefusedRunExecuteDispatch", () => {
+describe("isEveryAttemptUnconnected", () => {
+  const refused = Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" });
+  const unresolved = new TypeError("fetch failed", {
+    cause: new Error("dns error: failed to lookup address information: Name not known"),
+  });
+
+  it("accepts attempts that were refused or whose host did not resolve", () => {
+    assertEquals(isEveryAttemptUnconnected([refused]), true);
+    assertEquals(isEveryAttemptUnconnected([refused, unresolved]), true);
+  });
+
+  it("rejects any attempt that may have been delivered", () => {
+    const reset = Object.assign(new Error("failed"), { code: "ECONNRESET" });
+    assertEquals(isEveryAttemptUnconnected([]), false);
+    assertEquals(isEveryAttemptUnconnected([reset, refused]), false);
+    assertEquals(isEveryAttemptUnconnected([new Error("timed out")]), false);
+  });
+});
+
+describe("isRefusedRunDispatch", () => {
   const EXECUTE_PATH = "/api/control-plane/runs/run_1/execute";
   const refused = () =>
     new TypeError("fetch failed", {
       cause: Object.assign(new Error("connect failed"), { code: "ECONNREFUSED" }),
     });
+  const failed = (code?: string) =>
+    new TypeError("fetch failed", {
+      cause: Object.assign(new Error("failed"), code ? { code } : {}),
+    });
+  const post = (path: string) =>
+    new Request(`http://proxy.test${path}`, { method: "POST", body: "{}" });
 
-  it("accepts only a refused POST run execute dispatch", () => {
-    const post = new Request(`http://proxy.test${EXECUTE_PATH}`, { method: "POST", body: "{}" });
-    assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, refused()), true);
+  it("accepts a refused POST run execute dispatch", () => {
+    assertEquals(isRefusedRunDispatch(post(EXECUTE_PATH), EXECUTE_PATH, [refused()]), true);
     assertEquals(
-      isRefusedRunExecuteDispatch(
-        post,
-        EXECUTE_PATH,
+      isRefusedRunDispatch(post(EXECUTE_PATH), EXECUTE_PATH, [
         new TypeError("fetch failed", { cause: new Error("Connection refused (os error 111)") }),
-      ),
+      ]),
       true,
     );
   });
 
+  it("accepts a resumed run stream refused on every attempt", () => {
+    const stream = post(RUN_STREAM_PATH);
+    assertEquals(isRefusedRunDispatch(stream, RUN_STREAM_PATH, [refused()]), true);
+    assertEquals(isRefusedRunDispatch(stream, RUN_STREAM_PATH, [refused(), refused()]), true);
+  });
+
   it("keeps every failure that may have reached the runtime terminal", () => {
-    const post = new Request(`http://proxy.test${EXECUTE_PATH}`, { method: "POST", body: "{}" });
-    for (
-      const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", undefined]
-    ) {
-      const error = new TypeError("fetch failed", {
-        cause: Object.assign(new Error("failed"), code ? { code } : {}),
-      });
-      assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, error), false);
+    for (const path of [EXECUTE_PATH, RUN_STREAM_PATH]) {
+      for (const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", undefined]) {
+        assertEquals(isRefusedRunDispatch(post(path), path, [failed(code)]), false);
+      }
+      assertEquals(isRefusedRunDispatch(post(path), path, [null]), false);
+      assertEquals(isRefusedRunDispatch(post(path), path, []), false);
     }
-    assertEquals(isRefusedRunExecuteDispatch(post, EXECUTE_PATH, null), false);
+  });
+
+  // A bodyless resumed stream is retried after a reset as well as a refusal,
+  // so its last error alone does not prove that no attempt reached a runtime.
+  it("keeps a resumed stream terminal when any attempt may have reached the runtime", () => {
+    const stream = post(RUN_STREAM_PATH);
+    assertEquals(
+      isRefusedRunDispatch(stream, RUN_STREAM_PATH, [failed("ECONNRESET"), refused()]),
+      false,
+    );
+    assertEquals(
+      isRefusedRunDispatch(stream, RUN_STREAM_PATH, [refused(), failed("ETIMEDOUT")]),
+      false,
+    );
   });
 
   it("applies to no other method or path", () => {
-    const get = new Request(`http://proxy.test${EXECUTE_PATH}`);
-    assertEquals(isRefusedRunExecuteDispatch(get, EXECUTE_PATH, refused()), false);
+    for (const path of [EXECUTE_PATH, RUN_STREAM_PATH]) {
+      const get = new Request(`http://proxy.test${path}`);
+      assertEquals(isRefusedRunDispatch(get, path, [refused()]), false);
+    }
     for (
       const path of [
-        RUN_STREAM_PATH,
         "/api/control-plane/runs/run_1/execute/extra",
         "/api/control-plane/runs//execute",
         "/x/api/control-plane/runs/run_1/execute",
+        "/api/control-plane/runs/run_1/stream/extra",
+        "/api/control-plane/runs//stream",
+        "/api/control-plane/runs/run_1/events",
       ]
     ) {
-      const post = new Request(`http://proxy.test${path}`, { method: "POST", body: "{}" });
-      assertEquals(isRefusedRunExecuteDispatch(post, path, refused()), false);
+      assertEquals(isRefusedRunDispatch(post(path), path, [refused()]), false);
     }
   });
 
-  // The not-started answer judges only the last upstream error. That proves
-  // the dispatch was never delivered only while it is single-shot: a retry
-  // after a reset that reached the runtime must never be reported as refused.
+  // Run execute dispatches are single-shot: a reset that may have reached the
+  // runtime is never retried into a later refusal.
   it("relies on run execute dispatches never being retried", () => {
     const signed = () =>
       new Request(`http://proxy.test${EXECUTE_PATH}`, {
@@ -520,5 +563,109 @@ describe("isRefusedRunExecuteDispatch", () => {
     }
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, refused()), false);
     assertEquals(shouldRetryUpstreamRequest(signed(), EXECUTE_PATH, reset), false);
+  });
+
+  it("does not replay a delivered body or report it as refused after a lost response", () => {
+    const closed = new TypeError("fetch failed", {
+      cause: new Error("client error (SendRequest): connection closed before message completed"),
+    });
+    for (const path of [EXECUTE_PATH, RUN_STREAM_PATH]) {
+      const request = new Request(`http://proxy.test${path}`, {
+        method: "POST",
+        headers: { "content-length": "2" },
+        body: "{}",
+      });
+      assertEquals(shouldRetryUpstreamRequest(request, path, closed), false);
+      assertEquals(isRefusedRunDispatch(request, path, [closed]), false);
+    }
+  });
+});
+
+describe("describeUpstreamErrorCause", () => {
+  it("names the socket-level code and message behind a fetch failure", () => {
+    const cause = Object.assign(new Error("connection closed before message completed"), {
+      code: "ECONNRESET",
+    });
+    const error = new TypeError("fetch failed", { cause });
+    assertEquals(describeUpstreamErrorCause(error), {
+      causeCode: "ECONNRESET",
+      causeMessage: "connection closed before message completed",
+    });
+  });
+
+  it("keeps the first code and the innermost message of a nested chain", () => {
+    const root = new Error("Connection reset by peer (os error 54)");
+    const middle = Object.assign(new Error("client error (SendRequest)", { cause: root }), {
+      code: "ECONNRESET",
+    });
+    const error = new TypeError("fetch failed", { cause: middle });
+    assertEquals(describeUpstreamErrorCause(error), {
+      causeCode: "ECONNRESET",
+      causeMessage: "Connection reset by peer (os error 54)",
+    });
+  });
+
+  it("reports nothing for an error without a cause, or a non-error", () => {
+    assertEquals(describeUpstreamErrorCause(new TypeError("fetch failed")), {});
+    assertEquals(describeUpstreamErrorCause("fetch failed"), {});
+    assertEquals(describeUpstreamErrorCause(null), {});
+  });
+
+  it("keeps the reason of a real Deno fetch failure but no URL, host or address", () => {
+    const cause = new Error(
+      "error sending request from 10.0.0.1:53122 for " +
+        "http://upstream.internal.example/api/runs/run_1/execute?token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request from <address> for <url>: client error (SendRequest): " +
+        "connection closed before message completed",
+    );
+  });
+
+  it("drops the whole URL even when its query values hold parentheses", () => {
+    const cause = new Error(
+      "error sending request for http://upstream.internal.example/api/x?q=(value)&token=secret-value " +
+        "(upstream.internal.example): client error (SendRequest): connection reset",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(
+      causeMessage,
+      "error sending request for <url>: client error (SendRequest): connection reset",
+    );
+  });
+
+  it("redacts an IPv6 socket address", () => {
+    const cause = new Error("tcp connect error: [2001:db8::1]:8080: connection refused");
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals(causeMessage, "tcp connect error: <address>: connection refused");
+  });
+
+  it("keeps the trailing reason when the message overruns the bound", () => {
+    const cause = new Error(
+      `${
+        "detail ".repeat(60)
+      }for http://upstream.internal.example/x?q=secret (upstream.internal.example): ` +
+        "client error (SendRequest): connection closed before message completed",
+    );
+    const { causeMessage } = describeUpstreamErrorCause(new TypeError("fetch failed", { cause }));
+    assertEquals((causeMessage ?? "").length, 300);
+    assertEquals(
+      (causeMessage ?? "").endsWith("connection closed before message completed"),
+      true,
+    );
+    assertEquals((causeMessage ?? "").includes("upstream.internal.example"), false);
+  });
+
+  it("stops at a cyclic cause chain and bounds the message", () => {
+    const a = new Error("x".repeat(1_000));
+    const b = new Error("b", { cause: a });
+    Object.defineProperty(a, "cause", { value: b });
+    const result = describeUpstreamErrorCause(new TypeError("fetch failed", { cause: a }));
+    assertEquals(result.causeCode, undefined);
+    assertEquals(typeof result.causeMessage, "string");
+    assertEquals((result.causeMessage ?? "").length <= 300, true);
   });
 });

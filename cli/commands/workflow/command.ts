@@ -15,7 +15,7 @@ import { toolRegistry } from "../../../src/tool/registry.ts";
 import type { WorkflowClientConfig } from "../../../src/workflow/api/workflow-client.ts";
 import { sanitizeRunOutputForLogging } from "../../utils/sanitize-run-output.ts";
 import { writeRunResultIfConfigured } from "../../utils/write-run-result.ts";
-import { getEnv } from "veryfront/platform";
+import { getEnv } from "veryfront/internal/platform";
 import type { WorkflowArgs } from "./handler.ts";
 
 const WORKFLOW_STATUS_POLL_INTERVAL_MS = 1_000;

@@ -5,6 +5,7 @@ import { FileCache } from "../cache/file-cache.ts";
 import { logContentMetric, type MissReason } from "./content-metrics.ts";
 import { FileListIndex, type FileListMatchResult } from "./file-list-index.ts";
 import { namesInvalidatedFile } from "./invalidation-state.ts";
+import { runWithoutAmbientAbortSignal } from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { InFlightRequestDeduper } from "./in-flight-dedupe.ts";
 import { getRequestScopedFile, setRequestScopedFile } from "./request-context.ts";
 import { PathNormalizer } from "./path-normalizer.ts";
@@ -467,47 +468,52 @@ export class ReadOperations {
       isProduction && !isInvalidated() &&
       (snapshotVersion === undefined || this.getSourceSnapshotVersion?.() === snapshotVersion);
     const fetchStartTime = performance.now();
-    const fetchPromise = (async () => {
-      try {
-        const result = isPublished
-          ? await this.fetchPublishedContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            ctx?.releaseId ?? null,
-            ctx?.environmentName ?? null,
-            shouldCache,
-            expectedMissing,
-            signal,
-          )
-          : await this.fetchDraftContent(
-            normalizedPath,
-            apiPath,
-            cacheKey,
-            shouldCache,
-            expectedMissing,
-            ctx?.branch,
-            signal,
-          );
+    const startFetch = () =>
+      (async () => {
+        try {
+          const result = isPublished
+            ? await this.fetchPublishedContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              ctx?.releaseId ?? null,
+              ctx?.environmentName ?? null,
+              shouldCache,
+              expectedMissing,
+              signal,
+            )
+            : await this.fetchDraftContent(
+              normalizedPath,
+              apiPath,
+              cacheKey,
+              shouldCache,
+              expectedMissing,
+              ctx?.branch,
+              signal,
+            );
 
-        const fetchDuration = Math.round(performance.now() - fetchStartTime);
+          const fetchDuration = Math.round(performance.now() - fetchStartTime);
 
-        // Record fetch completion with timing for per-request metrics
-        logContentMetric("NETWORK_FETCH_COMPLETE", {
-          path: normalizedPath,
-          mode: ctx?.sourceType ?? "unknown",
-          durationMs: fetchDuration,
-          contentLength: result.length,
-          isPreviewMode,
-        });
+          // Record fetch completion with timing for per-request metrics
+          logContentMetric("NETWORK_FETCH_COMPLETE", {
+            path: normalizedPath,
+            mode: ctx?.sourceType ?? "unknown",
+            durationMs: fetchDuration,
+            contentLength: result.length,
+            isPreviewMode,
+          });
 
-        return result;
-      } finally {
-        if (signal === undefined) {
-          this.inFlightRequests.delete(inFlightKey);
+          return result;
+        } finally {
+          if (signal === undefined) {
+            this.inFlightRequests.delete(inFlightKey);
+          }
         }
-      }
-    })();
+      })();
+    // A shared flight must not inherit one caller's ambient abort signal.
+    const fetchPromise = signal === undefined
+      ? runWithoutAmbientAbortSignal(startFetch)
+      : startFetch();
 
     if (signal === undefined) {
       this.inFlightRequests.set(inFlightKey, fetchPromise, Date.now());
@@ -773,6 +779,37 @@ export class ReadOperations {
 
     const requestCached = this.getRequestScopedHit(normalizedPath, cacheKey, ctx);
     if (requestCached !== null) return requestCached;
+
+    // A release's files never change, so once its file list is indexed, a
+    // name the list cannot satisfy is absent for good. Answer that from memory
+    // instead of asking the persistent cache, which is a remote round trip.
+    //
+    // The cache can hold content under a name the list lacks, because a read
+    // that fell back to a sibling extension stores what it found under the
+    // name that was asked for. So a name counts as absent only when every
+    // name such a fallback could have served it from is absent too: the
+    // extension candidates of a name without a source extension, and the
+    // sibling extensions of a name with one.
+    if (
+      isProduction && isPublished && currentReleaseId && !skipPersistentCaches &&
+      apiPath === normalizedPath
+    ) {
+      const candidates = [normalizedPath];
+      if (!optional) {
+        const split = hasKnownExt && !requiresExactPublishedPath(apiPath)
+          ? splitKnownFileExtension(apiPath)
+          : null;
+        if (split) {
+          candidates.push(...buildExtensionCandidatePaths(split.basePath));
+        } else if (!hasKnownExt) {
+          candidates.push(...buildExtensionCandidatePaths(normalizedPath));
+        }
+      }
+      const knownMissing = candidates.every((candidate) =>
+        this.fileListIndex.isKnownMissing(candidate, fileListCacheKey, effectiveContentContext)
+      );
+      if (knownMissing) throw createNotFoundLikeError(normalizedPath);
+    }
 
     const persistentCached = await this.getProductionPersistentCacheHit(
       normalizedPath,

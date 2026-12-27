@@ -12,6 +12,7 @@
  * - OTEL_EXPORTER_OTLP_HEADERS: Auth headers
  **************************/
 
+import { controlPlaneRunRouteTemplate } from "#veryfront/channels/control-plane-routes.ts";
 import { isTruthyEnvValue } from "#veryfront/utils/constants/env.ts";
 import { MAX_SPAN_NAME_LENGTH } from "#veryfront/utils/constants/index.ts";
 import { __registerTraceContextGetter, serverLogger } from "#veryfront/utils/logger/logger.ts";
@@ -476,8 +477,13 @@ export function startServerSpan(
   try {
     ctx = unwrapPublicContext((parentContext ?? getActiveContextSafely()) as Context);
     spanPath = sanitizeUrlForSpan(path);
+    // The name carries the route template, so one series covers every run. The
+    // resolved path stays on `http.target` below, where it costs no cardinality.
     const candidate = getTracingRuntime().tracer.startSpan(
-      sanitizeTelemetryText(`${method} ${spanPath}`, MAX_SPAN_NAME_LENGTH),
+      sanitizeTelemetryText(
+        `${method} ${controlPlaneRunRouteTemplate(spanPath)}`,
+        MAX_SPAN_NAME_LENGTH,
+      ),
       { kind: SpanKind.SERVER },
       ctx,
     );

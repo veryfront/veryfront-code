@@ -108,6 +108,46 @@ export function registerModelRuntimeResolverCatalog(
   modelRuntimeResolverCatalogs.set(resolver, catalog);
 }
 
+/** @internal Run `fn` with the served catalog as the resolver's credential sees it now. */
+export async function withModelRuntimeResolverCatalog<T>(
+  resolver: AgentModelRuntimeResolver,
+  fn: () => T,
+): Promise<T> {
+  const catalog = modelRuntimeResolverCatalogs.get(resolver);
+  if (!catalog) return fn();
+  await catalog.load();
+  return catalog.read(fn);
+}
+
+/** Routes a configured model for a private resolver; `undefined` keeps the caller's model. */
+export type ModelRuntimeResolverRoute = (model: string | undefined) => Promise<string | undefined>;
+
+const modelRuntimeResolverRoutes = createPrivateWeakStore<
+  AgentModelRuntimeResolver,
+  ModelRuntimeResolverRoute
+>();
+
+/**
+ * @internal Let a private resolver route the configured model before the
+ * transport resolves. A resolver whose models another process builds registers
+ * one: only that process can say which runtime model the configuration means.
+ */
+export function registerModelRuntimeResolverRoute(
+  resolver: AgentModelRuntimeResolver,
+  route: ModelRuntimeResolverRoute,
+): void {
+  modelRuntimeResolverRoutes.set(resolver, route);
+}
+
+/** @internal The runtime model a private resolver routes `model` to, if it routes at all. */
+export async function routeModelRuntimeResolver(
+  resolver: AgentModelRuntimeResolver | undefined,
+  model: string | undefined,
+): Promise<string | undefined> {
+  const route = resolver ? modelRuntimeResolverRoutes.get(resolver) : undefined;
+  return route ? await route(model) : undefined;
+}
+
 /** @internal Attach invocation-scoped cleanup to a privately resolved model runtime. */
 export function registerModelRuntimeResolverRevoker(
   resolver: AgentModelRuntimeResolver,
@@ -214,7 +254,8 @@ export function createModelRuntimeResolverAbortScope(
 
 export interface ResolveAgentModelTransportInput {
   agentId: string;
-  config: AgentConfig;
+  /** Only the model and its transport hook decide the transport; the rest is not read. */
+  config: Partial<AgentConfig>;
   context: Record<string, unknown> | undefined;
   modelOverride: string | undefined;
   mode: "generate" | "stream";

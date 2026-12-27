@@ -1,3 +1,8 @@
+import { withSpan, withSpanSync } from "#veryfront/observability/tracing/otlp-setup.ts";
+import {
+  readRegisteredMcpServer,
+  registeredToolCall,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { VERSION } from "#veryfront/utils/version-constant.ts";
 import { defineOwnDataProperty } from "#veryfront/security/own-data-property.ts";
 import { allPrivatePromises, chainPrivatePromise } from "#veryfront/security/private-promise.ts";
@@ -17,14 +22,21 @@ import { getApiBaseUrlEnv } from "#veryfront/config/env.ts";
 import type { ToolAnnotations } from "#veryfront/mcp/types.ts";
 import {
   snapshotBoundedJsonValue,
+  snapshotBoundedJsonValueWithByteLength,
   snapshotBoundedParsedJsonValue,
 } from "#veryfront/schemas/json-value.ts";
+import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 import type { JsonSchema } from "./schema/json-schema.ts";
 import { hasToolExecutionErrorMarker } from "./result.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
-import { guardedOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import {
+  guardedOutboundFetch,
+  guardedOutboundFetchWithUploadObserver,
+} from "#veryfront/security/http/outbound-fetch.ts";
 import { getHostedToolCallAdmissionRequestFetch } from "#veryfront/agent/hosted/child-run-event-writer-token.ts";
+import { remoteMcpDispatchObserver } from "./remote-mcp-dispatch.ts";
+import { takePlatformSourceFactoryClaim } from "./platform-source-claim.ts";
 import {
   assertNativeRequestProcessing,
   copyNativeHeaders,
@@ -49,7 +61,7 @@ export const MAX_REMOTE_MCP_TOOL_DEFINITIONS = 1_000;
 const MAX_REMOTE_MCP_TOOL_NAME_BYTES = 128;
 const MAX_REMOTE_MCP_TOOL_DESCRIPTION_BYTES = 1_024;
 const MAX_REMOTE_MCP_TOOL_TITLE_BYTES = 1_024;
-const MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES = 16_384;
+export const MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES = 16_384;
 const MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH = 64;
 const MAX_REMOTE_MCP_TOOL_SCHEMA_NODES = 4_096;
 const MAX_REMOTE_MCP_CURSOR_LENGTH = 4_096;
@@ -205,82 +217,67 @@ function isResolver<T>(
   return typeof value === "function";
 }
 
-function isToolAnnotations(value: unknown): value is ToolAnnotations {
-  if (!isRecord(value)) return false;
+const REMOTE_TOOL_ANNOTATION_HINTS = [
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+] as const;
 
-  for (const key of Object.keys(value)) {
-    if (
-      key !== "readOnlyHint" &&
-      key !== "destructiveHint" &&
-      key !== "idempotentHint" &&
-      key !== "openWorldHint"
-    ) {
-      return false;
-    }
+function isRemoteToolTitle(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 &&
+    isUtf8LengthWithin(value, MAX_REMOTE_MCP_TOOL_TITLE_BYTES);
+}
 
-    const entry = value[key];
-    if (entry !== undefined && typeof entry !== "boolean") {
-      return false;
-    }
+interface RemoteToolAnnotations {
+  hints: ToolAnnotations;
+  title: string | undefined;
+}
+
+/**
+ * Snapshot the annotations a remote server sent for one tool. A server may send keys this
+ * client does not know (the MCP specification adds them over time), so only the behavior
+ * hints and the display title are read and every other key is left out of the snapshot. A
+ * hint or title of the wrong type is malformed: the hints guide approval, so a tool that
+ * sends unusable ones is not offered.
+ */
+function snapshotRemoteToolAnnotations(value: unknown): RemoteToolAnnotations | undefined {
+  const snapshot = snapshotBoundedJsonValue(value);
+  if (!snapshot.success || !isRecord(snapshot.value)) return undefined;
+
+  const hints: ToolAnnotations = {};
+  for (const key of REMOTE_TOOL_ANNOTATION_HINTS) {
+    if (!objectHasOwn(snapshot.value, key)) continue;
+    const hint = snapshot.value[key];
+    if (typeof hint !== "boolean") return undefined;
+    hints[key] = hint;
   }
 
-  return true;
+  if (!objectHasOwn(snapshot.value, "title")) return { hints, title: undefined };
+  const title = snapshot.value.title;
+  return isRemoteToolTitle(title) ? { hints, title } : undefined;
 }
 
 function protocolError(detail: string): Error {
   return NETWORK_ERROR.create({ detail });
 }
 
-function serializedByteLength(value: unknown): number {
-  return UTF8_ENCODER.encode(JSON.stringify(value)).byteLength;
-}
-
 function isUtf8LengthWithin(value: string, maxBytes: number): boolean {
-  return value.length <= maxBytes && UTF8_ENCODER.encode(value).byteLength <= maxBytes;
+  // `stopAfter` leaves the count as soon as the ceiling is passed, so an
+  // oversized name or description costs the prefix rather than the whole string.
+  return value.length <= maxBytes && utf8ByteLength(value, maxBytes) <= maxBytes;
 }
 
-function isJsonStructureWithin(
-  value: unknown,
-  maxDepth: number,
-  maxNodes: number,
-): boolean {
-  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 0 }];
-  let nodes = 0;
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) break;
-    if (current.depth > maxDepth || ++nodes > maxNodes) return false;
-
-    if (Array.isArray(current.value)) {
-      for (const child of current.value) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-      continue;
-    }
-    if (isRecord(current.value)) {
-      for (const child of Object.values(current.value)) {
-        stack.push({ value: child, depth: current.depth + 1 });
-      }
-    }
-  }
-  return true;
-}
-
+// The defensive snapshot already visits every node and tracks its depth.
+// Apply the MCP ceilings there for both input and output schemas.
 function snapshotToolSchema(schema: unknown): Record<string, unknown> | undefined {
-  const snapshot = snapshotBoundedJsonValue(schema);
-  if (
-    !snapshot.success ||
-    !isRecord(snapshot.value) ||
-    !isJsonStructureWithin(
-      snapshot.value,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH,
-      MAX_REMOTE_MCP_TOOL_SCHEMA_NODES,
-    ) ||
-    serializedByteLength(snapshot.value) > MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES
-  ) {
-    return undefined;
-  }
-  return snapshot.value;
+  const snapshot = snapshotBoundedJsonValueWithByteLength(
+    schema,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    { maxDepth: MAX_REMOTE_MCP_TOOL_SCHEMA_DEPTH, maxNodes: MAX_REMOTE_MCP_TOOL_SCHEMA_NODES },
+  );
+  return snapshot.success && isRecord(snapshot.value) ? snapshot.value : undefined;
 }
 
 function normalizeParameters(schema: unknown, toolName: string): JsonSchema {
@@ -309,7 +306,8 @@ function normalizeOutputSchema(schema: unknown, toolName: string): JsonSchema | 
   return snapshot;
 }
 
-function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition {
+/** Returns `undefined` for a tool left out of the catalog because its annotations are malformed. */
+function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition | undefined {
   if (!isRecord(entry)) {
     throw protocolError(
       `Remote MCP tools/list returned a malformed tool definition at index ${index}`,
@@ -330,7 +328,9 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
   const outputSchema = entry.outputSchema === undefined
     ? undefined
     : normalizeOutputSchema(entry.outputSchema, entry.name);
+  const registeredMcpServer = readRegisteredMcpServer(entry);
   const definition: ToolDefinition = {
+    ...(registeredMcpServer === undefined ? {} : { registeredMcpServer }),
     name: entry.name,
     description: entry.description,
     parameters: normalizeParameters(entry.inputSchema, entry.name),
@@ -348,11 +348,7 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
   }
 
   if (entry.title !== undefined) {
-    if (
-      typeof entry.title !== "string" ||
-      entry.title.length === 0 ||
-      !isUtf8LengthWithin(entry.title, MAX_REMOTE_MCP_TOOL_TITLE_BYTES)
-    ) {
+    if (!isRemoteToolTitle(entry.title)) {
       throw protocolError(
         `Remote MCP tools/list returned a malformed title for tool "${entry.name}"`,
       );
@@ -360,16 +356,19 @@ function normalizeToolDefinition(entry: unknown, index: number): ToolDefinition 
     definition.title = entry.title;
   }
   if (entry.annotations !== undefined) {
-    const annotationsSnapshot = snapshotBoundedJsonValue(entry.annotations);
-    if (
-      !annotationsSnapshot.success ||
-      !isToolAnnotations(annotationsSnapshot.value)
-    ) {
-      throw protocolError(
-        `Remote MCP tools/list returned malformed annotations for tool "${entry.name}"`,
-      );
+    const annotations = snapshotRemoteToolAnnotations(entry.annotations);
+    // Annotations are per-tool metadata, so malformed ones cost that tool, not the catalog.
+    if (!annotations) {
+      agentLogger.warn("Omitting a remote MCP tool whose annotations are malformed", {
+        toolName: entry.name,
+      });
+      return undefined;
     }
-    definition.annotations = annotationsSnapshot.value;
+    definition.annotations = annotations.hints;
+    // MCP display precedence: the tool's own title, then the annotations title.
+    if (definition.title === undefined && annotations.title !== undefined) {
+      definition.title = annotations.title;
+    }
   }
 
   return definition;
@@ -394,7 +393,11 @@ function normalizeToolListPage(result: unknown): NormalizedToolListPage {
     );
   }
 
-  const definitions = rawTools.map(normalizeToolDefinition);
+  const definitions: ToolDefinition[] = [];
+  for (let index = 0; index < rawTools.length; index++) {
+    const definition = normalizeToolDefinition(rawTools[index], index);
+    if (definition) definitions.push(definition);
+  }
   const rawNextCursor = result.nextCursor;
   let nextCursor: string | undefined;
   if (rawNextCursor !== undefined && rawNextCursor !== null) {
@@ -743,7 +746,12 @@ async function readBoundedResponseText(
     signal,
     { fatalUtf8: true },
   );
-  if (truncated || UTF8_ENCODER.encode(text).byteLength > maxBytes) {
+  // `truncated` already decides this: the prefix read stops at `maxBytes + 1`
+  // and reports truncation as soon as it consumes that many bytes, so an
+  // untruncated read consumed at most `maxBytes`, and `fatalUtf8` rejects the
+  // malformed input that could otherwise grow the text past its bytes. Re-measuring
+  // `text` here only walked or reserialized a megabyte-sized body to learn that.
+  if (truncated) {
     throw protocolError(
       `Remote MCP response exceeds the ${maxBytes}-byte response limit`,
     );
@@ -758,17 +766,22 @@ async function parseJsonRpcResponse(
   signal: AbortSignal,
 ): Promise<unknown> {
   const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-  const text = await readBoundedResponseText(response, maxBytes, signal);
+  const text = await withSpan(
+    "mcp.readResponseBody",
+    () => readBoundedResponseText(response, maxBytes, signal),
+  );
 
-  if (contentType.includes("text/event-stream")) {
-    return parseJsonRpcSsePayload(text, expectedId);
-  }
+  return withSpanSync("mcp.parseResponse", () => {
+    if (contentType.includes("text/event-stream")) {
+      return parseJsonRpcSsePayload(text, expectedId);
+    }
 
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw protocolError("Remote MCP response body was not valid JSON");
-  }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw protocolError("Remote MCP response body was not valid JSON");
+    }
+  });
 }
 
 async function resolveValue<T>(
@@ -1533,6 +1546,19 @@ export function shareRemoteMCPProtocolState<T extends RemoteMCPToolSourceConfig>
   return { ...config, [SHARED_MCP_PROTOCOL_STATE]: token };
 }
 
+/** Ask the platform to bound each schema before one oversized input can hide every run tool. */
+export function createSharedPlatformMCPConfig(
+  config: RemoteMCPToolSourceConfig,
+): RemoteMCPToolSourceConfig {
+  return shareRemoteMCPProtocolState({
+    ...config,
+    listMeta: {
+      ...config.listMeta,
+      "veryfront/max-tool-schema-bytes": MAX_REMOTE_MCP_TOOL_SCHEMA_BYTES,
+    },
+  });
+}
+
 /** Return an opaque identity shared by credential variants, without exposing protocol or header state. */
 export function getRemoteMCPSharedDiscoveryScope(
   config: RemoteMCPToolSourceConfig,
@@ -1570,6 +1596,7 @@ interface McpRequestLease {
 function createRemoteMCPToolSourceWithFetch(
   config: RemoteMCPToolSourceConfig,
   getRequestFetch: (endpoint: string) => typeof fetch,
+  platformAdmission: boolean,
 ): RemoteToolSource {
   const id = config.id ?? "remote-mcp";
   const listMethod = config.listMethod ?? "tools/list";
@@ -1820,10 +1847,11 @@ function createRemoteMCPToolSourceWithFetch(
         operation: cursor === undefined ? "discovery" : "discovery-page",
         runId: context?.runId,
       }, lease);
-      const { definitions, nextCursor } = normalizeToolListPage(
-        getJsonRpcResult(payload, requestId),
+      const { definitions, nextCursor } = withSpanSync(
+        "mcp.normalizeToolList",
+        () => normalizeToolListPage(getJsonRpcResult(payload, requestId)),
       );
-      catalog.accept(definitions);
+      withSpanSync("mcp.collectToolList", () => catalog.accept(definitions));
       if (nextCursor === undefined) {
         parameterHeaders.set(await remoteMcpSessionKey(endpoint, headers), catalog.annotations);
         shared?.parameterHeaders.set(endpoint, catalog.annotations);
@@ -1842,12 +1870,22 @@ function createRemoteMCPToolSourceWithFetch(
     context: ToolExecutionContext | undefined,
     lease: McpRequestLease,
   ): Promise<unknown> {
+    const ready = remoteMcpDispatchObserver(context);
     const endpoint = validateRemoteMcpEndpoint(await resolveValue(config.endpoint, context));
     const headers = await resolveHeaders(config.headers, context);
-    const meta = buildRunContextMeta(context, endpoint);
+    const runMeta = buildRunContextMeta(context, endpoint);
+    const admissionFetch = platformAdmission
+      ? getHostedToolCallAdmissionRequestFetch(endpoint)
+      : undefined;
+    const approvedCall =
+      platformAdmission && (admissionFetch || endpointBindsToolAuthorization(endpoint))
+        ? registeredToolCall(toolName)
+        : undefined;
+    const meta = approvedCall ? { ...runMeta, registered_tool_call: approvedCall } : runMeta;
     const requestId = `${id}:tools:call:${toolName}`;
 
     try {
+      const transport = admissionFetch ?? getRequestFetch(endpoint);
       const payload = await request({
         endpoint,
         headers,
@@ -1861,8 +1899,11 @@ function createRemoteMCPToolSourceWithFetch(
             ...(meta ? { _meta: meta } : {}),
           },
         },
-        requestFetch: getHostedToolCallAdmissionRequestFetch(endpoint) ??
-          getRequestFetch(endpoint),
+        // Only a platform source may carry the run's writer token and the
+        // call's admission receipt. Any other source sends the plain request.
+        requestFetch: ready && transport === guardedOutboundFetch
+          ? (url, init) => guardedOutboundFetchWithUploadObserver(url, init, ready)
+          : transport,
         signal: context?.abortSignal,
         maxBytes: MAX_REMOTE_MCP_CALL_RESPONSE_BYTES,
         operation: "execution",
@@ -1966,11 +2007,54 @@ function createRemoteMCPToolSourceWithFetch(
   };
 }
 
-/** Create a remote MCP source with the framework's guarded outbound transport. */
+/**
+ * Create a remote MCP source with the framework's guarded outbound transport.
+ *
+ * The source does not attach the hosted run's writer token or the tool call's
+ * admission receipt, also when a cloud agent service's `createRemoteToolSource`
+ * builds it. Use {@link claimPlatformRemoteMCPToolSourceFactory} for the
+ * deployment's platform sources.
+ */
 export function createRemoteMCPToolSource(
   config: RemoteMCPToolSourceConfig,
 ): RemoteToolSource {
-  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch);
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, false);
+}
+
+/**
+ * Create a host-owned platform MCP source. Inside a hosted tool call it sends
+ * the run's writer token and the call's admission receipt to the owning API
+ * MCP endpoint.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSource(
+  config: RemoteMCPToolSourceConfig,
+): RemoteToolSource {
+  return createRemoteMCPToolSourceWithFetch(config, () => guardedOutboundFetch, true);
+}
+
+/**
+ * Claim the factory for this deployment's platform MCP sources.
+ *
+ * Inside a hosted tool call, sources from this factory send the run's writer
+ * token and the call's admission receipt to the owning Veryfront API MCP
+ * endpoint. You must call it once, at process startup, before you start the
+ * Veryfront service and before any project code loads. A second call, or a
+ * call after the service has started, throws.
+ *
+ * @example
+ * ```ts
+ * import { claimPlatformRemoteMCPToolSourceFactory } from "veryfront/tool";
+ *
+ * const createPlatformSource = claimPlatformRemoteMCPToolSourceFactory();
+ * ```
+ */
+export function claimPlatformRemoteMCPToolSourceFactory(): (
+  config: RemoteMCPToolSourceConfig,
+) => RemoteToolSource {
+  takePlatformSourceFactoryClaim();
+  return (config) => createPlatformRemoteMCPToolSource(config);
 }
 
 /** Deployment-owned transport policy for trusted MCP endpoint roots. */
@@ -2056,6 +2140,25 @@ function normalizeMcpRequestEndpoint(value: string): string | undefined {
 export function createRemoteMCPToolSourceFactoryWithTransport(
   options: RemoteMCPToolSourceTransportOptions,
 ): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, false);
+}
+
+/**
+ * Host-owned variant of {@link createRemoteMCPToolSourceFactoryWithTransport}
+ * whose sources are platform sources.
+ *
+ * @internal Host code only. Never re-export this from a public entry point.
+ */
+export function createPlatformRemoteMCPToolSourceFactoryWithTransport(
+  options: RemoteMCPToolSourceTransportOptions,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
+  return createTransportSourceFactory(options, true);
+}
+
+function createTransportSourceFactory(
+  options: RemoteMCPToolSourceTransportOptions,
+  platformAdmission: boolean,
+): (config: RemoteMCPToolSourceConfig) => RemoteToolSource {
   const trustedEndpoints = new Set<string>();
   const trustedEndpointUrls: ParsedTrustedEndpoint[] = [];
   for (const value of options.trustedEndpoints) {
@@ -2074,6 +2177,7 @@ export function createRemoteMCPToolSourceFactoryWithTransport(
         isTrustedDeploymentMcpEndpoint(endpoint, trustedEndpoints, trustedEndpointUrls)
           ? options.requestFetch
           : guardedOutboundFetch,
+      platformAdmission,
     );
 }
 
@@ -2101,4 +2205,9 @@ function isTrustedDeploymentMcpEndpoint(
   }
 
   return false;
+}
+
+/** @internal Return only the HTTP status, never the remote response body. */
+export function remoteMcpHttpStatus(error: unknown): number | undefined {
+  return error instanceof RemoteMCPHttpError ? error.status : undefined;
 }

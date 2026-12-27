@@ -230,6 +230,25 @@
           }
         }
       }
+    },
+    {
+      "id": "fly-io__list_volumes",
+      "name": "List Volumes",
+      "description": "List app volumes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.machines.dev/v1/apps/{appName}/volumes",
+        "params": {
+          "appName": {
+            "type": "string",
+            "in": "path",
+            "description": "Fly app name",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

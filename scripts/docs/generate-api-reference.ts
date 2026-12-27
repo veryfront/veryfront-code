@@ -11,6 +11,15 @@
  *        deno task docs:api-reference:check  (regenerate to a temp dir and diff against the committed tree)
  */
 
+import type { EntryStatus } from "../api/public-api-policy.ts";
+import {
+  documentedExports,
+  type NameStatuses,
+  readEntryStatuses,
+  readNameStatuses,
+  stableNamesNote,
+  SYNTHETIC_PARENTS,
+} from "./entry-statuses.ts";
 import { parseArgs } from "#std/flags";
 import { ensureDir } from "#std/fs/ensure-dir";
 import { COMMANDS } from "../../cli/help/command-definitions.ts";
@@ -45,7 +54,10 @@ const OUTPUT_DIR = CHECK_MODE
   ? await Deno.makeTempDir({ prefix: "veryfront-api-reference-check-" })
   : COMMITTED_DIR;
 const VERYFRONT_DIR = `${OUTPUT_DIR}/veryfront`;
-const SOURCE_BASE_URL = String(args["source-base-url"]).replace(/(?<!\/)\/+$/, "");
+const SOURCE_BASE_URL = String(args["source-base-url"]).replace(
+  /(?<!\/)\/+$/,
+  "",
+);
 
 // ---------------------------------------------------------------------------
 // Types
@@ -350,8 +362,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     parseJsonBody: "Parse and validate JSON body",
     parseFormData: "Parse multipart form data",
     parseQueryParams: "Parse and validate query params",
-    sanitizeData:
-      "Sanitize data to prevent XSS and prototype pollution attacks",
     createValidationError: "Create an input validation error.",
     CommonSchemas: "Built-in Zod schemas (email, URL, etc.)",
     INPUT_VALIDATION_FAILED:
@@ -747,7 +757,6 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
     getRemoteIntegrationToolDefinitions:
       "List integration tool definitions, returning an empty list when discovery is unavailable",
     runRemoteIntegrationTool: "Run a remote integration tool through the API",
-    executeRemoteIntegrationTool: "Deprecated. Use `runRemoteIntegrationTool`",
     listConnectors: "Return readonly array of all connectors",
     registerIntegrationMCP:
       "Register integration tools into the MCP tool registry",
@@ -787,20 +796,44 @@ const DESCRIPTIONS: Record<string, Record<string, string>> = {
 // 1. Read deno.json exports
 // ---------------------------------------------------------------------------
 
-/**
- * Synthetic parent pages that group deep imports without a top-level export.
- * Each entry produces a `<slug>.md` page that hosts the deep imports listed
- * under that slug in `deno.json`.
- */
-const SYNTHETIC_PARENTS: Record<string, { description: string }> = {};
+let entryStatuses = new Map<string, EntryStatus>();
+let names: NameStatuses = { stableNames: new Map(), betaNames: new Map() };
 
-// These package entrypoints belong to first-party executor bootstraps and hosts.
-// Keep their runtime exports without documenting them as application APIs.
-const EXECUTOR_ONLY_EXPORTS = new Set([
-  "./agent/executor-runtime",
-  "./server/http-broker",
-  "./server/http-runtime",
-]);
+const STATUS_NOTES: Partial<Record<EntryStatus, string>> = {
+  beta: "**Beta:** this import path can change in a minor release.",
+  remove:
+    "**Deprecated:** this import path repeats another one and will be removed.",
+};
+
+/** A page that only groups deep imports has the status they share, if any. */
+function pageStatus(
+  entry: ExportEntry,
+  deepImports: DeepImportRender[],
+): EntryStatus | undefined {
+  if (!entry.isSynthetic) return entryStatuses.get(entry.exportPath);
+  const statuses = new Set(
+    deepImports.map(({ deep }) => entryStatuses.get(deep.exportPath)),
+  );
+  return statuses.size === 1 ? [...statuses][0] : undefined;
+}
+
+function statusNote(exportPath: string, exports: CategorizedExports): string | undefined {
+  const status = entryStatuses.get(exportPath);
+  const stableNames = names.stableNames.get(exportPath);
+  if (status === "stable" && stableNames) {
+    return stableNamesNote(stableNames, Object.values(exports).flat().map(({ name }) => name));
+  }
+  return status && STATUS_NOTES[status];
+}
+
+/** The table text of an export, marked when it is less stable than its path. */
+function descriptionCell(
+  exportPath: string,
+  item: { name: string; description: string },
+): string {
+  const note = names.betaNames.get(exportPath)?.has(item.name) ? "**Beta.** " : "";
+  return escapeMarkdownTableCell(`${note}${item.description}`.trim());
+}
 
 const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront": "Core app config and routing.",
@@ -825,6 +858,7 @@ const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront/middleware": "HTTP middleware.",
   "veryfront/oauth": "OAuth provider helpers.",
   "veryfront/observability": "Tracing, metrics, errors, and logs.",
+  "veryfront/platform": "Environment variables in every runtime.",
   "veryfront/prompt": "MCP prompt definitions.",
   "veryfront/provider": "Model provider registry.",
   "veryfront/resource": "MCP resource definitions.",
@@ -836,7 +870,6 @@ const API_REFERENCE_INDEX_DESCRIPTIONS: Record<string, string> = {
   "veryfront/tool": "Tool definitions and execution.",
   "veryfront/ui":
     "UI primitives - the base layer for veryfront/chat components.",
-  "veryfront/utils": "Runtime utilities.",
   "veryfront/workflow": "Workflows.",
 };
 
@@ -884,7 +917,12 @@ function createDeepImport(
 
 function getModuleGroups(): ModuleGroup[] {
   const denoConfig = JSON.parse(Deno.readTextFileSync(`${ROOT}/deno.json`));
-  const exports: Record<string, string> = denoConfig.exports ?? {};
+  entryStatuses = readEntryStatuses(ROOT);
+  names = readNameStatuses(ROOT);
+  const exports = documentedExports<string>(
+    denoConfig.exports ?? {},
+    entryStatuses,
+  );
 
   const groups = new Map<string, ModuleGroup>();
   const order: string[] = [];
@@ -901,7 +939,6 @@ function getModuleGroups(): ModuleGroup[] {
 
   // Second pass: deep imports attach to (or create synthetic) parents.
   for (const [exportPath, filePath] of Object.entries(exports)) {
-    if (EXECUTOR_ONLY_EXPORTS.has(exportPath)) continue;
     if (isTopLevelExportPath(exportPath)) continue;
     const parentSlug = topLevelSlug(exportPath);
     let group = groups.get(parentSlug);
@@ -1678,9 +1715,10 @@ const METHOD_DESCRIPTIONS: Record<
   Agent: {
     generate: {
       desc:
-        "Run the agent and return a complete response. Pass an object whose `input` is a string or message array, such as `agent.generate({ input: \"Hello\" })`.",
+        'Run the agent and return a complete response. Pass an object whose `input` is a string or message array, such as `agent.generate({ input: "Hello" })`.',
       params: {
-        input: "Request object whose `input` is a prompt string or message history",
+        input:
+          "Request object whose `input` is a prompt string or message history",
         context: "Additional context passed to the agent",
       },
     },
@@ -2448,12 +2486,19 @@ function generateMD(
     lines.push(`description: "${description.replace(/"/g, '\\"')}"`);
   }
   lines.push(`order: ${order}`);
+  // The docs website reads this key to label the page.
+  const status = pageStatus(entry, deepImports);
+  if (status) lines.push(`status: ${status}`);
   lines.push("---");
   lines.push("");
 
   // The page title and description come from frontmatter and are rendered by
   // the docs shell. Do not emit the description as body copy, or API reference
   // pages show duplicate subtitles.
+  const note = entry.isSynthetic
+    ? status && STATUS_NOTES[status]
+    : statusNote(entry.exportPath, exports);
+  if (note) lines.push(note, "");
   if (entry.isSynthetic) {
     lines.push(
       `\`${entry.importPath}\` has no direct exports. Use the deep imports below.`,
@@ -2563,7 +2608,7 @@ function generateMD(
       lines.push("|------|-------------|--------|");
       for (const e of items) {
         lines.push(
-          `| \`${e.name}\` | ${escapeMarkdownTableCell(e.description)} | ${
+          `| \`${e.name}\` | ${descriptionCell(entry.exportPath, e)} | ${
             sourceCell(e)
           } |`,
         );
@@ -2583,6 +2628,8 @@ function generateMD(
     for (const di of deepImports) {
       lines.push(`### \`${di.deep.importPath}\``);
       lines.push("");
+      const note = statusNote(di.deep.exportPath, di.exports);
+      if (note) lines.push(note, "");
       if (di.jsdoc.description) {
         lines.push(di.jsdoc.description);
         lines.push("");
@@ -2621,7 +2668,7 @@ function generateMD(
         for (const item of items) {
           lines.push(
             `| \`${item.name}\` | ${
-              escapeMarkdownTableCell(item.description)
+              descriptionCell(di.deep.exportPath, item)
             } | ${sourceCell(item)} |`,
           );
         }
@@ -2643,7 +2690,12 @@ function pickDeepImportSample(
     ...exports.constants,
   ].filter((entry) => !entry.deprecated).map((e) => e.name);
   if (runtime.length > 0) {
-    return { names: runtime.slice(0, 3), typeOnly: false };
+    return {
+      names: runtime.slice(0, 3).map((name) =>
+        name === "default" ? "default as defaultExport" : name
+      ),
+      typeOnly: false,
+    };
   }
   return {
     names: exports.types.filter((entry) => !entry.deprecated).map((entry) =>

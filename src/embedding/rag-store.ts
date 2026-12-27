@@ -13,7 +13,7 @@ import {
   extname,
   join,
 } from "#veryfront/platform/compat/path/basic-operations.ts";
-import { resolve } from "#veryfront/platform/compat/path/resolution.ts";
+import { isAbsolute, resolve } from "#veryfront/platform/compat/path/resolution.ts";
 import { serverLogger } from "#veryfront/utils";
 import {
   getVeryfrontCloudProjectSlug,
@@ -38,6 +38,12 @@ import type {
 } from "./types.ts";
 import { cosineSimilarity } from "#veryfront/runtime/runtime-bridge.ts";
 import { type LocalJsonStoreLease, withLocalJsonStoreLock } from "./local-json-store-lock.ts";
+import {
+  createHostRagStore,
+  currentRagStoreAbortSignal,
+  currentRagStoreProjectDir,
+  getHostRagStoreBridge,
+} from "./host-rag-store.ts";
 
 // Legacy data shapes used only for migrating old upload-store JSON files.
 interface LegacyStoredChunk {
@@ -220,13 +226,28 @@ export function ragStore(config: RagStoreConfig): RagStore {
   function getStore(): RagStore {
     const backend = resolveRagStoreBackend(config);
     const resolvedConfig = resolveRagStoreConfig(config);
-    const cacheKey = JSON.stringify({ backend, config: resolvedConfig });
+    // A project worker cannot write files, so its host runs the local store.
+    const hostBridge = backend === "local-json" ? getHostRagStoreBridge() : null;
+    const projectDir = backend === "local-json" && !hostBridge
+      ? currentRagStoreProjectDir()
+      : undefined;
+    const cacheKey = JSON.stringify({
+      backend,
+      config: resolvedConfig,
+      host: hostBridge !== null,
+      projectDir,
+    });
     const cached = storeCache.get(cacheKey);
     if (cached) return cached;
 
-    const store = backend === "veryfront-cloud"
-      ? createVeryfrontCloudRagStore(resolvedConfig)
-      : createLocalJsonRagStore(resolvedConfig);
+    let store: RagStore;
+    if (backend === "veryfront-cloud") {
+      store = createVeryfrontCloudRagStore(resolvedConfig);
+    } else if (hostBridge) {
+      store = createHostRagStore(resolvedConfig, hostBridge);
+    } else {
+      store = createLocalJsonRagStore(resolvedConfig, projectDir);
+    }
     storeCache.set(cacheKey, store);
     return store;
   }
@@ -305,8 +326,25 @@ function resolveRagStoreBackend(config: RagStoreConfig): Exclude<RagStoreBackend
     : "local-json";
 }
 
-function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
-  const storagePath = resolve(config.storagePath ?? "data/index.json");
+/**
+ * Create the file-backed store. Relative `storagePath` and `contentDir`
+ * resolve against `projectDir` when given, otherwise against the working
+ * directory.
+ *
+ * @internal
+ */
+export function createLocalJsonRagStore(
+  config: ResolvedRagStoreConfig,
+  projectDir?: string,
+): RagStore {
+  const configuredStoragePath = config.storagePath ?? "data/index.json";
+  const storagePath = projectDir === undefined
+    ? resolve(configuredStoragePath)
+    : resolve(projectDir, configuredStoragePath);
+  // Content sources stay as configured (they are stored as document sources);
+  // only the filesystem path is anchored to the project directory.
+  const contentPath = (path: string): string =>
+    projectDir === undefined || isAbsolute(path) ? path : join(projectDir, path);
   const persistenceFs = createFileSystem();
   const contentDir = config.contentDir;
   const contentExtensions = new Set(config.contentExtensions ?? [".md", ".mdx", ".txt"]);
@@ -315,8 +353,20 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
 
   const MAX_TEXT_LENGTH = 5 * 1024 * 1024; // 5 MB text limit per document
 
+  /** Stop an operation whose caller has ended it. Nothing is persisted after this throws. */
+  function assertNotCancelled(): void {
+    if (currentRagStoreAbortSignal()?.aborted) {
+      throw RAG_STORE_UNAVAILABLE.create({
+        detail: "The RAG store operation was cancelled.",
+        context: { storagePath },
+      });
+    }
+  }
+
   function withLock<T>(fn: (lease: LocalJsonStoreLease) => Promise<T>): Promise<T> {
+    assertNotCancelled();
     return withLocalJsonStoreLock(storagePath, async (lease) => {
+      assertNotCancelled();
       await validateStoragePath();
       await cleanupOrphanedTempFiles();
       return await fn(lease);
@@ -550,6 +600,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
     }
     const tmpPath = lease.temporaryPath;
     try {
+      assertNotCancelled();
       await writeTextFile(tmpPath, payload);
       await lease.assertOwned();
 
@@ -572,6 +623,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
       }
 
       await lease.assertOwned();
+      assertNotCancelled();
       const rename = persistenceFs.rename?.bind(persistenceFs);
       if (!rename) {
         throw RAG_STORE_UNAVAILABLE.create({
@@ -599,7 +651,11 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
     if (unembedded.length === 0) return false;
 
     const embedder = createEmbedder();
-    const embeddings = await embedder.embedMany(unembedded.map((c) => c.text));
+    assertNotCancelled();
+    const embeddings = await embedder.embedMany(unembedded.map((c) => c.text), {
+      signal: currentRagStoreAbortSignal(),
+    });
+    assertNotCancelled();
     for (let i = 0; i < unembedded.length; i++) {
       unembedded[i]!.embedding = embeddings[i]!;
     }
@@ -644,7 +700,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
   async function listContentFiles(dir: string): Promise<string[]> {
     const files: string[] = [];
     try {
-      for await (const entry of readDir(dir)) {
+      for await (const entry of readDir(contentPath(dir))) {
         const fullPath = join(dir, entry.name);
         if (entry.isDirectory) {
           files.push(...(await listContentFiles(fullPath)));
@@ -760,7 +816,9 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
       const data = await loadSearchDataWithEmbeddings();
       if (data === null) return [];
       const embedder = createEmbedder();
-      const queryEmbedding = await embedder.embed(query);
+      const queryEmbedding = await embedder.embed(query, {
+        signal: currentRagStoreAbortSignal(),
+      });
       const topK = options?.topK ?? DEFAULT_TOP_K;
       const threshold = options?.threshold;
 
@@ -818,7 +876,7 @@ function createLocalJsonRagStore(config: ResolvedRagStoreConfig): RagStore {
         if (newFiles.length === 0) return;
 
         for (const file of newFiles) {
-          const content = await readTextFile(file);
+          const content = await readTextFile(contentPath(file));
           if (!content?.trim()) continue;
           if (content.length > MAX_TEXT_LENGTH) {
             serverLogger.warn(

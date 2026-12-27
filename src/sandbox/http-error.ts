@@ -78,36 +78,67 @@ function sandboxProblemContext(
   return undefined;
 }
 
+/** @internal An error body read once, or the reason it could not be read. */
+export type SandboxErrorBody = { text: string; truncated: boolean } | { unavailable: unknown };
+
+/**
+ * @internal Read an error body once, bounded to 8 KiB and five seconds.
+ *
+ * A caller that needs the body itself -- a probe telling a not-ready result from a transport
+ * failure -- reads it through this and shapes its error with `sandboxHttpErrorFromBody`, so the
+ * response is never read, cloned or buffered twice.
+ */
+export async function readSandboxErrorBody(
+  response: Response,
+  signal?: AbortSignal | null,
+): Promise<SandboxErrorBody> {
+  const deadline = AbortSignal.timeout(SANDBOX_ERROR_BODY_TIMEOUT_MS);
+  try {
+    return await readResponseTextPrefix(
+      response,
+      MAX_SANDBOX_ERROR_BODY_BYTES,
+      signal ? AbortSignal.any([signal, deadline]) : deadline,
+    );
+  } catch (cause) {
+    return { unavailable: cause };
+  }
+}
+
+/** @internal Preserve HTTP status without changing the existing request-error slug/category. */
+export function sandboxHttpErrorFromBody(
+  status: number,
+  operation: string,
+  body: SandboxErrorBody,
+): VeryfrontError {
+  if ("unavailable" in body) {
+    return REQUEST_ERROR.create({
+      status,
+      detail: `${operation}: ${status} (response body unavailable)`,
+      cause: body.unavailable,
+    });
+  }
+  const { text, truncated } = body;
+  const problem = truncated ? undefined : responseProblem(text, status);
+  return REQUEST_ERROR.create({
+    status,
+    detail: `${operation}: ${status}${serializeSandboxProblem(problem)}${
+      truncated ? " [truncated]" : ""
+    }`,
+    context: sandboxProblemContext(problem, truncated),
+  });
+}
+
 /** @internal Preserve HTTP status without changing the existing request-error slug/category. */
 export async function createSandboxHttpError(
   response: Response,
   operation: string,
   signal?: AbortSignal | null,
 ): Promise<VeryfrontError> {
-  const deadline = AbortSignal.timeout(SANDBOX_ERROR_BODY_TIMEOUT_MS);
-  let text: string;
-  let truncated: boolean;
-  try {
-    ({ text, truncated } = await readResponseTextPrefix(
-      response,
-      MAX_SANDBOX_ERROR_BODY_BYTES,
-      signal ? AbortSignal.any([signal, deadline]) : deadline,
-    ));
-  } catch (cause) {
-    return REQUEST_ERROR.create({
-      status: response.status,
-      detail: `${operation}: ${response.status} (response body unavailable)`,
-      cause,
-    });
-  }
-  const problem = truncated ? undefined : responseProblem(text, response.status);
-  return REQUEST_ERROR.create({
-    status: response.status,
-    detail: `${operation}: ${response.status}${serializeSandboxProblem(problem)}${
-      truncated ? " [truncated]" : ""
-    }`,
-    context: sandboxProblemContext(problem, truncated),
-  });
+  return sandboxHttpErrorFromBody(
+    response.status,
+    operation,
+    await readSandboxErrorBody(response, signal),
+  );
 }
 
 /** The API's detail when a sandbox create call selects no project. */

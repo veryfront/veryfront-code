@@ -32,6 +32,7 @@ const failureStatus = {
   EMPTY_RESPONSE: 500,
   OVERLOADED_ERROR: 503,
   CONTEXT_LENGTH_EXCEEDED: 413,
+  REQUEST_TOO_LARGE: 413,
   AGENT_CONTEXT_WINDOW_EXCEEDED: 413,
   INSUFFICIENT_CREDITS: 402,
   RESOURCE_LIMIT_EXCEEDED: 402,
@@ -70,6 +71,7 @@ export const EXECUTOR_AGENT_FAILURE_CODES = Object.freeze(
     "EMPTY_RESPONSE",
     "OVERLOADED_ERROR",
     "CONTEXT_LENGTH_EXCEEDED",
+    "REQUEST_TOO_LARGE",
     "AGENT_CONTEXT_WINDOW_EXCEEDED",
     "INSUFFICIENT_CREDITS",
     "RESOURCE_LIMIT_EXCEEDED",
@@ -149,6 +151,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     mediaType: v.string(),
     filename: v.string().optional(),
     uploadId: v.string().optional(),
+    estimatedTokens: v.number().int().nonnegative().optional(),
     uploadPath: v.string().optional(),
   };
   const parts = v.union([
@@ -185,6 +188,8 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
       title: v.string(),
       mediaType: v.string().optional(),
       filename: v.string().optional(),
+      page: v.number().int().min(1).optional(),
+      passage: v.string().max(2_000).optional(),
     }).strict(),
   ]);
   return v.object({
@@ -192,6 +197,7 @@ export const getExecutorAgentStreamInputSchema = defineSchema((v) => {
     toolCallAdmissions: v.literal(true).optional(),
     runtimeObservations: v.literal(true).optional(),
     privateToolResultSessionId: v.string().uuid().optional(),
+    canonicalRunId: v.string().uuid().optional(),
     messages: v.array(
       v.object({
         id: v.string(),

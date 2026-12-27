@@ -15,6 +15,7 @@ import type { IntegrationToolMeta } from "./schema.ts";
 import {
   executeLocalIntegrationEndpoint as executeEndpoint,
   type ExecuteLocalIntegrationEndpointOptions,
+  executeLocalIntegrationJsonRequest,
   type LocalIntegrationEndpointTransport,
   type LocalIntegrationEndpointTransportRequest,
   snapshotLocalIntegrationEndpointArguments,
@@ -70,6 +71,168 @@ function executeLocalIntegrationEndpoint(
 }
 
 describe("local integration endpoint executor", () => {
+  it("keeps response headers out of fixed-origin JSON helper results", async () => {
+    const result = await executeLocalIntegrationJsonRequest({
+      url: "https://api.example.test/token",
+      allowedOrigin: "https://api.example.test",
+      method: "POST",
+      headers: {},
+      body: "{}",
+      connectorName: "example",
+      toolId: "token",
+      transport: () =>
+        Promise.resolve(Response.json({ ok: true }, {
+          headers: { Link: '<https://api.example.test/token?cursor=private>; rel="next"' },
+        })),
+    });
+    assertEquals(result, { status: 200, value: { ok: true } });
+  });
+
+  it("keeps Langfuse create_score as the REST API's single object", async () => {
+    const endpoint = connectors.find((c) => c.name === "langfuse")!.tools.find((t) =>
+      t.id === "langfuse__create_score"
+    )!.endpoint!;
+    await executeLocalIntegrationEndpoint({
+      endpoint: { ...endpoint, url: "https://cloud.langfuse.com/api/public/scores" },
+      args: { name: "accuracy", value: 1, traceId: "trace-test" },
+      authHeaders: {},
+      allowedOrigin: "https://cloud.langfuse.com",
+      transport: (request) => {
+        assertEquals(JSON.parse(request.init.body as string), {
+          name: "accuracy",
+          value: 1,
+          traceId: "trace-test",
+        });
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+  });
+
+  it("ignores undeclared, foreign, ambiguous and oversized Link cursors", async () => {
+    const url = "https://api.example.test/items";
+    for (
+      const [link, declared] of [
+        [`<${url}?cursor=next>; rel="next"`, false],
+        ['<https://other.example.test/items?cursor=next>; rel="next"', true],
+        [`<${url}/other?cursor=next>; rel="next"`, true],
+        [`<${url}?cursor=a&cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a>; rel="next", <${url}?cursor=b>; rel="next"`, true],
+        [`<${url}?cursor=a#fragment>; rel="next"`, true],
+        [`<${url}?cursor=${"x".repeat(8192)}>; rel="next"`, true],
+        [`<${url}?cursor=>; rel="next"`, true],
+        [`<${url}?cursor=prev>; rel="prev"`, true],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: declared ? { linkCursor: "cursor" } : undefined },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, [{ id: 1 }]);
+    }
+  });
+
+  it("reads Link cursors with extra parameters on templated URLs and stops at results=false", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://api.example.test/orgs/{org}/items/",
+      params: {
+        org: { type: "string", in: "path", description: "Org", required: true },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const base = "https://api.example.test/orgs/acme/items/";
+    for (
+      const [link, expected] of [
+        [`<${base}?&cursor=1:0>; rel="next"; results="true"; cursor="1:0"`, "1:0"],
+        [
+          `<${base}?&cursor=0:0>; rel="previous"; results="false", <${base}?&cursor=1:0>; rel="next"; results="true"`,
+          "1:0",
+        ],
+        [`<${base}?&cursor=1:0>; rel="next"; results="false"; cursor="1:0"`, undefined],
+        [`<${base}?&cursor=1:0>; rel="next"; rel="next"`, undefined],
+        [`<https://api.example.test/orgs/other/items/?cursor=1:0>; rel="next"`, undefined],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint,
+        args: { org: "acme" },
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json([{ id: 1 }], { headers: { Link: link } })),
+      });
+      assertEquals(result, expected ? { data: [{ id: 1 }], cursor: expected } : [{ id: 1 }], link);
+    }
+  });
+
+  it("adds a declared Link cursor to object responses unless the key is taken", async () => {
+    const url = "https://api.example.test/items/";
+    const link = `<${url}?cursor=next>; rel="next"`;
+    for (
+      const [body, expected] of [
+        [{ data: [1], meta: { n: 1 } }, { data: [1], meta: { n: 1 }, cursor: "next" }],
+        [{ data: [1], cursor: "own" }, { data: [1], cursor: "own" }],
+        [null, null],
+      ] as const
+    ) {
+      const result = await executeLocalIntegrationEndpoint({
+        endpoint: { method: "GET", url, response: { linkCursor: "cursor" } },
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://api.example.test",
+        transport: () => Promise.resolve(Response.json(body, { headers: { Link: link } })),
+      });
+      assertEquals(result, expected);
+    }
+  });
+
+  it("preserves a declared Link cursor and follows it without first-page filters", async () => {
+    const endpoint = {
+      method: "GET",
+      url: "https://harvest.greenhouse.io/v3/job_interview_stages",
+      params: {
+        jobId: { type: "string", in: "query", queryName: "job_ids", description: "Job" },
+        cursor: { type: "string", in: "query", description: "Cursor" },
+      },
+      response: { linkCursor: "cursor" },
+    } satisfies IntegrationEndpoint;
+    const requests: string[] = [];
+    const transport: LocalIntegrationEndpointTransport = (request) => {
+      requests.push(request.url.href);
+      return Promise.resolve(Response.json(
+        [{ id: requests.length }],
+        requests.length === 1
+          ? {
+            headers: {
+              Link:
+                '<https://harvest.greenhouse.io/v3/job_interview_stages?cursor=a%2Bb%3D>; rel="next"',
+            },
+          }
+          : {},
+      ));
+    };
+    const first = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { jobId: "42" },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(first, { data: [{ id: 1 }], cursor: "a+b=" });
+    const last = await executeLocalIntegrationEndpoint({
+      endpoint,
+      args: { cursor: (first as { cursor: string }).cursor },
+      authHeaders: {},
+      allowedOrigin: "https://harvest.greenhouse.io",
+      transport,
+    });
+    assertEquals(last, [{ id: 2 }]);
+    assertEquals(requests, [endpoint.url + "?job_ids=42", endpoint.url + "?cursor=a%2Bb%3D"]);
+  });
+
   it(
     "builds a bounded REST request from catalog path, query, header, and body fields",
     async () => {
@@ -160,6 +323,46 @@ describe("local integration endpoint executor", () => {
     },
   );
 
+  it("returns the result ID of an accepted operation from Operation-Location", async () => {
+    const execute = (operationLocation: string) =>
+      executeLocalIntegrationEndpoint({
+        endpoint: endpoint({
+          method: "POST",
+          url: "https://docs.example.test/documentModels/prebuilt-invoice:analyze",
+        }),
+        args: {},
+        authHeaders: {},
+        allowedOrigin: "https://docs.example.test",
+        transport: () =>
+          Promise.resolve(
+            new Response(null, {
+              status: 202,
+              headers: { "Operation-Location": operationLocation },
+            }),
+          ),
+      });
+
+    assertEquals(
+      await execute(
+        "https://docs.example.test/documentintelligence/documentModels/prebuilt-invoice/analyzeResults/3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b?api-version=2024-11-30",
+      ),
+      { status: "accepted", result_id: "3b8f2e1a-0c4d-4e5f-9a6b-7c8d9e0f1a2b" },
+    );
+    // A header without a usable final path segment leaves the plain accepted result.
+    for (
+      const header of [
+        "",
+        "not a url",
+        "https://docs.example.test/",
+        `https://docs.example.test/${"x".repeat(200)}`,
+        "https://docs.example.test/analyzeResults/..",
+        "https://docs.example.test/analyzeResults/.",
+      ]
+    ) {
+      assertEquals(await execute(header), null);
+    }
+  });
+
   it("returns null for a successful response with no representation", async () => {
     const execute = (status: number, requiresWrite?: boolean) =>
       executeLocalIntegrationEndpoint({
@@ -185,6 +388,79 @@ describe("local integration endpoint executor", () => {
       status: 200,
       response_omitted: "unreadable",
     });
+  });
+
+  it("preserves the declared content type and raw text of a snapshotted blob upload", async () => {
+    const upload = endpoint({
+      method: "PUT",
+      url: "https://api.example.test/container/blob",
+      contentType: "application/octet-stream",
+      params: {
+        contentType: {
+          type: "string",
+          in: "header",
+          headerName: "cOnTeNt-TyPe",
+          description: "Blob media type",
+          default: "text/plain",
+        },
+      },
+      body: { content: { type: "string", description: "Blob content", required: true } },
+      bodyMode: "passthrough",
+    });
+    const content = 'name,value\r\n"café",42\r\n';
+    const contentType = "text/csv; charset=utf-8";
+    const snapshot = snapshotLocalIntegrationEndpointArguments(upload, { content, contentType });
+    const requests: LocalIntegrationEndpointTransportRequest[] = [];
+    await executeLocalIntegrationEndpoint({
+      endpoint: upload,
+      args: snapshot.args,
+      body: snapshot.body,
+      authHeaders: {},
+      allowedOrigin: "https://api.example.test",
+      transport: (request) => {
+        requests.push(request);
+        return Promise.resolve(Response.json({ ok: true }));
+      },
+    });
+
+    assertEquals(requests.length, 1);
+    const { headers, body } = requests[0]!.init;
+    assertEquals({ contentType: new Headers(headers).get("content-type"), body }, {
+      contentType,
+      body: content,
+    });
+  });
+
+  it("uses the storage upload default and keeps JSON media types encoded on direct calls", async () => {
+    const upload = connectors.find((c) => c.name === "google-cloud-storage")!.tools.find((t) =>
+      t.id === "google-cloud-storage__upload_object"
+    )!.endpoint!;
+    const sent: { contentType: string | null; body: BodyInit | null | undefined }[] = [];
+    const overrides = [
+      {},
+      { contentType: "Application/Json; charset=utf-8" },
+      { contentType: "application/vnd.example+json; charset=utf-8" },
+    ];
+    for (const params of overrides) {
+      await executeLocalIntegrationEndpoint({
+        endpoint: upload,
+        args: { bucket: "example", name: "file", content: "hello", ...params },
+        authHeaders: {},
+        allowedOrigin: "https://storage.googleapis.com",
+        transport: ({ init }) => {
+          sent.push({
+            contentType: new Headers(init.headers).get("content-type"),
+            body: init.body,
+          });
+          return Promise.resolve(Response.json({ ok: true }));
+        },
+      });
+    }
+    assertEquals(sent, [
+      { contentType: "text/plain", body: "hello" },
+      { contentType: "Application/Json; charset=utf-8", body: '"hello"' },
+      { contentType: "application/vnd.example+json; charset=utf-8", body: '"hello"' },
+    ]);
   });
 
   it("supports passthrough JSON bodies and Microsoft Graph query formatting", async () => {
@@ -232,6 +508,35 @@ describe("local integration endpoint executor", () => {
     );
     assertEquals(requestBody, '{"nested":[true,3]}');
     assertEquals(result, { ok: true });
+  });
+
+  it("sends URL-encoded form bodies for form endpoints, such as Twilio Messages", async () => {
+    let requestBody: BodyInit | null | undefined;
+    let contentType: string | null = null;
+    await executeLocalIntegrationEndpoint({
+      endpoint: endpoint({
+        method: "POST",
+        url: "https://api.example.test/Messages.json",
+        contentType: "application/x-www-form-urlencoded",
+        body: {
+          To: { type: "string", description: "Recipient", required: true },
+          From: { type: "string", description: "Sender", required: true },
+          Body: { type: "string", description: "Text", required: true },
+          MediaUrl: { type: "string", description: "Media" },
+        },
+      }),
+      args: { To: "+14155550123", From: "+14155550100", Body: "Hi & bye" },
+      authHeaders: {},
+      allowedOrigin: "https://api.example.test",
+      transport: (request) => {
+        requestBody = request.init.body;
+        contentType = new Headers(request.init.headers).get("content-type");
+        return Promise.resolve(Response.json({ ok: true }));
+      },
+    });
+
+    assertEquals(requestBody, "To=%2B14155550123&From=%2B14155550100&Body=Hi+%26+bye");
+    assertEquals(contentType, "application/x-www-form-urlencoded");
   });
 
   it("sends a fixed body field as its catalog default even when the caller supplies another value", async () => {
@@ -687,6 +992,51 @@ describe("local integration endpoint executor", () => {
     assertEquals(error.slug, "local-integration-request-invalid");
   });
 
+  it("bounds non-JSON passthrough defaults by their UTF-8 byte length", () => {
+    const upload = endpoint({
+      method: "PUT",
+      url: "https://api.example.test/blob",
+      bodyMode: "passthrough",
+      contentType: "text/plain",
+      body: {
+        content: {
+          type: "string",
+          description: "Blob content",
+          default: "é".repeat(MAX_INTEGRATION_CALL_REQUEST_BYTES / 2 + 1),
+        },
+      },
+    });
+    const error = assertThrows(
+      () => snapshotLocalIntegrationEndpointArguments(upload, {}),
+      VeryfrontError,
+    );
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+  });
+
+  it("rejects a form body that only exceeds the request bound once percent-encoded", () => {
+    const formEndpoint = endpoint({
+      method: "POST",
+      url: "https://api.example.test/Messages.json",
+      contentType: "application/x-www-form-urlencoded",
+      body: {
+        a: { type: "string", description: "A", required: true },
+        b: { type: "string", description: "B", required: true },
+      },
+    });
+    // Each "&" encodes as "%26": two fields under the per-string cap fit as
+    // JSON (about 2 MiB) but encode to about 6 MiB, over the 4 MiB bound.
+    const chunk = "&".repeat(1024 * 1024 - 8);
+
+    const error = assertThrows(
+      () => snapshotLocalIntegrationEndpointArguments(formEndpoint, { a: chunk, b: chunk }),
+      VeryfrontError,
+    );
+
+    assertInstanceOf(error, VeryfrontError);
+    assertEquals(error.slug, "local-integration-request-invalid");
+  });
+
   it("cancels a response rejected by its declared size", async () => {
     const response = new Response("{}", {
       headers: { "content-length": String(4 * 1024 * 1024 + 1) },
@@ -1016,5 +1366,70 @@ describe("Outlook attachment payloads", () => {
     assertInstanceOf(error, VeryfrontError);
     assertEquals(error.slug, "local-integration-request-invalid");
     assertEquals(calls, 0);
+  });
+});
+
+describe("Figma review requests", () => {
+  const figmaOrigin = "https://api.figma.com";
+
+  function figmaEndpoint(toolId: string): IntegrationEndpoint {
+    const tool = connectors.find((connector) => connector.name === "figma")?.tools.find(
+      (item) => item.id === `figma__${toolId}`,
+    );
+    assert(tool?.endpoint, `Expected figma__${toolId} to have an endpoint`);
+    return tool.endpoint;
+  }
+
+  async function capture(
+    toolId: string,
+    args: Record<string, unknown>,
+  ): Promise<LocalIntegrationEndpointTransportRequest> {
+    const requests: LocalIntegrationEndpointTransportRequest[] = [];
+    await executeLocalIntegrationEndpoint({
+      connectorName: "figma",
+      toolId: `figma__${toolId}`,
+      endpoint: figmaEndpoint(toolId),
+      args,
+      authHeaders: {},
+      allowedOrigin: figmaOrigin,
+      transport: (request) => {
+        requests.push(request);
+        return Promise.resolve(Response.json({ status: 200, error: false }));
+      },
+    });
+    assertEquals(requests.length, 1);
+    return requests[0]!;
+  }
+
+  it("renders nodes through the images endpoint with ids and scale as query parameters", async () => {
+    const request = await capture("get_images", { fileKey: "FILE", ids: "1:2", scale: 2 });
+
+    assertEquals(request.init.method, "GET");
+    assertEquals(request.url.href, "https://api.figma.com/v1/images/FILE?ids=1%3A2&scale=2");
+  });
+
+  it("sends comment_id in the post_comment body only when replying", async () => {
+    const reply = await capture("post_comment", {
+      fileKey: "FILE",
+      message: "Looks good",
+      comment_id: "123",
+    });
+    assertEquals(reply.init.method, "POST");
+    assertEquals(reply.url.href, "https://api.figma.com/v1/files/FILE/comments");
+    assertEquals(JSON.parse(String(reply.init.body)), {
+      message: "Looks good",
+      comment_id: "123",
+    });
+
+    const thread = await capture("post_comment", { fileKey: "FILE", message: "New thread" });
+    assertEquals(JSON.parse(String(thread.init.body)), { message: "New thread" });
+  });
+
+  it("deletes a comment by file key and comment id without a body", async () => {
+    const request = await capture("delete_comment", { fileKey: "FILE", commentId: "123" });
+
+    assertEquals(request.init.method, "DELETE");
+    assertEquals(request.url.href, "https://api.figma.com/v1/files/FILE/comments/123");
+    assertEquals(request.init.body ?? null, null);
   });
 });

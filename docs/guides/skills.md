@@ -109,12 +109,7 @@ as `VERYFRONT_BRANCH_REF` (default `main`). Tool arguments and script environmen
 input cannot override these bindings. Cloud execution requires a project binding;
 local execution can run without one.
 
-Authenticated renewable scripts receive `VERYFRONT_API_TOKEN_FILE`, not a fixed
-`VERYFRONT_API_TOKEN`. The runtime updates this private file when the exact run
-credential renews. The Veryfront SDK reads it for each request. Other API clients
-must read the file again before each request; do not cache its contents or copy
-it into a fixed environment token. Nonrenewable script environments keep their
-existing token behavior.
+Cloud script execution requires `project.sandboxes.manage`. Use your linked project and signed-in account for local development. Let the runtime supply script credentials; keep them out of source, logs, and tool arguments.
 
 Hosted chat providers use nested `veryfront__load_skill` input. After loading a skill,
 hosted chat can read only a reference listed by that skill through
@@ -203,7 +198,6 @@ The `allowed-tools` field (also accepted as `allowed_tools`) records tool pre-ap
 ```yaml
 # Exact tool IDs
 allowed_tools: veryfront__load_skill veryfront__load_skill_reference veryfront__execute_skill_script
-
 
 # Omit this optional metadata when it is not needed
 ```

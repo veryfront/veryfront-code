@@ -2,9 +2,8 @@
  * Uninstall Command - Remove AI assistant integrations
  */
 
-import { dirname, join } from "veryfront/platform/path";
-import { cwd as getCwd } from "veryfront/platform";
-import { exists, readDir, remove } from "veryfront/platform";
+import { dirname, join } from "veryfront/internal/platform/path";
+import { cwd as getCwd, exists, readDir, remove } from "veryfront/internal/platform";
 import { defineSchema, lazySchema } from "veryfront/schemas";
 import { type EnvironmentConfig, getEnvironmentConfig } from "veryfront/config";
 import { bold, brand, multiSelect, type MultiSelectOption, muted, success, warning } from "#cli/ui";

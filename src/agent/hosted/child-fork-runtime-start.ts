@@ -7,6 +7,7 @@ import {
 import { bindHostedPlatformDependencyRuntime } from "./platform-dependency-credential.ts";
 import { inheritHostedChildInferenceAuthority } from "./inference-credential.ts";
 import type { HostToolTraceAttributes } from "#veryfront/tool";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   type ForkRuntimeStreamResult,
   startAgentRuntimeForkWithHostTools,
@@ -56,6 +57,7 @@ export function startHostedChildForkRuntimeWithHostTools<
     ...runtimeInput
   } = input;
   inheritHostedChildInferenceAuthority(runtimeInput, input);
+  inheritAccountApprovalRules(runtimeInput, input);
   const taskInput = durableChildRun
     ? hostedInheritedTaskInput(durableChildRun, runtimeInput.projectId ?? "")
     : undefined;
@@ -104,6 +106,7 @@ export function startHostedChildForkRuntimeWithHostTools<
   };
   inheritHostedChildInferenceAuthority(forkInput, runtimeInput);
   inheritHostedTaskInputAuthority(forkInput, runtimeInput);
+  inheritAccountApprovalRules(forkInput, runtimeInput);
   if (durableChildRun) bindHostedPlatformDependencyRuntime(forkInput, durableChildRun);
   const { streamResult, forkToolNames } = startAgentRuntimeForkWithHostTools(forkInput);
 

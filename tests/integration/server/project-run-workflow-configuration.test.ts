@@ -13,6 +13,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
   projectWorkflowRedisPrefix,
   projectWorkflowRedisUrl,
+  projectWorkflowRetentionPrefix,
 } from "#veryfront/server/handlers/request/project-run-execute.handler.ts";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const reference = {
@@ -63,6 +64,13 @@ describe("captured workflow persistence scope", () => {
       if (previous === undefined) Deno.env.delete("REDIS_URL");
       else Deno.env.set("REDIS_URL", previous);
     }
+  });
+
+  it("sweeps captured stores only within the captured project's namespace", () => {
+    assertEquals(projectWorkflowRetentionPrefix(id(1)), "vf:workflow:project:");
+    const captured = projectWorkflowRetentionPrefix(id(1), scope);
+    assertEquals(captured, `vf:workflow:project:${id(1)}:`);
+    assertStringIncludes(projectWorkflowRedisPrefix(id(1), scope), captured);
   });
 
   it("keeps legacy namespaces unchanged", () => {

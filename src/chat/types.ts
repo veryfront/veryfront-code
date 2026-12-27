@@ -1,3 +1,9 @@
+/**
+ * Chat message, upload and component types.
+ *
+ * @module chat/types
+ * @beta
+ */
 import { joinPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
 import type {
   ChatMessageMetadata,
@@ -7,6 +13,7 @@ import type {
   ChildRunAuditToolCall,
   ChildRunAuditToolResult,
 } from "./protocol.ts";
+import { normalizeToolDisplay, type ToolDisplay } from "#veryfront/tool/display.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 
@@ -102,6 +109,10 @@ export type ChatSourceDocumentUiPart = {
   title: string;
   mediaType?: string;
   filename?: string;
+  /** Page of the cited passage, for a paged document. */
+  page?: number;
+  /** The cited passage, trimmed to whole sentences. */
+  passage?: string;
 };
 
 /** Public API contract for chat file UI part. */
@@ -117,6 +128,7 @@ export type ChatFileUiPart = {
 export type FileUIPartWithUpload = ChatFileUiPart & {
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 /** State for chat tool part. */
@@ -145,6 +157,8 @@ type ChatToolPartBase = {
   approval?: {
     id: string;
   };
+  /** Public state labels declared next to the tool's code. */
+  display?: Readonly<ToolDisplay>;
 };
 
 /** Tool UI part for a runtime-selected tool name. */
@@ -211,6 +225,7 @@ export type ChatModelFilePart = {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 /** Provider model message part that carries a tool call. */
@@ -293,6 +308,8 @@ export type ProviderModelMessage =
 export interface DurableRootRunDescriptor {
   runId: string;
   messageId: string;
+  /** The run's own project, used only to verify its writer credentials when the request has no current project. */
+  projectId?: string;
   latestEventId?: number;
   latestExternalEventSequence?: number;
   parentConversationId?: string;
@@ -345,6 +362,14 @@ export const getChatRequestContextSchema = defineSchema((v) =>
       .optional(),
     runtimeTargetEnvironmentId: v.string().uuid().nullable().optional(),
     environmentContext: v.string().optional(),
+    // The workspace tabs the Studio message was sent from, the one on screen marked. The same
+    // facts `environmentContext` states as prose, kept as data so the runtime can hand them to
+    // Studio MCP (`x-studio-context`) and `studio_current_location` can answer mid-turn.
+    // Studio sends the active tab and ten others; a longer strip is a client this contract does
+    // not describe.
+    tabs: v.array(v.object({ href: v.string().min(1).max(2048), active: v.boolean() }).strict())
+      .max(11)
+      .optional(),
   }).strict()
 );
 
@@ -471,6 +496,9 @@ const getToolPartBaseSchema = defineSchema((v) =>
     output: v.unknown().optional(),
     errorText: nonEmptyString(v).optional(),
     approval: getToolApprovalSchema().optional(),
+    // Public display data, bounded and own-property-only. A malformed label is
+    // dropped so a stored message never fails to load over its presentation.
+    display: v.unknown().optional().transform(normalizeToolDisplay),
   }).strip()
 );
 
@@ -512,6 +540,8 @@ const getChatSourceDocumentUiPartSchema = defineSchema((v) =>
     title: nonEmptyString(v),
     mediaType: nonEmptyString(v).optional(),
     filename: nonEmptyString(v).optional(),
+    page: v.number().int().min(1).optional(),
+    passage: nonEmptyString(v).max(2_000).optional(),
   }).strip()
 );
 
@@ -523,6 +553,7 @@ const getFileUiPartWithUploadSchema = defineSchema((v) =>
     filename: nonEmptyString(v).optional(),
     size: v.number().int().nonnegative().optional(),
     uploadId: nonEmptyString(v).optional(),
+    estimatedTokens: v.number().int().nonnegative().optional(),
     uploadPath: nonEmptyString(v).optional(),
   }).strip()
 );

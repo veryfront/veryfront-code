@@ -5,10 +5,10 @@ request profiling, and development-diagnostics contracts.
 
 ## Public entry points
 
-| Specifier                            | Contract                                                                                          |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `veryfront/observability`            | Stable tracing, metrics, instrumentation, profiling, diagnostics, and application-error contracts |
-| `veryfront/observability/otlp-setup` | Lower-level shim-based tracing helpers used by framework integrations                             |
+| Specifier                                     | Contract                                                                                          |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `veryfront/observability`                     | Stable tracing, metrics, instrumentation, profiling, diagnostics, and application-error contracts |
+| `veryfront/internal/observability/otlp-setup` | Lower-level shim-based tracing helpers used by framework integrations                             |
 
 ```ts
 import { recordHttpRequest, withSpan } from "veryfront/observability";
@@ -86,7 +86,7 @@ infer completion from a callback returning successfully.
 
 ## OTLP helper entry point
 
-`veryfront/observability/otlp-setup` uses the shim provider directly. Its
+`veryfront/internal/observability/otlp-setup` uses the shim provider directly. Its
 `withSpan` callback receives a non-null span, which is a no-op span when no real
 provider is installed.
 
@@ -221,7 +221,13 @@ Reporter context is sanitized before capture. Public fields include
 `errorClass`, `level`, and scalar `attributes`. Tenant-authored build and
 content compile failures are still captured, but Veryfront tags them with
 `errorClass: "tenant-build"` and downgrades the default `level` to `"warning"`.
-Sentry integrations consume that class as the `veryfront.error_class` tag.
+
+When the project environment variables endpoint returns HTTP 408, 429, 502,
+503, or 504, Veryfront tags the failure with `errorClass: "upstream-transient"`
+and defaults to `"warning"`. The reporter filters local timeouts as client
+errors. Connection failures and rejected redirects retain the default error
+severity. Explicit caller values for `level` and `errorClass` take precedence.
+Sentry integrations use `errorClass` for the `veryfront.error_class` tag.
 
 Concrete reporters are separate extension packages. Sentry configuration and
 runtime setup are documented by `@veryfront/ext-observability-sentry`.

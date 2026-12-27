@@ -100,6 +100,192 @@ describe("createLocalIntegrationToolSource", () => {
     deleteEnv(HOST_LOCAL_INTEGRATION_CREDENTIALS_ENV);
   });
 
+  it("loads the ActiveCampaign catalog and creates a draft without sending", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const tools = getConnector("activecampaign")!.tools.map((tool) => tool.id!);
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools, credentialProvider: testCredentialProvider },
+      (request) => {
+        requests.push([
+          request.url.href,
+          request.init.method,
+          JSON.parse(String(request.init.body)),
+        ]);
+        return Promise.resolve(Response.json({ id: 12 }));
+      },
+    );
+    assertEquals((await source.listTools()).length, tools.length);
+    await source.executeTool("activecampaign__create_campaign_draft", {
+      account: "example",
+      name: "December news",
+      type: "single",
+    });
+    assertEquals(requests, [
+      ["https://example.api-us1.com/api/3/campaign", "POST", {
+        name: "December news",
+        type: "single",
+      }],
+    ]);
+  });
+
+  it("upserts ActiveCampaign contacts by email without allowing list subscription", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const id = "activecampaign__sync_contact";
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [id], credentialProvider: testCredentialProvider },
+      (request) => {
+        assertEquals(request.url.href, "https://example.api-us1.com/api/3/contact/sync");
+        assertEquals(request.init.method, "POST");
+        requests.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(Response.json({ contact: { id: "42" } }));
+      },
+    );
+    const contact = { email: "alex@example.org", firstName: "Alex" };
+    await source.executeTool(id, { account: "example", contact });
+    for (
+      const invalid of [{ ...contact, lists: [{ list: 1, status: 1 }] }, { firstName: "Alex" }]
+    ) {
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", contact: invalid }),
+        VeryfrontError,
+        "does not match its input schema",
+      );
+    }
+    assertEquals(requests, [{ contact }]);
+  });
+
+  it("creates ActiveCampaign contacts without allowing list subscription", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const id = "activecampaign__create_contact";
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [id], credentialProvider: testCredentialProvider },
+      (request) => {
+        assertEquals(request.url.href, "https://example.api-us1.com/api/3/contacts");
+        assertEquals(request.init.method, "POST");
+        requests.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(Response.json({ contact: { id: "42" } }));
+      },
+    );
+    const contact = {
+      email: "alex@example.org",
+      firstName: "Alex",
+      fieldValues: [{ field: "1", value: "Example" }],
+    };
+    await source.executeTool(id, { account: "example", contact });
+    for (
+      const invalid of [{ ...contact, lists: [{ list: 1, status: 1 }] }, { firstName: "Alex" }]
+    ) {
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", contact: invalid }),
+        VeryfrontError,
+        "does not match its input schema",
+      );
+    }
+    assertEquals(requests, [{ contact }]);
+  });
+
+  it("reports ActiveCampaign campaign business-rule failures even on HTTP 200", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    for (const action of ["schedule", "pause", "resume", "stop"]) {
+      const id = `activecampaign__${action}_campaign`;
+      let succeeded: number | string = "0";
+      const source = _createLocalIntegrationToolSourceForTesting(
+        { tools: [id], credentialProvider: testCredentialProvider },
+        () => Promise.resolve(Response.json({ succeeded, message: "Provider result" })),
+      );
+      const error = await assertRejects(
+        () => source.executeTool(id, { account: "example", campaignId: "42" }),
+        VeryfrontError,
+      );
+      assertEquals((error as VeryfrontError).slug, "local-integration-request-failed");
+      assertStringIncludes(String(error), "provider refused this operation");
+      succeeded = 0;
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", campaignId: "42" }),
+        VeryfrontError,
+        "provider refused this operation",
+      );
+      succeeded = 1;
+      assertEquals(await source.executeTool(id, { account: "example", campaignId: "42" }), {
+        succeeded: 1,
+        message: "Provider result",
+      });
+    }
+  });
+
+  it("bounds ActiveCampaign automation batches and sends campaign tests as text", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const automation = "activecampaign__add_contact_to_automation";
+    const send = "activecampaign__send_campaign_test";
+    const calls: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      { tools: [automation, send], credentialProvider: testCredentialProvider },
+      (request) => {
+        calls.push(JSON.parse(String(request.init.body)));
+        return Promise.resolve(
+          request.url.pathname.endsWith("test-send")
+            ? new Response("test email sent", { headers: { "content-type": "text/plain" } })
+            : Response.json({ contactAutomations: [], meta: { succeeded: [1], failed: [2] } }),
+        );
+      },
+    );
+    for (const automations of [[], Array.from({ length: 26 }, (_, i) => i + 1)]) {
+      await assertRejects(() =>
+        source.executeTool(automation, {
+          account: "example",
+          contactAutomation: { contact: 42, automations },
+        }), VeryfrontError);
+    }
+    assertEquals(calls, []);
+    const result = await source.executeTool(automation, {
+      account: "example",
+      contactAutomation: { contact: 42, automations: [1, 2] },
+    });
+    assertEquals(result, { contactAutomations: [], meta: { succeeded: [1], failed: [2] } });
+    assertEquals(
+      await source.executeTool(send, {
+        account: "example",
+        campaignId: 1,
+        messageId: 2,
+        subject: "Test",
+        toEmail: "test@example.com",
+      }),
+      { content: "test email sent", content_type: "text/plain" },
+    );
+  });
+
+  it("rejects unsafe ActiveCampaign destructive inputs before transport", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "activecampaign");
+    const inputs: [string, Record<string, unknown>][] = [
+      ["add_contact_to_automation", {
+        contactAutomation: { contact: 42, automation: 1, automations: [2] },
+      }],
+      ["bulk_delete_contacts", { ids: Array.from({ length: 101 }, (_, i) => i + 1) }],
+      ["merge_contacts", { source: 1.5, destination: 2 }],
+      ["merge_contacts", { source: 1, destination: 0 }],
+      ["update_contact", { contactId: "42", contact: { lists: [{ list: 1, status: 1 }] } }],
+    ];
+    let calls = 0;
+    for (const [name, input] of inputs) {
+      const id = `activecampaign__${name}`;
+      const source = _createLocalIntegrationToolSourceForTesting(
+        { tools: [id], credentialProvider: testCredentialProvider },
+        () => {
+          calls++;
+          return Promise.resolve(Response.json({}));
+        },
+      );
+      await assertRejects(
+        () => source.executeTool(id, { account: "example", ...input }),
+        VeryfrontError,
+      );
+    }
+    assertEquals(calls, 0);
+  });
+
   it("publishes nested request contracts in local tool definitions", () => {
     const ids = [
       "sheets__find_replace",
@@ -527,6 +713,63 @@ describe("createLocalIntegrationToolSource", () => {
     assert(error.message.includes("unknown"), error.message);
   });
 
+  it("creates Keito drafts and records payments without emailing the client", async () => {
+    setEnv(EXPERIMENTAL_INTEGRATIONS_ENV, "keito");
+    const requests: unknown[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      {
+        tools: ["keito__create_invoice", "keito__record_invoice_payment"],
+        credentialProvider: (name) =>
+          name === "KEITO_ACCOUNT_ID" ? "test-company" : TEST_CREDENTIAL,
+      },
+      ({ url, init }) => {
+        assertEquals(headerValue(init, "Keito-Account-Id"), "test-company");
+        assertEquals(headerValue(init, "authorization"), `Bearer ${TEST_CREDENTIAL}`);
+        requests.push([init.method, url.href, JSON.parse(String(init.body))]);
+        return Promise.resolve(Response.json({ id: "created" }, { status: 201 }));
+      },
+    );
+
+    assert(!JSON.stringify(await source.listTools()).includes("send_thank_you"));
+    const draft = {
+      client_id: "client",
+      line_items: [{ description: "Consulting", quantity: 2, unit_price: 50 }],
+    };
+    for (
+      const invalid of [
+        () =>
+          source.executeTool("keito__create_invoice", {
+            client_id: "client",
+            line_items: [{ quantity: -1 }],
+          }),
+        () =>
+          source.executeTool("keito__record_invoice_payment", {
+            invoiceId: "open-invoice",
+            amount: 0,
+          }),
+      ]
+    ) {
+      const error = await assertRejects(invalid, VeryfrontError);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "local-integration-request-invalid");
+    }
+    assertEquals(requests, []);
+
+    await source.executeTool("keito__create_invoice", draft);
+    await source.executeTool("keito__record_invoice_payment", {
+      invoiceId: "open-invoice",
+      amount: 25.5,
+      send_thank_you: true,
+    });
+    assertEquals(requests, [
+      ["POST", "https://app.keito.ai/api/v2/invoices", draft],
+      ["POST", "https://app.keito.ai/api/v2/invoices/open-invoice/payments", {
+        amount: 25.5,
+        send_thank_you: false,
+      }],
+    ]);
+  });
+
   it("executes admitted API-key and Basic tools with project-owned credentials", async () => {
     const directRequests: string[] = [];
     const transport: LocalIntegrationEndpointTransport = (request) => {
@@ -568,6 +811,45 @@ describe("createLocalIntegrationToolSource", () => {
     assertEquals(directRequests, [
       "https://api.vercel.com/v10/projects?limit=20",
       "https://panel.sendcloud.sc/api/v3/shipments?page_size=40",
+    ]);
+  });
+
+  it("keeps SAP tenant and sandbox credentials on their respective invoice requests", async () => {
+    const credentials: Record<string, string> = {
+      SAP_HOST: "tenant.example.com",
+      SAP_USERNAME: "COMM_USER",
+      SAP_PASSWORD: TEST_CREDENTIAL,
+      SAP_SANDBOX_API_KEY: "sandbox-test-key",
+    };
+    const requests: string[] = [];
+    const source = _createLocalIntegrationToolSourceForTesting(
+      {
+        tools: ["sap__list_supplier_invoices", "sap-sandbox__list_supplier_invoices"],
+        credentialProvider: (name) => credentials[name],
+      },
+      (request) => {
+        requests.push(request.url.origin + request.url.pathname);
+        assertEquals(request.init.method, "GET");
+        assertEquals(request.url.searchParams.get("$top"), "1");
+        assertEquals(request.url.searchParams.get("$format"), "json");
+        if (request.url.hostname === "tenant.example.com") {
+          const encoded = btoa(`COMM_USER:${TEST_CREDENTIAL}`);
+          assertEquals(headerValue(request.init, "authorization"), `Basic ${encoded}`);
+          assertEquals(headerValue(request.init, "APIKey"), null);
+        } else {
+          assertEquals(headerValue(request.init, "APIKey"), "sandbox-test-key");
+          assertEquals(headerValue(request.init, "authorization"), null);
+        }
+        return Promise.resolve(Response.json({ d: { results: [] } }));
+      },
+    );
+
+    await source.executeTool("sap__list_supplier_invoices", { $top: 1 });
+    await source.executeTool("sap-sandbox__list_supplier_invoices", { $top: 1 });
+    const path = "/sap/opu/odata/sap/API_SUPPLIERINVOICE_PROCESS_SRV/A_SupplierInvoice";
+    assertEquals(requests, [
+      `https://tenant.example.com${path}`,
+      `https://sandbox.api.sap.com/s4hanacloud${path}`,
     ]);
   });
 
@@ -725,7 +1007,9 @@ describe("createLocalIntegrationToolSource", () => {
     );
 
     await source.executeTool("langfuse__list_traces", {});
-    assertEquals(requests, ["https://cloud.langfuse.com/api/public/traces?page=1&limit=25"]);
+    assertEquals(requests, [
+      "https://cloud.langfuse.com/api/public/v2/observations?isRootObservation=true&limit=25&fields=core%2Cbasic%2Ctrace_context",
+    ]);
   });
 
   it("reports the missing host variable by name before any transport call", async () => {

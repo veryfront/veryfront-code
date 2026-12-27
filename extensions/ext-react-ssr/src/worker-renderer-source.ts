@@ -5,7 +5,7 @@ import { renderToReadableStream } from "react-dom/server";
 import type {
   IsolatedSsrRenderer,
   IsolatedSsrRendererModule,
-} from "veryfront/extensions/rendering";
+} from "veryfront/internal/extensions/rendering";
 
 /** Construct a worker-realm renderer with no host-global registration. */
 export const createIsolatedSsrRenderer: IsolatedSsrRendererModule["createIsolatedSsrRenderer"] =

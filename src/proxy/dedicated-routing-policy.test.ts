@@ -1,19 +1,20 @@
 import { assertEquals, assertThrows } from "#veryfront/testing/assert";
 import {
   hasDedicatedAssignmentContext,
-  parseRequiredDedicatedRouting,
+  parseDedicatedRoutingMode,
   retryDedicatedTarget,
   websocketRendererOrigin,
 } from "./dedicated-routing-policy.ts";
 
 Deno.test("dedicated routing host policy", async (t) => {
-  await t.step("requires an exact boolean and preserves the default", () => {
-    assertEquals(parseRequiredDedicatedRouting(undefined), false);
-    assertEquals(parseRequiredDedicatedRouting(""), false);
-    assertEquals(parseRequiredDedicatedRouting("false"), false);
-    assertEquals(parseRequiredDedicatedRouting("true"), true);
-    for (const value of ["1", "TRUE", "yes", " true "]) {
-      assertThrows(() => parseRequiredDedicatedRouting(value), TypeError);
+  await t.step("accepts only the known modes and preserves the default", () => {
+    assertEquals(parseDedicatedRoutingMode(undefined), "off");
+    assertEquals(parseDedicatedRoutingMode(""), "off");
+    assertEquals(parseDedicatedRoutingMode("false"), "off");
+    assertEquals(parseDedicatedRoutingMode("true"), "strict");
+    assertEquals(parseDedicatedRoutingMode("assigned"), "assigned");
+    for (const value of ["1", "TRUE", "yes", " true ", "Assigned", "strict", "off"]) {
+      assertThrows(() => parseDedicatedRoutingMode(value), TypeError);
     }
   });
 

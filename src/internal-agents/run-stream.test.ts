@@ -43,7 +43,11 @@ import type {
 } from "#veryfront/sandbox";
 import { registerSkill } from "#veryfront/skill/registry.ts";
 import { type ModelRuntime, registerModelProvider } from "#veryfront/provider";
-import { ProviderOutputTruncatedError, ProviderRequestError } from "veryfront/provider/shared";
+import {
+  ProviderOutputTruncatedError,
+  ProviderRequestError,
+} from "veryfront/internal/provider/shared";
+import { buildProviderError } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
   createToolsFromHostDefinitions,
   type HostToolSet,
@@ -1775,6 +1779,219 @@ describe("internal-agents/run-stream", () => {
     }
   });
 
+  /**
+   * A gateway insufficient-credits 402 names which limit refused the request in
+   * `limit.kind`. Both producers of a durable RunError must carry it: the
+   * mapped runtime `error` event, and the replay-boundary relay that reports a
+   * turn which failed before its checkpoint. Without it a client reading the
+   * durable stream has to match the message text to tell an account balance
+   * from an agent-run or provider-spend cap.
+   */
+  const creditRefusals = [
+    ...["account_balance", "agent_run", "provider_spend"].map((kind) => ({
+      kind,
+      problem: { slug: "insufficient-credits", limit: { kind } },
+      code: "INSUFFICIENT_CREDITS",
+      message: "Insufficient AI credits",
+    })),
+    {
+      kind: "provider_spend",
+      problem: {
+        slug: "insufficient-credits",
+        error: "AI provider spend limit exceeded for the daily window.",
+        limit: { kind: "provider_spend" },
+      },
+      code: "AI_PROVIDER_SPEND_LIMIT_EXCEEDED",
+      message:
+        "The AI provider spend limit has been reached. Try again later or ask an administrator to raise the AI provider spend limit.",
+    },
+  ];
+  for (const { kind, problem, code, message } of creditRefusals) {
+    it(`carries the ${kind} limit for ${code} on the durable run error`, async () => {
+      const creditError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify(problem), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const unregister = registerModelProvider(`credit-limit-${kind}`, () => ({
+        provider: `credit-limit-${kind}`,
+        modelId: `credit-limit-${kind}/refusing`,
+        doGenerate: () => Promise.reject(new Error("generate must not be called")),
+        doStream: () =>
+          Promise.resolve({
+            stream: new ReadableStream<unknown>({
+              start(controller) {
+                controller.error(creditError);
+              },
+            }),
+          }),
+      }));
+
+      try {
+        const runtimeAgent = createAgent({
+          id: `credit-limit-${kind}-agent`,
+          model: `credit-limit-${kind}/refusing`,
+          system: "Reply to the user.",
+          skills: false,
+        });
+        const response = await createRuntimeAgentStreamResponse(
+          {
+            threadId: crypto.randomUUID(),
+            runId: `run_credit_limit_${kind}`,
+            messages: [{ id: "message-1", role: "user", content: "Hello" }],
+            tools: [],
+            context: [],
+          },
+          runtimeAgent,
+          { sessionManager: new AgentRunSessionManager() },
+        );
+        const frames = parseSseFrames(await response.text());
+        const runError = frames.find((frame) => frame.event === "RunError")?.data as
+          | Record<string, unknown>
+          | undefined;
+
+        assertEquals(runError?.code, code);
+        assertEquals(runError?.message, message);
+        assertEquals(runError?.limit, { kind });
+      } finally {
+        unregister();
+      }
+    });
+
+    it(`carries the ${kind} limit for ${code} parked at a replay boundary`, async () => {
+      const creditError = await buildProviderError(
+        "openai",
+        new Response(JSON.stringify(problem), {
+          status: 402,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const unregister = registerModelProvider(`credit-limit-parked-${kind}`, () => ({
+        provider: `credit-limit-parked-${kind}`,
+        modelId: `credit-limit-parked-${kind}/refusing`,
+        doGenerate: () => Promise.reject(new Error("generate must not be called")),
+        doStream: () => {
+          // One complete tool call, then the refusal: the consumer reaches that
+          // boundary with no checkpoint frame behind it, so the relay — not the
+          // mapped error event — is what reports the failure.
+          const parts: unknown[] = [
+            { type: "tool-input-start", id: "tool-1", toolName: "lookup" },
+            { type: "tool-input-available", toolCallId: "tool-1", toolName: "lookup", input: {} },
+          ];
+          let delivered = 0;
+          return Promise.resolve({
+            stream: new ReadableStream<unknown>({
+              pull(controller) {
+                if (delivered < parts.length) {
+                  controller.enqueue(parts[delivered++]);
+                  return;
+                }
+                controller.error(creditError);
+              },
+            }),
+          });
+        },
+      }));
+
+      try {
+        const runtimeAgent = createAgent({
+          id: `credit-limit-parked-${kind}-agent`,
+          model: `credit-limit-parked-${kind}/refusing`,
+          system: "Reply to the user.",
+          skills: false,
+          tools: {
+            lookup: tool({
+              id: "lookup",
+              description: "Look up a value",
+              inputSchema: defineSchema((v) => v.object({}))(),
+              execute: () => ({ value: "found" }),
+            }),
+          },
+        });
+        const response = await createRuntimeAgentStreamResponse(
+          {
+            threadId: crypto.randomUUID(),
+            runId: `run_credit_limit_parked_${kind}`,
+            messageId: crypto.randomUUID(),
+            messages: [{ id: "message-1", role: "user", content: "Hello" }],
+            tools: [],
+            context: [],
+          },
+          runtimeAgent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            providerReplayCheckpointEmissionEnabled: true,
+            persistProviderReplayCheckpoint: () => Promise.resolve(),
+          },
+        );
+        const frames = parseSseFrames(await response.text());
+        const runError = frames.find((frame) => frame.event === "RunError")?.data as
+          | Record<string, unknown>
+          | undefined;
+
+        assertEquals(runError?.code, code);
+        assertEquals(runError?.message, message);
+        assertEquals(runError?.limit, { kind });
+      } finally {
+        unregister();
+      }
+    });
+  }
+
+  it("sends no limit key on a durable run error that names no credit limit", async () => {
+    const creditError = await buildProviderError(
+      "openai",
+      new Response(JSON.stringify({ slug: "insufficient-credits" }), {
+        status: 402,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const unregister = registerModelProvider("credit-limit-absent", () => ({
+      provider: "credit-limit-absent",
+      modelId: "credit-limit-absent/refusing",
+      doGenerate: () => Promise.reject(new Error("generate must not be called")),
+      doStream: () =>
+        Promise.resolve({
+          stream: new ReadableStream<unknown>({
+            start(controller) {
+              controller.error(creditError);
+            },
+          }),
+        }),
+    }));
+
+    try {
+      const runtimeAgent = createAgent({
+        id: "credit-limit-absent-agent",
+        model: "credit-limit-absent/refusing",
+        system: "Reply to the user.",
+        skills: false,
+      });
+      const response = await createRuntimeAgentStreamResponse(
+        {
+          threadId: crypto.randomUUID(),
+          runId: "run_credit_limit_absent",
+          messages: [{ id: "message-1", role: "user", content: "Hello" }],
+          tools: [],
+          context: [],
+        },
+        runtimeAgent,
+        { sessionManager: new AgentRunSessionManager() },
+      );
+      const frames = parseSseFrames(await response.text());
+      const runError = frames.find((frame) => frame.event === "RunError")?.data as
+        | Record<string, unknown>
+        | undefined;
+
+      assertEquals(runError?.code, "INSUFFICIENT_CREDITS");
+      assertEquals(Object.hasOwn(runError ?? {}, "limit"), false);
+    } finally {
+      unregister();
+    }
+  });
+
   it("releases a pending tool boundary when the runtime turn fails", async () => {
     const sessionManager = new AgentRunSessionManager();
     let failProviderReplayTurn:
@@ -2044,7 +2261,7 @@ describe("internal-agents/run-stream", () => {
     const prompt = flattenSystemInstructions(system);
     assertStringIncludes(prompt, "You are Custom Agent.");
     assertStringIncludes(prompt, 'project_reference: "project-1"');
-    assertStringIncludes(prompt, "branch_id: main (no branch_id needed for file operations)");
+    assertStringIncludes(prompt, "branch: main (no branch needed for file operations)");
     assertStringIncludes(prompt, "<environment_context>");
     assertStringIncludes(prompt, "Visible panels: [chat]");
     assertStringIncludes(prompt, '<runtime_info>\nmodel: "openai/gpt-5.4-nano"\n</runtime_info>');
@@ -2742,7 +2959,7 @@ describe("internal-agents/run-stream", () => {
     assertEquals(capturedToolNames, ["gmail__list_emails", "list_projects"]);
   });
 
-  it("carries discovery metadata and declared output schemas on forwarded integration tool definitions", async () => {
+  it("carries registration, discovery metadata and declared output schemas on forwarded integration tool definitions", async () => {
     const sessionManager = new AgentRunSessionManager();
     let capturedForwardedDefs: unknown;
 
@@ -2768,6 +2985,10 @@ describe("internal-agents/run-stream", () => {
           allowedTools: ["gmail__list_emails", "slack__post"],
           integrationToolDefinitions: [
             {
+              registeredMcpServer: {
+                id: "44444444-4444-4444-8444-444444444444",
+                approvalRequired: true,
+              },
               name: "gmail__list_emails",
               description: "List emails",
               parameters: { type: "object", properties: {} },
@@ -2811,6 +3032,7 @@ describe("internal-agents/run-stream", () => {
 
     assertEquals(capturedForwardedDefs, [
       {
+        registeredMcpServer: { id: "44444444-4444-4444-8444-444444444444", approvalRequired: true },
         name: "gmail__list_emails",
         description: "List emails",
         parameters: { type: "object", properties: {} },
@@ -4063,6 +4285,91 @@ describe("internal-agents/run-stream", () => {
       "[Compressed:",
     );
     assertStringIncludes(JSON.stringify(capturedMessages), "Continue and finish the diagram.");
+  });
+
+  it("logs which historical tool outputs compaction shortened or dropped", async () => {
+    const toolTurn = (toolCallId: string, toolName: string, result: unknown) => [
+      { id: `user-${toolCallId}`, role: "user", content: "Go." },
+      {
+        id: `call-${toolCallId}`,
+        role: "assistant",
+        content: "",
+        toolCalls: [{
+          id: toolCallId,
+          type: "function",
+          function: { name: toolName, arguments: "{}" },
+        }],
+      },
+      {
+        id: `result-${toolCallId}`,
+        role: "tool",
+        toolCallId,
+        toolName,
+        content: JSON.stringify(result),
+      },
+    ];
+    const capture = captureConsoleJsonLogs();
+    let entries: LogEntry[];
+    let capturedMessages: AgentMessage[] = [];
+    try {
+      entries = await withJsonDebugLogFormat(async () => {
+        await createRuntimeAgentStreamResponse(
+          {
+            agentId: "research-agent",
+            threadId: crypto.randomUUID(),
+            runId: "run_output_compaction",
+            messages: [
+              ...toolTurn("search", "tool_search", { matches: ["SEARCH_BODY ".repeat(90)] }),
+              ...toolTurn("active", "load_skill", {
+                skillId: "plan",
+                instructions: `ACTIVE_SKILL ${"x".repeat(800_000)}`,
+                references: [],
+                scripts: [],
+              }),
+              { id: "latest-user", role: "user", content: "Continue." },
+            ],
+            tools: [],
+            context: [],
+          } as unknown as Parameters<typeof createRuntimeAgentStreamResponse>[0],
+          {
+            id: "research-agent",
+            config: { id: "research-agent", model: "anthropic/claude-opus-4-6", system: "test" },
+          } as unknown as Agent,
+          {
+            sessionManager: new AgentRunSessionManager(),
+            createRuntime: () => ({
+              stream: (messages) => {
+                capturedMessages = messages;
+                return Promise.resolve(
+                  new ReadableStream<Uint8Array>({
+                    start(controller) {
+                      controller.close();
+                    },
+                  }),
+                );
+              },
+            }),
+          },
+        );
+        return capture.getEntries();
+      });
+    } finally {
+      capture.restore();
+    }
+
+    assertEquals(JSON.stringify(capturedMessages).includes("ACTIVE_SKILL"), false);
+    const compactions = entries.filter((entry) =>
+      entry.message === "Internal agent historical tool outputs compacted"
+    );
+    assertEquals(compactions.length, 1);
+    const serialized = JSON.stringify(compactions[0]);
+    assertStringIncludes(serialized, "run_output_compaction");
+    assertStringIncludes(serialized, '"toolCallId":"search"');
+    assertStringIncludes(serialized, '"reason":"historical_tool_output"');
+    assertStringIncludes(serialized, '"toolCallId":"active"');
+    assertStringIncludes(serialized, '"reason":"active_skill_over_token_budget"');
+    assertEquals(serialized.includes("SEARCH_BODY"), false);
+    assertEquals(serialized.includes("ACTIVE_SKILL"), false);
   });
 
   it("materializes explicitly configured sandbox tools before constructing the runtime", async () => {
@@ -6401,6 +6708,38 @@ describe("internal-agents/run-stream", () => {
           Number.isInteger(contextEvent.emittedAt) && contextEvent.emittedAt > 0,
         true,
       );
+    });
+
+    it("streams skipped MCP diagnostics under the runtime event name", async () => {
+      const response = await createRuntimeAgentStreamResponse(
+        contextRunInput("run_mcp_skip"),
+        contextAgent(),
+        {
+          sessionManager: new AgentRunSessionManager(),
+          createRuntime: () => ({
+            stream: async () => {
+              await getActiveRunEventSinks().mandatory?.({
+                type: "RUNTIME_EVENT_RECORDED",
+                runtime: "veryfront",
+                kind: "inline_mcp_server_skipped",
+                value: { serverName: "docs", reason: "registered_servers_only" },
+              });
+              return new ReadableStream<Uint8Array>({
+                start(controller) {
+                  controller.close();
+                },
+              });
+            },
+          }),
+        },
+      );
+      const frames = parseSseFrames(await response.text());
+      const diagnostics = frames.filter((frame) =>
+        (frame.data as Record<string, unknown>).type === "RUNTIME_EVENT_RECORDED"
+      );
+      assertEquals(diagnostics.length, 1);
+      assertExists(diagnostics[0]);
+      assertEquals(diagnostics[0].event, "RuntimeEventRecorded");
     });
 
     it("keeps the context ahead of the step it describes", async () => {

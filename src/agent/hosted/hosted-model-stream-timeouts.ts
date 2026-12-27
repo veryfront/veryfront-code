@@ -216,8 +216,11 @@ export function resolveHostedModelRuntimeOptions(
   runtimeOptions: AgentRuntimeInternalOptions | undefined,
   outerIdleTimeoutMs: number,
   warn?: HostedModelStreamTimeoutWarn,
-): AgentRuntimeInternalOptions | undefined {
+): AgentRuntimeInternalOptions {
   const modelStreamTimeouts = resolveHostedModelStreamTimeouts(config, outerIdleTimeoutMs, warn);
-  if (modelStreamTimeouts === undefined) return runtimeOptions;
-  return { ...runtimeOptions, modelStreamTimeouts };
+  return {
+    ...runtimeOptions,
+    streamIdleTimeoutMs: outerIdleTimeoutMs,
+    ...(modelStreamTimeouts === undefined ? {} : { modelStreamTimeouts }),
+  };
 }

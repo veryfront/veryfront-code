@@ -16,6 +16,7 @@ import {
 } from "#veryfront/config/environment-config.ts";
 import { scriptedModel } from "../../../src/agent/runtime/model-runtime.test-helpers.ts";
 import { VeryfrontError } from "veryfront/errors";
+import { createRemoteMCPToolSourceFactoryWithTransport } from "../../../src/tool/remote-mcp.ts";
 import { type Agent, agent as createAgent, type AgentResponse } from "veryfront/agent";
 import { defineSchema } from "veryfront/schemas";
 import {
@@ -36,7 +37,7 @@ import {
   getCurrentVeryfrontCloudContext,
   markCurrentVeryfrontCloudBillingGroupUsed,
 } from "#veryfront/provider/veryfront-cloud/context.ts";
-import { type Tool, tool } from "veryfront/tool";
+import { loadRemoteToolsFromSource, type Tool, tool } from "veryfront/tool";
 import type { ProjectAgentRuntimeDiscovery } from "../../../src/agent/project/agent-runtime.ts";
 import { getActiveSourceIntegrationPolicy } from "../../../src/integrations/source-policy-context.ts";
 import {
@@ -1923,6 +1924,102 @@ describe("eval CLI command helpers", () => {
       runId: "evalrun_lookup",
       projectSlug: "support-app",
     });
+  });
+
+  it("counts a thrown tool error as the error outcome", async () => {
+    const calculator = {
+      id: "calculator",
+      type: "function",
+      description: "Divide two numbers.",
+      inputSchema: {} as Tool["inputSchema"],
+      execute: async (input: unknown) => {
+        const { a, b } = input as { a: number; b: number };
+        if (b === 0) throw new Error("Cannot divide by zero");
+        return { result: a / b };
+      },
+    } as Tool;
+    const definition = evalTool({
+      id: "eval:calculator-errors",
+      target: "tool:calculator",
+      dataset: datasets.inline([
+        { id: "by-zero", input: { a: 1, b: 0 }, expectedOutcome: "error" },
+        { id: "by-one", input: { a: 1, b: 1 }, expectedOutcome: "error" },
+      ]),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(calculator) },
+    });
+
+    assertEquals(report.records[0]?.outcome, "error");
+    assertEquals(report.records[0]?.error, "Cannot divide by zero");
+    assertEquals(report.records[1]?.outcome, undefined);
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.failed, 1);
+  });
+
+  it("does not count any thrown remote MCP failure as the error outcome", async () => {
+    // Each case is how the remote MCP server or its transport answers tools/call.
+    const answers: Array<(id: string) => Promise<Response>> = [
+      () => Promise.resolve(new Response("unavailable", { status: 503 })),
+      () => Promise.resolve(new Response("internal error", { status: 500 })),
+      () => Promise.reject(new TypeError("fetch failed")),
+      () => Promise.reject(new DOMException("fetch timed out", "TimeoutError")),
+      (id) =>
+        Promise.resolve(Response.json({
+          jsonrpc: "2.0",
+          id,
+          result: { isError: true, content: [{ type: "text", text: "unknown order" }] },
+        })),
+    ];
+    const createSource = createRemoteMCPToolSourceFactoryWithTransport({
+      trustedEndpoints: ["http://mcp.test/mcp"],
+      requestFetch: (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as {
+          id: string;
+          method: string;
+          params?: { arguments?: { index?: number } };
+        };
+        if (body.method === "tools/list") {
+          return Promise.resolve(Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              tools: [{ name: "lookup", description: "Look up an order.", inputSchema: {} }],
+            },
+          }));
+        }
+        return answers[body.params?.arguments?.index ?? -1]!(body.id);
+      },
+    });
+    const remote = (await loadRemoteToolsFromSource(
+      createSource({ id: "remote", endpoint: "http://mcp.test/mcp" }),
+    )).lookup!;
+    const definition = evalTool({
+      id: "eval:remote-failures",
+      target: "tool:lookup",
+      dataset: datasets.inline(
+        answers.map((_, index) => ({
+          id: `answer-${index}`,
+          input: { index },
+          expectedOutcome: "error" as const,
+        })),
+      ),
+    });
+
+    const report = await runEval(definition, {
+      adapters: { tool: createToolAdapter(remote) },
+    });
+
+    const failures = report.records.slice(0, -1);
+    for (const record of failures) {
+      assertEquals(record.outcome, undefined);
+      assertEquals(typeof record.error, "string");
+    }
+    // A tool error the server returns as a result is the terminal error outcome.
+    assertEquals(report.records.at(-1)?.outcome, "error");
+    assertEquals(report.summary.passed, 1);
+    assertEquals(report.summary.failed, failures.length);
   });
 
   it("keeps evalTool execution independent from agent mockTools support", async () => {

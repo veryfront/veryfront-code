@@ -21,6 +21,13 @@ import type { FileSystemAdapter } from "#veryfront/platform/adapters/base.ts";
  * Context for file discovery operations
  */
 export interface FileDiscoveryContext {
+  /** Report incomplete scans while retaining successful discovery results. */
+  onReadError?: (file: string, error: unknown) => void;
+  /**
+   * End the discovery with a {@link DiscoveryUnavailableError} when a file or
+   * directory cannot be read, instead of leaving it out of the result.
+   */
+  abortOnReadError?: boolean;
   platform: Platform;
   fsAdapter?: FileSystemAdapter;
   /** Stable project or source-snapshot identity for transpiled module reuse. */
@@ -32,6 +39,10 @@ export interface FileDiscoveryContext {
   baseDir?: string;
   /** Explicit host-owned capability for trusted local/dedicated runtimes only. */
   allowHostProjectCodeExecution?: boolean;
+  /** See {@link DiscoveryConfig.loadAgentModule}. */
+  loadAgentModule?: (file: string) => Promise<unknown>;
+  /** Loads every module in place of a host import. Its errors count as for `loadAgentModule`. */
+  loadModule?: (file: string) => Promise<unknown>;
   /** Host ownership fence checked immediately before project module evaluation. */
   assertCurrent?: () => Promise<void>;
   /**
@@ -66,6 +77,13 @@ export interface DiscoveryConfig {
   fsAdapter?: FileSystemAdapter;
   /** Explicit host-owned capability required before executable modules are imported. */
   allowHostProjectCodeExecution?: boolean;
+  /**
+   * Loads agent and tool modules in place of a host import, for a runtime that
+   * evaluates them elsewhere. Other modules still need the host capability.
+   * A {@link DiscoveryUnavailableError} ends the discovery; any other error is
+   * the module's own and is reported for its file.
+   */
+  loadAgentModule?: (file: string) => Promise<unknown>;
   /** Host ownership fence checked immediately before project module evaluation. */
   assertCurrent?: () => Promise<void>;
 }
@@ -98,6 +116,8 @@ export interface DiscoveryHandler<T, Candidate = T, Prepared = Candidate> {
   /** Validate and capture a candidate before it participates in ID fallback selection. */
   prepare?: (item: Candidate) => Prepared;
   getId: (item: Candidate, file: string, dir: string) => string;
+  /** Whether the item declares its own id, which then wins over the export-name fallback. */
+  hasDeclaredId?: (item: Candidate) => boolean;
   register: (
     id: string,
     item: Candidate,
@@ -108,3 +128,6 @@ export interface DiscoveryHandler<T, Candidate = T, Prepared = Candidate> {
   ) => T;
   getResultMap: (result: DiscoveryResult) => Map<string, T>;
 }
+
+/** Thrown when modules cannot be loaded at the moment, whatever they contain. See its cause. */
+export class DiscoveryUnavailableError extends Error {}

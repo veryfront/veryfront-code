@@ -469,6 +469,7 @@ async function exercise(
           requestId: "request",
           agentId: delegated && admissionCount === 2 ? "child" : "assistant",
           inferencePublicKey: body.inferencePublicKey,
+          runEventToken: true,
         });
         assert(typeof body.requestId === "string" && body.requestId.length > 0);
         assertEquals(JSON.stringify(body).includes(INFERENCE_CREDENTIAL), false);

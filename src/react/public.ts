@@ -392,6 +392,12 @@ export type {
 export { normalizeAgentsListResponse, useAgents } from "#veryfront/agent/react/use-agents.ts";
 export type { UseAgentsOptions, UseAgentsResult } from "#veryfront/agent/react/use-agents.ts";
 
+export { pickAppAgent, useAppAgent } from "#veryfront/agent/react/use-app-agent.ts";
+export type {
+  UseAppAgentOptions,
+  UseAppAgentResult,
+} from "#veryfront/agent/react/use-app-agent.ts";
+
 export { useCompletion } from "#veryfront/agent/react/use-completion.ts";
 export type {
   UseCompletionOptions,

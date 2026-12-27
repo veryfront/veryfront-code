@@ -56,9 +56,9 @@ function eventFor(example: TargetExample): Record<string, unknown> {
 }
 
 describe("events/parser", () => {
-  it("exports the 36 target types from the pinned catalog in order", () => {
+  it("exports the 37 target types from the pinned catalog in order", () => {
     const catalogTypes = EVENT_TARGET_CATALOG.events.map((event) => event.type);
-    assertEquals(EVENT_TYPES.length, 36);
+    assertEquals(EVENT_TYPES.length, 37);
     assertEquals([...EVENT_TYPES], catalogTypes);
     assertEquals(
       Object.keys(EVENT_SCHEMA_BY_TYPE),
@@ -67,7 +67,7 @@ describe("events/parser", () => {
   });
 
   it("parses every positive target fixture as an EventRecord", () => {
-    assertEquals(targetExamples().length, 99);
+    assertEquals(targetExamples().length, 103);
     for (const example of targetExamples()) {
       const event = parseEvent(eventFor(example));
       assertEquals(event.type, example.eventType);
@@ -76,8 +76,37 @@ describe("events/parser", () => {
     }
   });
 
+  for (const action of ["created", "updated"]) {
+    it(`keeps choice flags and confirmation details in input-request.${action}`, () => {
+      const fixture = targetExamples().find((example) =>
+        example.id === `com.veryfront.input-request.${action}/minimal`
+      );
+      assert(fixture);
+      const fields = [
+        { name: "sources", type: "radio", multiple: true, allowOther: true },
+        { name: "send", type: "confirm", details: [{ label: "Subject", value: "Report" }] },
+      ];
+      const inputRequest = { id: "input-a", status: "open", fields };
+      const event = { ...eventFor(fixture), data: { inputRequest } };
+      assertEquals<unknown>(parseEvent(event).data, event.data);
+      for (
+        const invalid of [
+          { type: "radio", multiple: "yes" },
+          { type: "select", allowOther: 1 },
+          { type: "text", multiple: true },
+          { type: "checkbox", details: [] },
+          { type: "confirm", details: [{ label: "Subject" }] },
+        ]
+      ) {
+        const field = { name: "field", ...invalid };
+        const data = { inputRequest: { ...inputRequest, fields: [field] } };
+        assert(!safeParseEvent({ ...event, data }).success);
+      }
+    });
+  }
+
   it("rejects every negative target fixture", () => {
-    assertEquals(targetNegativeCases().length, 271);
+    assertEquals(targetNegativeCases().length, 280);
     for (const example of targetNegativeCases()) {
       const result = safeParseEvent(eventFor(example));
       assert(!result.success, `${example.id} unexpectedly parsed`);

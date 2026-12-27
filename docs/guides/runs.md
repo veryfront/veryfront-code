@@ -59,6 +59,16 @@ console.log(accepted.run.run_id);
 console.log(accepted.run.status);
 ```
 
+The task, workflow, and eval create helpers accept an optional `name` (1 to
+255 characters) and send it as the canonical run `title`. Omit `name` to leave
+the title to the server, which derives it from the target. Full-resource
+create responses, `get()`, and `list()` retain `title`, as does the canonical
+`getRun()` resource; a compact create receipt carries only `run_id` and
+`status`, so it has no `title`.
+
+The canonical SDK `createRun()` and CLI `project runs create --body` accept
+`title` directly for agent, workflow, and task targets.
+
 ## Run input and output
 
 `input` on task, workflow and eval runs is any JSON value: an object, an
@@ -104,6 +114,7 @@ serialization.
 ```ts
 await runs.createWorkflowRun({
   projectId: "22222222-2222-4222-8222-222222222222",
+  name: "Nightly classify",
   workflowId: "content-pipeline",
   target: "workflow:content-pipeline",
   input: { topic: "AI agents" },
@@ -115,6 +126,7 @@ await runs.createWorkflowRun({
 ```ts
 await runs.createEvalRun({
   projectId: "22222222-2222-4222-8222-222222222222",
+  name: "Research smoke evaluation",
   target: "eval:deep-research",
   input: { dataset: "smoke" },
   config: { repetitions: 2 },
@@ -218,49 +230,13 @@ compaction can shorten its tool loop while preserving the exact request. With
 two turns, their protected suffix stays complete. If that suffix cannot fit,
 compaction raises `ContextCompactionError` before generating a summary.
 
-Trusted replay preserves completed tool-call occurrences across messages when
-their source identities distinguish them. Pending duplicates and reuse within
-one message are rejected. Older or untrusted replay retains its existing
-snapshot behavior.
-
-Deploy compatible API and runtime versions before enabling this compaction path.
-Replay fails when the stored evidence cannot verify the retained request or
-edited messages. Bounded replay may omit older turns; this path does not guarantee
-complete two-turn replay from the full durable history.
-
-## Exact model input capture
-
-When your trusted hosted runtime enables exact model call capture, the private input event retains
-`request.providerOptions` as the full record of native provider JSON objects. The record includes
-provider and alias buckets that the selected provider does not use. Provider-neutral reasoning stays
-alongside those options.
-
-Veryfront takes an immutable snapshot before it awaits persistence and dispatches that snapshot only
-after persistence acknowledges the call. Each record supports depth 64, 65,536 JSON values, and
-8,388,608 encoded UTF-8 JSON bytes. Each provider name and nested JSON key supports up to 16,384 UTF-8
-bytes. The complete private context, including messages, tools, neutral controls, and native
-options, must fit 10,485,760 UTF-8 JSON bytes, 100,000 values, and depth 128. The canonical event
-envelope must also fit those bounds; persistence rejects a context whose additional event metadata
-exceeds them. Accessors, cycles,
-non-JSON values, and non-object provider buckets fail before dispatch.
-
-A model call made from a managed executor crosses the executor request boundary first. That
-boundary allows 1,048,576 UTF-8 bytes per string and 4,194,304 serialized bytes per call, so a
-larger call fails before dispatch. It also drops object properties whose value is `undefined`. The
-provider receives the same options that capture records. Execution preserves object
-property order, including native output-schema properties. Canonical storage and readback retain JSON
-values semantically and may reorder object keys; this capture is not an ordered wire-request replay. Public observations and legacy capture omit native request options.
-
 ## Typed Runs contract SDK
 
-`veryfront/runs/target` publishes the typed SDK for the Runs target contract that
-the npm package pins. It has one method per contract operation, and its request
+`veryfront/runs/target` publishes the typed SDK for the 0.8.9 contract pinned by the npm package. It has one method per contract operation, and its request
 and response types come from that pinned contract. The SDK sends every request
 through the canonical Veryfront API transport from `createRunsApiTransport`,
-which owns the origin, credentials, retries, body limits and telemetry. Set
-`authMode: "api-key"` to send a project API key as `X-API-Key`. Until the
-hosted API switches to the target contract, set `baseUrl` to an origin that
-serves it. The legacy client at
+which handles the API origin, credentials, retries, body limits and telemetry. Set
+`authMode: "api-key"` to send a project API key as `X-API-Key`. Set `baseUrl` to your API origin. The legacy client at
 `veryfront/runs` uses the canonical wire contract and adapts the grouped Run
 resource for existing framework callers. Creation returns either this full
 resource or a compact receipt with only `run_id` and `status`. Both variants
@@ -296,32 +272,20 @@ for await (const frame of sdk.streamRunEvents({ path: { run_id: run.id } })) {
 type Run = RunsContractComponents["schemas"]["Run"];
 ```
 
-Executors accept a detached dispatch once through the HTTP heartbeat endpoint.
-Configure the SDK transport to use the issued execution renewal credential,
-and disable retries for this one-shot request:
+To try a project source tool once without a model, pass its definition ID and arguments to
+`createRun`. Use a fresh idempotency key for each intentional call. A tool that requires approval
+is refused before a run starts.
 
 ```ts
-const executionRenewalToken = process.env.EXECUTION_RENEWAL_TOKEN!;
-const executorSdk = createRunsSdk({
-  transport: createRunsApiTransport({
-    baseUrl: "<RUNS_API_ORIGIN>",
-    getToken: () => executionRenewalToken,
-    retry: { maxRetries: 0, initialDelay: 0, maxDelay: 0 },
-  }),
-});
-
-await executorSdk.createRunHeartbeat({
-  path: { run_id: "11111111-1111-4111-8111-111111111111" },
-  headers: { "x-veryfront-run-dispatch-acceptance": "true" },
-  body: { lease_duration_seconds: 60 },
+const review = await sdk.createRun({
+  headers: { "Idempotency-Key": crypto.randomUUID() },
+  body: {
+    project_id: "22222222-2222-4222-8222-222222222222",
+    target: { type: "tool", id: "design-review" },
+    input: { surface: "payments desk" },
+  },
 });
 ```
-
-A lost response leaves acceptance uncertain. Do not retry the acceptance request.
-A duplicate acceptance returns 409. Ordinary heartbeats omit this header.
-User tokens and project API keys do not grant heartbeat execution authority.
-Dispatch acceptance is HTTP bootstrap metadata; GraphQL and MCP retain ordinary
-heartbeat behavior.
 
 The package ships the pinned contract as TypeScript types, not runtime
 validators. An app that consumes the SDK at its own boundary uses these types
@@ -373,6 +337,20 @@ Schedules are definitions that create runs later. One-time and cron-style
 schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
+Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+For a linked project, each line shows the stored schedule status on the main
+branch (`active`, `paused`, or `deleting`) or `[not stored on main]` when no match exists.
+When Cloud reports health, the same line shows both values, for example
+`[stored: active, health: stale]`.
+The CLI matches by source trigger ID, so a match does not confirm that you
+pushed your latest edits.
+
+With `--json`, each item includes `storedSchedule` with `id` and `status`, or
+`null` for no match. When available, `storedSchedule.health_status` includes
+`state` and `last_run_at`. The last run start is `null` if no start was recorded.
+If Cloud is unavailable or your login has expired, the CLI
+still lists local definitions and omits the status and `storedSchedule`.
+
 ## Verify it worked
 
 After creating a run, watch its status and event stream:
@@ -414,15 +392,9 @@ own result.
 ## Runs target CLI reference
 
 Use `veryfront project runs <command>` with an API that serves the Runs 0.8.9
-contract. The CLI calls the typed Runs SDK. Target deployment and live parity
-are tracked separately from the fixture tests for these commands.
+contract. The CLI calls the typed Runs SDK.
 
-Set `VERYFRONT_API_URL` to your API origin in your process environment. Use your
-normal CLI login, or supply `--credential-file <TOKEN_FILE>` for an execution
-or event-writer token. Add `--credential-mode api-key` for a project API key.
-A repository-supplied API origin cannot receive a credential from that file.
-Without `--credential-file`, the credential mode applies to your configured CLI
-credential. Select `api-key` only when that credential is a project API key.
+Set `VERYFRONT_API_URL` to your API origin. Use your normal CLI login or a project API key with `--credential-mode api-key`.
 
 | Command                 | SDK operation                   | Required route flags                             |
 | ----------------------- | ------------------------------- | ------------------------------------------------ |
@@ -470,21 +442,14 @@ Use `--idempotency-key` for idempotent mutations and `--if-match` for `update`.
 requires `--if-match`. The table lists route flags only.
 The service validates the shared contract. The CLI adds no lifecycle policy.
 
-For executor bootstrap, accept the dispatch once before starting work:
-
-```bash
-veryfront project runs heartbeat --run-id <RUN_ID> --accept-dispatch --credential-file <EXECUTION_RENEWAL_TOKEN_FILE> --body '{"lease_duration_seconds":60}' --json
-```
-
-Use the issued execution renewal credential. A duplicate returns 409; omit
-`--accept-dispatch` for ordinary renewal. Ordinary login and API keys cannot
-replace this execution credential.
+`event-token` returns a scoped credential. Keep its output out of logs, source
+control, and shared command transcripts. Ordinary user and API-key calls do
+not need runner credential files. For advanced runner options, see
+`veryfront project --help`.
 
 Use `--all` on list commands to follow SDK pagination. Use `get --follow` or
 `create --follow` to stream after the initial response. `stream --last-event-id`
-resumes after a durable event ID. The `event-token` success response intentionally
-returns a scoped credential. Save that result securely; do not include it in logs
-or shared evidence. `--json` returns the normal success or error
+resumes after a durable event ID. `--json` returns the normal success or error
 envelope; streams emit one envelope per line (NDJSON). Stream output uses stdout
 and does not accept `--output`.
 
@@ -555,21 +520,9 @@ and `{"error":{"code":"<CODE>","message":"<MESSAGE>"}}`. Supply explicit `null`
 when there is no output. `finalize` remains for compatibility: it selects
 completion or failure through its `status` field.
 
-For these terminal actions, your user token or API key requires project run write
-permission and editor access to any bound conversation. Execution credentials
-require matching current-run terminal authority; an unrelated or stale execution
-credential cannot finalize the run. Supply that authority through
-`--terminal-token-file <TERMINAL_TOKEN_FILE>` when you use an execution credential.
-The CLI reads the file without printing its token. A terminal token is not required for ordinary
-user or API-key requests. The API enforces the same rules for agent, workflow and
-task runs.
+Finalizing a run requires project run write permission and editor access to any bound conversation.
 
-Remote direct and saved
-schedule creation both use `create`. Existing local `task`, `workflow`, `eval`,
-and `schedule` execution commands retain their local behavior. The existing
-`schedule run --remote` legacy source-name resolver stays until the coordinated
-consumer cutover; use the target `create` invocation with a saved schedule UUID
-for the 0.8.9 contract. These tests do not prove deployed parity.
+Remote direct and saved schedule creation both use `create`. Existing local `task`, `workflow`, `eval`, and `schedule` commands retain their local behavior.
 
 ### Process attribution
 

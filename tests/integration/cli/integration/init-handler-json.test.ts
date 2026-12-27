@@ -3,7 +3,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { chdir, cwd } from "#cli/process-lifecycle";
 import { parseCliArgs } from "#cli/shared/args";
 import { setJsonMode, setOutputPath } from "#cli/shared/json-output";

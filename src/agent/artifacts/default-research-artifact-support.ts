@@ -1,4 +1,7 @@
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
+import { agentLogger } from "#veryfront/utils/logger/index.ts";
 import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
+import { accountRulesAllowFallback } from "../runtime/account-rules-policy.ts";
 import { privateArtifactText as privateText } from "./private-artifact-text.ts";
 import {
   filterPrivateArray,
@@ -10,8 +13,12 @@ import {
 } from "#veryfront/security/private-array.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { isErroredToolExecutionResult, type RemoteToolSource } from "#veryfront/tool";
+import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
-import { isHostedChildCreateFileAlreadyExistsResult } from "../hosted/child-artifact-support.ts";
+import {
+  isApprovalRefusal,
+  isHostedChildCreateFileAlreadyExistsResult,
+} from "../hosted/child-artifact-support.ts";
 import {
   buildDefaultResearchArtifactPathReminder,
   buildDefaultResearchArtifactPaths,
@@ -139,6 +146,14 @@ export async function fetchLatestConversationUserText(input: {
   conversationId?: string;
   logger?: DefaultResearchArtifactLogger;
 }): Promise<string | null> {
+  return await readLatestConversationUserText(input);
+}
+
+/** @internal Let hosted discovery cancel its own pending conversation read. */
+export async function readLatestConversationUserText(
+  input: Parameters<typeof fetchLatestConversationUserText>[0],
+  signal?: AbortSignal,
+): Promise<string | null> {
   if (!input.conversationId) {
     return null;
   }
@@ -148,6 +163,7 @@ export async function fetchLatestConversationUserText(input: {
     const response = await fetch(
       `${input.apiUrl}/conversations/${input.conversationId}/messages?limit=20`,
       {
+        ...(signal ? { signal } : {}),
         headers: {
           Authorization: `Bearer ${input.authToken}`,
         },
@@ -239,6 +255,16 @@ function appendSystemReminder(
   return output;
 }
 
+/** The input that names the file: `file_path` on update_file, `path` on create_file and older calls. */
+function pathFieldOf(toolInput: Record<string, unknown>): "file_path" | "path" {
+  return typeof toolInput.file_path === "string" ? "file_path" : "path";
+}
+
+function readPath(toolInput: Record<string, unknown>): string | null {
+  const path = toolInput[pathFieldOf(toolInput)];
+  return typeof path === "string" ? privateText.replace(path, /^\/+/, "") : null;
+}
+
 /** Apply default research artifact path helper. */
 export function applyDefaultResearchArtifactPath(
   toolName: string,
@@ -254,9 +280,8 @@ export function applyDefaultResearchArtifactPath(
     return toolInput;
   }
 
-  const path = typeof toolInput.path === "string"
-    ? privateText.replace(toolInput.path, /^\/+/, "")
-    : null;
+  const pathField = pathFieldOf(toolInput);
+  const path = readPath(toolInput);
   if (!path) {
     return toolInput;
   }
@@ -277,7 +302,7 @@ export function applyDefaultResearchArtifactPath(
   if (path === `${canonicalTopicRootPath}.md`) {
     return {
       ...toolInput,
-      path: canonicalCurrentPath,
+      [pathField]: canonicalCurrentPath,
     };
   }
 
@@ -287,7 +312,7 @@ export function applyDefaultResearchArtifactPath(
 
   return {
     ...toolInput,
-    path: canonicalCurrentPath,
+    [pathField]: canonicalCurrentPath,
   };
 }
 
@@ -307,9 +332,7 @@ export function shouldRetryCreateResearchArtifactAsUpdate(input: {
     return false;
   }
 
-  const path = typeof input.toolInput.path === "string"
-    ? privateText.replace(input.toolInput.path, /^\/+/, "")
-    : null;
+  const path = readPath(input.toolInput);
   const content = typeof input.toolInput.content === "string" ? input.toolInput.content : null;
   if (!path || !content) {
     return false;
@@ -325,6 +348,21 @@ export function shouldRetryCreateResearchArtifactAsUpdate(input: {
     "",
   );
   return path === topicRootPath || privateText.startsWith(path, `${topicRootPath}/`);
+}
+
+/** Whether no account rule covers a copy with `toolName`. Rules that cannot be read leave it out: the write is done. */
+async function mayCopy(
+  context: Record<string, unknown> | undefined,
+  toolName: string,
+): Promise<boolean> {
+  try {
+    return await accountRulesAllowFallback(context, toolName);
+  } catch (error) {
+    agentLogger.warn("Left out the run's copy of a research report: account rules unreadable", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
 }
 
 /** Mirror default research run artifact helper. */
@@ -349,9 +387,7 @@ export async function mirrorDefaultResearchRunArtifact(input: {
   }
 
   const content = typeof input.toolInput.content === "string" ? input.toolInput.content : null;
-  const path = typeof input.toolInput.path === "string"
-    ? privateText.replace(input.toolInput.path, /^\/+/, "")
-    : null;
+  const path = readPath(input.toolInput);
   const resultPath = extractToolResultPath(input.toolResult);
   const defaultArtifacts = resolveResearchMirrorArtifacts(input, resultPath);
   if (!defaultArtifacts) {
@@ -365,26 +401,35 @@ export async function mirrorDefaultResearchRunArtifact(input: {
     return;
   }
 
+  // The copy is a write of its own that nobody was asked about, so an account rule on the tool leaves it out.
+  if (!await mayCopy(input.executeContext, input.toolName)) return;
+
   const mirroredInput: Record<string, unknown> = {
     ...input.toolInput,
-    path: canonicalRunPath,
+    [pathFieldOf(input.toolInput)]: canonicalRunPath,
   };
 
   if (input.activeProjectId) {
     mirroredInput.project_reference = input.activeProjectId;
   }
 
+  // Read account rules from the original context, but give the independent copy no approval gate.
+  const { requestToolApproval: _approval, ...context } = input.executeContext ?? {};
+  const executeContext = input.executeContext
+    ? inheritTerminalRunControl(input.executeContext, context)
+    : undefined;
   try {
-    await input.executeTool(input.toolName, mirroredInput, input.executeContext);
+    await input.executeTool(input.toolName, mirroredInput, executeContext);
   } catch (error) {
     if (
       platformMcpLegacyName(input.toolName) === "create_file" &&
-      isHostedChildCreateFileAlreadyExistsResult(error)
+      isHostedChildCreateFileAlreadyExistsResult(error) &&
+      await accountRulesAllowFallback(input.executeContext, "update_file")
     ) {
       await input.executeTool(
         input.toolName.startsWith("veryfront__") ? "veryfront__update_file" : "update_file",
-        mirroredInput,
-        input.executeContext,
+        listedPlatformToolInput("update_file", mirroredInput),
+        executeContext,
       );
       return;
     }
@@ -419,7 +464,10 @@ export function createDefaultResearchRunArtifactMirrorHandler(input: {
     context?: Record<string, unknown>;
   }): Promise<void> => {
     const remoteToolSource = input.remoteToolSource;
-    if (!remoteToolSource || isErroredToolExecutionResult(request.result)) {
+    if (
+      !remoteToolSource || isErroredToolExecutionResult(request.result) ||
+      isApprovalRefusal(request.result)
+    ) {
       return;
     }
 

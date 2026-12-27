@@ -34,7 +34,8 @@ import {
   runTriggerTarget,
   type TriggerTarget,
 } from "veryfront/trigger";
-import { outputTriggerList, outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
+import { handleSchedulesCommand } from "../schedules/handler.ts";
+import { outputTriggerRun, readJsonFile } from "../trigger-utils.ts";
 
 const REMOTE_SCHEDULE_POLL_INTERVAL_MS = 1_000;
 const REMOTE_SCHEDULE_TIMEOUT_GRACE_MS = 30_000;
@@ -71,29 +72,6 @@ const parseScheduleArgs = createArgParser(ScheduleArgsSchema, {
   all: { keys: ["all"], type: "boolean" },
   debug: { keys: ["debug"], type: "boolean" },
 });
-
-function formatSchedule(schedule: ScheduleDefinition): string {
-  return `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
-}
-
-async function handleScheduleList(projectDir: string): Promise<void> {
-  // Listing reads local definitions only and makes no Cloud request, so an
-  // expired login must not stop it. Runs keep the check.
-  await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
-    const result = await discoverSchedules({
-      projectDir,
-      adapter,
-      config,
-      allowHostProjectCodeExecution: true,
-    });
-    await outputTriggerList({
-      command: "schedules",
-      items: result.items,
-      errors: result.errors,
-      formatItem: formatSchedule,
-    });
-  }, { checkLinkedLogin: false });
-}
 
 interface RemoteSchedulePollOptions {
   now?: () => number;
@@ -503,6 +481,8 @@ export function describeActivatedSchedule(schedule: ActivatedSourceSchedule): st
   const id = schedule.sourceTriggerId;
   switch (schedule.status) {
     case "active":
+      if (schedule.created === true) return `Schedule "${id}" is now active.`;
+      if (schedule.created === false) return `Schedule "${id}" was already active.`;
       return `Schedule "${id}" is active.`;
     case "paused":
       return `Schedule "${id}" was activated before and is paused. Resume it in Orchestration > Triggers in Studio.`;
@@ -520,7 +500,7 @@ export async function handleScheduleCommand(args: ParsedArgs): Promise<void> {
 
   // Dispatch "list" (also the default when no action is given)
   if (!opts.action || opts.action === "list") {
-    await handleScheduleList(projectDir);
+    await handleSchedulesCommand(args, projectDir);
     return;
   }
 

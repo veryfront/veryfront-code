@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
+import { assertEquals, assertInstanceOf, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
+import { VeryfrontError } from "veryfront/errors";
 import type { IntegrationClient } from "veryfront/integrations";
 import { setJsonMode } from "../../shared/json-output.ts";
 import { handleIntegrationCommand } from "./handler.ts";
@@ -54,12 +55,76 @@ describe("integration CLI envelopes", () => {
       assertEquals(envelope.success, false);
       assertEquals(envelope.data, result);
       assertEquals(envelope.error.context, undefined);
+      assertEquals(envelope.next_step, undefined);
       assertEquals([calls, disposed, exit], [1, 1, 1]);
     } finally {
       console.log = prior;
       setJsonMode(false);
     }
   });
+  for (const json of [true, false]) {
+    for (const slug of ["provider-not-connected", "provider-unavailable"]) {
+      it(`adds a connect next step only for provider-not-connected (${slug}, json=${json})`, async () => {
+        const output: string[] = [];
+        const prior = console.log;
+        let calls = 0, disposed = 0, exit = 0;
+        const result = {
+          status: "tool_error",
+          condition: { slug, status: 401, retryable: false },
+          result: { content: [{ type: "text", text: "Tool failed" }], isError: true },
+        };
+        console.log = (value) => output.push(String(value));
+        setJsonMode(json);
+        try {
+          await handleIntegrationCommand({
+            _: ["integration", "call", "github__get_current_user"],
+            project: "explicit",
+            json,
+          }, {
+            resolveConfig: () =>
+              Promise.resolve({
+                apiUrl: "https://api.example.test",
+                apiToken: "synthetic-token",
+                projectSlug: "explicit",
+              }),
+            createClient: () =>
+              Promise.resolve({
+                project: { slug: "explicit" },
+                runTool: (tool: string) => {
+                  assertEquals(tool, "github__get_current_user");
+                  calls++;
+                  return Promise.resolve(result);
+                },
+              } as unknown as IntegrationClient),
+            registerSignals: () => () => {
+              disposed++;
+            },
+            exit: (code) => {
+              exit = code;
+            },
+          });
+          assertEquals(output.length, 1);
+          assertEquals(JSON.parse(output[0]!), {
+            success: false,
+            command: "integration",
+            error: {
+              code: "INTEGRATION_TOOL_ERROR",
+              slug: "integration-tool-error",
+              message: "The integration tool returned an error.",
+            },
+            data: result,
+            ...(slug === "provider-not-connected"
+              ? { next_step: "veryfront integration connect github --project explicit" }
+              : {}),
+          });
+          assertEquals([calls, disposed, exit], [1, 1, 1]);
+        } finally {
+          console.log = prior;
+          setJsonMode(false);
+        }
+      });
+    }
+  }
   it("rejects selectors on operations that cannot honor them before dispatch", async () => {
     let resolutions = 0;
     await assertRejects(
@@ -150,4 +215,68 @@ describe("integration CLI envelopes", () => {
     );
     assertEquals([clients, disposed], [0, 1]);
   });
+});
+
+describe("integration subcommand usage", () => {
+  for (
+    const [subcommand, suggestion] of [
+      [undefined, undefined],
+      ["lst", "list"],
+      ["tool", "tools"],
+      ["unrecognizable", undefined],
+    ] as const
+  ) {
+    it(`explains invalid subcommand ${subcommand ?? "(missing)"} before configuration`, async () => {
+      let resolutions = 0;
+      const error = await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: subcommand === undefined ? ["integration"] : ["integration", subcommand],
+          }, {
+            resolveConfig: () => {
+              resolutions++;
+              throw new Error("unexpected configuration resolution");
+            },
+          }),
+        VeryfrontError,
+      );
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, "invalid-argument");
+      assertEquals(error.exitCode, 2);
+      assertEquals(
+        error.message.includes("list, get, connections, tools, status, connect, call"),
+        true,
+      );
+      assertEquals(error.message.includes("veryfront integration --help"), true);
+      assertEquals(error.message.includes("Did you mean"), suggestion !== undefined);
+      if (suggestion) assertEquals(error.message.includes(`Did you mean ${suggestion}?`), true);
+      assertEquals(resolutions, 0);
+    });
+  }
+  for (const subcommand of ["list", "get", "connections", "tools", "status", "connect", "call"]) {
+    it(`continues to configuration for valid subcommand ${subcommand}`, async () => {
+      let resolutions = 0;
+      await assertRejects(
+        () =>
+          handleIntegrationCommand({
+            _: [
+              "integration",
+              subcommand,
+              ...(subcommand === "list"
+                ? []
+                : [subcommand === "call" ? "github__get_current_user" : "github"]),
+            ],
+          }, {
+            resolveConfig: () => {
+              resolutions++;
+              throw new Error("configuration reached");
+            },
+            registerSignals: () => () => {},
+          }),
+        Error,
+        "configuration reached",
+      );
+      assertEquals(resolutions, 1);
+    });
+  }
 });

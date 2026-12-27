@@ -463,6 +463,7 @@ function classifyWorkerError(event: ErrorEvent): "null" | "Worker error" {
 
 function createDenoWorkerEndpoint(
   WorkerConstructor: typeof Worker = Worker,
+  agent = false,
 ): DeclarativeConfigWorkerEndpoint {
   type PermissionlessWorkerOptions = WorkerOptions & {
     deno: { permissions: "none" };
@@ -494,7 +495,7 @@ function createDenoWorkerEndpoint(
 
   return {
     postMessage(value) {
-      worker.postMessage(value);
+      worker.postMessage(agent ? ["agent", value] : value);
     },
     subscribe(listeners) {
       const onMessage = (event: MessageEvent<unknown>) => {
@@ -519,7 +520,7 @@ function createDenoWorkerEndpoint(
   };
 }
 
-async function createNodeWorkerEndpoint(): Promise<
+async function createNodeWorkerEndpoint(agent = false): Promise<
   DeclarativeConfigWorkerEndpoint
 > {
   const { Worker: NodeWorker } = await import("node:worker_threads");
@@ -534,7 +535,7 @@ async function createNodeWorkerEndpoint(): Promise<
 
   return {
     postMessage(value) {
-      worker.postMessage(value);
+      worker.postMessage(agent ? ["agent", value] : value);
     },
     subscribe(listeners) {
       const onMessage = (value: unknown) => listeners.onMessage(value);
@@ -559,16 +560,16 @@ async function createNodeWorkerEndpoint(): Promise<
   };
 }
 
-async function createRuntimeWorkerEndpoint(): Promise<
+async function createRuntimeWorkerEndpoint(agent = false): Promise<
   DeclarativeConfigWorkerEndpoint
 > {
-  if (isDeno) return createDenoWorkerEndpoint();
+  if (isDeno) return createDenoWorkerEndpoint(Worker, agent);
   if (isBun) {
     throw createDeclarativeConfigWorkerInfrastructureError(
       "worker-memory-limit-unavailable",
     );
   }
-  if (isNode) return await createNodeWorkerEndpoint();
+  if (isNode) return await createNodeWorkerEndpoint(agent);
   throw createDeclarativeConfigWorkerInfrastructureError("worker-unavailable");
 }
 
@@ -860,6 +861,19 @@ export async function evaluatePreparedDeclarativeConfigInWorker(
     payload,
     options,
     createRuntimeWorkerEndpoint,
+    workerAdmissionController,
+  );
+}
+
+/** @internal Separate agent grammar sharing the process-wide worker limits. */
+export async function evaluatePreparedDeclarativeAgentInWorker(
+  payload: PreparedDeclarativeConfigWorkerPayload,
+  options: DeclarativeConfigWorkerRunnerOptions = {},
+): Promise<ConfigSnapshotRecord> {
+  return await evaluateWithAdmissionController(
+    payload,
+    options,
+    () => createRuntimeWorkerEndpoint(true),
     workerAdmissionController,
   );
 }

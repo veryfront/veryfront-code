@@ -2,6 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 import type { CSSOptimizationEngine } from "#veryfront/extensions/css/index.ts";
 import { CSSOptimizationEngineName } from "#veryfront/extensions/css/index.ts";
 import { register, tryResolve, unregister } from "#veryfront/extensions/contracts.ts";
+import { setProjectInstallTargetDetector } from "#veryfront/extensions/install-target.ts";
 import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import {
@@ -60,13 +61,16 @@ describe("CSS optimization engine boundary", () => {
       CSSOptimizationEngineName,
     );
     unregister(CSSOptimizationEngineName);
+    // Pin the client: the suite runs on Deno, Node and Bun.
+    const previousDetector = setProjectInstallTargetDetector(() => "deno");
     try {
       assertThrows(
         () => runConfiguredCSSOptimization(request),
         Error,
-        "deno add @veryfront/ext-css-lightning",
+        "Install it with: deno add npm:@veryfront/ext-css-lightning",
       );
     } finally {
+      setProjectInstallTargetDetector(previousDetector);
       if (previous !== undefined) {
         register(CSSOptimizationEngineName, previous);
       }

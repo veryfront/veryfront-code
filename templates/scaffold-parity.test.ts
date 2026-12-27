@@ -7,7 +7,7 @@
  * starter project instead of reading this repository's templates — so it
  * froze at an older era while the CLI templates moved on.
  *
- * `veryfront/scaffold` is the artifact that closes it: one materializer, two
+ * `veryfront/internal/scaffold` is the artifact that closes it: one materializer, two
  * consumers. These tests assert the agreement by construction — the CLI's
  * on-disk output is compared against what `materializeScaffold` returns for
  * the same request, so any future template, generator or alias change is

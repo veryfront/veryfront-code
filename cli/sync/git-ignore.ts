@@ -12,7 +12,7 @@ import { env } from "#cli/process-env";
 import { runCommand } from "#cli/process-command";
 import { cliLogger, logWarning } from "#cli/utils";
 import { isNotFoundError, lstat } from "veryfront/fs";
-import { dirname, join, relative, resolve } from "veryfront/platform/path";
+import { dirname, join, relative, resolve } from "veryfront/internal/platform/path";
 import { hasGitMetadata } from "../shared/deployment-provenance.ts";
 import { isJsonMode, streamJsonLine } from "../shared/json-output.ts";
 

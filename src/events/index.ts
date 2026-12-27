@@ -5,6 +5,7 @@
  * committed target catalog, envelope schema and payload schemas. It is
  * additive to the released `veryfront/run-events` surface.
  *
+ * @beta
  * @example Validate one event with an injected JSON Schema validator.
  * ```ts
  * import { createEventParser } from "veryfront/events";
@@ -69,6 +70,7 @@ export {
 export type {
   ChildRun,
   ChildRunReported,
+  DelegationUnavailable,
   ErrorInfo,
   EventJsonObject,
   EventJsonValue,

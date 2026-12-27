@@ -65,7 +65,7 @@ import {
   createDependencySnapshotStoreHandle,
   type DependencySnapshotStore,
   type RuntimeAdapter,
-} from "veryfront/platform";
+} from "veryfront/internal/platform";
 
 export function configureSharedHistory(
   adapter: RuntimeAdapter,
@@ -89,7 +89,7 @@ an execution boundary that keeps those credentials and its authorization outside
 untrusted project code. Configured storage failures do not downgrade to local history.
 
 The provider, handle, record types, and handle factory are exported by
-`veryfront/platform`.
+`veryfront/internal/platform`.
 
 ## API-derived dependency metadata history
 

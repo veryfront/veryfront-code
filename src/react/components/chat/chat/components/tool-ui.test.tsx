@@ -4,10 +4,10 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { JSDOM } from "npm:jsdom@28.0.0";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert";
-import { describe, it } from "#veryfront/testing/bdd";
+import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd";
 import type { ChatDynamicToolPart } from "#veryfront/agent/react";
 import { unmountReactRoot } from "#veryfront/react/react-root.test-helpers.ts";
-import { ToolCall, useToolCall } from "./tool-ui.tsx";
+import { ToolCall, ToolStatusBadge, useToolCall } from "./tool-ui.tsx";
 import { Message } from "../composition/message.tsx";
 import { ChatContextProvider, type ChatContextValue } from "../contexts/chat-context.tsx";
 
@@ -62,8 +62,8 @@ function chatContext(overrides: Partial<ChatContextValue>): ChatContextValue {
   } as ChatContextValue;
 }
 
-function installDom(): { host: HTMLElement; restore: () => void } {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
+function installDom(url = "about:blank"): { host: HTMLElement; restore: () => void } {
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url });
   const window = dom.window;
   const keys = ["window", "document", "navigator", "Node", "Element", "HTMLElement"] as const;
   const previous: Record<string, unknown> = {};
@@ -85,7 +85,27 @@ function installDom(): { host: HTMLElement; restore: () => void } {
   };
 }
 
+/**
+ * Unit tests run with NODE_ENV=production, where a tool call shows as one plain
+ * line. The cards below are the builder's view, so render them as development.
+ */
+function useBuilderView(): void {
+  let previousEnv: string | undefined;
+  beforeEach(() => {
+    previousEnv = Deno.env.get("VERYFRONT_ENV");
+    Deno.env.set("VERYFRONT_ENV", "development");
+    (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__ = true;
+  });
+  afterEach(() => {
+    if (previousEnv === undefined) Deno.env.delete("VERYFRONT_ENV");
+    else Deno.env.set("VERYFRONT_ENV", previousEnv);
+    delete (globalThis as { __VERYFRONT_DEV__?: boolean }).__VERYFRONT_DEV__;
+  });
+}
+
 describe("ToolCall", () => {
+  useBuilderView();
+
   const authRequiredTool: ChatDynamicToolPart = {
     type: "dynamic-tool",
     toolCallId: "tool-salesforce-list-cases",
@@ -129,13 +149,13 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "npx veryfront integration connect google_calendar</");
   });
 
-  it("keeps an incomplete authentication result on the ordinary tool card", () => {
+  it("keeps an incomplete authentication result on the ordinary tool line", () => {
     const tool: ChatDynamicToolPart = {
       ...authRequiredTool,
       output: { error: "authentication_required", integration: "salesforce" },
     };
     const html = renderToString(<ToolCall tool={tool} />);
-    assertStringIncludes(html, "salesforce__list_cases");
+    assertStringIncludes(html, "Listed cases");
     assertEquals(html.includes("npx veryfront integration connect"), false);
   });
 
@@ -321,7 +341,7 @@ describe("ToolCall", () => {
         output: { ...(authRequiredTool.output as Record<string, unknown>), integration },
       };
       const html = renderToString(<ToolCall tool={tool} />);
-      assertStringIncludes(html, "salesforce__list_cases", integration);
+      assertStringIncludes(html, "Listed cases", integration);
       assertEquals(html.includes("npx veryfront integration connect"), false, integration);
     }
   });
@@ -594,7 +614,8 @@ describe("ToolCall", () => {
       ]);
       // Work phase: instructions stay collapsed and the child tool renders.
       assertEquals(shows("Fetch the newest cases."), false);
-      assertEquals(shows("salesforce__list_cases"), true);
+      // The child's Salesforce call shows as its plain line ("Listing cases" / "Listed cases").
+      assertEquals(shows("List"), true);
     } finally {
       await unmountReactRoot(root);
       restore();
@@ -645,7 +666,7 @@ describe("ToolCall", () => {
         )
       );
       const childButton = Array.from(host.querySelectorAll("button")).find((button) =>
-        button.textContent?.includes("salesforce__list_cases")
+        button.textContent?.includes("Listed cases")
       );
       assert(childButton, "expected the child tool row to render");
       flushSync(() => (childButton as HTMLButtonElement).click());
@@ -879,13 +900,14 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Thinking...");
     assertStringIncludes(html, "I should query Salesforce first.");
     assertStringIncludes(html, "Fetching the newest cases now.");
-    assertStringIncludes(html, "salesforce__list_cases");
+    // The child's stopped Salesforce call shows as its plain line.
+    assertStringIncludes(html, "Listing stopped");
     assert(
-      html.indexOf("I will query Salesforce now.") < html.indexOf("salesforce__list_cases"),
+      html.indexOf("I will query Salesforce now.") < html.indexOf("Listing stopped"),
       "expected child text emitted before a tool to render before that tool",
     );
     assert(
-      html.indexOf("salesforce__list_cases") < html.indexOf("Fetching the newest cases now."),
+      html.indexOf("Listing stopped") < html.indexOf("Fetching the newest cases now."),
       "expected child text emitted after a tool to render after that tool",
     );
   });
@@ -957,7 +979,7 @@ describe("ToolCall", () => {
     assertStringIncludes(html, "Salesforce credentials expired.");
   });
 
-  it("renders a completed tool with null output as a compact status row", () => {
+  it("renders a completed tool with null output as a line with nothing to show", () => {
     const tool: ChatDynamicToolPart = {
       type: "dynamic-tool",
       toolCallId: "tool-web-search",
@@ -969,10 +991,7 @@ describe("ToolCall", () => {
 
     const html = renderToString(<ToolCall tool={tool} />);
 
-    assertStringIncludes(html, "web_search");
-    assertStringIncludes(html, "Completed");
-    assertStringIncludes(html, "rounded-[var(--radius-md)]");
-    assertStringIncludes(html, "border-[var(--outline-border)]");
+    assertStringIncludes(html, "Ran web search");
     assertEquals(html.includes("Parameters"), false);
     assertEquals(html.includes("Result"), false);
   });
@@ -1033,7 +1052,158 @@ describe("ToolCall", () => {
 // The composability contract: a consuming developer must be able to recompose
 // the card, inject a slot, and restyle a part. If these fail, `ToolCall` is not
 // composable — these tests ARE the definition.
+describe("ToolCall on a deployed page", () => {
+  const knowledgeSearch: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "tool-search-knowledge",
+    toolName: "veryfront__search_knowledge",
+    state: "output-available",
+    input: { query: "Bildad lay offer Ishmael" },
+    output: {
+      data: [{ path: "knowledge/source-c2b8937d.md", frontmatter: { title: "Moby-Dick" } }],
+      total_matches: 1,
+    },
+  };
+
+  async function renderInBrowser(
+    element: React.ReactElement,
+    dev: boolean,
+  ): Promise<{ text: string; buttons: number; html: string; opensRegion: boolean }> {
+    const { host, restore } = installDom();
+    const runtime = globalThis as { __VERYFRONT_DEV__?: boolean };
+    const previousDev = runtime.__VERYFRONT_DEV__;
+    runtime.__VERYFRONT_DEV__ = dev;
+    const root = createRoot(host);
+    try {
+      flushSync(() => root.render(element));
+      const controls = host.querySelector("button")?.getAttribute("aria-controls");
+      return {
+        text: host.textContent ?? "",
+        buttons: host.querySelectorAll("button").length,
+        html: host.innerHTML,
+        opensRegion: Boolean(controls) && host.ownerDocument.getElementById(controls!) !== null,
+      };
+    } finally {
+      await unmountReactRoot(root);
+      runtime.__VERYFRONT_DEV__ = previousDev;
+      restore();
+    }
+  }
+
+  it("shows a search as one plain line, with no tool id, JSON or knowledge path", async () => {
+    const { text, buttons } = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, false);
+    assertEquals(text, "Searched knowledge");
+    assertEquals(buttons, 0);
+  });
+
+  it("shows a running search as it runs", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "input-available",
+      output: undefined,
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Searching knowledge");
+  });
+
+  it("names a failed search in words and keeps the error text out", async () => {
+    const tool: ChatDynamicToolPart = {
+      ...knowledgeSearch,
+      state: "output-error",
+      output: undefined,
+      errorText: "upstream 502 from knowledge/source-c2b8937d.md",
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Error searching knowledge");
+  });
+
+  it("says a call waiting for approval needs it, not that it is running", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "approval-requested" as ChatDynamicToolPart["state"],
+      input: { ids: ["r1"] },
+    };
+    const { text, html } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete records needs approval");
+    assert(!html.includes("animate-pulse"), "a paused call must not pulse as if running");
+  });
+
+  it("names a denied call as stopped", async () => {
+    const tool: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-delete-records",
+      toolName: "crm__delete_records",
+      state: "output-denied" as ChatDynamicToolPart["state"],
+      input: { ids: ["r1"] },
+    };
+    const { text } = await renderInBrowser(<ToolCall tool={tool} />, false);
+    assertEquals(text, "Delete stopped");
+  });
+
+  it("tells running from done in words for a tool outside the verb table", async () => {
+    const lookup: ChatDynamicToolPart = {
+      type: "dynamic-tool",
+      toolCallId: "tool-lookup-order",
+      toolName: "lookup_order",
+      state: "input-available",
+      input: { id: "o1" },
+    };
+    const running = await renderInBrowser(<ToolCall tool={lookup} />, false);
+    assertEquals(running.text, "Running lookup order");
+    const done = await renderInBrowser(
+      <ToolCall tool={{ ...lookup, state: "output-available", output: { ok: true } }} />,
+      false,
+    );
+    assertEquals(done.text, "Ran lookup order");
+  });
+
+  it("keeps the development row's button valid and tied to the region it opens", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assert(!/<button[^>]*>(?:(?!<\/button>).)*<p[\s>]/s.test(closed.html), closed.html);
+    assertEquals(closed.opensRegion, false);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertEquals(open.opensRegion, true);
+  });
+
+  it("shows the same line in development, which opens to the parameters and result", async () => {
+    const closed = await renderInBrowser(<ToolCall tool={knowledgeSearch} />, true);
+    assertEquals(closed.text, "Searched knowledge");
+    assertEquals(closed.buttons, 1);
+    const open = await renderInBrowser(<ToolCall tool={knowledgeSearch} defaultExpanded />, true);
+    assertStringIncludes(open.text, "Searched knowledge");
+    assertStringIncludes(open.text, "Parameters");
+    assertStringIncludes(open.text, "Bildad lay offer Ishmael");
+  });
+
+  it("keeps the full card when the app asks for it", async () => {
+    const { text } = await renderInBrowser(
+      <ToolCall tool={knowledgeSearch} variant="card" />,
+      false,
+    );
+    assertStringIncludes(text, "veryfront__search_knowledge");
+  });
+});
+
 describe("ToolCall — composability contract", () => {
+  it("draws every status badge icon in the text colour, as Studio does", () => {
+    for (const state of ["output-available", "output-error", "output-denied", "result", "error"]) {
+      const html = renderToString(<ToolStatusBadge state={state} />);
+      assert(!/text-(red|green|orange)-\d/.test(html), `${state} badge icon should not be tinted`);
+    }
+  });
+  it("draws a failed tool's badge icon in the text colour, not red, as Studio does", () => {
+    const tool: ChatDynamicToolPart = {
+      ...cardTool,
+      state: "output-error",
+      output: undefined,
+      errorText: "Missing deploy token",
+    };
+    const html = renderToString(<ToolCall tool={tool} defaultExpanded />);
+    assertStringIncludes(html, "Error");
+    assertEquals(html.includes("text-red-600"), false);
+  });
   it("replaces invoke_agent anatomy with custom children", () => {
     const html = renderToString(
       <ToolCall tool={invokeAgentTool}>
@@ -1126,5 +1296,114 @@ describe("ToolCall — composability contract", () => {
       threw = true;
     }
     assertEquals(threw, true);
+  });
+});
+
+describe("approval lifecycle cards", () => {
+  const tool: ChatDynamicToolPart = {
+    type: "dynamic-tool",
+    toolCallId: "transfer-1",
+    toolName: "transfer_funds",
+    state: "input-available",
+    input: { amount: 25, currency: "EUR", recipient: "Alex" },
+  };
+  function lifecycle(status = "open", decision?: string) {
+    return {
+      type: "data-veryfront.input_request.lifecycle" as const,
+      data: {
+        action: status === "open" ? "created" : "updated",
+        inputRequest: {
+          id: "approval-1",
+          toolCallId: tool.toolCallId,
+          kind: "form",
+          status,
+          title: "Transfer 25 EUR to Alex",
+          expiresAt: "2026-12-21T12:00:00Z",
+          fields: [{
+            name: "decision",
+            type: "radio",
+            options: [
+              { value: "approve", label: "Approve" },
+              { value: "deny", label: "Deny" },
+            ],
+          }],
+          metadata: decision ? { decision } : null,
+        },
+      },
+    };
+  }
+  for (
+    const [status, decision, label] of [
+      ["open", undefined, "Waiting for approval"],
+      ["submitted", "approved", "Approved"],
+      ["submitted", "denied", "Denied"],
+      ["cancelled", undefined, "Cancelled"],
+      ["expired", undefined, "Expired"],
+    ] as const
+  ) {
+    it(`shows ${label} and the request details in the default message`, () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [tool, lifecycle(), ...(status === "open" ? [] : [lifecycle(status, decision)])],
+          }}
+        />,
+      );
+      assertStringIncludes(html, label);
+      assertStringIncludes(html, "Transfer 25 EUR to Alex");
+      assertStringIncludes(html, "2026-12-21T12:00:00Z");
+      assertStringIncludes(html, "recipient");
+      assertEquals(html.includes("animate-pulse"), false);
+    });
+  }
+
+  it("shows no decision buttons for an approval decided elsewhere", () => {
+    const html = renderToString(
+      <Message message={{ id: "a", role: "assistant", parts: [tool, lifecycle()] }} />,
+    );
+    assertEquals(html.includes("you approve your own calls"), false);
+  });
+
+  // These tests run in the reader view (NODE_ENV=production), where a tool call
+  // is one plain line and its result never reaches the page. The approval card
+  // names what is being decided, so it keeps the summary and the arguments; the
+  // result and error stay behind the same guard the plain line applies.
+  const decided: ChatDynamicToolPart = {
+    ...tool,
+    state: "output-available",
+    output: { balance: "iban-secret" },
+  };
+  it("withholds the tool result from a reader even after the call is approved", () => {
+    const html = renderToString(
+      <Message
+        message={{
+          id: "a",
+          role: "assistant",
+          parts: [decided, lifecycle("submitted", "approved")],
+        }}
+      />,
+    );
+    assertStringIncludes(html, "Approved");
+    assertStringIncludes(html, "recipient");
+    assertEquals(html.includes("iban-secret"), false);
+  });
+
+  describe("in the builder's view", () => {
+    useBuilderView();
+    it("shows the tool result next to the decision", () => {
+      const html = renderToString(
+        <Message
+          message={{
+            id: "a",
+            role: "assistant",
+            parts: [decided, lifecycle("submitted", "approved")],
+          }}
+        />,
+      );
+      assertStringIncludes(html, "Approved");
+      assertStringIncludes(html, "iban-secret");
+    });
   });
 });

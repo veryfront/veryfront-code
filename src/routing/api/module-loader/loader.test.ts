@@ -1,5 +1,6 @@
 // @veryfront-test runtime-guarded-deno
 import "#veryfront/schemas/_test-setup.ts";
+import { validateHTTPImports } from "./http-validator.ts";
 import {
   assert,
   assertEquals,
@@ -11,10 +12,12 @@ import {
 import { afterAll, describe, it } from "#veryfront/testing/bdd.ts";
 import { basename, join, toFileUrl } from "#veryfront/compat/path";
 import {
+  __clearTranspiledModuleSourceCacheForTests,
   buildFailure,
   bundledModuleScopeDiscriminator,
   bundlerForcesTypeScript,
   canDirectImportSpecifier,
+  clearTranspiledModuleSourcesForProject,
   compiledCommonJSDependencies,
   createNativeCommonJSPlugin,
   generateCompiledBinaryRequireShim,
@@ -25,7 +28,10 @@ import {
   loadHandlerModule as loadHandlerModuleRaw,
   loadModuleFromCode,
   lookupImportMapEntry,
+  prepareComponentModule,
+  prepareDataModule,
   prepareHandlerModule,
+  prepareRenderModule,
   readDenoImportMap,
   resolveEsmUserDependencies,
   rewriteCompiledBinaryUserDependencyImports,
@@ -44,6 +50,7 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
+import { analyzeSourceCapabilities, locateImportMetaSites } from "./source-capability-analyzer.ts";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createFileSystem } from "#veryfront/platform/compat/fs.ts";
 import { env, getEnv, setEnv } from "#veryfront/compat/process.ts";
@@ -54,6 +61,10 @@ import {
   LogLevel,
   setLogLevel,
 } from "#veryfront/utils/logger/logger.ts";
+import {
+  captureApplicationError,
+  setApplicationErrorReporter,
+} from "#veryfront/observability/application-errors.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import type { LoadModuleOptions } from "./types.ts";
@@ -859,7 +870,11 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     await fs.writeTextFile(modulePath, `export const GET = () => new Response("ok");`);
     const never: ProjectBuildLimiter = new ProjectBuildLimiter(
       { buildBudgetMs: 20 },
-      () => ({ analyze: () => new Promise(() => {}), terminate() {} }),
+      () => ({
+        analyze: () => new Promise(() => {}),
+        locateImportMeta: () => new Promise(() => {}),
+        terminate() {},
+      }),
     );
     const previous = __setProjectBuildLimiterForTests(never);
     try {
@@ -870,6 +885,47 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     } finally {
       __setProjectBuildLimiterForTests(previous);
       never.close();
+    }
+  });
+
+  it("parses a route's import.meta reads on an analysis worker, not the request loop", async () => {
+    const tmpDir = await makeTempDir();
+    await fs.writeTextFile(
+      join(tmpDir, "helper.ts"),
+      `export const helperUrl = import.meta.url;`,
+    );
+    const modulePath = join(tmpDir, "located-handler.ts");
+    await fs.writeTextFile(
+      modulePath,
+      [
+        `import { helperUrl } from "./helper.ts";`,
+        `export const GET = () => new Response(import.meta.url + helperUrl);`,
+      ].join("\n"),
+    );
+    const located: string[] = [];
+    const counting = new ProjectBuildLimiter({}, () => ({
+      analyze: (source, options) => analyzeSourceCapabilities(source, options),
+      locateImportMeta: (source) => {
+        located.push(source);
+        return locateImportMetaSites(source);
+      },
+      terminate() {},
+    }));
+    const previous = __setProjectBuildLimiterForTests(counting);
+    try {
+      const prepared = await prepareHandlerModule({
+        projectDir: tmpDir,
+        modulePath,
+        adapter,
+        config: undefined,
+      });
+      assertEquals(located.length, 2, "the route and its helper are each parsed on a worker");
+      assertEquals(prepared.source.includes("import.meta.url"), false);
+      assertMatch(prepared.source, /located-handler\.ts/);
+      assertMatch(prepared.source, /helper\.ts/);
+    } finally {
+      __setProjectBuildLimiterForTests(previous);
+      counting.close();
     }
   });
 
@@ -1221,6 +1277,419 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       __setCompiledBinaryForTests(undefined);
       __setFrameworkResolverForTests(undefined);
     }
+  });
+
+  describe("build reuse for an unchanged source snapshot", () => {
+    function snapshotAdapter(snapshot: { fingerprint?: string; identity?: string }): {
+      adapter: RuntimeAdapter;
+      reads: (path: string) => number;
+    } {
+      const reads = new Map<string, number>();
+      return {
+        // The build reads through the canonical path, so count by file name.
+        reads: (path) => reads.get(basename(path)) ?? 0,
+        adapter: {
+          ...adapter,
+          fs: {
+            ...adapter.fs,
+            readFile(path: string) {
+              reads.set(basename(path), (reads.get(basename(path)) ?? 0) + 1);
+              return fs.readTextFile(path);
+            },
+            getSourceSnapshotFingerprint: () => snapshot.fingerprint,
+            getSourceSnapshotIdentity: () => snapshot.identity,
+          },
+        } as RuntimeAdapter,
+      };
+    }
+
+    function prepareAsProject(projectId: string, options: LoadModuleOptions) {
+      return runWithRequestContext(
+        { projectSlug: `${projectId}-slug`, projectId, token: "test-token" },
+        () => prepareHandlerModule(options),
+      );
+    }
+
+    it("builds a handler once while the snapshot fingerprint is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-a" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await prepareHandlerModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+    });
+
+    it("builds a component once, apart from the same file's route build", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "reused-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-component" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const route = await prepareHandlerModule(options);
+      const first = await prepareComponentModule(options);
+      const readsAfterFirst = reads(modulePath);
+      const second = await prepareComponentModule(options);
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(second.sha256, first.sha256);
+      assertEquals(route.sha256 === first.sha256, false);
+    });
+
+    it("does not reuse a component built with other package versions", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "pinned-component.tsx");
+      await fs.writeTextFile(modulePath, `export default () => null;`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-pinned" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      let previous = 0;
+      for (const dependencies of [undefined, { a: "1.0.0" }, { a: "2.0.0" }]) {
+        await prepareComponentModule({ ...options, dependencies });
+        assertEquals(reads(modulePath) > previous, true);
+        previous = reads(modulePath);
+      }
+      await prepareComponentModule({ ...options, dependencies: { a: "2.0.0" } });
+      assertEquals(reads(modulePath), previous);
+    });
+
+    it("shares one build between concurrent requests for the same module", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "concurrent-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-i" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const single = await prepareHandlerModule(options);
+      const readsPerBuild = reads(modulePath);
+      __clearTranspiledModuleSourceCacheForTests();
+      const [first, second] = await Promise.all([
+        prepareHandlerModule(options),
+        prepareHandlerModule(options),
+      ]);
+
+      assertEquals(reads(modulePath), readsPerBuild * 2);
+      assertEquals(first.sha256, single.sha256);
+      assertEquals(second.sha256, single.sha256);
+    });
+
+    it("fails a handler that cannot build once while the snapshot is unchanged", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await assertRejects(() => prepareAsProject("reuse-j", options));
+      const readsAfterFirst = reads(modulePath);
+      assertEquals(readsAfterFirst > 0, true);
+      const second = await assertRejects(() => prepareAsProject("reuse-j", options));
+
+      assertEquals(reads(modulePath), readsAfterFirst);
+      assertEquals(String(second), String(first));
+
+      // A fix changes the fingerprint, and the next request builds it.
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const fixed = await prepareAsProject("reuse-j", options);
+      assertMatch(fixed.source, /GET/);
+    });
+
+    it("does not remember a failure while a build was refused for capacity", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "refused-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      let refuse = true;
+      const refusing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (refuse && basename(path) === basename(modulePath)) {
+              // What reaches the caller once a bundler has rewrapped a refusal.
+              const refusal = new ProjectBuildLimitError("Source analysis exceeded its budget");
+              throw new Error(refusal.message);
+            }
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: refusing, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-l", options));
+      const readsAfterFirst = reads(modulePath);
+      refuse = false;
+      const built = await prepareAsProject("reuse-l", options);
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+      assertMatch(built.source, /GET/);
+    });
+
+    it("builds a failed handler again once its project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "broken-then-invalidated.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one"`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+      const readsAfterFirst = reads(modulePath);
+      clearTranspiledModuleSourcesForProject(["reuse-k", "reuse-k-slug"]);
+      await assertRejects(() => prepareAsProject("reuse-k", options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("builds without reuse when the adapter cannot name its snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "unnamed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const { adapter: counted, reads } = snapshotAdapter({});
+      const failing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          getSourceSnapshotIdentity: () => Promise.reject(new Error("unavailable")),
+        },
+      } as RuntimeAdapter;
+      const options = { projectDir, modulePath, adapter: failing, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("rebuilds when the snapshot fingerprint changes", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "changed-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-b" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      const first = await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.fingerprint = "fingerprint-2";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one snapshot identity's build from another with the same fingerprint", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "identity-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-c" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await prepareHandlerModule(options);
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("two");`);
+      snapshot.identity = "branch:reuse-d";
+      const second = await prepareHandlerModule(options);
+
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("keeps one environment's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "environment-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-e" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+      await runWithProjectEnv({ REUSE_SCOPE: "a" }, () => prepareHandlerModule(options));
+      const readsAfterFirst = reads(modulePath);
+      await runWithProjectEnv({ REUSE_SCOPE: "b" }, () => prepareHandlerModule(options));
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one remote-host allow-list's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "allow-list-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-h" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const options = { projectDir, modulePath, adapter: counted };
+
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: ["https://one.example.com"] } } as VeryfrontConfig,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({
+        ...options,
+        config: { security: { remoteHosts: [] } } as VeryfrontConfig,
+      });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    it("keeps one supplied import map's build from another with the same snapshot", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      await fs.writeTextFile(join(projectDir, "one.ts"), `export const value = "one";`);
+      await fs.writeTextFile(join(projectDir, "two.ts"), `export const value = "two";`);
+      const modulePath = join(projectDir, "mapped-handler.ts");
+      await fs.writeTextFile(
+        modulePath,
+        `import { value } from "mapped";\nexport const GET = () => new Response(value);`,
+      );
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-j" };
+      const { adapter: counted } = snapshotAdapter(snapshot);
+      const prepare = (target: string) =>
+        prepareHandlerModule({
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: { resolve: { importMap: { imports: { mapped: target } } } } as VeryfrontConfig,
+        });
+
+      const first = await prepare("./one.ts");
+      const second = await prepare("./two.ts");
+
+      assertMatch(first.source, /"one"/);
+      assertMatch(second.source, /"two"/);
+    });
+
+    it("drops a project's builds when the project is invalidated", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "invalidated-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-k" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const prepareAs = (projectId: string) =>
+        prepareAsProject(projectId, {
+          projectDir,
+          modulePath,
+          adapter: counted,
+          config: undefined,
+        });
+
+      await prepareAs("reuse-project-one");
+      await prepareAs("reuse-project-two");
+      const readsAfterBuilds = reads(modulePath);
+
+      clearTranspiledModuleSourcesForProject(["reuse-project-one", undefined]);
+      await prepareAs("reuse-project-two");
+      assertEquals(reads(modulePath), readsAfterBuilds);
+      await prepareAs("reuse-project-one");
+      assertEquals(reads(modulePath) > readsAfterBuilds, true);
+    });
+
+    it("does not keep a build that an invalidation overtook", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "overtaken-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-l" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const invalidating = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) {
+              clearTranspiledModuleSourcesForProject(["another-project"]);
+            }
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({
+        projectDir,
+        modulePath,
+        adapter: invalidating,
+        config: undefined,
+      });
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
+
+    for (
+      const [name, snapshot] of [
+        ["no fingerprint", { identity: "branch:reuse-f" }],
+        ["no identity", { fingerprint: "fingerprint-1" }],
+      ] as const
+    ) {
+      it(`rebuilds every time when the snapshot has ${name}`, async () => {
+        __clearTranspiledModuleSourceCacheForTests();
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "unproven-handler.ts");
+        await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+        const { adapter: counted, reads } = snapshotAdapter(snapshot);
+        const options = { projectDir, modulePath, adapter: counted, config: undefined };
+
+        await prepareHandlerModule(options);
+        const readsAfterFirst = reads(modulePath);
+        await prepareHandlerModule(options);
+
+        assertEquals(reads(modulePath) > readsAfterFirst, true);
+      });
+    }
+
+    it("does not keep a build whose snapshot changed while it ran", async () => {
+      __clearTranspiledModuleSourceCacheForTests();
+      const projectDir = await makeTempDir();
+      const modulePath = join(projectDir, "raced-handler.ts");
+      await fs.writeTextFile(modulePath, `export const GET = () => new Response("one");`);
+      const snapshot = { fingerprint: "fingerprint-1", identity: "branch:reuse-g" };
+      const { adapter: counted, reads } = snapshotAdapter(snapshot);
+      const racing = {
+        ...counted,
+        fs: {
+          ...counted.fs,
+          readFile(path: string) {
+            if (basename(path) === basename(modulePath)) snapshot.fingerprint = "fingerprint-2";
+            return counted.fs.readFile(path);
+          },
+        },
+      } as RuntimeAdapter;
+
+      await prepareHandlerModule({ projectDir, modulePath, adapter: racing, config: undefined });
+      snapshot.fingerprint = "fingerprint-1";
+      const readsAfterFirst = reads(modulePath);
+      await prepareHandlerModule({ projectDir, modulePath, adapter: counted, config: undefined });
+
+      assertEquals(reads(modulePath) > readsAfterFirst, true);
+    });
   });
 
   it("prepares an isolated handler in a compiled runtime that links the framework", async () => {
@@ -1709,6 +2178,13 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       join(tmpDir, "package.json"),
       JSON.stringify({ dependencies: { "worker-package": "1.0.0" } }),
     );
+    // Installed, so the import stays external: a declared package that is not
+    // installed links from the dependency store instead.
+    await fs.mkdir(join(tmpDir, "node_modules", "worker-package"), { recursive: true });
+    await fs.writeTextFile(
+      join(tmpDir, "node_modules", "worker-package", "package.json"),
+      JSON.stringify({ name: "worker-package", version: "1.0.0", main: "index.js" }),
+    );
     const modulePath = join(tmpDir, "handler.ts");
     await fs.writeTextFile(
       modulePath,
@@ -1727,7 +2203,8 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     });
 
     const importedWorker = prepared.source.match(
-      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package)"/,
+      // Deno keeps the specifier; Node links the installed file by URL.
+      /import \{ Worker as (Worker\d+) \} from "(?:npm:worker-package@1\.0\.0|worker-package|file:\/\/[^"]*\/node_modules\/worker-package\/index\.js)"/,
     );
     assertNotEquals(importedWorker, null, "the external Worker import must remain in the bundle");
     assertEquals(
@@ -1883,7 +2360,7 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
     assertMatch(rewritten, /from "file:\/\/.*node_modules\/my-lib\/dist\/index\.js" with/);
   });
 
-  it("rewrites compiled-binary veryfront root and subpath imports to local shims", () => {
+  it("links static imports to local shims and lazy imports to embedded modules", async () => {
     const source = [
       'import { defineConfig } from "veryfront";',
       'const runtime = import("veryfront");',
@@ -1891,12 +2368,17 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
       'const tool = import("veryfront/tool");',
     ].join("\n");
 
-    const rewritten = rewriteCompiledBinaryVeryfrontImports(source);
+    const rewritten = await rewriteCompiledBinaryVeryfrontImports(source);
 
-    assertMatch(rewritten, /from "\.\/_vf_runtime\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_runtime\.mjs"\)/);
-    assertMatch(rewritten, /from "\.\/_vf_agent\.mjs"/);
-    assertMatch(rewritten, /import\("\.\/_vf_tool\.mjs"\)/);
+    assertEquals(
+      rewritten,
+      [
+        'import { defineConfig } from "./_vf_runtime.mjs";',
+        `const runtime = import("${import.meta.resolve("veryfront")}");`,
+        'import { createAgent } from "./_vf_agent.mjs";',
+        `const tool = import("${import.meta.resolve("veryfront/tool")}");`,
+      ].join("\n"),
+    );
   });
 
   it("leaves compiled-binary CommonJS dependency imports to the native-require bundle", () => {
@@ -5480,6 +5962,121 @@ describe("loadHandlerModule", { sanitizeResources: false, sanitizeOps: false }, 
         "helpedx",
         `the raw ${suffix} suffix must survive after the encoded path segment is decoded`,
       );
+    }
+  });
+
+  // A build the remote import allow-list refuses is a user fault: the user still
+  // gets the VeryfrontError[api] with its remediation text, but it must not be
+  // captured as a server error. Nested here so these bundler-backed cases share
+  // the suite's sanitizer settings and its pool/bundler teardown rather than
+  // adding opt-outs of their own.
+  describe("isolated module rejection reporting", () => {
+    it("captures parser failures and generic or mixed diagnostics despite rejection-like text", async () => {
+      const captures: unknown[] = [];
+      setApplicationErrorReporter({
+        capture(error) {
+          captures.push(error);
+          return "event-id";
+        },
+        flush() {
+          return Promise.resolve(true);
+        },
+      });
+      try {
+        const refusal = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = (acc, key) => acc[key];`,
+            [],
+          )
+        );
+        const parserFailure = await assertRejects(() =>
+          validateHTTPImports(
+            `export const f = 1;`,
+            [],
+            { analyze: () => Promise.resolve(null) },
+          )
+        );
+        const diagnostic = { text: (refusal as Error).message, detail: refusal };
+        const pure = buildFailure([diagnostic], "/project", "/project");
+        captureApplicationError(pure, { boundary: "api.modulePath" });
+        assertEquals(captures, []);
+        const generic = buildFailure([{ text: diagnostic.text }], "/project", "/project");
+        const mixed = buildFailure(
+          [diagnostic, { text: "storage unavailable" }],
+          "/project",
+          "/project",
+        );
+        for (const fault of [parserFailure, generic, mixed]) {
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault));
+        }
+      } finally {
+        setApplicationErrorReporter(undefined);
+      }
+    });
+
+    for (const prepare of [prepareHandlerModule, prepareDataModule, prepareRenderModule]) {
+      it(`${prepare.name} keeps dynamic-key rejections out of application error capture`, async () => {
+        const projectDir = await makeTempDir();
+        const modulePath = join(projectDir, "page.tsx");
+        await fs.writeTextFile(
+          modulePath,
+          [
+            `export const getServerData = (acc: Record<string, unknown>, key: string) => acc[key];`,
+            `export default function Page() { return null; }`,
+          ].join("\n"),
+        );
+        const captures: unknown[] = [];
+        setApplicationErrorReporter({
+          capture(error) {
+            captures.push(error);
+            return "event-id";
+          },
+          flush() {
+            return Promise.resolve(true);
+          },
+        });
+        try {
+          const error = await assertRejects(
+            () =>
+              prepare({
+                projectDir,
+                modulePath,
+                adapter,
+                config: undefined,
+              }),
+            Error,
+            "Use a Map, or a literal key",
+          );
+          assertEquals((error as Error).name, "VeryfrontError[api]");
+          captureApplicationError(error, { boundary: "api.modulePath" });
+          assertEquals(captures, [], "a deliberate allow-list rejection is a user fault");
+
+          const serverFailure = new Error("storage unavailable");
+          const brokenAdapter = {
+            ...adapter,
+            fs: {
+              ...adapter.fs,
+              readFile() {
+                throw serverFailure;
+              },
+            },
+          };
+          const fault = await assertRejects(() =>
+            prepare({
+              projectDir,
+              modulePath,
+              adapter: brokenAdapter,
+              config: undefined,
+            })
+          );
+          captureApplicationError(fault, { boundary: "api.modulePath" });
+          assert(captures.includes(fault), "genuine preparation faults must remain captured");
+        } finally {
+          setApplicationErrorReporter(undefined);
+          await fs.remove(projectDir, { recursive: true });
+        }
+      });
     }
   });
 });

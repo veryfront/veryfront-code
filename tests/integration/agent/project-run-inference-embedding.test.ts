@@ -302,7 +302,10 @@ describe("project run signed embedding authority", () => {
         "private-embedding-event",
       );
       return Promise.resolve(
-        Response.json({ error: { message: "synthetic unavailable" } }, { status: 503 }),
+        Response.json({ error: { message: "synthetic unavailable" } }, {
+          status: 503,
+          headers: { "retry-after": "0" },
+        }),
       );
     });
     try {
@@ -319,7 +322,8 @@ describe("project run signed embedding authority", () => {
             }),
         )
       );
-      assertEquals(order, ["append", "provider"]);
+      // An embedding replays a retryable refusal twice; each send is captured first.
+      assertEquals(order, ["append", "provider", "append", "provider", "append", "provider"]);
       assertExists(captured);
       assertEquals(JSON.stringify(captured).includes("Synthetic failed document"), true);
       assertEquals("usage" in captured, false);

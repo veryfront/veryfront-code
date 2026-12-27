@@ -21,6 +21,7 @@ export interface ProxyErrorContextOptions {
   message: string;
   token?: string;
   redirectUrl?: string;
+  switchAccountUrl?: string;
   slug?: ProxyErrorSlug;
 }
 
@@ -44,6 +45,7 @@ export function createProxyErrorContext(
       message: options.message,
       redirectUrl: options.redirectUrl,
       slug: options.slug,
+      ...(options.switchAccountUrl ? { switchAccountUrl: options.switchAccountUrl } : {}),
     },
   };
 }

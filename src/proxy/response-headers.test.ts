@@ -2,7 +2,10 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { removeStickyCookieFromPublicCacheableResponse } from "./response-headers.ts";
+import {
+  removeStickyCookieFromPublicCacheableResponse,
+  withSourceSnapshotDisclosure,
+} from "./response-headers.ts";
 
 function getSetCookies(headers: Headers): string[] {
   const getSetCookie = headers.getSetCookie;
@@ -130,5 +133,24 @@ describe("proxy response headers", () => {
     );
 
     assertEquals(getSetCookies(response.headers), []);
+  });
+
+  it("strips the source snapshot header unless the request passed the preview gate", async () => {
+    const rendered = () =>
+      new Response("<html></html>", {
+        status: 200,
+        headers: { "x-veryfront-source-snapshot": "veryfront-source-snapshot-multiset-v1:abc" },
+      });
+
+    const stripped = withSourceSnapshotDisclosure(rendered(), false);
+    const disclosed = withSourceSnapshotDisclosure(rendered(), true);
+
+    assertEquals(stripped.headers.has("x-veryfront-source-snapshot"), false);
+    assertEquals(stripped.status, 200);
+    assertEquals(await stripped.text(), "<html></html>");
+    assertEquals(
+      disclosed.headers.get("x-veryfront-source-snapshot"),
+      "veryfront-source-snapshot-multiset-v1:abc",
+    );
   });
 });

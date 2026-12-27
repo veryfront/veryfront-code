@@ -27,7 +27,12 @@ const createJsonResponse = Response.json.bind(Response);
 
 /** An agent request the host must run on behalf of a project API worker. */
 export interface HostAgentHandoff {
-  readonly agentId: string;
+  /**
+   * The agent the route named. Absent when the route named none: the host
+   * then resolves the app's agent for this request, and refuses an id the app
+   * does not offer.
+   */
+  readonly agentId?: string;
   /** The request the route passed to the AG-UI handler, body unread. */
   readonly request: Request;
   /** Handler context, resolved in the worker before the handoff. */
@@ -57,7 +62,7 @@ export function createHostAgentHandoffResponse(handoff: HostAgentHandoff): Respo
   apply(weakMapSet, handoffs, [
     response,
     objectFreeze({
-      agentId: handoff.agentId,
+      ...(handoff.agentId === undefined ? {} : { agentId: handoff.agentId }),
       request: handoff.request,
       ...(handoff.context === undefined ? {} : { context: handoff.context }),
     }),

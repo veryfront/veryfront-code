@@ -90,9 +90,11 @@ export function seedCachedFiles(
   }).cache.set(cacheKey, files);
 }
 
+// The deadline only bounds a failure: a met condition returns at once. 2 s leaves room for the
+// unit suite's parallel batches, which can delay a 10 ms poll well past 200 ms on a laptop.
 export async function waitFor(
   predicate: () => Promise<boolean>,
-  timeoutMs = 200,
+  timeoutMs = 2_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
 

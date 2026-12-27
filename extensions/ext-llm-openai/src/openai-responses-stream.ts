@@ -9,9 +9,9 @@ import {
   readGatewayUsageCosts,
   readRecord,
   recordProviderErrorDiagnostic,
+  type RuntimeUsage,
   stringifyJsonValue,
-} from "veryfront/provider/shared";
-import type { RuntimeUsage } from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   appendOpenAIStreamToolArgument,
   isJsonObjectText,
@@ -1718,6 +1718,11 @@ export async function* streamOpenAIResponsesParts(
           context,
           "terminal response status did not match its event type",
         );
+      }
+      // A failed terminal response may be the only event carrying the rejection.
+      // Route it through the same sanitized classifier as a standalone error.
+      if (type === "response.failed" && responseRecord.error != null) {
+        yield* processEvent({ type: "error", error: responseRecord.error });
       }
       finishReason = normalizeOpenAIResponsesFinishReason(responseRecord.status);
       usage = mergeOpenAIResponsesUsage(usage, record);

@@ -1,15 +1,27 @@
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
+import { getCurrentToolCallInvocation } from "#veryfront/runtime/tool-call-occurrence.ts";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import { createToolDispatchAttempt } from "#veryfront/tool/dispatch-attempt.ts";
 import type { AgentResponse } from "#veryfront/agent/types.ts";
 import { hasToolExecutionErrorMarker } from "#veryfront/tool/result.ts";
-import type { ToolExecutionContext } from "#veryfront/tool/types.ts";
+import { filterPrivateArray, mapPrivateArray } from "#veryfront/security/private-array.ts";
+import type { JsonSchema } from "#veryfront/extensions/schema/index.ts";
+import type { ToolDefinition, ToolExecutionContext } from "#veryfront/tool/types.ts";
 
-const controlKey = Symbol("terminal-run-control");
-const credentialOwnerKey = Symbol("terminal-credential-owner");
+// Host-only associations of a tool execution context. They are never own
+// properties of the context, so application code handed the context (a tool's
+// `execute`) cannot read, copy or strip them. Host code that copies a context
+// carries them over with `inheritTerminalRunControl`.
+const controls = new WeakMap<object, TerminalRunControl>();
+// Host context copies keep the writer's async identity even without an occurrence scope.
+const currentWriter = createPrivateAsyncLocalStorage<object>();
+const credentialOwners = new WeakMap<object, TerminalRunControl | null>();
 const terminalErrors = new WeakSet<object>();
 const dispatches = new WeakMap<object, AdmittedDispatch>();
 const outcomes = new WeakMap<object, AdmittedDispatch>();
 const canonicalResponseIds = new WeakMap<object, string>();
 const weakMapGet = WeakMap.prototype.get;
+const weakMapHas = WeakMap.prototype.has;
 const weakMapSet = WeakMap.prototype.set;
 const freeze = Object.freeze;
 const defineProperties = Object.defineProperties;
@@ -35,7 +47,7 @@ export function admitTerminalDispatch(
   },
   prepare: () => Promise<void>,
 ): void {
-  const invocation = (context as ControlContext)[controlKey];
+  const invocation = controlOf(context);
   if (!invocation) return;
   const record = freeze({
     invocation,
@@ -98,37 +110,55 @@ export function isTerminalRunControlError(error: unknown): error is TerminalRunC
     apply(weakSetHas, terminalErrors, [error]) === true;
 }
 
-type ControlContext = ToolExecutionContext & {
-  [controlKey]?: TerminalRunControl;
-  [credentialOwnerKey]?: TerminalRunControl | null;
-};
+// WeakMap lookups of a primitive find nothing, so these take any value.
+function controlOf(context: unknown): TerminalRunControl | undefined {
+  return apply(weakMapGet, controls, [context]) as TerminalRunControl | undefined;
+}
+
+function hasCredentialOwner(context: unknown): boolean {
+  return apply(weakMapHas, credentialOwners, [context]) === true;
+}
+
+function credentialOwnerOf(context: unknown): TerminalRunControl | null | undefined {
+  return apply(weakMapGet, credentialOwners, [context]) as TerminalRunControl | null | undefined;
+}
+
+/**
+ * Carry the host-only terminal associations of `source` over to `target`, a
+ * host-made copy of it. Returns `target`. A copy made any other way, such as
+ * an object spread by application code, has no terminal authority.
+ */
+export function inheritTerminalRunControl<T extends object>(source: unknown, target: T): T {
+  if (source === target) return target;
+  const control = controlOf(source);
+  if (control) apply(weakMapSet, controls, [target, control]);
+  if (hasCredentialOwner(source)) {
+    apply(weakMapSet, credentialOwners, [target, credentialOwnerOf(source)]);
+  }
+  return target;
+}
 
 /** Preserve the original invocation owner when remote credentials cross delegation boundaries. */
 export function bindTerminalRunCredentialOwner(
   context: ToolExecutionContext,
   owner: ToolExecutionContext,
 ): ToolExecutionContext {
-  const ownerControl = owner as ControlContext;
-  if (
-    !ownerControl[controlKey] && ownerControl[credentialOwnerKey] === undefined &&
-    !(context as ControlContext)[controlKey]
-  ) return context;
-  return {
-    ...context,
-    [credentialOwnerKey]: ownerControl[credentialOwnerKey] !== undefined
-      ? ownerControl[credentialOwnerKey]
-      : ownerControl[controlKey] ?? null,
-  };
+  const ownerHasCredentialOwner = hasCredentialOwner(owner);
+  if (!controlOf(owner) && !ownerHasCredentialOwner && !controlOf(context)) return context;
+  const bound = inheritTerminalRunControl(context, { ...context });
+  apply(weakMapSet, credentialOwners, [
+    bound,
+    ownerHasCredentialOwner ? credentialOwnerOf(owner) : controlOf(owner) ?? null,
+  ]);
+  return bound;
 }
 
 /** A delegate's independent terminal control cannot exercise its ancestor's credential. */
 export function hasCurrentTerminalRunCredentialAuthority(
   context: ToolExecutionContext | undefined,
 ): boolean {
-  const controlContext = context as ControlContext | undefined;
-  const control = controlContext?.[controlKey];
-  return !!control && (controlContext?.[credentialOwnerKey] === undefined ||
-    controlContext[credentialOwnerKey] === control);
+  const control = controlOf(context);
+  return !!control && (!hasCredentialOwner(context) || credentialOwnerOf(context) === control);
 }
 
 /** An authoritative terminal action stops this execution, including sibling tools. */
@@ -151,6 +181,14 @@ class TerminalRunControl {
   constructor(private readonly validateOutput?: (output: unknown) => Promise<unknown>) {}
   readonly controller = new AbortController();
   pending?: Promise<void>;
+  private writer?: { context: ToolExecutionContext; invocation: string | undefined; token: object };
+
+  isWriter(context: ToolExecutionContext | undefined): boolean {
+    const writer = this.writer;
+    if (!writer || !context || writer.context.toolCallId !== context.toolCallId) return false;
+    const invocation = getCurrentToolCallInvocation(context.toolCallId);
+    return currentWriter.getStore() === writer.token && invocation === writer.invocation;
+  }
 
   async ready(): Promise<void> {
     if (this.pending) {
@@ -266,16 +304,23 @@ class TerminalRunControl {
     this.pending = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const token = {};
+    this.writer = { context, invocation: getCurrentToolCallInvocation(context.toolCallId), token };
+    const write = () => currentWriter.run(token, execute);
     try {
       await dispatch.prepare();
       let result: unknown;
+      const attempt = createToolDispatchAttempt(context);
       try {
-        result = await execute();
-      } catch {
+        result = await attempt.run(write);
+        if (attempt.didNotStart(result)) return result;
+      } catch (error) {
+        if (attempt.didNotStart(error)) throw error;
         // The first write may have committed before its reply was lost. The
         // same authenticated call reconciles through the idempotent API kernel.
         try {
-          result = await execute();
+          const reconciliation = createToolDispatchAttempt(context);
+          result = await reconciliation.run(write);
         } catch {
           const error = terminalOutcome(
             dispatch,
@@ -336,6 +381,7 @@ class TerminalRunControl {
     } finally {
       release();
       this.pending = undefined;
+      this.writer = undefined;
     }
   }
 }
@@ -355,7 +401,7 @@ export function bindTerminalRunResponseIdentity(
   canonicalRunId: string,
 ): void {
   if (!hasCurrentTerminalRunCredentialAuthority(context)) return;
-  const control = (context as ControlContext)[controlKey];
+  const control = controlOf(context);
   if (!control) return;
   const existing = apply(weakMapGet, canonicalResponseIds, [control]);
   if (existing && existing !== canonicalRunId) {
@@ -370,23 +416,34 @@ export function createTerminalRunControl(
   signal?: AbortSignal,
   validateOutput?: (output: unknown) => Promise<unknown>,
 ): {
+  /** A copy of `context` bound to this gate. */
   context: Record<string, unknown>;
-  binding: Record<symbol, unknown>;
+  /** Bind `target`, a host-made tool execution context, to this gate. Returns `target`. */
+  bind<T extends object>(target: T): T;
   signal: AbortSignal;
 } {
   const control = new TerminalRunControl(validateOutput);
+  const bind = <T extends object>(target: T): T => {
+    apply(weakMapSet, controls, [target, control]);
+    return target;
+  };
   return {
-    context: { ...context, [controlKey]: control },
-    binding: { [controlKey]: control },
+    context: bind(inheritTerminalRunControl(context, { ...context })),
+    bind,
     signal: signal
       ? AbortSignal.any([signal, control.controller.signal])
       : control.controller.signal,
   };
 }
 
+/** @internal Whether this call owns the pending terminal write, rather than only sharing its name. */
+export function isTerminalRunWriter(context: ToolExecutionContext | undefined): boolean {
+  return controlOf(context)?.isWriter(context) ?? false;
+}
+
 /** Pause dispatch while an authenticated terminal write is being reconciled. */
 export async function awaitTerminalRunControl(context?: ToolExecutionContext): Promise<void> {
-  await (context as ControlContext | undefined)?.[controlKey]?.ready();
+  await controlOf(context)?.ready();
   context?.abortSignal?.throwIfAborted();
 }
 
@@ -395,7 +452,7 @@ export async function dispatchWithTerminalRunControl(
   context: ToolExecutionContext | undefined,
   execute: () => Promise<unknown>,
 ): Promise<unknown> {
-  const control = (context as ControlContext | undefined)?.[controlKey];
+  const control = controlOf(context);
   if (control) return control.dispatch(execute, context);
   context?.abortSignal?.throwIfAborted();
   return execute();
@@ -420,11 +477,56 @@ export function isTerminalRunToolName(name: string): boolean {
   return [
     "finalize",
     "veryfront__finalize",
+    // The current name of `finalize`; both names stay terminal while the API lists either.
+    "finalize_run",
+    "veryfront__finalize_run",
     "succeed_run",
     "veryfront__succeed_run",
     "fail_run",
     "veryfront__fail_run",
   ].includes(name);
+}
+
+// These branches constrain the same argument object. Never descend into
+// property values: user output can legitimately contain a run_id.
+function currentRunArguments(schema: JsonSchema): JsonSchema {
+  const result = { ...schema };
+  if (schema.properties) {
+    const { run_id: _run, idempotency_key: _key, ...properties } = schema.properties;
+    result.properties = properties;
+  }
+  if (Array.isArray(schema.required)) {
+    result.required = filterPrivateArray(
+      schema.required,
+      (key) => key !== "run_id" && key !== "idempotency_key",
+    );
+  }
+  for (const key of ["if", "then", "else"]) {
+    const branch = schema[key];
+    if (branch && typeof branch === "object" && !Array.isArray(branch)) {
+      result[key] = currentRunArguments(branch as JsonSchema);
+    }
+  }
+  for (const key of ["oneOf", "allOf", "anyOf"]) {
+    const branches = schema[key];
+    if (Array.isArray(branches)) {
+      result[key] = mapPrivateArray(
+        branches,
+        (branch) => branch && typeof branch === "object" ? currentRunArguments(branch) : branch,
+      );
+    }
+  }
+  return result;
+}
+
+/** The host selects the run and derives the key. Keep shared discovery intact. */
+export function currentRunToolDefinitions(tools: ToolDefinition[]): ToolDefinition[] {
+  return mapPrivateArray(tools, (tool) => {
+    if (!isTerminalRunToolName(tool.name)) return tool;
+    const parameters = currentRunArguments(tool.parameters);
+    if (parameters.properties) parameters.additionalProperties = false;
+    return { ...tool, parameters };
+  });
 }
 
 /** Called only after selecting a trusted platform source and enforcing tool policy. */
@@ -437,9 +539,10 @@ export async function executeTerminalRunTool(
   if (!isTerminalRunToolName(name)) {
     return dispatchWithTerminalRunControl(context, () => execute(input));
   }
-  const control = (context as ControlContext | undefined)?.[controlKey];
+  const control = controlOf(context);
   if (!control || !context) throw new Error("finalize requires an active runtime execution");
-  const action = name.replace(/^veryfront__/, "");
+  const bareName = name.replace(/^veryfront__/, "");
+  const action = bareName === "finalize_run" ? "finalize" : bareName;
   // The contract takes the outcome in `input`; the flat top-level fields are the
   // deprecated shape. Either is accepted, and the contract shape is always sent.
   const envelope = Object.hasOwn(input, "input");

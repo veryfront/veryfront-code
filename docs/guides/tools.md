@@ -40,6 +40,52 @@ export default tool({
 
 The filename becomes the tool's ID. `tools/get-weather.ts` registers as `getWeather`.
 
+## Tool step labels
+
+Declare public state labels beside a tool's implementation with `display`:
+
+```ts
+import { tool } from "veryfront/tool";
+
+export const searchBook = tool({
+  id: "search_book",
+  description: "Find passages in a book",
+  display: {
+    running: "Searching the book",
+    done: "Searched the book",
+    failed: "Could not search the book",
+  },
+  inputSchema: { type: "object", properties: {} },
+  execute: () => ({ passages: [] }),
+});
+```
+
+Both `tool()` and `dynamicTool()` retain a snapshot of these labels. Remote
+materialization, provider definitions, project catalogs, and hosted tools preserve
+the labels too. Each label
+is optional. You can also declare `waiting` and `stopped`. Use public wording
+without inputs, results, or private paths. Labels must contain 1 to 512 characters.
+
+When you compose a chat tool row, pass the definition's display metadata with
+the message part:
+
+```tsx
+import { type ChatDynamicToolPart, ToolCall } from "veryfront/chat";
+import type { ToolDisplay } from "veryfront/tool";
+
+export function BookToolRow(
+  { part, display }: { part: ChatDynamicToolPart; display: ToolDisplay },
+) {
+  return <ToolCall tool={{ ...part, display }} />;
+}
+```
+
+The individual and combined rows use the label for the call's current phase.
+Missing labels use the existing readable verb fallback. An absent stopped or
+waiting label never uses the done label. Use `ToolCall` children or
+`Message.Part` composition to replace a tool's renderer, and the chat theme's
+CSS variables to set its colors.
+
 ## Platform and project tool names
 
 For project agents running in Veryfront Cloud, select platform tools with the
@@ -57,30 +103,23 @@ export default agent({
 ```
 
 Use canonical platform selectors such as `veryfront__get_file`.
-Integration tools retain names such as `github__list_repos`. Project tool IDs
-cannot use the reserved double-underscore namespace. Platform tools retain their project scope and policy restrictions.
-
-Connector allowlists do not remove trusted platform capabilities. That exception
-requires host-owned provenance; a remote source cannot claim it with a tool name
-or source ID. Hosted wrappers and child forks preserve provenance.
-
-Managed
-executor installations carry broker-derived platform source and host-tool
-metadata, then restore provenance on the executor-local facades.
-Reserved platform names resolve only through trusted sources, regardless of
-custom server ordering. Hosted discovery applies connector policy to the same
-catalog snapshot it lists, without fetching each catalog a second time.
-
-Parent, child, hosted-project, and standalone API sources publish only canonical
-`veryfront__` names from the authenticated catalog. Bare transport names are
-normalized internally and do not create duplicate tool definitions. Internal
-policy checks recognize both spellings; an explicit tool-name ceiling remains
-restrictive. Host-provided platform tools also publish one canonical identity.
-
-Runtime
-dispatch reuses the source selected during authorization for that call.
+Integration tools retain names such as `github__list_repos`. Tools of an MCP
+server registered on the project use `<slug>__<tool>`, such as
+`acme-crm__searchContacts`; see
+[MCP servers registered on the project](./agents.md#mcp-servers-registered-on-the-project).
+Project tool IDs cannot use the reserved double-underscore namespace. Platform tools retain their project scope and policy restrictions.
 
 ## Code-owned platform dependencies
+
+`ToolExecutionContext.authToken` is deprecated. For platform operations, migrate
+project tools that send it in API requests to `delegatedPlatformTools` and
+`context.executePlatformTool`, as shown below. Declare each operation the tool
+needs and pass its input through the callback. The runtime supplies the admitted
+authority without giving your tool its credential.
+
+The field remains available during migration. This deprecation does not remove
+`VERYFRONT_API_TOKEN` from project environments. Tools that use credentials for
+other purposes still need a separate migration before removal.
 
 A project tool can call a platform operation from its implementation without
 exposing that operation to the model. Declare the exact canonical operations in
@@ -105,21 +144,43 @@ export default tool({
 });
 ```
 
-Veryfront resolves declarations from selected project tool source and seals the
-map for the admitted run. Explicit platform denials still apply. Each wrapper
-can call only its own declared operations while that invocation remains active.
-Tool identity and platform dependency declarations are immutable after construction
-or registration. Create a new tool definition to change them.
-A copied callback, another run, or a settled invocation cannot reuse authority.
-The API still verifies project access, integration bindings and operation policy.
-This contract applies to API-dispatched project agent runs and their
-control-plane-dispatched children, including default hosted forks admitted with
-their own authenticated child writer credential. Generic local `agentAsTool`
-execution does not establish this capability. Child runs receive their own
-source declarations; they do not inherit the parent's map. Hosted dependency
-authority requires the operator writer key and service identity captured at
-process startup; a custom authentication verifier cannot grant this authority.
-The declaration and callback never contain authentication tokens.
+Declare only the operations your tool needs. Hosted runs enforce project access and integration policy. Local agent-as-tool calls do not provide hosted platform operations.
+
+## Declare environment variables for hosted tests
+
+List the project variables your tool reads in the `env` array of `tool()`. For example, a weather
+tool can require a key and use a default region.
+
+```ts
+import { getEnv } from "veryfront";
+import { defineSchema } from "veryfront/schemas";
+import { tool } from "veryfront/tool";
+
+export default tool({
+  id: "weather-ready",
+  description: "Check the weather configuration",
+  inputSchema: defineSchema((v) => v.object({}))(),
+  env: [
+    { name: "WEATHER_API_KEY", required: true, secret: true },
+    { name: "REGION", required: false, secret: false },
+  ],
+  execute: () => ({
+    configured: Boolean(getEnv("WEATHER_API_KEY")),
+    region: getEnv("REGION") ?? "EU",
+  }),
+});
+```
+
+Set values in the project environment. Keep values out of the declaration. Set `secret` to
+`true` for sensitive inputs. The declaration describes the inputs and grants no access.
+Use a static array so the tool catalog can show the names before you run the tool.
+
+Hosted tool tests and tool evals check the selected environment before calling the tool. A missing
+or empty required variable stops the run. The error names the variable. Without an active project
+environment, the check treats required variables as missing and never reads the host environment.
+Only `tool()` supports these declarations. Your implementation still reads
+the value with `getEnv("WEATHER_API_KEY")` from `veryfront`. Handle optional variables and local calls
+in your implementation.
 
 ## Try a tool directly
 
@@ -144,13 +205,74 @@ curl "http://localhost:3000/api/weather?city=Tokyo"
 
 Use this pattern to verify the tool contract before giving the tool to an agent.
 
+When you test a single tool through the hosted project API, the runtime allows up to
+25 seconds for setup, tool discovery, and execution. A shorter configured request timeout
+takes precedence. If the deadline passes, the test fails and the runtime signals cancellation.
+Pass `context?.abortSignal` as the `signal` option to `fetch`. Code that ignores
+cancellation can keep running after the test fails.
+
+The JSON result can be up to 1 MiB (1,048,576 UTF-8 bytes). Both the text and structured
+copies of an object count toward the limit. If the result exceeds the limit, the test
+returns `isError: true` with the size and limit. The response omits the oversized output.
+
+## Ask with choices and show approval details
+
+The hosted `form_input` tool asks each question as a separate field. Prefer `radio`
+with short options for known choices. Set `multiple: true` when several options
+can apply, and `allowOther: true` when the user may need a custom answer. Mark a
+suggested option with `recommended: true`. Multiple-choice answers are string
+arrays; a single choice is a string. Choice fields also accept string arrays as
+`defaultValue` when `multiple` is true.
+
+For example, the agent can call `form_input` with:
+
+```json
+{
+  "title": "Plan your support agent",
+  "fields": [{
+    "type": "radio",
+    "name": "channels",
+    "label": "Which channels should it support?",
+    "multiple": true,
+    "allowOther": true,
+    "options": [
+      { "value": "email", "label": "Email", "recommended": true },
+      { "value": "chat", "label": "Chat" }
+    ]
+  }]
+}
+```
+
+Use `text` or `textarea` for open answers such as names, URLs and descriptions.
+For API keys, passwords or tokens, use a `password` field.
+For a yes/no approval, use a `confirm` field with `details` containing the exact
+content to approve, for example:
+
+```json
+{
+  "title": "Approve email",
+  "fields": [{
+    "type": "confirm",
+    "name": "send",
+    "label": "Send this email?",
+    "details": [
+      { "label": "To", "value": "client@example.com" },
+      { "label": "Subject", "value": "Support update" },
+      { "label": "Body", "value": "Your request is resolved." }
+    ]
+  }]
+}
+```
+
 ## How agents use tools
 
 An explicit tool map authorizes only the selected tools and sends those schemas
 to the model immediately. Use `tools: true` for a broad authorized scope. The
 framework initially sends only the `veryfront__load_skill` bootstrap schema when it is
 authorized, plus `veryfront__tool_search`, then loads matching schemas for the next model
-step. `veryfront__form_input` is authorized but deferred until it is needed. Omit `tools`
+step. `veryfront__form_input` is authorized but deferred until it is needed, and
+only in the hosted runtime; see
+[Forms in hosted chat and public apps](#forms-in-hosted-chat-and-public-apps). Omit `tools`
 to expose no project tools. Search results contain names and descriptions, not
 input or output schemas.
 
@@ -180,8 +302,8 @@ top-level strings, integers, or a list of strings:
 - `schema: "<exact name>"` returns one exact tool's input schema and declared
   output schema, then loads it for the next model step. A `null` output schema
   means the tool source did not declare an output contract.
-- `search: "<phrase>"` finds tools by a short capability phrase without loading
-  schemas.
+- `search: "<phrase>"` previews matches for a short capability phrase or group
+  prefix. To load a deferred match, pass its exact name as `query`.
 - `inventory: "all" | "platform"` browses tool metadata pages. `platform` lists
   only Veryfront platform tools. The inventory-only fields `domain` and
   `resource` match a tool's `discovery` metadata exactly, and `cursor` and
@@ -194,22 +316,37 @@ top-level strings, integers, or a list of strings:
 - `query: "<name or phrase>"` searches and loads matching schemas for the next
   model step.
 
-Search uses deterministic, case-insensitive matching. It treats
-underscores as spaces and ranks results in this order:
+Search ignores case and treats underscores as spaces. For a phrase such as
+`get agent`, the runtime checks these matches in order.
 
-1. Exact tool name.
-2. Tool name substring.
-3. Tool description substring.
-4. Input parameter description substring.
+1. Complete tool name, such as `get_agent`.
+2. Complete action after a namespace, such as `veryfront__get_agent`.
+3. Action prefix, such as `veryfront__get_agent_source`.
+4. Other matches in the tool name, then the description, then parameter text.
+
+If only parameter text contains the full phrase, search also scores the
+individual words. For example, a search for `list members` can find
+`list_project_members` even if another tool uses the phrase in an example.
 
 An exact canonical integration query such as `gmail__list_emails` never loads a
 sibling action when that action is unavailable. It can return an authorized
 catalog reader with integration guidance, or report a miss.
 
-Equal-rank matches use ASCII tool-name order. Each search returns at most five
-matches. Results contain the tool name, description, and loading status, but no
-input or output schema. The search tool has no page or pagination parameter.
-Refine the query when the required tool is not in the first five matches.
+For example, a preview for `send message` ranks `send_message_draft` ahead of
+`bulk_send_message`. If you can already call the first tool, a loading query
+still loads the second. A shorter description also cannot hide a deferred tool
+that matches the same words in the same fields.
+
+Ties favor deferred tools, then ASCII tool-name order. A phrase query returns up to five
+matches. A group query returns up to ten and reports how many remain.
+The `search`, `query` and `names` modes return the tool name, description,
+loading status and, when available, a `signature` such as
+`(id: string, limit?: integer)`.
+The signature lists required inputs first and marks optional inputs with `?`.
+A field with no single declared type appears as `unknown`. Use the loaded
+definition for nested fields and validation rules. Neither `search` nor `inventory`
+loads schemas. Inventory pages omit signatures.
+
 For multi-term queries, search suppresses filler that only matches a query's
 least selective term unless the candidate also matches a more selective term or
 every query term.
@@ -252,6 +389,85 @@ When a user asks "What's the weather in Tokyo?", an agent with `tools: true`:
 5. The tool returns `{ temperature: 22, conditions: "sunny" }`.
 6. The model formats a natural language response.
 
+### Forms in hosted chat and public apps
+
+The hosted runtime provides `veryfront__form_input`.
+An agent served from your own app through `createAgUiHandler()` never receives it
+from the framework, even with `tools: true`.
+
+A visitor on a deployed public app has no Veryfront identity. If you have no
+durable run, define your own tool that returns the question and handle the
+answer in your app.
+
+If your server already manages durable runs, you can let a visitor answer a form
+from `<Chat>` without signing in to Veryfront.
+
+1. On the server, bind a fresh `createHostedFormInputTool` to the visitor's
+   conversation and run. Use the run's credential and the canonical run ID.
+   Resolve these on the server. Never trust IDs from the page or share a tool
+   instance between visitors.
+2. Pass `{ visitorAnswers: true }` as the third argument. Register the tool
+   under a project tool name on the agent you serve through `createAgUiHandler`.
+   Use the live stream. Control plane replay does not issue visitor tokens.
+3. Point `<Chat api="/api/ag-ui" />` at that same-origin route. If you use
+   `authorize`, allow the same visitor to submit the answer on that route.
+   The answer POST carries the `x-agent-form-answer` header.
+
+In your app, implement `resolveVisitorRun` in `lib/visitor-runs.ts`. Verify
+the signed visitor session on every POST. Look up its active run in your
+server store and return `null` for an unknown session or run. Use the same
+run for the chat and answer requests. Set `apiUrl` to the same trusted API
+origin that the host configures for the handler.
+
+```ts title="app/api/ag-ui/route.ts"
+import { createAgUiHandler, createEphemeralAgent } from "veryfront/agent";
+import { createHostedFormInputTool } from "veryfront/agent/service";
+import { resolveVisitorRun } from "../../../lib/visitor-runs.ts";
+
+export async function POST(request: Request) {
+  const run = await resolveVisitorRun(request);
+  if (!run) return new Response(null, { status: 403 });
+
+  const form = createHostedFormInputTool(
+    {
+      authToken: run.authToken,
+      conversationId: run.conversationId,
+      parentRunId: run.publicRunId,
+      canonicalRunId: run.canonicalRunId,
+    },
+    run.apiUrl,
+    { visitorAnswers: true },
+  );
+  const assistant = createEphemeralAgent({
+    id: "booking",
+    system: "Use askVisitor once to collect the destination and dates.",
+    tools: { askVisitor: form },
+    skills: false,
+  });
+  return createAgUiHandler({ agent: assistant })(request);
+}
+```
+
+The ephemeral agent stays out of the project agent registry. The visitor
+tool stays out of the shared tool registry and accepts one call. Group
+related questions into one form. Use a fresh tool for the next turn.
+
+With `visitorAnswers: true`, the tool asks the API to store the answer for
+the live run to read. It sends `delivery: "none"` and
+`metadata.visitor_answers: true` when it creates the form. The tool polls
+the request while the chat stays open.
+
+The API issues a single-use answer token for the open form. The live
+`InputRequestCreated` event carries the token. Treat the stream as private.
+Keep it out of caches and logs. The chat sends the answer through your route,
+which forwards it to the API. The API checks the request, conversation, run and
+deployment. The token expires with the form. It cannot create a form, submit
+secrets or approve a tool call.
+
+`InputRequestUpdated` closes the form when the visitor answers, the request is
+cancelled or the deadline passes. Reopening a saved conversation does not restore
+the ability to answer. Use the authenticated response route for hosted forms.
+
 ## Tool surfaces in agent config
 
 Agent config separates tools by execution boundary:
@@ -276,6 +492,8 @@ import { agent } from "veryfront/agent";
 
 export default agent({
   id: "researcher",
+  // Direct Anthropic model: needs your own ANTHROPIC_API_KEY.
+  model: "anthropic/claude-sonnet-4-6",
   system: "Research current information before answering.",
   providerTools: ["web_search"],
 });
@@ -293,6 +511,26 @@ inference residency alone does not approve web search or fetch.
 Direct provider models, such as `anthropic/*` and `openai/*`, use the runtime's
 implemented provider tools and your own endpoint configuration. Running offline
 or self-hosting does not bypass catalogue checks for a `veryfront-cloud/*` model.
+
+### Web search and web fetch
+
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. The hosted model catalogue
+offers `web_search` and `web_fetch` for no model, so `providerTools` cannot
+enable them there. The agent runs without the tool.
+
+A model is Veryfront-hosted when it is a `veryfront-cloud/*` model. An
+`anthropic/*` or `openai/*` model is hosted too when the environment has no key
+for that provider, because the runtime then routes it through Veryfront Cloud.
+
+What works instead:
+
+- **Your own provider key.** Use a direct model and set the provider's key. With
+  `ANTHROPIC_API_KEY`, an `anthropic/*` model gets `web_search` and
+  `web_fetch`. With `OPENAI_API_KEY`, an `openai/*` model gets `web_search`.
+  The provider runs the search under your own agreement with that provider.
+- **A project tool.** Define a tool in `tools/` that calls a search API of your
+  choice. It runs as an ordinary tool, so it works on any model.
 
 Use `mcpServers` for remote MCP tools. Put remote visibility policy on the MCP
 server. When `tools` is an explicit object, also list the remote tool name in
@@ -379,6 +617,176 @@ or server-initiated sampling and elicitation.
 | `inputSchema` | `Schema<T>`                    | Schema for input validation                |
 | `execute`     | `(params) => Promise<unknown>` | Function that runs when the tool is called |
 | `id`          | `string`                       | Override the auto-generated ID             |
+
+## Require approval
+
+A tool with `approval` never runs until someone other than the person who started the run approves that exact call. The model gets a refusal instead when the call is denied, expires or is withdrawn.
+
+The default `<Chat>` view shows a waiting approval card with the filled summary, the call's arguments and its expiry. The card updates when the request is approved, denied, cancelled or expired. The checker decides through the existing approval channel; the calling chat displays the status.
+
+While `veryfront dev` runs, you test gated tools in your local chat: the waiting card shows **Approve** and **Deny**, and you may approve your own call. The tool still has to name its approvers, but they and the quorum are not checked locally; one answer decides. This works only for chat requests that reach the dev server straight from your machine, never through a proxy or from another site. `veryfront start` and deployed projects never let anyone approve their own call.
+
+### Name who approves
+
+Every `approval` names its approvers. There is no default approver. Owners and Admins can approve only if you name them, for example with `role("owner")` or `role("admin")`.
+
+`veryfront build` checks tool and agent definitions in your discovery directories. `veryfront push` and the startup sync in connected `veryfront dev` check the source you upload, including definitions outside those directories.
+
+Name `approvers` in each literal `approval` policy and each agent's `toolApproval` rule. This includes `tool-approval` rules in Markdown frontmatter. If you omit the list, the command stops before it writes build output or uploads files. The runtime checks computed policies when it defines the tool or agent.
+
+If you set `approval: {}` in `tools/pay-invoice.ts`, the CLI reports the file and the missing approvers.
+
+```text
+tools/pay-invoice.ts: Tool "pay_invoice" approval names no approvers. There is no default approver: name who may approve, for example approvers: [role("admin")]
+```
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  id: "pay_invoice",
+  description: "Pay an invoice",
+  approval: {
+    approvers: [role("admin")],
+    summary: "Pay invoice {invoiceId}",
+    stepUpSeconds: 300,
+  },
+  inputSchema: defineSchema((v) => v.object({ invoiceId: v.string() }))(),
+  execute: async ({ invoiceId }) => ({ paid: invoiceId }),
+});
+```
+
+- `user(id)` names one person by Veryfront user ID, a UUID. A value that is not a UUID fails when the tool is defined. `role(name)` names everyone holding an account role: `owner`, `admin`, `developer` or `member`.
+- `list(name)` requires approver groups to be enabled. A missing group contributes no approvers. The examples below use account roles so you can run them without setting up a group.
+- Name 1 to 20 approvers. Duplicates are dropped, and the person who started the run can never approve.
+- When nobody named may approve (for example nobody holds the role), the platform opens no request and the model gets a refusal with the reason.
+- Only the platform's approval channel enforces the named approvers. A host that supplies its own `requestToolApproval` gets them in `request.policy.approvers` and must check them itself.
+
+#### Require several approvers
+
+Set `quorum` to require that many different named approvers, from 1 to 10 (default: 1), before the call runs. A single denial refuses the call at once, whatever was approved before. Each person approves at most once, and someone who leaves the account no longer counts.
+
+```ts
+approval: { approvers: [role("admin")], quorum: 2 }
+```
+
+`quorum` needs `approvers`. When fewer people may approve than the quorum, the platform opens no request and the model gets a refusal.
+
+#### Escalate when nobody decides in time
+
+Set `escalation` to ask more people when nobody decided the call after `afterSeconds`. They join the approvers the tool names and decide alongside them, quorum included. The request keeps its expiry.
+
+```ts
+import { list, role } from "veryfront/tool";
+
+const approval = {
+  approvers: [list("finance")],
+  escalation: { afterSeconds: 1800, approvers: [role("admin")] },
+  expiresInSeconds: 7200,
+};
+```
+
+- `escalation` needs `approvers`. Its `approvers` take the same `user()`, `role()` and `list()` targets, 1 to 20.
+- `afterSeconds` is 60 to 604800 and must be less than `expiresInSeconds`, which is 30 minutes when unset. An escalation that breaks these rules fails when the tool is defined, or, from an approval function, refuses the call.
+- People the escalation names who already approve, or who started the run, are left out.
+- While `veryfront dev` runs, the local chat has no escalation and ignores it.
+
+When a host definition gates a tool that is already gated, one request covers both. It asks only the approvers both gates name, and the larger quorum. The comparison is by entry, not by person: `role("admin")` and `user("<admin-user-uuid>")` share no entry, so nobody may approve and the call is refused when it is made. A host gate that names no approvers leaves the other gate's list in charge. An escalation then adds only people both gates let decide by that time, and comes at the later of their `afterSeconds`.
+
+### Decide per call
+
+Pass a function instead of a policy to decide for each call whether it needs approval, and whom to ask. It gets a copy of the call's arguments, the tool name, and, when the runtime knows them, `userId`, `agentId`, `environmentName` and the run's `abortSignal`. It may be async.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  description: "Transfer funds",
+  approval: ({ input }) =>
+    Number(input.amount) < 10_000
+      ? "not-required"
+      : { approvers: [role("admin")], summary: "Transfer {amount} EUR" },
+  inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
+  execute: async ({ amount }) => ({ sent: amount }),
+});
+```
+
+- Return `"not-required"` to run the call without asking, a policy object that names `approvers` to ask them, or `{ denied: true, reason }` to refuse the call without asking. The model reads the reason.
+- A returned policy is checked like a static one. When it names no approvers, or the function throws, rejects or returns anything else, the call is refused and nobody is asked.
+- The tool counts as gated before any call, so hosts and host definitions that wrap it treat it as gated. When a host definition already asked for the call and the function names approvers the host's request did not, they are asked as well.
+
+### Hide sensitive arguments
+
+Name the top-level arguments that hold sensitive values in `sensitiveArguments`. The tool runs with the real values, and the people who may approve the call see them. Everyone else, including the person who started the run, sees `[hidden: sensitive argument]`.
+
+```ts
+import { defineSchema } from "veryfront/schemas";
+import { role, tool } from "veryfront/tool";
+
+export default tool({
+  description: "Pay a supplier",
+  sensitiveArguments: ["iban"],
+  approval: { approvers: [role("admin")], summary: "Pay {amount} EUR" },
+  inputSchema: defineSchema((v) => v.object({ amount: v.number(), iban: v.string() }))(),
+  execute: async ({ amount }) => ({ paid: amount }),
+});
+```
+
+- The runtime hides the values as soon as the model produces them. The chat stream, the message history and callbacks such as `onToolCall` and `onToolResult` never hold them.
+- Later model calls see the placeholder too. When the model needs a value again it has to ask for it, and a call made with the placeholder does not run.
+- A name the input schema does not declare fails when the tool is defined. So does an `approval.summary` that names a sensitive argument, because the summary is the request's title.
+- The option works without `approval` as well. A call that was interrupted without an approval cannot continue later, because nothing kept its values.
+- Only the arguments are hidden. Text the user or the model writes, what the tool returns or logs, and what it sends to other services stay as they are, so do not return a sensitive value. The runtime removes the exact values from errors the tool throws, but not a changed form of them, such as an IBAN with spaces added.
+- It covers the calls an agent makes. A workflow step that runs the tool keeps its input as it is.
+- A host with its own `requestToolApproval` gets the names in `request.sensitiveArguments` and must hide the values itself.
+
+### Approval rules for a whole agent
+
+`toolApproval` on an agent adds approval to every tool call the agent makes: its own tools, project and host
+tools, and MCP and other remote tools, including tools that ask for no approval themselves. Each rule matches
+calls by tool name, where `*` matches any run of characters, or by `destructive: true`, names its approvers, and
+can set `stepUpSeconds`, `quorum`, `expiresInSeconds` and `escalation`. A rule that names no approvers fails when the agent is
+defined, as a tool's `approval` does:
+
+```ts
+import { agent } from "veryfront/agent";
+import { role } from "veryfront/tool";
+
+export default agent({
+  id: "treasury",
+  toolApproval: [
+    { tools: ["transfer_*", "payments__*"], approvers: [role("admin")] },
+    // Only admins can approve a destructive transfer because both rules name them.
+    { destructive: true, approvers: [role("admin"), role("owner")] },
+  ],
+});
+```
+
+`destructive: true` matches every tool except one annotated `readOnlyHint: true` or `destructiveHint: false`; as
+in MCP, a tool without annotations counts as destructive.
+
+A platform tool is matched with or without its `veryfront__` prefix, so `create_file` also covers
+`veryfront__create_file`. When the project has its own tool with the unprefixed name, that name means the project's tool.
+
+Rules only tighten. When several rules match a call, and when the tool has its own `approval`, they combine:
+the shortest step-up and wait apply, and only approvers every one of them names may approve. An escalation adds
+only people every one of them lets decide by then, at the latest `afterSeconds`. A call matched by
+two rules that share no approver is refused. The call still asks once. Rules are plain data, so they apply the
+same way when the agent runs on Veryfront. To decide per call from the input, give the tool its own approval
+function.
+
+### Gate MCP server tools
+
+Tools from an agent's `mcpServers` use the same approval flow. Set
+`toolPolicy.approval` on the server to `"always"` or `{ tools: [...] }`, and
+name who approves in `toolPolicy.approvalPolicy`: `approvers`, and optionally
+`stepUpSeconds`, `quorum`, `expiresInSeconds`, and `escalation`. The checker sees `Approve <tool> on <server>`, and the
+approval request carries the server id in `request.mcpServerId`. A denied call
+never reaches the MCP server, and a host without `requestToolApproval` refuses
+every gated call. See
+[Agent service runtime](./agent-service-runtime.md#require-approval-for-mcp-tool-calls).
 
 ## Writing good descriptions
 

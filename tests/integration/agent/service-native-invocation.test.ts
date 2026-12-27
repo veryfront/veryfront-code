@@ -16,10 +16,14 @@ import { it } from "#veryfront/testing/bdd.ts";
 
 const runtimeSource = { type: "release", releaseId: "release-42" } as const;
 
-function createRuntimeInvocationBody(canary: string, padding = 0): string {
+/**
+ * The invocation body. Its inference credential, `canary`, travels only as the
+ * sealed ingress header (veryfront-issue-inbox#4594); the canary stays a
+ * parameter so the body layout matches the original request.
+ */
+function createRuntimeInvocationBody(_canary: string, padding = 0): string {
   const credentials = JSON.stringify({
     authToken: "control-plane-auth-token",
-    inferenceAuthToken: canary,
   });
   // JSON whitespace after the credentials places them in a full leading body block.
   return `{"credentials":${credentials},${" ".repeat(padding)}${
@@ -52,6 +56,7 @@ function createRuntimeInvocationRequest(canary: string, padding?: number): Reque
       headers: {
         authorization: "Bearer authenticated-user-token",
         "content-type": "application/json",
+        "X-Veryfront-Inference-Token": canary,
         "X-Veryfront-Run-Event-Token": "verified-event-token",
       },
       body: createRuntimeInvocationBody(canary, padding),
@@ -85,7 +90,6 @@ function createRuntimeInvocationRequest(canary: string, padding?: number): Reque
       agentSource: runtimeSource,
       credentials: {
         authToken: "control-plane-auth-token",
-        inferenceAuthToken: canary,
       },
     }),
   });
@@ -1216,6 +1220,8 @@ for (const [name, parse] of invocationParsers) {
     const wideCanary = "\u00e9\u20ac \u0001\ud83d\ude00\u00e9\u20ac";
     const body = JSON.parse(createRuntimeInvocationBody(canary));
     body.credentials.authToken = wideCanary;
+    // Parsed without ingress headers, as a value already off the wire.
+    body.credentials.inferenceAuthToken = canary;
     let observations = 0;
     // A member the schema validator reads from the values it is given.
     const restore = inheritFields(["aborted"], (_field, receiver) => {

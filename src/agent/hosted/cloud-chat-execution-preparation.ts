@@ -101,12 +101,6 @@ export async function prepareVeryfrontCloudHostedChatExecution<
     projectSlug: input.request.projectSlug,
     serviceLayer: "cloud" as const,
   };
-  // Model ids and thinking defaults resolve against the served catalog, loaded
-  // and read under the request's own credentials and project.
-  await runWithVeryfrontCloudContextAsync(
-    cloudContext,
-    () => loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS }),
-  );
   const resolveModelId = (modelId: string | undefined): string | undefined =>
     runWithVeryfrontCloudContext(
       cloudContext,
@@ -117,6 +111,22 @@ export async function prepareVeryfrontCloudHostedChatExecution<
 
   return await prepareHostedChatExecution({
     ...preparationInput,
+    fetchSteering: async (steeringInput) => {
+      // Neither read depends on the other. Resolve model facts only after both
+      // settle, using the same credentials and project for the load and reads.
+      const loadCatalog = () =>
+        runWithVeryfrontCloudContextAsync(
+          cloudContext,
+          () => loadVeryfrontCloudModelCatalog({ maxWaitMs: CATALOG_MAX_WAIT_MS }),
+        );
+      const [, steering] = await Promise.all([
+        rootRun?.instrumentation?.trace
+          ? rootRun.instrumentation.trace("chat.loadModelCatalog", loadCatalog)
+          : loadCatalog(),
+        preparationInput.fetchSteering(steeringInput),
+      ]);
+      return steering;
+    },
     // A current registry cannot establish ownership of an old legacy tool name.
     // Restore legacy history through its authenticated per-result sidecar instead.
     legacyLoadSkillReplayAllowed: false,

@@ -170,13 +170,17 @@ export interface ReasoningTriggerProps {
   ref?: React.Ref<HTMLButtonElement>;
 }
 
-/** The header row: a "Thinking…" / "Thought process" label + expand chevron. */
+/**
+ * The header row: a "Thinking…" / "Thought for a few seconds" label + expand
+ * chevron, as Studio words it. No measured time: the stream carries none, and a
+ * duration timed in the browser is lost whenever the block remounts.
+ */
 function ReasoningTrigger(
   { children, labels, className, ref }: ReasoningTriggerProps,
 ): React.JSX.Element {
   const { isStreaming, isOpen, toggle } = useReasoning();
   const thinkingLabel = labels?.thinking ?? "Thinking...";
-  const thoughtLabel = labels?.thought ?? "Thought process";
+  const thoughtLabel = labels?.thought ?? "Thought for a few seconds";
   const label = isStreaming ? <Shimmer>{thinkingLabel}</Shimmer> : <span>{thoughtLabel}</span>;
 
   return (

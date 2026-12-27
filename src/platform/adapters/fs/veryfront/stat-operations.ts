@@ -1,3 +1,15 @@
+import {
+  drainSharedInitialization,
+  isSharedInitializationAborted,
+  joinSharedInitialization,
+  onSharedInitializationSettled,
+  type SharedInitialization,
+  startSharedInitialization,
+} from "#veryfront/platform/adapters/shared-initialization.ts";
+import {
+  resolveRequestSignal,
+  runWithAmbientAbortSignal,
+} from "#veryfront/platform/adapters/veryfront-api-client/ambient-abort.ts";
 import { logger as baseLogger } from "#veryfront/utils";
 import { isFrameworkSourcePath } from "#veryfront/utils/path-utils.ts";
 import type { FileInfo, ResolveFileOptions } from "../../base.ts";
@@ -28,6 +40,7 @@ import {
 } from "./invalidation-state.ts";
 import { isCacheKeyPassThroughSafe } from "#veryfront/cache/keys/api-policy.ts";
 import { getRequestCacheContext } from "#veryfront/cache/request-cache-batcher.ts";
+import { compareStrings } from "#veryfront/utils/compare.ts";
 
 const logger = baseLogger.component("stat-operations");
 
@@ -69,6 +82,30 @@ function hasVerifiedListingRefresh(
   return !!contentContext && contentContext.sourceType !== "branch";
 }
 
+/**
+ * Match one resolve search pattern against an index as the API search does:
+ * an exact path, or a prefix followed by one trailing `*` that spans any
+ * characters. Matches are taken newest first, then by extension priority.
+ * Returns `undefined` for any other pattern shape.
+ */
+function matchIndexedSearchPattern(
+  fileIndex: Map<string, ProjectFile>,
+  pattern: string,
+): string | null | undefined {
+  const wildcard = pattern.indexOf("*");
+  if (wildcard === -1) return fileIndex.has(pattern) ? pattern : null;
+  if (wildcard !== pattern.length - 1) return undefined;
+  const prefix = pattern.slice(0, -1);
+  const candidates: Array<{ path: string; updatedAt: string }> = [];
+  for (const [path, file] of fileIndex) {
+    if (path.startsWith(prefix)) candidates.push({ path, updatedAt: file.updated_at ?? "" });
+  }
+  candidates.sort((a, b) =>
+    compareStrings(b.updatedAt, a.updatedAt) || compareStrings(a.path, b.path)
+  );
+  return sortPathsByExtensionPriority(candidates, EXTENSION_PRIORITY)[0]?.path ?? null;
+}
+
 interface StatIndexSnapshot {
   scopeKey: string;
   generation: number;
@@ -107,7 +144,7 @@ function isFileNotFoundError(error: unknown): boolean {
 export class StatOperations extends VeryfrontOperationsBase {
   private fileIndex: Map<string, ProjectFile> | null = null;
   private directoryIndex: Set<string> | null = null;
-  private buildingIndex: Promise<StatIndexSnapshot> | null = null;
+  private buildingIndex: SharedInitialization<StatIndexSnapshot> | null = null;
   private buildingIndexScopeKey: string | null = null;
   private buildingIndexGeneration: number | null = null;
   private buildingIndexFresh = false;
@@ -261,9 +298,7 @@ export class StatOperations extends VeryfrontOperationsBase {
       hasVerifiedListingRefresh(ctx) &&
       !snapshot.fileIndex.has(normalizedPath) && !snapshot.directoryIndex.has(normalizedPath) &&
       !this.isSnapshotAuthoritative(snapshot, ctx) &&
-      !isFrameworkSourcePath(normalizedPath) &&
-      EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext)) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !isFrameworkSourcePath(normalizedPath)
     ) {
       // Only a complete, verified listing can renew published absence authority.
       // Keep that scoped snapshot, even if another request replaces the index.
@@ -325,48 +360,65 @@ export class StatOperations extends VeryfrontOperationsBase {
     // the index is the authoritative listing for this snapshot: it has already
     // answered, and asking again costs one file-listing request per probe.
     if (
-      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath) &&
-      this.apiSearchCircuitBreaker.canSearch()
+      !this.isSnapshotAuthoritative(snapshot, ctx) && !isFrameworkSourcePath(normalizedPath)
     ) {
+      if (!this.apiSearchCircuitBreaker.canSearch()) {
+        throw new Error("Project source lookup is temporarily unavailable");
+      }
       const hasKnownExt = EXTENSION_PRIORITY.some((ext) => normalizedPath.endsWith(ext));
-      if (hasKnownExt) {
-        logger.debug("stat file not in index, trying API search", {
+      logger.debug("stat file not in index, trying API search", {
+        normalizedPath,
+        indexSize: fileIdx.size,
+      });
+
+      try {
+        // Search for the exact file path
+        const matches = await this.client.searchFiles(
           normalizedPath,
-          indexSize: fileIdx.size,
-        });
+          searchContext(),
+        );
+        const exactMatch = matches.find((m) => m.path === normalizedPath);
+        const children = !exactMatch && !hasKnownExt
+          ? await this.client.searchFiles(`${normalizedPath}/*`, searchContext())
+          : [];
+        this.apiSearchCircuitBreaker.recordSuccess();
 
-        try {
-          // Search for the exact file path
-          const matches = await this.client.searchFiles(
-            normalizedPath,
-            searchContext(),
-          );
-          this.apiSearchCircuitBreaker.recordSuccess();
-
-          const exactMatch = matches.find((m) => m.path === normalizedPath);
-          if (exactMatch) {
-            logger.debug("stat found via API search", { normalizedPath });
-            // Add to index for future lookups
-            fileIdx.set(normalizedPath, {
-              id: exactMatch.id,
-              version_id: undefined,
-              path: normalizedPath,
-              content: undefined,
-              type: "file",
-              size: 0,
-              updated_at: new Date().toISOString(),
-            });
-            return {
-              size: 0,
-              mtime: new Date(),
-              isDirectory: false,
-              isFile: true,
-              isSymlink: false,
-            };
-          }
-        } catch (error) {
-          reportSearchFailure(error);
+        if (children.some((m) => m.path.startsWith(`${normalizedPath}/`))) {
+          dirIdx.add(normalizedPath);
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: true,
+            isFile: false,
+            isSymlink: false,
+          };
         }
+        if (exactMatch) {
+          logger.debug("stat found via API search", { normalizedPath });
+          // Add to index for future lookups
+          fileIdx.set(normalizedPath, {
+            id: exactMatch.id,
+            version_id: undefined,
+            path: normalizedPath,
+            content: undefined,
+            type: "file",
+            size: 0,
+            updated_at: new Date().toISOString(),
+          });
+          return {
+            size: 0,
+            mtime: new Date(),
+            isDirectory: false,
+            isFile: true,
+            isSymlink: false,
+          };
+        }
+      } catch (error) {
+        resolveRequestSignal(undefined)?.throwIfAborted();
+        reportSearchFailure(error);
+        // A failed search is not an authoritative not-found answer, including
+        // when its transport error has a not-found cause.
+        throw new Error("Project source lookup is temporarily unavailable");
       }
     }
 
@@ -385,7 +437,13 @@ export class StatOperations extends VeryfrontOperationsBase {
     rebuildsLeft = 1,
     forceRefresh = false,
   ): Promise<StatIndexSnapshot> {
+    const signal = resolveRequestSignal(undefined);
+    signal?.throwIfAborted();
     const scopeKey = scopeFileOperationToRequestAuthority(buildStatCacheKeyPrefix(contentContext));
+    if (this.buildingIndex && isSharedInitializationAborted(this.buildingIndex)) {
+      await drainSharedInitialization(this.buildingIndex, signal);
+      return await this.ensureIndexBuilt(contentContext, rebuildsLeft, forceRefresh);
+    }
     if (
       forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
       this.refreshFailure.generation === this.indexGeneration &&
@@ -420,8 +478,9 @@ export class StatOperations extends VeryfrontOperationsBase {
       const buildingFresh = this.buildingIndexFresh;
       let snapshot: StatIndexSnapshot;
       try {
-        snapshot = await building;
+        snapshot = await joinSharedInitialization(building, signal);
       } catch (error) {
+        signal?.throwIfAborted();
         if (buildingScopeKey !== scopeKey || buildingGeneration !== this.indexGeneration) {
           return await this.ensureIndexBuilt(contentContext, rebuildsLeft, forceRefresh);
         }
@@ -446,36 +505,48 @@ export class StatOperations extends VeryfrontOperationsBase {
     }
 
     const generation = this.indexGeneration;
-    const building = this.buildIndex(generation, contentContext, scopeKey, forceRefresh);
+    const building = startSharedInitialization((sharedSignal) =>
+      runWithAmbientAbortSignal(sharedSignal, async () => {
+        try {
+          const snapshot = await this.buildIndex(
+            generation,
+            contentContext,
+            scopeKey,
+            forceRefresh,
+          );
+          if (
+            forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
+            this.refreshFailure.generation === generation
+          ) {
+            this.refreshFailure = null;
+          }
+          return snapshot;
+        } catch (error) {
+          if (forceRefresh && generation === this.indexGeneration && !sharedSignal.aborted) {
+            this.refreshFailure = {
+              scopeKey,
+              generation,
+              error,
+              retryAt: Date.now() + API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS,
+            };
+          }
+          throw error;
+        }
+      })
+    );
     this.buildingIndex = building;
     this.buildingIndexScopeKey = scopeKey;
     this.buildingIndexGeneration = generation;
     this.buildingIndexFresh = forceRefresh;
-    let snapshot: StatIndexSnapshot;
-    try {
-      snapshot = await building;
-      if (
-        forceRefresh && this.refreshFailure?.scopeKey === scopeKey &&
-        this.refreshFailure.generation === generation
-      ) {
-        this.refreshFailure = null;
+    onSharedInitializationSettled(building, () => {
+      if (this.buildingIndex === building) {
+        this.buildingIndex = null;
+        this.buildingIndexScopeKey = null;
+        this.buildingIndexGeneration = null;
+        this.buildingIndexFresh = false;
       }
-    } catch (error) {
-      if (forceRefresh && generation === this.indexGeneration) {
-        this.refreshFailure = {
-          scopeKey,
-          generation,
-          error,
-          retryAt: Date.now() + API_SEARCH_CIRCUIT_BREAKER_COOLDOWN_MS,
-        };
-      }
-      throw error;
-    } finally {
-      this.buildingIndex = null;
-      this.buildingIndexScopeKey = null;
-      this.buildingIndexGeneration = null;
-      this.buildingIndexFresh = false;
-    }
+    });
+    const snapshot = await joinSharedInitialization(building, signal);
 
     // A warmup that publishes the very listing this build asked for bumps the
     // index generation while the fetch is open, so `buildIndex` discards its
@@ -964,6 +1035,7 @@ export class StatOperations extends VeryfrontOperationsBase {
           pattern,
           searchContext(),
         );
+        resolveRequestSignal(undefined)?.throwIfAborted();
         sawSuccessfulSearch = true;
         this.apiSearchCircuitBreaker.recordSuccess();
 
@@ -972,6 +1044,7 @@ export class StatOperations extends VeryfrontOperationsBase {
         if (selected.found) return selected.path;
         if (selected.exact) continue;
       } catch (error) {
+        resolveRequestSignal(undefined)?.throwIfAborted();
         if (reportSearchFailure(error, pattern)) return undefined;
       }
 
@@ -993,6 +1066,146 @@ export class StatOperations extends VeryfrontOperationsBase {
 
     const files = await this.contextProvider?.getFileList?.();
     return Array.isArray(files);
+  }
+
+  /**
+   * The shared index, when it is the authoritative published listing for this
+   * request's scope. Synchronous: it never builds, waits for, or refreshes it.
+   */
+  private currentAuthoritativeSnapshot(
+    contentContext: ResolvedContentContext | null | undefined,
+    scopeKey: string,
+  ): StatIndexSnapshot | undefined {
+    if (!hasVerifiedListingRefresh(contentContext)) return undefined;
+    // A refresh that is dropping cached resolutions may be replacing this index.
+    if (this.resolveDropsInFlight > 0) return undefined;
+    if (!this.fileIndex || !this.directoryIndex || this.indexScopeKey !== scopeKey) {
+      return undefined;
+    }
+    const snapshot: StatIndexSnapshot = {
+      scopeKey,
+      generation: this.indexGeneration,
+      fileIndex: this.fileIndex,
+      directoryIndex: this.directoryIndex,
+      pathMapping: this.pathMapping,
+      builtAt: this.indexBuiltAt,
+    };
+    return this.isSnapshotAuthoritative(snapshot, contentContext) ? snapshot : undefined;
+  }
+
+  /**
+   * An authoritative snapshot for a resolution the index missed. A published
+   * listing whose authority lapsed is renewed by one verified listing refresh,
+   * shared by concurrent callers, instead of one API search per pattern for
+   * every unknown path. A failed refresh leaves the caller on the API search.
+   */
+  private async authoritativeSnapshotForResolve(
+    snapshot: StatIndexSnapshot,
+    contentContext: ResolvedContentContext | null | undefined,
+  ): Promise<StatIndexSnapshot | undefined> {
+    if (!hasVerifiedListingRefresh(contentContext)) return undefined;
+    // While a refresh drops cached resolutions, a snapshot taken before it may
+    // be the listing it is replacing; only the refreshed one may answer.
+    if (this.resolveDropsInFlight === 0 && this.isSnapshotAuthoritative(snapshot, contentContext)) {
+      return snapshot;
+    }
+    if (!this.apiSearchCircuitBreaker.canSearch()) return undefined;
+    try {
+      const refreshed = await this.ensureIndexBuilt(contentContext, 1, true);
+      return this.resolveDropsInFlight === 0 &&
+          this.isSnapshotAuthoritative(refreshed, contentContext)
+        ? refreshed
+        : undefined;
+    } catch (error) {
+      logger.warn("resolveFile listing refresh failed, using API search", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return undefined;
+    }
+  }
+
+  /** The authoritative index's answer, or `undefined` when there is none. */
+  private answerFromAuthoritativeSnapshot(
+    snapshot: StatIndexSnapshot | undefined,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null | undefined {
+    if (!snapshot) return undefined;
+    const answer = this.resolveFromAuthoritativeIndex(
+      snapshot,
+      scopeKey,
+      normalizedPath,
+      options,
+      resolveStart,
+    );
+    if (answer !== undefined) {
+      logger.debug("resolveFile answered from authoritative index", {
+        normalizedPath,
+        found: answer !== null,
+      });
+    }
+    return answer;
+  }
+
+  /**
+   * Resolve from an authoritative index alone: the direct spellings first,
+   * then the patterns the post-index API search would send, matched as the
+   * API matches them (`*` spans any characters, `/` included). The index is
+   * the complete verified listing, so that search could find nothing more.
+   * Returns `undefined` when a pattern cannot be matched that way, leaving
+   * the caller on its existing path.
+   */
+  private resolveFromAuthoritativeIndex(
+    snapshot: StatIndexSnapshot,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null | undefined {
+    const direct = this.resolveFromIndex(
+      snapshot.fileIndex,
+      snapshot.pathMapping,
+      scopeKey,
+      normalizedPath,
+      options,
+      0,
+      resolveStart,
+    );
+    if (direct) return direct;
+    if (isFrameworkSourcePath(normalizedPath)) return null;
+    // A path holding a glob character would widen the API's pattern itself.
+    if (/[*?]/.test(normalizedPath)) return undefined;
+
+    for (const pattern of this.buildResolveSearchPatterns(normalizedPath, options, "wildcard")) {
+      const match = matchIndexedSearchPattern(snapshot.fileIndex, pattern);
+      if (match === undefined) return undefined;
+      if (match !== null) {
+        return this.retainOriginalApiPath(match, snapshot.pathMapping, scopeKey);
+      }
+    }
+    return null;
+  }
+
+  private resolveFromCurrentBranchIndex(
+    contentContext: ResolvedContentContext | null | undefined,
+    scopeKey: string,
+    normalizedPath: string,
+    options: ResolveFileOptions | undefined,
+    resolveStart: number,
+  ): string | null {
+    if (contentContext?.sourceType !== "branch" || this.resolveDropsInFlight > 0) return null;
+    if (!this.fileIndex || !this.isIndexAuthoritative()) return null;
+    return this.resolveFromIndex(
+      this.fileIndex,
+      this.pathMapping,
+      scopeKey,
+      normalizedPath,
+      options,
+      0,
+      resolveStart,
+    );
   }
 
   private resolveFromIndex(
@@ -1127,6 +1340,27 @@ export class StatOperations extends VeryfrontOperationsBase {
       ) return;
       this.cacheResolutionIfCurrent(cacheKey, value, generation, scopeKey, resolveEpoch);
     };
+    // A verified listing that is still authoritative answers on its own,
+    // before the persistent cache or the API search is asked. Unknown paths
+    // (a scanner probing /adminer.php, /go.mod, ...) then cost no remote call.
+    const earlyAnswer = pathInvalidatedAtStart || isScopeInvalidated()
+      ? undefined
+      : this.answerFromAuthoritativeSnapshot(
+        this.currentAuthoritativeSnapshot(ctx, scopeKey),
+        scopeKey,
+        normalizedPath,
+        options,
+        resolveStart,
+      );
+    if (earlyAnswer !== undefined) return earlyAnswer;
+
+    // A branch listing cannot prove a path absent, but a path it holds is what
+    // a persistent cache miss would resolve to below, without the round trip.
+    const indexed = pathInvalidatedAtStart || isScopeInvalidated()
+      ? null
+      : this.resolveFromCurrentBranchIndex(ctx, scopeKey, normalizedPath, options, resolveStart);
+    if (indexed !== null) return indexed;
+
     const cachedCandidate = isScopeInvalidated()
       ? undefined
       : await this.cache.getAsync<string>(cacheKey);
@@ -1197,6 +1431,17 @@ export class StatOperations extends VeryfrontOperationsBase {
     if (indexedResolution) {
       return indexedResolution;
     }
+
+    const indexedAnswer = unshared || isPathInvalidated() || isFrameworkSourcePath(normalizedPath)
+      ? undefined
+      : this.answerFromAuthoritativeSnapshot(
+        await this.authoritativeSnapshotForResolve(snapshot, ctx),
+        scopeKey,
+        normalizedPath,
+        options,
+        resolveStart,
+      );
+    if (indexedAnswer !== undefined) return indexedAnswer;
 
     if (hasCachedFileList && fileIdx.size === 0) {
       logger.debug("resolveFile not found in authoritative empty file list", {

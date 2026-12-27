@@ -69,6 +69,9 @@ describe("server/handlers/request/internal-agents-list.handler", () => {
     assertExists(result.response);
     assertEquals(result.response.status, 200);
     assertEquals(discoveryCalls, 1);
+    const timing = result.response.headers.get("Server-Timing");
+    assertExists(timing);
+    assertEquals(/^discovery;dur=\d+\.\d{2}$/.test(timing), true);
     assertEquals(await result.response.json(), {
       agents: [
         {

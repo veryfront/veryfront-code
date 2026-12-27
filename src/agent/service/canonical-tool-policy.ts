@@ -15,12 +15,19 @@ import { getServerResolvedProjectToolNames } from "../runtime/server-resolved-pr
 import type { ExecutorToolCapability } from "../hosted/executor-tool-bridge.ts";
 import { executorToolDefinition, executorToolLimits } from "../hosted/executor-tool-schema.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
   hasTrustedPlatformSource,
   inheritTrustedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
 import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import type { ManagedExecutorStartInput } from "../hosted/managed-executor-broker.ts";
+import { inheritTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
+
+/** Carry the host-only terminal associations of `requested`, then `context`, to their copy. */
+function copyToolContext<T extends object>(requested: unknown, context: unknown, copy: T): T {
+  return inheritTerminalRunControl(context, inheritTerminalRunControl(requested, copy));
+}
 
 type Authorization = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createCanonicalBrokerAuthorizer>>>
@@ -131,7 +138,9 @@ export async function prepareCanonicalBrokerTools(input: {
       getProjectId: () => identity.projectId,
       defaultProjectId: () => identity.projectId,
       conversationId: run.conversationId,
-      createRemoteToolSource: input.createRemoteToolSource,
+      // These are the host's first-party presets. A deployment factory makes
+      // platform sources only when it builds them with the claimed factory.
+      createRemoteToolSource: input.createRemoteToolSource ?? createPlatformRemoteMCPToolSource,
     });
     const limits = executorToolLimits();
     const allowTool = (name: string) =>
@@ -189,14 +198,14 @@ export async function prepareCanonicalBrokerTools(input: {
         async listTools(requested) {
           check(requested);
           const result = await retain(() =>
-            source.listTools({
+            source.listTools(copyToolContext(requested, context, {
               ...requested,
               ...context,
               abortSignal: AbortSignal.any([
                 signal,
                 ...(requested?.abortSignal ? [requested.abortSignal] : []),
               ]),
-            })
+            }))
           );
           check(requested);
           return result.filter((tool) => names.has(tool.name));
@@ -205,14 +214,18 @@ export async function prepareCanonicalBrokerTools(input: {
           check(requested);
           if (!names.has(name)) throw new TypeError("Canonical remote tool is not granted");
           const result = await retain(() =>
-            source.executeTool(name, args, {
-              ...requested,
-              ...context,
-              abortSignal: AbortSignal.any([
-                signal,
-                ...(requested?.abortSignal ? [requested.abortSignal] : []),
-              ]),
-            })
+            source.executeTool(
+              name,
+              args,
+              copyToolContext(requested, context, {
+                ...requested,
+                ...context,
+                abortSignal: AbortSignal.any([
+                  signal,
+                  ...(requested?.abortSignal ? [requested.abortSignal] : []),
+                ]),
+              }),
+            )
           );
           check(requested);
           return result;

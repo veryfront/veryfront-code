@@ -8,8 +8,11 @@ import type { AgentConfig, AgentSystem, Message, ToolResultPart } from "../types
 import type { AgentRuntimeStepState, RuntimeStepToolLoader } from "./agent-runtime-step.ts";
 import {
   prepareAgentRuntimeStep,
+  resolveStepToolChoice,
+  startsUserTurn,
   withIntegrationToolDiscoveryStatus,
 } from "./agent-runtime-step.ts";
+import { markRuntimeGeneratedUserMessage } from "./runtime-message-origin.ts";
 import {
   markTrustedPlatformPolicyToolDefinition,
   markTrustedPlatformPolicyToolResultPart,
@@ -647,6 +650,28 @@ describe("agent/runtime-step", () => {
         ["load_skill", "veryfront__tool_search"],
       );
     });
+    it("requires the knowledge search on a user turn when the host supplies the names", async () => {
+      const tools = {
+        load_skill: trustedLoader(),
+        veryfront__search_knowledge: createAgentKnowledgeTool(knowledgeConfig),
+      };
+      const userTurn = [{
+        id: "m1",
+        role: "user",
+        parts: [{ type: "text", text: "Q" }],
+      }] as Message[];
+      const hosted = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill", "veryfront__search_knowledge"] },
+        { messages: userTurn },
+      ));
+      const hostedHidden = await prepareAgentRuntimeStep(knowledgeStepInput(
+        { tools, __vfToolBootstrapNames: ["load_skill"] },
+        { messages: userTurn },
+      ));
+
+      assertEquals(hosted.requiredToolName, "veryfront__search_knowledge");
+      assertEquals(hostedHidden.requiredToolName, undefined);
+    });
   });
 
   it("keeps provider-native tools authorized but deferred until veryfront__tool_search loads them", async () => {
@@ -675,6 +700,22 @@ describe("agent/runtime-step", () => {
     });
 
     assertEquals(systemText(prepared.systemPrompt).includes("- web_search"), true);
+    // The resolved prompt above carries the footer older runtimes wrote. It must
+    // still be replaced, not kept beside a second inventory.
+    assertEquals(
+      systemText(prepared.systemPrompt).split("Current run tool inventory:").length - 1,
+      1,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes("Additional authorized tools may be deferred."),
+      false,
+    );
+    assertEquals(
+      systemText(prepared.systemPrompt).includes(
+        "can be loaded by name with veryfront__tool_search before you call it.",
+      ),
+      true,
+    );
     assertEquals(prepared.tools.map((tool) => tool.name), ["veryfront__tool_search"]);
     assertEquals(
       prepared.toolExposurePlan.authorized.map((tool) => tool.name),
@@ -1625,5 +1666,65 @@ describe("agent/runtime-step", () => {
       "read_file",
       "load_skill",
     ]);
+  });
+});
+
+describe("resolveStepToolChoice", () => {
+  const tools = { veryfront__search_knowledge: {} };
+
+  it("names the required tool when the request sends it and a later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      { toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" } },
+    );
+  });
+
+  it("leaves the choice to the model when no later step can answer", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: false,
+      }),
+      {},
+    );
+  });
+
+  it("leaves later calls of the turn to the model", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", tools, {
+        firstCallOfUserTurn: false,
+        hasNextStep: true,
+      }),
+      {},
+    );
+  });
+
+  it("starts a user turn only after a genuine user message", () => {
+    const user = { id: "u", role: "user", parts: [{ type: "text", text: "Q" }] } as Message;
+    const toolResult = { id: "t", role: "tool", parts: [] } as unknown as Message;
+    assertEquals(startsUserTurn([user]), true);
+    assertEquals(startsUserTurn([user, toolResult]), false);
+    assertEquals(startsUserTurn([]), false);
+    assertEquals(startsUserTurn([markRuntimeGeneratedUserMessage({ ...user, id: "note" })]), false);
+  });
+
+  it("leaves the choice to the model when the request does not send the tool", () => {
+    assertEquals(
+      resolveStepToolChoice("veryfront__search_knowledge", { other: {} }, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      {},
+    );
+    assertEquals(
+      resolveStepToolChoice(undefined, tools, {
+        firstCallOfUserTurn: true,
+        hasNextStep: true,
+      }),
+      {},
+    );
   });
 });

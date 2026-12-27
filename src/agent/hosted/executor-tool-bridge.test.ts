@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { createLivePlatformMcpSource } from "#veryfront/agent/platform-mcp-tool-source.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type {
@@ -12,6 +13,14 @@ import {
   type ExecutorOperation,
   type ExecutorOperationContext,
 } from "#veryfront/agent/executor/channel.ts";
+import {
+  bindToolCallStartOccurrence,
+  runWithToolCallOccurrenceDispatch,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
+import {
+  registeredToolCall,
+  rememberRegisteredToolApproval,
+} from "#veryfront/tool/registered-mcp-server.ts";
 import { createExecutorToolBroker } from "./executor-tool-bridge.ts";
 import { createExecutorRemoteToolSources } from "./executor-tool-remote-facade.ts";
 import { createRuntimeLoadSkillTool } from "#veryfront/agent/runtime/load-skill-tool.ts";
@@ -708,6 +717,91 @@ describe("executor tool bridge", () => {
     }]);
     assertEquals(executions, 2);
     retired.resolve();
+  });
+
+  it("carries the approved call across the executor channel without leaking it to the next dispatch", async () => {
+    const seen: unknown[] = [];
+    const f = fixture({
+      async executeTool(name) {
+        seen.push(registeredToolCall(name));
+        return { ok: true };
+      },
+    });
+    const channels = pair(f.operations);
+    const invocation = { id: "provider-call" };
+    const occurrenceId = crypto.randomUUID();
+    bindToolCallStartOccurrence(invocation, occurrenceId);
+    try {
+      const [facade] = await createExecutorRemoteToolSources({ channel: channels.caller });
+      await runWithToolCallOccurrenceDispatch(invocation, async () => {
+        rememberRegisteredToolApproval("lookup", invocation.id, occurrenceId);
+        await facade!.executeTool("lookup", {});
+      });
+      await facade!.executeTool("lookup", {});
+      assertEquals(seen, [{ tool_call_id: invocation.id, occurrence_id: occurrenceId }, undefined]);
+    } finally {
+      await channels.close();
+    }
+  });
+
+  it("carries the approved call of a platform tool whose name changes on the way", async () => {
+    for (
+      const [approved, wire] of [
+        ["veryfront__delete_file", "delete_file"],
+        ["veryfront__read_tool_source", "get_tool_source"],
+      ] as const
+    ) {
+      const seen: unknown[] = [];
+      const source = createLivePlatformMcpSource({
+        id: "platform",
+        listTools: () => Promise.resolve([{ ...definition, name: wire }]),
+        executeTool(name) {
+          seen.push(name, registeredToolCall(name));
+          return Promise.resolve({ ok: true });
+        },
+      });
+      const f = fixture({}, {
+        sources: new Map([[source.id, {
+          source,
+          context: {},
+          allowedToolNames: new Set([approved]),
+        }]]),
+      });
+      const channels = pair(f.operations);
+      const invocation = { id: "provider-call" };
+      const occurrenceId = crypto.randomUUID();
+      bindToolCallStartOccurrence(invocation, occurrenceId);
+      try {
+        const [facade] = await createExecutorRemoteToolSources({ channel: channels.caller });
+        await runWithToolCallOccurrenceDispatch(invocation, async () => {
+          rememberRegisteredToolApproval(approved, invocation.id, occurrenceId);
+          await facade!.executeTool(approved, {});
+        });
+        assertEquals(seen, [wire, { tool_call_id: invocation.id, occurrence_id: occurrenceId }]);
+      } finally {
+        await channels.close();
+      }
+    }
+  });
+
+  it("carries the registered server and approval requirement from broker to facade", async () => {
+    const registeredMcpServer = {
+      id: "44444444-4444-4444-8444-444444444444",
+      approvalRequired: true,
+    };
+    const f = fixture({
+      async listTools() {
+        return [{ ...definition, registeredMcpServer }];
+      },
+    });
+    const channels = pair(f.operations);
+    try {
+      const [facade] = await createExecutorRemoteToolSources({ channel: channels.caller });
+      const [listed] = await facade!.listTools();
+      assertEquals(listed?.registeredMcpServer, registeredMcpServer);
+    } finally {
+      await channels.close();
+    }
   });
 
   it("streams a catalog larger than one frame and preserves schema property names", async () => {

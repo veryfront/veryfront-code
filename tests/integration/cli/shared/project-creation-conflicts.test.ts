@@ -13,8 +13,8 @@ import {
   type CreateProjectRequest,
 } from "../../../../cli/shared/project-creation.ts";
 import { VeryfrontError } from "veryfront/errors";
-import { createFileSystem, type FileSystem } from "veryfront/platform";
-import { dirname, join } from "veryfront/platform/path";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
+import { dirname, join } from "veryfront/internal/platform/path";
 import { type TestContext, withTestContext } from "../../../_helpers/context.ts";
 
 function baseRequest(

@@ -1,0 +1,76 @@
+name: Record an npm block
+
+# npm can block a version it held for review. Its registry API does not say so,
+# so a person records the block here: this attaches
+# veryfront-<version>.npm-blocked.json to the release, and framework pins refuse
+# a release that carries it. See scripts/ci/npm-hold.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version npm blocked, for example 0.1.1290-rc.27476
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-block
+  cancel-in-progress: false
+
+jobs:
+  record:
+    if: github.repository == 'veryfront/veryfront-code' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - name: Write the block record
+        env:
+          VERSION: ${{ inputs.version }}
+          ACTOR: ${{ github.actor }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::'${VERSION}' is not a release version."
+            exit 1
+          fi
+          jq -n --arg version "$VERSION" --arg recorded_by "$ACTOR" --arg run "$RUN_URL" \
+            --arg recorded_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{schema_version: 1, version: $version, npm_blocked: true,
+              recorded_at: $recorded_at, recorded_by: $recorded_by, run: $run}' \
+            > "${RUNNER_TEMP}/veryfront-${VERSION}.npm-blocked.json"
+
+      - name: Create release GitHub App token
+        id: release-app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}
+          owner: veryfront
+          repositories: |
+            veryfront
+          permission-contents: write
+
+      - name: Attach the block record to the release
+        env:
+          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          record="${RUNNER_TEMP}/veryfront-${VERSION}.npm-blocked.json"
+          # Never replace an existing record: a replacement deletes it before
+          # uploading, so a failed upload would lift the block.
+          assets="$(gh release view "v${VERSION}" --repo veryfront/veryfront --json assets --jq '.assets[].name')"
+          if grep -qx "veryfront-${VERSION}.npm-blocked.json" <<<"$assets"; then
+            echo "${VERSION} already carries an npm block record; keeping it."
+          else
+            gh release upload "v${VERSION}" "$record" --repo veryfront/veryfront
+          fi
+          # Read it back: pins must see it before anyone relies on it.
+          gh release view "v${VERSION}" --repo veryfront/veryfront --json assets \
+            --jq '.assets[].name' | grep -qx "veryfront-${VERSION}.npm-blocked.json"
+          echo "Recorded the npm block of ${VERSION}; framework pins now refuse it."

@@ -1,3 +1,4 @@
+import { attachmentTokenEstimate } from "../../chat/message-part-parsing.ts";
 import { PLATFORM_TOOL_RESULT_MAX_SERIALIZED_BYTES } from "../platform-tool-result-limits.ts";
 import { inheritToolResultSource } from "#veryfront/chat/tool-result-source.ts";
 import {
@@ -38,6 +39,11 @@ import {
   type UploadedFileReference,
 } from "../../chat/types.ts";
 import { toChildRunToolInputRecord } from "../child-run/execution-support.ts";
+import {
+  annotationNamesUpload,
+  isOversizedAttachment,
+  OMITTED_UPLOAD_NOTICE,
+} from "./oversized-attachments.ts";
 
 const hasOwn = Object.hasOwn;
 
@@ -51,6 +57,7 @@ type RuntimeAttachmentFields = {
   filename?: string;
   uploadId?: string;
   uploadPath?: string;
+  estimatedTokens?: number;
 };
 
 type RuntimeAttachmentPart =
@@ -216,6 +223,7 @@ function toNativeFilePart(
     ...(filename ? { filename } : {}),
     ...(uploadId ? { uploadId } : {}),
     ...(uploadPath ? { uploadPath } : {}),
+    ...attachmentTokenEstimate(part),
   };
 
   return type === "file"
@@ -310,6 +318,30 @@ function buildAttachmentContextPart(
   };
 }
 
+/** References whose upload the text's `<uploaded_files>` annotation does not already name. */
+function unnamedReferences(
+  references: readonly UploadedFileReference[],
+  text: string,
+): UploadedFileReference[] {
+  const unnamed: UploadedFileReference[] = [];
+  for (let index = 0; index < references.length; index++) {
+    if (!hasOwn(references, index)) continue;
+    const reference = references[index]!;
+    if (!annotationNamesUpload(text, reference.uploadId)) pushPrivateArray(unnamed, reference);
+  }
+  return unnamed;
+}
+
+function getStructuredMessageText(parts: StructuredProviderPart[]): string {
+  let text = "";
+  for (let index = 0; index < parts.length; index++) {
+    if (!hasOwn(parts, index)) continue;
+    const part = parts[index]!;
+    if (part.type === "text") text += `${part.text}\n`;
+  }
+  return text;
+}
+
 function hasUploadedFilesAnnotation(parts: StructuredProviderPart[]): boolean {
   return somePrivateArray(
     parts,
@@ -327,11 +359,16 @@ function convertContentToAgentRuntimeParts(
 
   const parts: AgentRuntimeMessage["parts"] = [];
   const attachmentReferences: UploadedFileReference[] = [];
+  const refusedReferences: UploadedFileReference[] = [];
 
   for (let index = 0; index < message.content.length; index++) {
     if (!hasOwn(message.content, index)) continue;
     const part = message.content[index]!;
-    const convertedPart = convertStructuredPart(part);
+    // A provider refused this attachment as too large on an earlier turn:
+    // replay it only as its `<uploaded_files>` reference, never natively again.
+    const replayAsReference = (part.type === "image" || part.type === "file") &&
+      isOversizedAttachment(part);
+    const convertedPart = replayAsReference ? null : convertStructuredPart(part);
     if (convertedPart) {
       pushPrivateArray(parts, convertedPart);
     }
@@ -340,15 +377,24 @@ function convertContentToAgentRuntimeParts(
       const attachmentReference = createAttachmentReference(part);
       if (attachmentReference) {
         pushPrivateArray(attachmentReferences, attachmentReference);
+        if (replayAsReference) pushPrivateArray(refusedReferences, attachmentReference);
       }
     }
   }
 
+  // A message's own `<uploaded_files>` annotation names the files it chose to.
+  // A file replayed only as a reference is added beside it unless it already
+  // names that upload: without one the agent could not find the file at all.
   const attachmentContextPart = hasUploadedFilesAnnotation(message.content)
-    ? null
+    ? buildAttachmentContextPart(
+      unnamedReferences(refusedReferences, getStructuredMessageText(message.content)),
+    )
     : buildAttachmentContextPart(attachmentReferences);
   if (attachmentContextPart) {
     pushPrivateArray(parts, attachmentContextPart);
+  }
+  if (refusedReferences.length > 0) {
+    pushPrivateArray(parts, { type: "text", text: OMITTED_UPLOAD_NOTICE });
   }
 
   return parts;
@@ -616,6 +662,7 @@ function collectAgentRuntimeProviderContentParts(
   const toolCallParts: ProviderToolCallPart[] = [];
   const toolResultParts: ChatToolResultPart[] = [];
   const fileParts: ChatModelFilePart[] = [];
+  const oversizedReferences: UploadedFileReference[] = [];
   const toolNamesById = createPrivateMap<string, string>();
 
   function collectPart(part: AgentRuntimeMessageLikePart): void {
@@ -636,6 +683,12 @@ function collectAgentRuntimeProviderContentParts(
     }
 
     if (part.type === "image" || part.type === "file") {
+      // Refused as too large before: its reference text replaces the native part.
+      if (isOversizedAttachment(part)) {
+        const reference = createAttachmentReference(part as StructuredProviderPart);
+        if (reference) pushPrivateArray(oversizedReferences, reference);
+        return;
+      }
       const nativePart = toNativeFilePart(part.type, part);
       if (nativePart) {
         pushPrivateArray(fileParts, nativePart);
@@ -667,6 +720,16 @@ function collectAgentRuntimeProviderContentParts(
   for (let index = 0; index < parts.length; index++) {
     if (!hasOwn(parts, index)) continue;
     collectPart(parts[index]!);
+  }
+  // The adapter's own conversion already carries the reference text. Parts
+  // built elsewhere may not, or may carry an annotation naming other files, so
+  // each refused file not yet named is added here.
+  const contextPart = buildAttachmentContextPart(
+    unnamedReferences(oversizedReferences, joinTextParts(textParts)),
+  );
+  if (contextPart?.type === "text") pushPrivateArray(textParts, contextPart);
+  if (oversizedReferences.length > 0) {
+    pushPrivateArray(textParts, { type: "text", text: OMITTED_UPLOAD_NOTICE });
   }
 
   return { textParts, reasoningParts, toolCallParts, toolResultParts, fileParts };

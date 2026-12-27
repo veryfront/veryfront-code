@@ -1,6 +1,14 @@
-import { assertEquals, assertStrictEquals, assertThrows } from "#veryfront/testing/assert.ts";
-import { describe, it } from "#veryfront/testing/bdd.ts";
-import { createAgUiSchemaValidationErrorResponse } from "./request-shared.ts";
+import {
+  assertEquals,
+  assertExists,
+  assertStrictEquals,
+  assertThrows,
+} from "#veryfront/testing/assert.ts";
+import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
+import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import { createApplicationRequest } from "#veryfront/security/http/application-request.ts";
+import { devApprovalGateFor, installDevApprovalGate } from "#veryfront/tool/approval-dev-gate.ts";
+import { boundAgUiRequestBody, createAgUiSchemaValidationErrorResponse } from "./request-shared.ts";
 
 describe("AG-UI schema validation responses", () => {
   it("retains each handler label and projects only issue paths and messages", async () => {
@@ -60,5 +68,49 @@ describe("AG-UI schema validation responses", () => {
       assertThrows(() => createAgUiSchemaValidationErrorResponse(error, "invalid")),
       failure,
     );
+  });
+});
+
+function agUiRequest(peer?: string, url = "http://localhost:3000/api/ag-ui") {
+  const request = new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", host: new URL(url).host },
+    body: JSON.stringify({ threadId: crypto.randomUUID(), runId: "run_1", messages: [] }),
+  });
+  if (peer) {
+    recordRequestPeerFromTransport(request, { runtime: "deno", transport: "tcp", hostname: peer });
+  }
+  return request;
+}
+
+describe("AG-UI bounded request provenance", () => {
+  let dispose: (() => void) | undefined;
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+  });
+
+  it("keeps local admission on the bounded replacement, so dev approvals survive bounding", async () => {
+    dispose = installDevApprovalGate();
+    const bounded = await boundAgUiRequestBody(agUiRequest("127.0.0.1"), "Invalid AG-UI request");
+    assertEquals(bounded instanceof Response, false);
+    // The route detaches the bounded request before project code reads it, exactly as the
+    // handler does once an `authorize` callback bounds the body ahead of the run.
+    const routed = createApplicationRequest(bounded as Request);
+    assertExists(devApprovalGateFor(routed, { runId: "run-1" }));
+  });
+
+  it("gives the bounded replacement of a remote request no local admission", async () => {
+    dispose = installDevApprovalGate();
+    const bounded = await boundAgUiRequestBody(agUiRequest("192.0.2.10"), "Invalid AG-UI request");
+    const routed = createApplicationRequest(bounded as Request);
+    assertEquals(devApprovalGateFor(routed, { runId: "run-1" }), undefined);
+  });
+
+  it("adds no local admission while the dev approval channel is off", async () => {
+    const bounded = await boundAgUiRequestBody(agUiRequest("127.0.0.1"), "Invalid AG-UI request");
+    const routed = createApplicationRequest(bounded as Request);
+    dispose = installDevApprovalGate();
+    assertEquals(devApprovalGateFor(routed, { runId: "run-1" }), undefined);
   });
 });

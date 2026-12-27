@@ -1359,4 +1359,101 @@ describe("chat/provider-errors", () => {
       );
     });
   });
+  describe("credit limit kind", () => {
+    const creditProblem = {
+      slug: "insufficient-credits",
+      error: "AI credit limit exceeded",
+      suggestion: "Purchase additional credits or upgrade your subscription plan.",
+      balance: 12,
+      required: 20,
+    };
+    const creditError = {
+      code: "INSUFFICIENT_CREDITS",
+      message:
+        "AI credit limit exceeded: 20 credits required, 12 available. Purchase additional credits or upgrade your subscription plan.",
+      status: 402,
+    };
+
+    function gatewayCreditError(body: unknown) {
+      return buildProviderError(
+        "anthropic",
+        markVeryfrontGatewayResponse(
+          new Response(JSON.stringify(body), {
+            status: 402,
+            headers: { "content-type": "application/json" },
+          }),
+        ),
+      );
+    }
+
+    for (const kind of ["account_balance", "agent_run", "provider_spend"] as const) {
+      it(`keeps limit.kind ${kind} from a gateway 402 next to the curated message`, async () => {
+        const error = await gatewayCreditError({ ...creditProblem, limit: { kind } });
+
+        assertEquals(parseProviderError(error), { ...creditError, limit: { kind } });
+        assertEquals(
+          parseProviderError(createRuntimeProviderStreamFailure(error)),
+          { ...creditError, limit: { kind } },
+        );
+      });
+    }
+
+    it("keeps the gateway kind when the spend guard names its window", async () => {
+      const problem = {
+        ...creditProblem,
+        error: "AI provider spend limit exceeded for the daily window.",
+        suggestion: "Try again later or ask an administrator to raise the AI provider spend limit.",
+      };
+      const legacy = parseProviderError(await gatewayCreditError(problem));
+      assertEquals(legacy.code, "AI_PROVIDER_SPEND_LIMIT_EXCEEDED");
+      assertEquals(Object.hasOwn(legacy, "limit"), false);
+
+      const error = await gatewayCreditError({
+        ...problem,
+        limit: { kind: "provider_spend", privateDetail: "discard" },
+      });
+      const expected = { ...legacy, limit: { kind: "provider_spend" } } as const;
+      assertEquals(parseProviderError(error), expected);
+      assertEquals(parseProviderError(createRuntimeProviderStreamFailure(error)), expected);
+      assertEquals(
+        parseProviderError(await gatewayCreditError({ ...problem, limit: { kind: "unknown" } })),
+        legacy,
+      );
+    });
+
+    it("leaves a 402 without limit exactly as before", async () => {
+      const parsed = parseProviderError(await gatewayCreditError(creditProblem));
+
+      assertEquals(parsed, creditError);
+      assertEquals(Object.hasOwn(parsed, "limit"), false);
+    });
+
+    it("drops an unknown or malformed limit instead of forwarding it", async () => {
+      for (
+        const limit of [
+          { kind: "private_kind" },
+          { kind: 3 },
+          "agent_run",
+          ["agent_run"],
+          null,
+          {},
+        ]
+      ) {
+        const parsed = parseProviderError(await gatewayCreditError({ ...creditProblem, limit }));
+        assertEquals(parsed, creditError);
+        assertEquals(Object.hasOwn(parsed, "limit"), false);
+      }
+    });
+
+    it("copies only the kind, not other fields of the gateway limit", async () => {
+      const parsed = parseProviderError(
+        await gatewayCreditError({
+          ...creditProblem,
+          limit: { kind: "agent_run", runId: "private-run-id" },
+        }),
+      );
+
+      assertEquals(parsed.limit, { kind: "agent_run" });
+    });
+  });
 });

@@ -11,6 +11,64 @@ This is the CLI's built-in MCP server. It is separate from the application-facin
 The CLI MCP server is development-only. `veryfront start` does not expose
 `vf_*` tools in production.
 
+## Run the starter without a browser on the CLI machine
+
+Use Veryfront 0.1.1293 or later for the sign-in and model options below.
+From an empty directory, choose how the starter gets a model.
+
+- For **Veryfront Cloud**, run `npx veryfront@latest login --no-browser`.
+  Open the URL on a trusted device, sign in and approve the code from your CLI.
+  Skip login if the CLI is already signed in or CI provides
+  `VERYFRONT_API_KEY` or `VERYFRONT_API_TOKEN`.
+- To use **your own key**, set `OPENAI_API_KEY` in your environment and replace
+  `--cloud` with `--no-cloud` on `init` and `dev`. You can skip sign-in.
+
+Create the starter and check the CLI version installed in the project.
+
+```bash
+npx veryfront@latest init starter --template ai-agent --cloud
+cd starter
+npx veryfront --version
+```
+
+On Veryfront 0.1.1293 or earlier, [test the HTTP route](#test-the-http-route)
+to get your first reply. These versions do not include `chat`.
+
+On Veryfront 0.1.1294 or later, ask the assistant directly from `starter`.
+You can leave the dev server off.
+
+```bash
+npx veryfront chat assistant "What is two plus two?"
+```
+
+The `chat` command prints the reply and exits. Expect an answer of 4.
+Add `--json` to inspect the reply in `data.text` and the calculator call
+in `data.toolCalls`.
+
+### Test the HTTP route
+
+Use this path if your CLI reports `chat` as an unknown command or you want
+to test streaming. From the same `starter` directory, start the dev server.
+Connected dev syncs your source to the Cloud preview.
+
+```bash
+npm run dev -- --cloud
+```
+
+When dev prints `App ready`, leave it running and send the message from
+another process. Use the port dev printed if it differs from 3000.
+
+```bash
+csrf_token="local-check"
+curl -N http://localhost:3000/api/ag-ui \
+  -H "Content-Type: application/json" \
+  --cookie "__Host-vf_csrf=${csrf_token}" \
+  -H "x-csrf-token: ${csrf_token}" \
+  -d '{"messages":[{"id":"1","role":"user","parts":[{"type":"text","text":"What is two plus two?"}]}]}'
+```
+
+Look for the assistant's answer in the streamed text events.
+
 ## Prerequisites
 
 - A Veryfront project (see [Create project](../getting-started/create-project.md)).

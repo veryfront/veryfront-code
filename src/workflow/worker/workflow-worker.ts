@@ -11,6 +11,7 @@ import { hasWorkerSupport } from "../backends/types.ts";
 import type { WorkflowRun } from "../types.ts";
 import { generateId } from "../types.ts";
 import { CONFIG_INVALID, ORCHESTRATION_ERROR } from "#veryfront/errors";
+import { DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS } from "../limits.ts";
 import { runWithWorkflowSourceIntegrationPolicy } from "../source-integration-policy.ts";
 
 const logger = baseLogger.component("workflow-worker");
@@ -19,7 +20,7 @@ const logger = baseLogger.component("workflow-worker");
 const DEFAULT_POLL_INTERVAL_MS = 5_000;
 
 /** Default threshold after which a run is considered stalled */
-const DEFAULT_STALLED_THRESHOLD_MS = 60_000;
+const DEFAULT_STALLED_THRESHOLD_MS = DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS;
 
 /** Maximum time stop() waits for in-flight resumes before abandoning them */
 const WORKER_STOP_TIMEOUT_MS = 30_000;

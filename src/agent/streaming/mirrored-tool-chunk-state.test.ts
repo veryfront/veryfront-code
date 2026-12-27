@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { knowledgeDocumentSourceId } from "../../chat/knowledge-source-document.ts";
 import { assert, assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "../../chat/protocol.ts";
@@ -559,7 +560,7 @@ describe("mirrored-tool-chunk-state", () => {
       },
       {
         type: "source-document",
-        sourceId: path,
+        sourceId: knowledgeDocumentSourceId(path),
         mediaType: "text/x-markdown",
         title: "Curated equity story",
         filename: path,
@@ -610,17 +611,16 @@ describe("mirrored-tool-chunk-state", () => {
     };
     const upstreamSource: Chunk = {
       type: "source-document",
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/x-markdown",
       title: "Curated product limits",
       filename: path,
     };
     const fallbackSource: Chunk = {
       type: "source-document",
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Limits",
     };
     const appendedChunks: Chunk[] = [];
     let flushPendingDerivedSource = async (): Promise<void> => {};
@@ -675,7 +675,7 @@ describe("mirrored-tool-chunk-state", () => {
       { type: "text-start", id: "message-1" },
       {
         type: "source-document",
-        sourceId: path,
+        sourceId: knowledgeDocumentSourceId(path),
         mediaType: "text/x-markdown",
         title: "Curated product limits",
         filename: "limits.md",
@@ -683,10 +683,9 @@ describe("mirrored-tool-chunk-state", () => {
     ];
     const fallbackSource: Chunk = {
       type: "source-document",
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Limits",
     };
     const appendedChunks: Chunk[] = [];
 
@@ -757,10 +756,9 @@ describe("mirrored-tool-chunk-state", () => {
     );
     const expectedSource: Chunk = {
       type: "source-document",
-      sourceId: path,
+      sourceId: knowledgeDocumentSourceId(path),
       mediaType: "text/markdown",
-      title: path,
-      filename: path,
+      title: "Limits",
     };
 
     assertEquals(outputChunks, [
@@ -818,10 +816,9 @@ describe("mirrored-tool-chunk-state", () => {
       ...sourceChunks,
       {
         type: "source-document",
-        sourceId: path,
+        sourceId: knowledgeDocumentSourceId(path),
         mediaType: "text/markdown",
-        title: path,
-        filename: path,
+        title: "Limits",
       },
     ]);
   });

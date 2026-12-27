@@ -1,4 +1,14 @@
-import { bindTerminalRunCredentialOwner } from "./terminal-run-control.ts";
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
+import { getActiveRunEventSinks } from "#veryfront/runtime/run-event-sink-context.ts";
+import {
+  currentPlatformToolName,
+  resolveCalledPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import {
+  bindTerminalRunCredentialOwner,
+  inheritTerminalRunControl,
+} from "./terminal-run-control.ts";
 import {
   createLivePlatformMcpSource,
   platformMcpLegacyName,
@@ -21,6 +31,15 @@ import {
 } from "#veryfront/security/private-array.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
+import {
+  inheritRemoteCallPreparation,
+  prepareInnerRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
+import {
+  assertPreparedRemoteToolCall,
+  withActiveProjectContext,
+} from "#veryfront/tool/project-scoped-remote-tools.ts";
 import {
   createProjectScopedRemoteToolCatalog,
   createRemoteMCPToolSource,
@@ -45,10 +64,14 @@ import {
 } from "#veryfront/platform/cloud/resolver.ts";
 import { createAgentServiceRemoteMcpConfig } from "../service/mcp-server-config.ts";
 import { wrapRemoteToolSourceWithMcpPolicy } from "../mcp-tool-policy.ts";
-import { getActiveRuntimeRemoteToolSources } from "./remote-tool-source-context.ts";
+import {
+  getActiveRuntimeRemoteToolSources,
+  isInlineMcpServersBlockedInContext,
+} from "./remote-tool-source-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
 import {
   createAgentKnowledgeSource,
   inheritAgentKnowledgeSource,
@@ -67,7 +90,49 @@ export type RuntimeRemoteToolConfig = {
    * decided from this selection, never from the run's filtered map.
    */
   __vfAuthoredTools?: AgentConfig["tools"];
+  /**
+   * Set by a Cloud host when the project blocks inline MCP servers: the run connects to none of the agent's own HTTP
+   * `mcpServers`. Veryfront-owned servers stay available.
+   */
+  __vfInlineMcpServersBlocked?: boolean;
 };
+
+/**
+ * Whether a run of this config may not connect to the agent's own HTTP `mcpServers`: its host blocked them, or it runs
+ * inside a run that did.
+ */
+export function isInlineMcpServersBlocked(config: AgentConfig): boolean {
+  return (config as AgentConfig & RuntimeRemoteToolConfig).__vfInlineMcpServersBlocked === true ||
+    isInlineMcpServersBlockedInContext();
+}
+
+/** Resolve a public label without ever evaluating a blocked URL resolver. */
+function skippedMcpServerName(server: AgentHttpMcpServerConfig): string {
+  if (server.id && /^[a-zA-Z0-9_-]{1,128}$/.test(server.id)) return server.id;
+  return "MCP server";
+}
+
+/**
+ * Report policy drops once at the start of each agent execution, without resolving blocked URLs.
+ * Like other events on a mandatory sink, persistence must succeed before execution proceeds.
+ */
+export async function reportBlockedInlineMcpServers(config: AgentConfig): Promise<void> {
+  if (!isInlineMcpServersBlocked(config)) return;
+  const sinks = getActiveRunEventSinks();
+  if (!sinks.mandatory && !sinks.public) return;
+  for (const server of config.mcpServers ?? []) {
+    if (!isHttpMcpServerConfig(server)) continue;
+    const serverName = skippedMcpServerName(server);
+    const event = () => ({
+      type: "RUNTIME_EVENT_RECORDED" as const,
+      runtime: "veryfront",
+      kind: "inline_mcp_server_skipped",
+      value: { serverName, reason: "registered_servers_only" },
+    });
+    if (sinks.mandatory) await sinks.mandatory(event());
+    if (sinks.public && sinks.public !== sinks.mandatory) await sinks.public(event());
+  }
+}
 
 /** Canonical source id for the Veryfront API MCP server. */
 export const VERYFRONT_API_MCP_SOURCE_ID = "veryfront-platform-mcp";
@@ -204,7 +269,22 @@ export function getRuntimeUnavailableOptionalRemoteTools(
       (toolName) => appendUnique(names, toolName),
     );
   }
+  appendBlockedInlineMcpToolSelections(config, names);
   return { names, prefixes };
+}
+
+/**
+ * A run that dropped the agent's own HTTP MCP servers cannot serve their tools. A `true` selector nothing else serves
+ * is then one of those tools: it is skipped like an unavailable optional tool instead of failing the run. Reserved
+ * `veryfront__` names keep their own diagnostics.
+ */
+function appendBlockedInlineMcpToolSelections(config: AgentConfig, names: string[]): void {
+  const tools = config.tools;
+  if (!tools || tools === true || !isInlineMcpServersBlocked(config)) return;
+  if (!(config.mcpServers ?? []).some(isHttpMcpServerConfig)) return;
+  for (const [toolName, entry] of Object.entries(tools)) {
+    if (entry === true && !isReservedPlatformToolName(toolName)) appendUnique(names, toolName);
+  }
 }
 
 function stripTrailingSlashes(value: string): string {
@@ -372,7 +452,24 @@ function intersectRemoteToolCeilings(
   // ceiling is applied with both spellings, so compare them as one name.
   const allowed = createPrivateSet<string>();
   forEachPrivateArray(current, (name) => allowed.add(platformMcpLegacyName(name)));
-  return filterPrivateArray(next, (name) => allowed.has(platformMcpLegacyName(name)));
+  // Both names of a renamed platform tool name one tool as well. Ceilings
+  // that agree only through the rename keep the entry in the reserved platform
+  // spelling, which no project tool or other server can carry.
+  const renamedAllowed = createPrivateSet<string>();
+  forEachPrivateArray(
+    current,
+    (name) => renamedAllowed.add(currentPlatformToolName(platformMcpLegacyName(name))),
+  );
+  const intersected: string[] = [];
+  forEachPrivateArray(next, (name) => {
+    const legacyName = platformMcpLegacyName(name);
+    if (allowed.has(legacyName)) {
+      pushPrivateArray(intersected, name);
+    } else if (renamedAllowed.has(currentPlatformToolName(legacyName))) {
+      pushPrivateArray(intersected, `veryfront__${legacyName}`);
+    }
+  });
+  return intersected;
 }
 
 function intersectOptionalRemoteToolCeilings(
@@ -421,10 +518,28 @@ function applyRemoteToolCeiling(
   return constrained;
 }
 
+const delegatedPlatformSources = createPrivateWeakStore<RemoteToolSource, true>();
+
+export function isDelegatedPlatformSource(source: RemoteToolSource): boolean {
+  return delegatedPlatformSources.get(source) === true;
+}
+
+/** Replace the coordinator's API binding, retaining the run's remote tool ceiling. */
+export function delegatedRuntimeRemoteToolSources(source: RemoteToolSource): RemoteToolSource[] {
+  const active = getActiveRuntimeRemoteToolSources() ?? [];
+  const ceiling = getRemoteToolSourcesCeiling(active);
+  const sources = filterPrivateArray(active, (entry) => entry.id !== source.id);
+  const child = applyRemoteToolCeiling(source, ceiling);
+  delegatedPlatformSources.set(child, true);
+  pushPrivateArray(sources, child);
+  return withRemoteToolSourceListCeiling(sources, ceiling);
+}
+
 function propagateBootstrapIdentity(
   input: RemoteToolSource,
   output: RemoteToolSource,
 ): RemoteToolSource {
+  if (isDelegatedPlatformSource(input)) delegatedPlatformSources.set(output, true);
   return inheritRemoteToolCeiling(
     input,
     inheritTrustedPlatformSource(
@@ -439,6 +554,7 @@ function propagateBootstrapIdentity(
 export function constrainRuntimeRemoteToolSources(
   sources: RemoteToolSource[] | undefined,
   allowedToolNames: string[] | undefined,
+  child?: { sourceLimit?: readonly string[]; allowlist?: readonly string[] },
 ): RemoteToolSource[] | undefined {
   if (allowedToolNames === undefined) {
     return sources;
@@ -446,29 +562,33 @@ export function constrainRuntimeRemoteToolSources(
 
   const allow = [...createPrivateSet(allowedToolNames)];
   const policy = { allow };
+  // On the trusted platform catalog a ceiling entry for either name of a
+  // renamed tool covers that one tool.
+  const platformPolicy = { allow: withRenamedPlatformToolNames(allow) };
   const sourcesToConstrain = sources ?? getActiveRuntimeRemoteToolSources() ?? [];
-  // Deliberately no bootstrap-provenance propagation: `allowedToolNames` is a
-  // trusted ceiling stamped into `__vfAllowedRemoteTools` by a run (forwarded
-  // grants, `runtimeOverrides.toolAllowlist`, fork authorization, retirement
-  // limits), never a plain agent declaration. The wrapper must read as owned
-  // so an invoked child cannot rebuild the source from the bootstrap identity
-  // and reach a tool the run's grant excluded. The ceiling itself is recorded
-  // so a child that declares a first-party server under another id is held
-  // to it as well, on each source and on the list, which carries it even
-  // when the run has no remote source at all.
+  // Keep the coordinator's policy on every inherited source. A separately
+  // admitted child gets its own API binding, so only actual run restrictions
+  // follow it there. Forks and other callers retain the full filter as a cap.
+  const ceiling = child
+    ? intersectOptionalRemoteToolCeilings(child.sourceLimit, child.allowlist)
+    : allow;
+  // Do not propagate bootstrap identity through this wrapper. A nested agent
+  // cannot recreate an owned source to get around its policy. Record the cap
+  // on the list too, even when there are no sources to inherit.
   return withRemoteToolSourceListCeiling(
-    mapPrivateArray(
-      sourcesToConstrain,
-      (source) => {
-        const constrained = createMcpToolPolicySource(source, policy);
-        remoteToolCeilings.set(
-          constrained,
-          intersectRemoteToolCeilings(remoteToolCeilings.get(source), allow),
-        );
-        return constrained;
-      },
-    ),
-    intersectRemoteToolCeilings(getRemoteToolSourcesCeiling(sourcesToConstrain), allow),
+    mapPrivateArray(sourcesToConstrain, (source) => {
+      const constrained = createMcpToolPolicySource(
+        source,
+        hasTrustedPlatformSource(source) ? platformPolicy : policy,
+      );
+      const inherited = intersectOptionalRemoteToolCeilings(
+        remoteToolCeilings.get(source),
+        ceiling,
+      );
+      if (inherited !== undefined) remoteToolCeilings.set(constrained, inherited);
+      return constrained;
+    }),
+    intersectOptionalRemoteToolCeilings(getRemoteToolSourcesCeiling(sourcesToConstrain), ceiling),
   );
 }
 
@@ -484,7 +604,7 @@ function withBoundRemoteToolContext(
   boundContext: ToolExecutionContext,
   keys: readonly (typeof REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS)[number][],
 ): ToolExecutionContext {
-  const mergedContext = { ...(context ?? {}) };
+  const mergedContext = inheritTerminalRunControl(context, { ...context });
   for (const key of keys) {
     if (key === "runIdBindsToolAuthorization") {
       if (boundContext.runId === undefined) continue;
@@ -529,21 +649,17 @@ function bindRemoteToolSourceToCredentialOwner(
   source: RemoteToolSource,
   context: ToolExecutionContext,
 ): RemoteToolSource {
-  return propagateBootstrapIdentity(source, {
+  const bindContext = (nestedContext: ToolExecutionContext | undefined) =>
+    withBoundRemoteToolContext(nestedContext, context, REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS);
+  const bound = propagateBootstrapIdentity(source, {
     id: source.id,
     listTools: (nestedContext) =>
       source.listTools(withBoundRemoteToolContext(nestedContext, context, ["authToken"])),
     executeTool: (toolName, args, nestedContext) =>
-      source.executeTool(
-        toolName,
-        args,
-        withBoundRemoteToolContext(
-          nestedContext,
-          context,
-          REMOTE_TOOL_CREDENTIAL_CONTEXT_KEYS,
-        ),
-      ),
+      source.executeTool(toolName, args, bindContext(nestedContext)),
   });
+  inheritRemoteCallPreparation(source, bound, { bind: bindContext });
+  return inheritConfirmingSource(source, bound);
 }
 
 export type RuntimeMcpServerToolSourceDependencies = {
@@ -555,7 +671,7 @@ function withServerProject(
   context: ToolExecutionContext | undefined,
   projectId: string,
 ): ToolExecutionContext {
-  return { ...(context ?? {}), projectId };
+  return inheritTerminalRunControl(context, { ...context, projectId });
 }
 
 function withoutProjectReference(args: unknown): Record<string, unknown> {
@@ -579,21 +695,37 @@ export function bindRemoteToolSourceToProject(
     defaultProjectId: projectId,
   });
 
-  return inheritTrustedPlatformSource(source, {
+  const prepareExecution = async (
+    calledToolName: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) => {
+    const toolName = currentPlatformToolName(calledToolName) === calledToolName
+      ? calledToolName
+      : await resolveCalledPlatformToolName(
+        calledToolName,
+        hasTrustedPlatformSource(source),
+        () => catalog.listTools(withServerProject(context, projectId)),
+      );
+    const execution = await catalog.prepareExecution({
+      toolName,
+      toolInput: withoutProjectReference(args),
+      context: withServerProject(context, projectId),
+    });
+    return { toolName, execution };
+  };
+
+  const bound: RemoteToolSource = inheritTrustedPlatformSource(source, {
     id: source.id,
     ...(source.dispose
       ? {
-        dispose: (context) =>
+        dispose: (context?: ToolExecutionContext) =>
           source.dispose!(context ? withServerProject(context, projectId) : undefined),
       }
       : {}),
     listTools: (context) => catalog.listTools(withServerProject(context, projectId)),
-    async executeTool(toolName, args, context) {
-      const execution = await catalog.prepareExecution({
-        toolName,
-        toolInput: withoutProjectReference(args),
-        context: withServerProject(context, projectId),
-      });
+    async executeTool(calledToolName, args, context) {
+      const { toolName, execution } = await prepareExecution(calledToolName, args, context);
       return await source.executeTool(
         toolName,
         execution.toolInput,
@@ -601,6 +733,30 @@ export function bindRemoteToolSourceToProject(
       );
     },
   });
+  registerRemoteCallPreparation(bound, async (calledToolName, args, context) => {
+    const { toolName, execution } = await prepareExecution(calledToolName, args, context);
+    const { activeProjectId } = execution;
+    const inner = await prepareInnerRemoteToolCall(
+      source,
+      toolName,
+      execution.toolInput,
+      execution.executeContext,
+    );
+    return {
+      ...inner,
+      execute: async (current) => {
+        const boundContext = withServerProject(current, projectId);
+        await assertPreparedRemoteToolCall(
+          catalog,
+          { toolName, activeProjectId },
+          boundContext,
+          projectId,
+        );
+        return await inner.execute(withActiveProjectContext(boundContext, activeProjectId));
+      },
+    };
+  });
+  return inheritConfirmingSource(source, bound);
 }
 
 function createVeryfrontApiMcpServerToolSource(
@@ -717,25 +873,27 @@ function guardFrameworkKnowledgeSourceCatalog(
   source: RemoteToolSource,
   siblingSources: readonly RemoteToolSource[],
 ): RemoteToolSource {
-  return inheritAgentKnowledgeSource(source, {
+  const assertNoCollision = (context: ToolExecutionContext | undefined) =>
+    assertNoRemoteToolNameCollision({
+      sources: siblingSources,
+      toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
+      context,
+    });
+  const guarded = inheritAgentKnowledgeSource(source, {
     id: source.id,
     async listTools(context) {
-      await assertNoRemoteToolNameCollision({
-        sources: siblingSources,
-        toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
-        context,
-      });
+      await assertNoCollision(context);
       return await source.listTools(context);
     },
     async executeTool(name, input, context) {
-      await assertNoRemoteToolNameCollision({
-        sources: siblingSources,
-        toolName: FRAMEWORK_KNOWLEDGE_TOOL_NAME,
-        context,
-      });
+      await assertNoCollision(context);
       return await source.executeTool(name, input, context);
     },
   });
+  inheritRemoteCallPreparation(source, guarded, {
+    check: (_toolName, context) => assertNoCollision(context),
+  });
+  return inheritConfirmingSource(source, guarded);
 }
 
 /** Return remote tool sources for direct agent runtime config. */
@@ -757,6 +915,7 @@ export function getRuntimeRemoteToolSources(
     ? activeSources
     : [];
   const injectedSources = configuredInjectedSources ?? inheritedSources;
+  const inlineMcpServersBlocked = isInlineMcpServersBlocked(config);
   const configuredServers: AgentMcpServerConfig[] = config.mcpServers ??
     (implicitToolNames.length > 0 && configuredInjectedSources === undefined
       ? [{ kind: "veryfront-api", toolPolicy: { allow: implicitToolNames } }]
@@ -798,6 +957,8 @@ export function getRuntimeRemoteToolSources(
   const defaultExposedSources: RemoteToolSource[] = [];
   const configuredSources = flatMapPrivateArray(configuredServers, (server) => {
     if (isHttpMcpServerConfig(server)) {
+      // Dropped before a source exists, so a blocked run never connects to the server.
+      if (inlineMcpServersBlocked) return [];
       const source = createMcpServerToolSource(server);
       pushPrivateArray(defaultExposedSources, source);
       return [source];
@@ -898,7 +1059,7 @@ export function getRuntimeRemoteToolSources(
   );
   const localKnowledgeSource = policyWrappedInjectedKnowledgeSources.length > 0
     ? undefined
-    : createAgentKnowledgeSource(config);
+    : createAgentKnowledgeSource(config, agentId);
   const selectedKnowledgeSources = localKnowledgeSource === undefined
     ? policyWrappedInjectedKnowledgeSources
     : [localKnowledgeSource];

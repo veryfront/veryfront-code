@@ -16,6 +16,8 @@ import {
 import { join } from "#veryfront/compat/path/index.ts";
 import { runWithCacheDir } from "#veryfront/utils/cache-dir.ts";
 import { CacheBackends } from "#veryfront/cache/backend.ts";
+import { runWithCacheBatching } from "#veryfront/cache/request-cache-batcher.ts";
+import { runWithRuntimeRequestContext } from "#veryfront/platform/runtime-request-context.ts";
 import { stop as stopEsbuild } from "#veryfront/platform/compat/esbuild.ts";
 import { isBun } from "#veryfront/platform/compat/runtime.ts";
 import {
@@ -103,6 +105,33 @@ describe("SSR module distributed cache on a local dev server", () => {
       await runWithCacheDir(firstCacheDir, async () => {
         assertEquals(await cache.getFromRedis("shared-key"), "export default 'first';");
       });
+    } finally {
+      await removeTempDirIfPresent(firstCacheDir);
+      await removeTempDirIfPresent(secondCacheDir);
+    }
+  });
+
+  it("isolates cache directories that share one request's batched reads", async () => {
+    useLocalDevEnvironment();
+    const firstCacheDir = await makeTempDir({ prefix: "vf-dev-ssr-cache-first-" });
+    const secondCacheDir = await makeTempDir({ prefix: "vf-dev-ssr-cache-second-" });
+    const cache = await import("./redis.ts?dev-disk-batched-project-scope");
+    const request = { projectSlug: "p", projectId: "p", token: "t", productionMode: false };
+
+    try {
+      await runWithRuntimeRequestContext(request, () =>
+        runWithCacheBatching(async () => {
+          await runWithCacheDir(firstCacheDir, async () => {
+            assertEquals(await cache.initializeSSRDistributedCache(), true);
+            await cache.setInRedis("shared-key", "export default 'first';");
+            assertEquals(await cache.getFromRedis("shared-key"), "export default 'first';");
+          });
+
+          await runWithCacheDir(secondCacheDir, async () => {
+            assertEquals(await cache.initializeSSRDistributedCache(), true);
+            assertEquals(await cache.getFromRedis("shared-key"), null);
+          });
+        }));
     } finally {
       await removeTempDirIfPresent(firstCacheDir);
       await removeTempDirIfPresent(secondCacheDir);

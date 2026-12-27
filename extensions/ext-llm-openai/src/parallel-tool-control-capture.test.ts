@@ -2,7 +2,7 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import { createWarningCollector } from "#veryfront/provider/shared/index.ts";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
-import type { ModelRuntimeCallOptions } from "veryfront/provider/types";
+import type { ModelRuntimeCallOptions } from "veryfront/internal/provider/types";
 import { buildOpenAIChatRequest } from "./openai-chat-request-builder.ts";
 import { buildOpenAIResponsesRequest } from "./openai-responses-request-builder.ts";
 

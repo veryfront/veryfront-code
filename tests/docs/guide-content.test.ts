@@ -245,27 +245,26 @@ describe("guide content contracts", () => {
     );
   });
 
-  it("requires a worker drain and a long-lived Redis retention backend", async () => {
+  it("documents live-safe Redis retention with a long-lived backend", async () => {
     const guide = await Deno.readTextFile(
       new URL("docs/guides/workflow-retention.md", repoRoot),
     );
 
-    assertStringIncludes(guide, "stop every workflow worker");
+    assertStringIncludes(guide, "Workers can keep running while retention runs.");
     assertStringIncludes(
       guide,
-      "Repeat this drain if you replace the maintenance backend",
+      "several\nprocesses can run it against the same store at once",
     );
-    assertStringIncludes(
-      guide,
-      "running it beside active workers can duplicate their work",
-    );
+    assertStringIncludes(guide, "idle for at least 2 minutes");
+    assertStringIncludes(guide, "No process holds the run's lock or stalled-run claim.");
+    assertStringIncludes(guide, "The run is not `running` or `waiting`.");
     assertStringIncludes(
       guide,
       "async function runScheduler(): Promise<never>",
     );
     assertStringIncludes(guide, "await runSweep();");
     assertStringIncludes(guide, "await runScheduler();");
-    assertStringIncludes(guide, "every scheduled sweep reuses");
+    assertEquals(guide.includes("stop every workflow worker"), false);
   });
 
   it("describes the server-bound workflow approval identity", async () => {
@@ -516,6 +515,17 @@ describe("guide content contracts", () => {
     assertEquals(guide.includes("skips the browser readiness probe"), false);
   });
 
+  it("keeps host-only broker and executor entry points out of the guides", async () => {
+    const hostOnly =
+      /veryfront\/(internal\/|agent\/(managed-broker|trusted-broker|executor-runtime)|server\/http-)/;
+    const guides = new URL("docs/guides/", repoRoot);
+    for await (const file of Deno.readDir(guides)) {
+      if (!file.name.endsWith(".md")) continue;
+      const guide = await Deno.readTextFile(new URL(file.name, guides));
+      assertEquals(hostOnly.exec(guide)?.[0], undefined, file.name);
+    }
+  });
+
   it("keeps self-hosting independent from Veryfront Cloud", async () => {
     const guide = await Deno.readTextFile(
       new URL("docs/guides/self-hosting.md", repoRoot),
@@ -738,12 +748,9 @@ describe("guide content contracts", () => {
     );
   });
 
-  it("documents the exact-run writer capability migration", async () => {
+  it("keeps the exact-run writer capability migration in architecture notes", async () => {
     const guide = await Deno.readTextFile(
-      "docs/guides/agent-service-runtime.md",
-    );
-    const reference = await Deno.readTextFile(
-      "docs/api-reference/veryfront/agent.md",
+      "docs/architecture/31-managed-executors.md",
     );
 
     assertStringIncludes(
@@ -773,21 +780,6 @@ describe("guide content contracts", () => {
     ) {
       assertStringIncludes(guide, `\`${contract}\``);
     }
-    assertStringIncludes(reference, "`HostedRunEventWriterCapability`");
-    assertStringIncludes(reference, "`createHostedRunEventWriterCapability`");
-    assertStringIncludes(
-      reference,
-      "hostedRunEventWriterCapability.mintChildRunEventWriterCapability",
-    );
-    assertStringIncludes(reference, "### `ExecuteHostedDurableChildForkInput`");
-    assertStringIncludes(
-      reference,
-      "### `HostedDurableRunStartExecutionInput`",
-    );
-    assertStringIncludes(
-      reference,
-      "### `HostedAgentServiceDetachedExecutionInput`",
-    );
   });
 
   it("names VERYFRONT_API_KEY in every agent service setup surface", async () => {
@@ -912,7 +904,7 @@ describe("guide content contracts", () => {
 
     assertStringIncludes(prose, "protected by default");
     assertStringIncludes(prose, "https://veryfront.com/sign-in");
-    assertStringIncludes(prose, "Public Environment");
+    assertStringIncludes(prose, "Anyone with the link");
     assertStringIncludes(prose, "not a member of the project gets a `403`");
     assertStringIncludes(doc, "-w '%{http_code} %{redirect_url}\\n'");
     assertEquals(
@@ -951,36 +943,15 @@ describe("guide content contracts", () => {
   });
 
   it("does not promise one sign-in apex for every protected environment", async () => {
-    // buildProxyAuthRedirectUrl picks the sign-in apex from the host the
-    // request arrived on (src/proxy/proxy-access-control.ts:202, via
-    // resolveSignInApex at :187). A preview host on *.preview.veryfront.org is
-    // sent to https://veryfront.org/sign-in, not .com — asserted at
-    // src/proxy/proxy-access-control.test.ts:102. Stating a single apex sends a
-    // reader to sign in on a domain whose cookie the deployment host never
-    // receives, so the redirect loop never closes.
-    //
-    // Structural, not a keyword check: it collects every sign-in URL the page
-    // prints and requires both apexes to appear. Prose that names only
-    // veryfront.com cannot satisfy it, which is exactly the defect. A plain
-    // `assertStringIncludes(prose, "https://veryfront.com/sign-in")` passes on
-    // the broken page and so cannot stand in for this.
     const doc = await Deno.readTextFile(
       new URL("../../docs/guides/cloud-environment-access.md", import.meta.url),
     );
     const prose = doc.replace(/\s+/g, " ");
 
-    const signInApexes = new Set(
-      [...doc.matchAll(/https:\/\/(veryfront\.(?:com|org))\/sign-in/g)].map((
-        match,
-      ) => match[1]),
-    );
-    assertEquals(signInApexes.has("veryfront.com"), true);
-    assertEquals(signInApexes.has("veryfront.org"), true);
-
-    // The page has to say the apex varies and name the host class that varies,
-    // so the reader knows to read the redirect rather than memorize one URL.
     assertStringIncludes(prose, "depends on the host serving the environment");
-    assertStringIncludes(prose, "`*.preview.veryfront.org`");
+    assertStringIncludes(prose, "Follow the actual `redirect_url`");
+    assertStringIncludes(prose, "rather than substituting another host");
+    assertEquals(doc.includes("veryfront.org"), false);
 
     // The two sentences that previously asserted a universal .com apex.
     assertEquals(
@@ -1128,7 +1099,8 @@ describe("guide content contracts", () => {
     }
 
     const behaviorGuide = await Deno.readTextFile("docs/guides/deploying.md");
-    assertStringIncludes(behaviorGuide, "It does not write `veryfront.json`");
+    assertStringIncludes(behaviorGuide, "Commit `veryfront.json` so teammates reuse the project");
+    assertEquals(behaviorGuide.includes("does not write `veryfront.json`"), false);
     assertStringIncludes(behaviorGuide, "last verified Push receipt");
   });
 
@@ -1255,8 +1227,23 @@ describe("guide content contracts", () => {
     );
   });
 
+  it("shows a first starter reply before the dev server fallback", async () => {
+    const guide = await Deno.readTextFile(new URL("docs/guides/coding-agents.md", repoRoot));
+    const init = guide.indexOf("npx veryfront@latest init starter --template ai-agent --cloud");
+    const chat = guide.indexOf('npx veryfront chat assistant "What is two plus two?"');
+    const dev = guide.indexOf("npm run dev -- --cloud");
+
+    assert(init >= 0 && init < chat && chat < dev);
+    const setup = guide.slice(init, chat);
+    assertStringIncludes(setup, "cd starter\nnpx veryfront --version\n```");
+    assertStringIncludes(setup, "0.1.1293 or earlier");
+    assertStringIncludes(setup, "(#test-the-http-route)");
+    assertStringIncludes(guide.slice(chat, dev), "### Test the HTTP route");
+    assertStringIncludes(guide.slice(dev), "/api/ag-ui");
+  });
+
   it("does not describe CLI schema as the MCP tool schema", async () => {
-    const guide = await Deno.readTextFile("docs/guides/coding-agents.md");
+    const guide = await Deno.readTextFile(new URL("docs/guides/coding-agents.md", repoRoot));
 
     assertStringIncludes(
       guide,
@@ -1343,6 +1330,27 @@ describe("guide content contracts", () => {
         verifyItWorkedSection(guide),
         "not raw Markdown source",
       );
+    }
+  });
+
+  it("says what useChat() holds on the page that first hands its result to Chat", async () => {
+    // Resolved from `import.meta.url`, not the process cwd: test files share a
+    // process under `--parallel` and a sibling isolate can hold `withCwd` while
+    // this callback runs (scripts/lint/audit-cwd-relative-test-reads.ts).
+    const guide = await Deno.readTextFile(
+      new URL("../../docs/guides/chat-ui.md", import.meta.url),
+    );
+
+    // `const chat = useChat()` then `<Chat chat={chat} />` only makes sense
+    // once the reader knows the hook holds the thread's state. This page used
+    // to describe `useChat()` by its transport alone ("connects to
+    // /api/ag-ui"), so a reader who stops here learns where the hook posts but
+    // not what it gives them, and cannot tell what a custom layout reads from
+    // the result. `apps/chat-page.md` already states the state role; the
+    // canonical Code guide must not be the one page that omits it.
+    assertStringIncludes(guide, "holds the chat's state");
+    for (const part of ["messages", "input", "streaming"]) {
+      assertStringIncludes(guide, part);
     }
   });
 
@@ -1632,7 +1640,7 @@ describe("guide content contracts", () => {
     const verify = verifyItWorkedSection(raw);
     assertStringIncludes(verify, "POST /projects/{project_reference}/metrics/query");
     assertStringIncludes(verify, "`Query.projectMetrics`");
-    assertStringIncludes(verify, "`veryfront__query_project_metrics`");
+    assertStringIncludes(verify, "`veryfront__query_metrics`");
     assertStringIncludes(verify, "`project.metrics.read`");
     assertStringIncludes(verify, "Studio does not have a metrics view yet");
     const example = firstFencedBlockContaining(raw, '"metric": "vf_eval_result_total"');
@@ -1651,6 +1659,60 @@ describe("guide content contracts", () => {
       "a query can filter only on a fixed set of label names",
     );
     assertStringIncludes(guide, "a query that filters on them is rejected");
+  });
+
+  // The hosted form tool is not registered by `createAgUiHandler`'s agent
+  // factory. Visitor answers require a server-configured project tool.
+  it("says that a createAgUiHandler app's agent does not get the hosted form tool", async () => {
+    const tools = (await Deno.readTextFile(
+      new URL("docs/guides/tools.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(tools, "### Forms in hosted chat and public apps");
+    assertStringIncludes(
+      tools,
+      "An agent served from your own app through `createAgUiHandler()` never receives it",
+    );
+    // The reason, so the limit does not read as an oversight to work around.
+    assertStringIncludes(
+      tools,
+      "A visitor on a deployed public app has no Veryfront identity",
+    );
+    // And a way forward, so the section is not a dead end.
+    assertStringIncludes(tools, "define your own tool that returns the question");
+    assertStringIncludes(tools, "{ visitorAnswers: true }");
+    assertStringIncludes(tools, "const run = await resolveVisitorRun(request)");
+    assertStringIncludes(tools, "const form = createHostedFormInputTool(");
+    assertStringIncludes(tools, "const assistant = createEphemeralAgent(");
+    assertStringIncludes(tools, "createAgUiHandler({ agent: assistant })(request)");
+    assertStringIncludes(tools, "single-use answer token");
+    assertStringIncludes(tools, "It cannot create a form, submit secrets or approve a tool call.");
+
+    const run = (await Deno.readTextFile(
+      new URL("docs/concepts/run.md", repoRoot),
+    )).replace(/\s+/g, " ");
+    assertStringIncludes(
+      run,
+      "is not given `veryfront__form_input` by the framework",
+    );
+    assertStringIncludes(
+      run,
+      "[Forms in hosted chat and public apps](../guides/tools.md#forms-in-hosted-chat-and-public-apps)",
+    );
+  });
+
+  // The Runs API normalizes the runtime's MAX_STEPS_REACHED, and its own
+  // step-budget terminals, to agent-step-budget-exhausted before it stores or
+  // streams them (veryfront-issue-inbox#6023).
+  it("names the step-budget code a hosted run record stores", async () => {
+    for (const guide of ["docs/guides/run-input-output.md", "docs/guides/agents.md"]) {
+      const text = (await Deno.readTextFile(new URL(guide, repoRoot))).replace(/\s+/g, " ");
+      assertStringIncludes(text, 'error.code: "agent-step-budget-exhausted"');
+      assert(
+        !text.includes('error.code: "MAX_STEPS_REACHED"') &&
+          !text.includes("fails with `MAX_STEPS_REACHED`"),
+        `${guide} must not promise MAX_STEPS_REACHED on the run record`,
+      );
+    }
   });
 });
 

@@ -188,6 +188,80 @@ describe("transforms/esm/bundle-deps-validator", () => {
       );
     });
 
+    it("uses hints only for reads and follows actual imports even when omitted", async () => {
+      const cacheDir = await makeTempDir();
+      const reads: string[] = [];
+      const backend = createBundleCacheBackend({
+        [`code:${depHash}`]: 'import "./http-bb.mjs";',
+        "code:cc": "export const unrelated = true;",
+      }, reads);
+      backend.getBatch = async (keys) =>
+        new Map(
+          await Promise.all(
+            keys.map(async (key) => [key, await backend.get(key)] as const),
+          ),
+        );
+      __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+      try {
+        assertEquals(
+          await validateBundleDepsExist([{ path: depPath, hash: depHash }], cacheDir, [
+            "cc",
+            "../bad",
+          ]),
+          false,
+        );
+        assertEquals(reads, [`code:${depHash}`, "code:cc", "code:bb"]);
+        assertEquals(await bundleFileExists(join(cacheDir, "http-cc.mjs")), false);
+      } finally {
+        await remove(cacheDir, { recursive: true });
+      }
+    });
+
+    for (const failure of ["AbortError", "CircuitBreakerOpen", "miss"]) {
+      it(`does not repeat a speculative read after ${failure}`, async () => {
+        const cacheDir = await makeTempDir();
+        const backend = createBundleCacheBackend({}, []);
+        let calls = 0;
+        backend.getBatch = (_keys, options) => {
+          calls++;
+          if (options?.rejectOnBatchFailure && failure !== "miss") {
+            return Promise.reject(Object.assign(new Error(failure), { name: failure }));
+          }
+          return Promise.resolve(new Map());
+        };
+        __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+        try {
+          assertEquals(
+            await validateBundleDepsExist([{ path: depPath, hash: depHash }], cacheDir, ["cc"]),
+            false,
+          );
+          assertEquals(calls, 1);
+        } finally {
+          await remove(cacheDir, { recursive: true });
+        }
+      });
+    }
+
+    it("keeps a recoverable dependency when a speculative batch is too large", async () => {
+      const cacheDir = await makeTempDir();
+      const reads: string[] = [];
+      const backend = createBundleCacheBackend({ [`code:${depHash}`]: "export {};" }, reads);
+      backend.getBatch = async (keys) => {
+        if (keys.length > 1) throw new RangeError("response too large");
+        return new Map([[keys[0]!, await backend.get(keys[0]!)]]);
+      };
+      __setDistributedCacheAccessorForTests(() => Promise.resolve(backend));
+      try {
+        assertEquals(
+          await validateBundleDepsExist([{ path: depPath, hash: depHash }], cacheDir, ["cc"]),
+          true,
+        );
+        assertEquals(reads, [`code:${depHash}`]);
+      } finally {
+        await remove(cacheDir, { recursive: true });
+      }
+    });
+
     it("fails the graph closed for an invalid bundle hash", async () => {
       const cacheDir = await makeTempDir();
       const reads: string[] = [];

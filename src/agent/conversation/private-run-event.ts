@@ -3,7 +3,10 @@ import { privateByteLength } from "#veryfront/security/private-bytes.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { encodePrivateText } from "#veryfront/security/private-text.ts";
 import { MAX_CONVERSATION_RUN_EVENT_PAYLOAD_BYTES } from "./run-event-limits.ts";
-import { snapshotModelCallRequestProviderOptions } from "#veryfront/runtime/model-call-context-request.ts";
+import {
+  readModelCallToolChoice,
+  snapshotModelCallRequestProviderOptions,
+} from "#veryfront/runtime/model-call-context-request.ts";
 import { snapshotProviderJsonValue } from "#veryfront/provider/runtime-loader/json-snapshot.ts";
 import { DURABLE_RUN_EVENT_PERSISTENCE_FAILED, VeryfrontError } from "../../errors/index.ts";
 import { everyPrivateArray, somePrivateArray } from "#veryfront/security/private-array.ts";
@@ -111,6 +114,7 @@ function isRequest(value: unknown): boolean {
       "maxOutputTokens",
       "temperature",
       "parallelToolCalls",
+      "toolChoice",
       "topP",
       "topK",
       "stopSequences",
@@ -138,6 +142,8 @@ function isRequest(value: unknown): boolean {
   }
   const parallelToolCalls = ownDataValue(value, "parallelToolCalls");
   if (parallelToolCalls !== undefined && typeof parallelToolCalls !== "boolean") return false;
+  const toolChoice = ownDataValue(value, "toolChoice");
+  if (toolChoice !== undefined && readModelCallToolChoice(toolChoice) === undefined) return false;
   const maxOutputTokens = ownDataValue(value, "maxOutputTokens");
   if (typeof maxOutputTokens === "number" && maxOutputTokens < 0) return false;
   const stops = ownDataValue(value, "stopSequences");

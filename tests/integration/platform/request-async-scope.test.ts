@@ -13,7 +13,12 @@ import {
   getRuntimeObservationWriterBinding,
   revokeRuntimeObservationWriterCapability,
 } from "#veryfront/runtime/runtime-observation-carrier.ts";
-import { scopeRequestAsyncContext } from "#veryfront/platform/compat/http/request-async-scope.ts";
+import {
+  captureAsyncContext,
+  markResponseBodyContextBound,
+  scopeRequestAsyncContext,
+  scopeTransportListener,
+} from "#veryfront/platform/compat/http/request-async-scope.ts";
 
 describe("native request async-context isolation", () => {
   it("discards an expired writer despite replacement of the async-resource prototype", () => {
@@ -97,5 +102,74 @@ describe("native request async-context isolation", () => {
     } finally {
       await server.shutdown();
     }
+  });
+
+  it("reads an unbound response body in the scope its request was dispatched in", async () => {
+    const entered = new AsyncLocalStorage<string>();
+    const scoped = new AsyncLocalStorage<string>();
+    const seen: unknown[] = [];
+    const body = (name: string) =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          seen.push([`${name}:pull`, entered.getStore(), scoped.getStore()]);
+          controller.enqueue(new TextEncoder().encode(name));
+          controller.close();
+        },
+        cancel() {
+          seen.push([`${name}:cancel`, entered.getStore(), scoped.getStore()]);
+        },
+      }, { highWaterMark: 0 });
+    const handler = scopeRequestAsyncContext((request: Request) => {
+      const name = new URL(request.url).pathname.slice(1);
+      entered.enterWith(name);
+      const respond = () => scoped.run(name, () => new Response(body(name), { status: 201 }));
+      return name.startsWith("async") ? Promise.resolve().then(respond) : respond();
+    });
+
+    const sync = handler(new Request("http://localhost/sync")) as Response;
+    const asynchronous = await handler(new Request("http://localhost/async"));
+    const abandoned = await handler(new Request("http://localhost/async-abandoned"));
+    await scoped.run("other", () =>
+      entered.run("other", async () => {
+        assertEquals(sync.status, 201);
+        assertEquals(await sync.text(), "sync");
+        assertEquals(await asynchronous.text(), "async");
+        await abandoned.body!.cancel();
+      }));
+
+    assertEquals(seen, [
+      ["sync:pull", "sync", undefined],
+      ["async:pull", "async", undefined],
+      ["async-abandoned:cancel", "async-abandoned", undefined],
+    ]);
+  });
+
+  it("leaves bodyless responses, other values and already bound bodies unchanged", () => {
+    const bodyless = new Response(null, { status: 204 });
+    const value = { upgrade: true };
+    const bound = new Response("bound");
+    const results: unknown[] = [bodyless, value, bound];
+    // A body whose owner captured a context is not wrapped a second time.
+    markResponseBodyContextBound(bound.body!);
+    const handler = scopeRequestAsyncContext(() => results.shift());
+
+    assertEquals(handler(new Request("http://localhost/")) === bodyless, true);
+    assertEquals(handler(new Request("http://localhost/")) === value, true);
+    assertEquals(handler(new Request("http://localhost/")) === bound, true);
+  });
+
+  it("runs transport listeners in the host context and captured callbacks in theirs", () => {
+    const store = new AsyncLocalStorage<string>();
+    const listener = scopeTransportListener((left: number, right: number) => [
+      store.getStore(),
+      left + right,
+    ]);
+    const runInCaptured = store.run("captured", () => captureAsyncContext());
+
+    store.run("stale", () => {
+      assertEquals(listener(1, 2), [undefined, 3]);
+      assertEquals(runInCaptured(() => store.getStore()), "captured");
+      assertEquals(store.getStore(), "stale");
+    });
   });
 });

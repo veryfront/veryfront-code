@@ -1,5 +1,11 @@
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import {
+  type NormalizedProjectKnowledgeScopeSelector,
+  normalizeProjectKnowledgeScopeSelector,
+} from "#veryfront/knowledge/index.ts";
 import { registerOmittedModelConfig } from "./runtime/execution-config.ts";
-import { parseAgentListed, parseAgentVisibility } from "./agent-visibility.ts";
+import { recordAgentSharingSnapshot } from "./sharing-snapshot.ts";
+import { lockAgentSharing, readOwnAgentVisibility } from "./agent-visibility.ts";
 import type {
   Agent,
   AgentConfig,
@@ -76,6 +82,12 @@ import {
 } from "./runtime/agent-delegation.ts";
 import { normalizeAgentDelegateIds } from "./runtime/agent-delegation-names.ts";
 import { readEvalEnvironmentContext } from "./runtime/eval-environment-context-scope.ts";
+import { normalizeEagerLoadingConfig } from "./eager-loading-config.ts";
+import {
+  assertActsForPersonWithinAgent,
+  listActsForPeopleCapabilities,
+  snapshotActsForPeople,
+} from "#veryfront/tool/acts-for-person.ts";
 import {
   buildAgentCallContext,
   type BuildAgentCallContextInput,
@@ -87,6 +99,7 @@ import {
   isAgentKnowledgeTool,
   isKnowledgeEnabled,
 } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import { inheritTerminalRunControl } from "./runtime/terminal-run-control.ts";
 
 const IntrinsicReflectApply = Reflect.apply;
 const IntrinsicStringTrim = String.prototype.trim;
@@ -162,7 +175,7 @@ function withAllowedSkillIdsContext(
   if (!shouldAttachAllowedSkillIds) {
     return context;
   }
-  return { ...context, allowedSkillIds: [...allowedSkillIds] };
+  return inheritTerminalRunControl(context, { ...context, allowedSkillIds: [...allowedSkillIds] });
 }
 
 function createAgentStreamResult(stream: ReadableStream<Uint8Array>): AgentStreamResult {
@@ -244,10 +257,7 @@ function createAgentInstance(deps: AgentInstanceDeps): Agent {
 
   return {
     id,
-    config: {
-      ...publicConfig,
-      tools: toolsConfig,
-    },
+    config: lockAgentSharing({ ...publicConfig, tools: toolsConfig }, publicConfig),
 
     generate,
 
@@ -575,10 +585,84 @@ export function createEphemeralAgentWithRuntimeOptions<TOutput = never>(
   return createAgent(config, { register: false, runtimeOptions });
 }
 
+type ObservedSelector = NormalizedProjectKnowledgeScopeSelector | null | undefined;
+const disabledToolsSelectors = createPrivateWeakStore<
+  object,
+  { config: object; selector: ObservedSelector }
+>();
+
+function observeSelectorPaths(
+  selector: readonly unknown[],
+): NormalizedProjectKnowledgeScopeSelector | undefined {
+  // The path normalizer accepts coercible values. Never run an author's
+  // coercion hooks or array getters while collecting the declaration.
+  const length = Object.getOwnPropertyDescriptor(selector, "length")?.value;
+  if (
+    !Number.isSafeInteger(length) || length < 0 || length > 1024 ||
+    Object.getOwnPropertyNames(selector).length !== length + 1
+  ) return undefined;
+  const paths: string[] = [];
+  for (let i = 0; i < length; i++) {
+    const item = Object.getOwnPropertyDescriptor(selector, i);
+    if (!item?.enumerable || !Object.hasOwn(item, "value") || typeof item.value !== "string") {
+      return undefined;
+    }
+    paths.push(item.value);
+  }
+  return normalizeProjectKnowledgeScopeSelector(paths);
+}
+
+function observeSelector(config: unknown): ObservedSelector {
+  try {
+    if (!config || typeof config !== "object") return undefined;
+    const proto = Object.getPrototypeOf(config);
+    if (proto !== null && proto !== Object.prototype) return undefined;
+    const field = Object.getOwnPropertyDescriptor(config, "knowledge");
+    if (!field) return "knowledge" in config ? undefined : null;
+    if (!Object.hasOwn(field, "value") || !field.enumerable) return undefined;
+    if (field.value === undefined) return null;
+    const selector = field.value;
+    if (selector && typeof selector === "object" && Object.getOwnPropertySymbols(selector).length) {
+      return undefined;
+    }
+    if (Array.isArray(selector)) return observeSelectorPaths(selector);
+    return normalizeProjectKnowledgeScopeSelector(selector);
+  } catch {
+    // Invalid selectors have no observation. Never reinterpret them as absent.
+    return undefined;
+  }
+}
+
+/** @internal Read the authored rule for discovery only. This never grants a capability. */
+export function readAgentSelectorObservation(agent: Agent): ObservedSelector {
+  try {
+    const property = Object.getOwnPropertyDescriptor(agent, "config");
+    if (!property || !Object.hasOwn(property, "value")) return undefined;
+    const config = property.value;
+    const saved = disabledToolsSelectors.get(agent);
+    const tools = Object.getOwnPropertyDescriptor(config, "tools");
+    if (tools && !Object.hasOwn(tools, "value")) return undefined;
+    if (!saved) return tools?.value === false ? undefined : observeSelector(config);
+    if (saved.config !== config || tools?.value !== false || observeSelector(config) !== null) {
+      return undefined;
+    }
+    return saved.selector;
+  } catch {
+    return undefined;
+  }
+}
+
 function createAgent<TOutput = never>(
-  config: AgentConfig<TOutput>,
+  authoredConfig: AgentConfig<TOutput>,
   options: { register: boolean; runtimeOptions?: AgentRuntimeInternalOptions },
 ): Agent<TOutput> {
+  // Read sharing fields before eager-loading normalization spreads the config
+  // and runs any enumerable getters.
+  const sharing = readOwnAgentVisibility(
+    authoredConfig,
+    typeof authoredConfig.id === "string" ? authoredConfig.id : undefined,
+  );
+  const config = normalizeEagerLoadingConfig(authoredConfig);
   if (
     typeof config.id === "string" &&
     IntrinsicReflectApply(IntrinsicStringTrim, config.id, []).length === 0
@@ -592,9 +676,7 @@ function createAgent<TOutput = never>(
   }
 
   const id = config.id ?? generateAgentId();
-  // Validation gate only: the config keeps the authored values as they are.
-  parseAgentVisibility(config.visibility, id);
-  parseAgentListed(config.listed, id);
+  const actsForPeople = snapshotActsForPeople(config.actsForPeople, id);
   const delegates = config.tools === false
     ? undefined
     : normalizeAgentDelegateIds(id, config.delegates);
@@ -608,6 +690,9 @@ function createAgent<TOutput = never>(
     resolveSkillSnapshot();
   }
 
+  // The disabled-tools public config intentionally omits knowledge. Capture
+  // its source declaration separately before normalizing the runtime view.
+  const disabledSelector = config.tools === false ? observeSelector(authoredConfig) : undefined;
   const publicConfig: ResolvedAgentConfig = {
     ...config,
     ...(config.tools === false
@@ -628,10 +713,14 @@ function createAgent<TOutput = never>(
       ? {}
       : { providerTools: resolveProviderToolsConfiguration(config) }),
     model: resolveConfiguredAgentModel(config.model),
+    ...(actsForPeople === undefined ? {} : { actsForPeople }),
   };
+  lockAgentSharing(publicConfig, sharing);
   const preserveToolCatalog = options.runtimeOptions?.preserveToolCatalog === true;
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(publicConfig, null);
 
+  // Before registration, so an agent refused here leaves no tool registered.
+  assertToolsActForPeopleWithinAgent(config, id, actsForPeople);
   registerConfiguredLocalTools(config);
 
   let mergedToolsConfig: AgentConfig["tools"];
@@ -675,7 +764,7 @@ function createAgent<TOutput = never>(
   }
   const knowledgeTool = preserveToolCatalog || config.tools === false
     ? undefined
-    : createAgentKnowledgeTool(config);
+    : createAgentKnowledgeTool(config, id);
   if (knowledgeTool && mergedToolsConfig !== true && mergedToolsConfig !== false) {
     const configuredKnowledgeTool = mergedToolsConfig?.veryfront__search_knowledge;
     if (
@@ -712,6 +801,7 @@ function createAgent<TOutput = never>(
     system: augmentedSystem,
     middleware: resolvedMiddleware,
   };
+  lockAgentSharing(runtimeConfig, sharing);
   if (preserveToolCatalog) IntrinsicObjectSetPrototypeOf(runtimeConfig, null);
   const runtime = new AgentRuntime(id, runtimeConfig, options.runtimeOptions);
 
@@ -724,6 +814,13 @@ function createAgent<TOutput = never>(
     shouldAttachAllowedSkillIds,
   });
 
+  recordAgentSharingSnapshot(agentInstance, sharing);
+  if (mergedToolsConfig === false) {
+    disabledToolsSelectors.set(agentInstance, {
+      config: agentInstance.config,
+      selector: disabledSelector,
+    });
+  }
   if (config.model === undefined) registerOmittedModelConfig(agentInstance.config);
   setEffectiveAgentSystem(agentInstance, augmentedSystem);
   if (options.register) {
@@ -848,6 +945,30 @@ function registerConfiguredLocalTools(config: AgentConfig): void {
     const normalizedTool = entry.id === name ? entry : { ...entry, id: name };
     registerTool(normalizedTool.id, normalizedTool);
     config.tools[name] = normalizedTool;
+  }
+}
+
+/**
+ * Refuse a tool attached to this agent whose `actsForPerson` reaches beyond the agent's
+ * `actsForPeople`. Only tool objects in the `tools` map are checked here; a tool selected by name
+ * (`true`, or `tools: true`) is resolved later, and the API checks those when the agent is published.
+ */
+function assertToolsActForPeopleWithinAgent(
+  config: AgentConfig,
+  id: string,
+  actsForPeople: AgentConfig["actsForPeople"],
+): void {
+  if (!config.tools || config.tools === true) return;
+  const agentCapabilities = listActsForPeopleCapabilities(actsForPeople);
+  const entries = IntrinsicReflectApply(IntrinsicObjectEntries, Object, [config.tools]) as Array<
+    [string, (typeof config.tools)[string]]
+  >;
+  for (let index = 0; index < entries.length; index++) {
+    const pair = entries[index];
+    if (pair === undefined) continue;
+    const entry = pair[1];
+    if (!entry || typeof entry !== "object") continue;
+    assertActsForPersonWithinAgent(id, pair[0], entry.actsForPerson, agentCapabilities);
   }
 }
 

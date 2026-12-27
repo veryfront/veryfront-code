@@ -1,13 +1,24 @@
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
 import type { DiscoveryResult } from "#veryfront/discovery";
+import { discoverProjectSkills } from "#veryfront/discovery/declarative-discovery.ts";
 import { serverLogger } from "#veryfront/utils";
 import { LRUCacheAdapter } from "#veryfront/utils/cache/stores/memory/lru-cache-adapter.ts";
 import { clearTrackedAgents, createProjectDiscoveryConfig } from "#veryfront/discovery";
 import { tryGetRegistryScopeContext } from "#veryfront/cache/cache-key-builder.ts";
-import { runWithRegistryTransaction } from "#veryfront/registry/project-scoped-registry-manager.ts";
+import {
+  registerRegistryScopeEvictionListener,
+  runWithRegistryTransaction,
+} from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { sanitizeUrlCredentials } from "#veryfront/utils/logger/redact.ts";
 import { HOST_PROJECT_EXECUTION_OVERRIDE_ENV } from "#veryfront/security/host-execution-policy.ts";
 import { requiresIsolatedProjectRuntime } from "#veryfront/security/project-locality.ts";
+import { DiscoveryUnavailableError } from "#veryfront/discovery/types.ts";
+import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
+import {
+  evictWorkerScopeIfPresent,
+  isAgentIsolationEnabled,
+  WorkerPoolLimitError,
+} from "#veryfront/security/sandbox/worker-pool.ts";
 import type { HandlerContext } from "../../types.ts";
 
 const logger = serverLogger.component("api-wrapper");
@@ -111,7 +122,8 @@ function sanitizeDiscoveryErrorMessage(
     : `${sanitized.slice(0, MAX_DISCOVERY_ERROR_MESSAGE_LENGTH - 3)}...`;
 }
 
-function summarizeDiscoveryFailures(
+/** What the logs say about files that could not be discovered. */
+export function summarizeDiscoveryFailures(
   errors: DiscoveryResult["errors"],
   projectDir: string,
 ): Array<{ file: string; sourceKind: string; message: string }> {
@@ -126,12 +138,18 @@ function summarizeDiscoveryFailures(
   });
 }
 
+function isServerBusy(error: unknown): error is Error {
+  return error instanceof WorkerPoolLimitError || error instanceof ProjectBuildLimitError;
+}
+
 function throwProjectDiscoveryFailure(ctx: HandlerContext, error: unknown): never {
   logger.warn("Primitive discovery failed (will retry)", {
     projectSlug: ctx.projectSlug,
     error: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? error.stack : undefined,
   });
+  // It says when to try again.
+  if (isServerBusy(error)) throw error;
   throw INITIALIZATION_ERROR.create({
     detail: `Runtime discovery failed: ${error instanceof Error ? error.message : String(error)}`,
     cause: error,
@@ -177,7 +195,8 @@ function discoveryKey(ctx: HandlerContext): string {
   return `${projectIdentity}:preview:${branch}`;
 }
 
-function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
+/** Whether the source is a release, which cannot change under a cached result. */
+export function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
   const registryScope = tryGetRegistryScopeContext();
   if (registryScope) {
     return registryScope.immutable;
@@ -186,6 +205,37 @@ function shouldCacheCompletedDiscovery(ctx: HandlerContext): boolean {
   const environment = ctx.enriched?.environment ?? ctx.resolvedEnvironment ??
     (ctx.releaseId ? "production" : "preview");
   return environment === "production" && !!ctx.releaseId;
+}
+
+/**
+ * Modules only the server itself can evaluate. They are left out where the
+ * server evaluates no project code: one could import an agent or a tool.
+ */
+const HOST_ONLY_DISCOVERY_DIRS = {
+  resourceDirs: [],
+  promptDirs: [],
+  workflowDirs: [],
+  taskDirs: [],
+  scheduleDirs: [],
+  webhookDirs: [],
+};
+
+/** What a project worker runs. Each has workers of its own, within the limits of the project. */
+const WORKER_SCOPES = ["agents", "tasks", "evals", "middleware"] as const;
+type WorkerScope = (typeof WORKER_SCOPES)[number];
+
+function workerScope(scope: WorkerScope, key: string): string {
+  return `${scope}:${key}`;
+}
+
+/** The pool scope of the workers that run one part of the project's current source. */
+export function getProjectWorkerScope(ctx: HandlerContext, scope: WorkerScope): string {
+  return workerScope(scope, discoveryKey(ctx));
+}
+
+async function createWorkerDiscoveryOptions(ctx: HandlerContext, key: string) {
+  const { createProjectWorkerModuleLoader } = await import("./project-worker-discovery.ts");
+  return { loadAgentModule: createProjectWorkerModuleLoader(ctx, workerScope("agents", key)) };
 }
 
 /**
@@ -200,7 +250,9 @@ export async function ensureProjectDiscovery(
   options: { agentEntrypoint?: { path: string } } = {},
 ): Promise<DiscoveryResult> {
   await assertCurrent?.();
-  if (requiresIsolatedProjectRuntime(ctx)) {
+  const hostExecutionAllowed = !requiresIsolatedProjectRuntime(ctx);
+  const runsAgentsInWorker = isAgentIsolationEnabled();
+  if (!hostExecutionAllowed && !runsAgentsInWorker) {
     // Log the denial with its inputs. This surfaced as an undiagnosable 500 for
     // a full day because the reason never reached the response or the logs.
     logger.warn("Denied executable discovery in a shared runtime", {
@@ -372,10 +424,8 @@ export async function ensureProjectDiscovery(
           cacheNamespace,
           config: ctx.config,
           fsAdapter: ctx.adapter.fs,
-          // Correct by construction, unlike a bare literal elsewhere: the
-          // requiresIsolatedProjectRuntime guard at the top of this function
-          // means control cannot reach here without the capability.
-          allowHostProjectCodeExecution: true,
+          // The requiresIsolatedProjectRuntime guard at the top of this function decides it.
+          ...(hostExecutionAllowed ? { allowHostProjectCodeExecution: true } : {}),
         });
         // Runs and resumes never use evals, and eval execution discovers them
         // itself (src/eval/discovery.ts). Importing them here puts eval-only
@@ -383,8 +433,24 @@ export async function ensureProjectDiscovery(
         // every agent turn. The configured evalDirs still mark those
         // directories as server-only elsewhere.
         await assertCurrent?.();
-        const result = await discoverAll({ ...discoveryOptions, assertCurrent, evalDirs: [] });
+        const result = await discoverAll({
+          ...discoveryOptions,
+          assertCurrent,
+          evalDirs: [],
+          ...(runsAgentsInWorker
+            ? { ...HOST_ONLY_DISCOVERY_DIRS, ...await createWorkerDiscoveryOptions(ctx, key) }
+            : {}),
+        }).catch((error) => {
+          // Every request that waits for this discovery gets the typed cause.
+          throw error instanceof DiscoveryUnavailableError ? error.cause : error;
+        });
         await assertCurrent?.();
+        if (runsAgentsInWorker) {
+          const { checkAgentWhenStarted } = await import(
+            "#veryfront/agent/hosted/worker-agent-stand-ins.ts"
+          );
+          for (const agent of result.agents.values()) checkAgentWhenStarted(agent);
+        }
         const shouldWarnOnEmptyAiDiscovery = discoveryOptions.toolDirs.length > 0 ||
           discoveryOptions.agentDirs.length > 0;
 
@@ -453,21 +519,106 @@ export async function ensureProjectDiscovery(
   }
 }
 
+interface SkillDiscoveryRecord {
+  sourceSnapshotVersion?: number;
+  promise: Promise<void>;
+  /** Set when the result has errors: rediscover once the clock reaches it. */
+  retryAt?: number;
+}
+
+/** Skills published without running project code, by registry scope. */
+const discoveredSkills = new LRUCacheAdapter({ maxEntries: 1000 });
+registerRegistryScopeEvictionListener((scopeId) => discoveredSkills.delete(scopeId));
+
+/**
+ * Publish a project's skills without running its code, if not already done for
+ * the current source. Needs no host-execution capability.
+ *
+ * Must be called within a runWithContext scope. A request without a project
+ * scope is rejected, because its skills would land in a registry that other
+ * projects read.
+ */
+export async function ensureProjectSkills(ctx: HandlerContext): Promise<void> {
+  await ctx.adapter.fs.ensureSourceSnapshotFresh?.("project-skills");
+  const scope = tryGetRegistryScopeContext();
+  if (!scope) {
+    throw INITIALIZATION_ERROR.create({ detail: "Skill discovery requires a project scope" });
+  }
+  // A release cannot change, so its result holds for every adapter generation.
+  const sourceSnapshotVersion = scope.immutable
+    ? undefined
+    : await ctx.adapter.fs.getSourceSnapshotVersion?.();
+
+  const existing = discoveredSkills.get<SkillDiscoveryRecord>(scope.scopeId);
+  if (
+    existing && existing.sourceSnapshotVersion === sourceSnapshotVersion &&
+    (existing.retryAt === undefined || now() < existing.retryAt)
+  ) {
+    return await existing.promise;
+  }
+
+  const record: SkillDiscoveryRecord = {
+    sourceSnapshotVersion,
+    promise: publishProjectSkills(ctx).then((errors) => {
+      if (errors === 0) return;
+      // A release cannot change, so keep its result for a while. Other sources
+      // retry at once: the failing file may already be fixed.
+      if (scope.immutable) record.retryAt = now() + PRODUCTION_DISCOVERY_ERROR_RETRY_MS;
+      else forget();
+    }),
+  };
+  const forget = () => {
+    if (discoveredSkills.get(scope.scopeId) === record) discoveredSkills.delete(scope.scopeId);
+  };
+  // Without a version, a changeable source cannot prove a result is current.
+  if (scope.immutable || sourceSnapshotVersion !== undefined) {
+    discoveredSkills.set(scope.scopeId, record);
+  }
+
+  try {
+    await record.promise;
+  } catch (error) {
+    forget();
+    throwProjectDiscoveryFailure(ctx, error);
+  }
+}
+
+/** Discover and publish the skills; returns how many files failed. */
+async function publishProjectSkills(ctx: HandlerContext): Promise<number> {
+  const { errors, skills } = await discoverProjectSkills(createProjectDiscoveryConfig({
+    projectDir: ctx.projectDir,
+    config: ctx.config,
+    fsAdapter: ctx.adapter.fs,
+  }));
+  const logData = { projectSlug: ctx.projectSlug, releaseId: ctx.releaseId, skills: skills.size };
+  if (errors.length > 0) {
+    logger.warn("Skill discovery completed with errors", {
+      ...logData,
+      failures: summarizeDiscoveryFailures(errors, ctx.projectDir),
+      omittedErrors: Math.max(0, errors.length - MAX_DISCOVERY_FAILURES_TO_LOG),
+    });
+  } else {
+    logger.debug("Skill discovery completed", logData);
+  }
+  return errors.length;
+}
+
 /**
  * Drop completed and in-flight discovery records for every source scope owned
  * by a project. The next scoped request rebuilds registries transactionally
  * from its current source snapshot.
  */
 export function clearProjectDiscoveryCacheForProject(projectId: string): void {
-  for (const key of discoveredProjects.keys()) {
-    if (key === projectId || key.startsWith(`${projectId}:`)) {
-      discoveredProjects.delete(key);
+  for (const records of [discoveredProjects, discoveredSkills]) {
+    for (const key of records.keys()) {
+      if (key === projectId || key.startsWith(`${projectId}:`)) records.delete(key);
     }
   }
 }
 
 /** Retire the completed discovery promise owned by one invocation scope. */
 export function clearProjectDiscoveryCacheForScope(scopeId: string): void {
+  for (const scope of WORKER_SCOPES) evictWorkerScopeIfPresent(workerScope(scope, scopeId));
   for (const key of discoveredProjects.keys()) {
     if (key === scopeId || key.startsWith(`${scopeId}:agent-entrypoint:`)) {
       discoveredProjects.delete(key);

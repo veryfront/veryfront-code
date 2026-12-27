@@ -1,4 +1,5 @@
 import { retainVerifiedSkillScriptExecutionCredentialUntil } from "#veryfront/skill/execution-credential.ts";
+import { runWithWorkerHelper } from "../runtime/worker-helper-credential.ts";
 import { createLocalToolStream } from "./local-tool-stream.ts";
 import { createConnectedLocalPlatformTools } from "./connected-local-platform-tools.ts";
 import {
@@ -294,7 +295,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
     const operation = admissionTail.then(async () => {
       if (closed) throw new Error("Veryfront local runtime is closed.");
       input.signal.throwIfAborted();
-      worker ??= client.registerWorker({
+      worker ??= client.createWorker({
         projectReference: options.projectId,
         implementationKind: "veryfront-local",
         implementationDisplayName: "Veryfront local",
@@ -306,7 +307,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
       });
       const registered = await worker;
       input.signal.throwIfAborted();
-      await client.heartbeatWorker(registered.id);
+      await client.heartbeat(registered.id);
       input.signal.throwIfAborted();
       // A failed response does not tell us whether admission committed. Keep the
       // write identity until its run receipt arrives, including across cloned retries.
@@ -560,20 +561,36 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         encoder.encode({ type: "start", messageId: claim.message_id });
         const streamState = createAgUiEncoderState();
         let leaseFailed = false;
+        let leaseLost = false;
         const failLease = (message: string) => {
           leaseFailed = true;
+          clearInterval(renew);
           controller.abort(new Error(message));
         };
         let renewal: Promise<void> | undefined;
-        const renewAuthority = () => {
-          if (finishing) return Promise.resolve();
-          if (renewal !== undefined) return renewal;
-          renewal = client.renewLease({
-            workerId: registered.id,
-            runId: claim.run_id,
-            leaseDurationSeconds: 60,
-          }).then((lease) => {
-            if (!lease) failLease("Veryfront local run lease expired.");
+        const renewLease = async () => {
+          try {
+            const { outcome, run: lease } = await client.renewRunLeaseWithOutcome({
+              workerId: registered.id,
+              runId: claim.run_id,
+              leaseDurationSeconds: 60,
+            });
+            if (outcome === "run_terminal") {
+              terminalCompleted = true;
+              clearInterval(renew);
+              log(
+                `${timestamp()} ${agentLabel} run already ended ${accepted.id}. Local execution stopped.`,
+              );
+              controller.abort(new Error("Veryfront local run has already ended."));
+              return;
+            }
+            if (outcome === "lease_lost") {
+              leaseLost = true;
+              log(
+                `${timestamp()} ${agentLabel} run lease lost ${accepted.id}. Local execution stopped.`,
+              );
+              failLease("Veryfront local run lease lost.");
+            } else if (!lease) failLease("Veryfront local run lease expired.");
             else if (rootWriter) {
               refreshHostedRunEventWriterCapability(rootWriter, {
                 runId: claim!.run_id,
@@ -581,9 +598,16 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
                   readExternalAgentWorkerRunAuthority(client, claim!.run_id).run_event_token,
               });
             }
-          }).catch(() => failLease("Veryfront local run lease renewal failed.")).finally(() => {
+          } catch {
+            failLease("Veryfront local run lease renewal failed.");
+          } finally {
             renewal = undefined;
-          });
+          }
+        };
+        const renewAuthority = () => {
+          if (finishing || controller.signal.aborted) return Promise.resolve();
+          if (renewal !== undefined) return renewal;
+          renewal = renewLease();
           return renewal;
         };
         const renew = setInterval(() => {
@@ -603,16 +627,17 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           finishing = true;
           childScope.abort();
           finalization ??= (async () => {
-            if (terminalCompleted) {
-              await cleanupPlatform();
-              active.delete(run);
-              return;
-            }
             clearInterval(renew);
             input.signal.removeEventListener("abort", abort);
             if (status !== "completed") controller.abort();
             await renewal;
             await Promise.allSettled(childExecutions.values());
+            if (terminalCompleted || leaseLost) {
+              streamMirror.dispose();
+              await cleanupPlatform();
+              active.delete(run);
+              return;
+            }
             let appendError: unknown;
             try {
               streamMirror.enqueue(toolStream?.finish() ?? []);
@@ -665,7 +690,9 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           try {
             return await finalization;
           } catch (error) {
-            if (terminalCompleted && !platformCleanupComplete) finalization = undefined;
+            if ((terminalCompleted || leaseLost) && !platformCleanupComplete) {
+              finalization = undefined;
+            }
             throw error;
           }
         };
@@ -713,6 +740,7 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
               signal: AbortSignal.any([controller.signal, timeoutSignal(15_000)]),
             });
             const delegated = await acceptWorkflowInheritedRunAdmission(response, {
+              inheritedToken: authority.auth_token,
               projectId: options.projectId,
               parentRunId: accepted.id,
               agentId: invocation.agentId,
@@ -766,39 +794,56 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
             undefined,
             childScope.signal,
           );
+        const readHelper = () => {
+          if (!rootAuthority || finishing || controller.signal.aborted) return undefined;
+          const current = readExternalAgentWorkerRunAuthority(client, claim.run_id);
+          return current.helper_token
+            ? {
+              baseUrl: options.apiBaseUrl,
+              runToken: current.auth_token,
+              token: current.helper_token,
+            }
+            : undefined;
+        };
         const executeInRunScope: ConnectedLocalRun["execute"] = (operation) =>
           runWithMandatoryRunEventSink(
             sink,
             () =>
               platformTools && rootWriter
-                ? platformTools.run({
-                  owner: platformOwner,
-                  scope: rootScope,
-                  canonicalRunId: accepted.id,
-                  writer: rootWriter,
-                  signal: controller.signal,
-                  admit: async (call, name) => {
-                    await streamMirror.flush();
-                    const result = await append(
-                      [{
-                        type: "TOOL_CALL_START",
-                        toolCallId: call.toolCallId,
-                        toolCallName: name,
-                      }],
-                      false,
-                      [{ occurrenceId: call.occurrenceId, eventIndex: 0 }],
-                    );
-                    persistedToolStarts.add(call.toolCallId);
-                    streamMirror.enqueue(toolStream?.admit(call.toolCallId) ?? []);
-                    const receipts = "toolCallAdmissions" in result
-                      ? result.toolCallAdmissions as AgentRunToolCallAdmissionReceipt[]
-                      : [];
-                    const receipt = receipts?.find((row) => row.occurrenceId === call.occurrenceId);
-                    if (!receipt) throw new Error("Connected tool admission receipt missing");
-                    await streamMirror.flush();
-                    return receipt;
+                ? platformTools.run(
+                  {
+                    owner: platformOwner,
+                    scope: rootScope,
+                    canonicalRunId: accepted.id,
+                    writer: rootWriter,
+                    signal: controller.signal,
+                    admit: async (call, name) => {
+                      await streamMirror.flush();
+                      const result = await append(
+                        [{
+                          type: "TOOL_CALL_START",
+                          toolCallId: call.toolCallId,
+                          toolCallName: name,
+                        }],
+                        false,
+                        [{ occurrenceId: call.occurrenceId, eventIndex: 0 }],
+                      );
+                      persistedToolStarts.add(call.toolCallId);
+                      streamMirror.enqueue(toolStream?.admit(call.toolCallId) ?? []);
+                      const receipts = "toolCallAdmissions" in result
+                        ? result.toolCallAdmissions as AgentRunToolCallAdmissionReceipt[]
+                        : [];
+                      const receipt = receipts?.find((row) =>
+                        row.occurrenceId === call.occurrenceId
+                      );
+                      if (!receipt) throw new Error("Connected tool admission receipt missing");
+                      await streamMirror.flush();
+                      return receipt;
+                    },
                   },
-                }, () => executeWithLocalChildScope(operation))
+                  () =>
+                    runWithWorkerHelper(readHelper, () => executeWithLocalChildScope(operation)),
+                )
                 : executeWithLocalChildScope(operation),
           );
         const run: ConnectedLocalRun = {

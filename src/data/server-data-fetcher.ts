@@ -3,10 +3,18 @@ import { isDataControlResult, toDataControlResult } from "./helpers.ts";
 import { validateDataResult } from "./data-result-validation.ts";
 import { serverLogger } from "#veryfront/utils";
 import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
-import { TimeoutError, withTimeoutThrow } from "#veryfront/rendering/utils/stream-utils.ts";
+import { throwIfAborted } from "#veryfront/utils/abort.ts";
+import {
+  TimeoutError,
+  withDeadlineSignal,
+  withTimeoutThrow,
+} from "#veryfront/rendering/utils/stream-utils.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { CircuitBreakerOpen, getCircuitBreaker } from "#veryfront/utils/circuit-breaker.ts";
 import { getWorkerPool, isDataIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
+import { runInRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
+import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import {
   type DataFunctionKind,
   type DataFunctionSelection,
@@ -17,6 +25,11 @@ import {
 } from "#veryfront/security/sandbox/worker-types.ts";
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
+import {
+  snapshotWorkerSkillCatalog,
+  type WorkerSkillCatalog,
+  workerSkillCatalogIdentity,
+} from "#veryfront/skill/worker-catalog.ts";
 import {
   digestWorkerGenerationMaterial,
   resolveWorkerGeneration,
@@ -75,6 +88,8 @@ export interface IsolatedModuleDataResult {
 export interface DataWorkerAdmission {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  /** Skills discovered for the project, registered by the worker before a module loads. */
+  readonly skills?: WorkerSkillCatalog;
   readonly workerId: string;
   readonly reusable: boolean;
 }
@@ -94,6 +109,7 @@ export async function resolveDataWorkerAdmission(
 ): Promise<DataWorkerAdmission> {
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const projectEnv = getTrustedProjectEnvSnapshot();
+  const skills = snapshotWorkerSkillCatalog();
   const hasScope = options.workerScope !== undefined;
   const hasGeneration = options.sourceGeneration !== undefined;
   if (hasScope !== hasGeneration) {
@@ -107,6 +123,7 @@ export async function resolveDataWorkerAdmission(
     return {
       projectEnv,
       sourceIntegrationPolicy,
+      ...(skills ? { skills } : {}),
       workerId: generation.workerId,
       reusable: false,
     };
@@ -122,6 +139,11 @@ export async function resolveDataWorkerAdmission(
       appendIdentityPart(semanticParts, projectEnv[key]!);
     }
   }
+  // A worker keeps the modules it evaluated, so one worker serves one catalog.
+  if (skills) {
+    appendIdentityPart(semanticParts, "skills");
+    appendIdentityPart(semanticParts, workerSkillCatalogIdentity(skills));
+  }
 
   const identity = snapshotWorkerGenerationIdentity(
     options.workerScope!,
@@ -132,6 +154,7 @@ export async function resolveDataWorkerAdmission(
   return {
     projectEnv,
     sourceIntegrationPolicy,
+    ...(skills ? { skills } : {}),
     workerId: generation.workerId,
     reusable: generation.reusable,
   };
@@ -189,10 +212,19 @@ export class ServerDataFetcher {
         useIsolation
           ? (await this.executeWithDeadline(options!, context, {}, DATA_FETCH_TIMEOUT_MS, label))
             .result
-          : await withTimeoutThrow(
-            Promise.resolve(pageModule.getServerData!(context)),
+          : await withDeadlineSignal(
+            // A data function on the host uses the same project-relative
+            // store as the project's API routes.
+            (signal) =>
+              Promise.resolve(
+                runInRagStoreProjectDir(
+                  options?.projectDir,
+                  () => pageModule.getServerData!({ ...context, signal }),
+                ),
+              ),
             DATA_FETCH_TIMEOUT_MS,
             label,
+            context.signal,
           ),
     );
   }
@@ -216,7 +248,10 @@ export class ServerDataFetcher {
     let fetcher: DataFunctionKind = "none";
     const result = await this.runGuarded(context, options.workerScope, true, async () => {
       const label = `data fetch for ${pathname}`;
-      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label);
+      throwIfAborted(context.signal);
+      const module = await withTimeoutThrow(options.prepareModule(), timeoutMs, label, {
+        signal: context.signal,
+      });
       const remainingMs = Math.floor(deadlineAt - performance.now());
       if (remainingMs <= 0) throw new TimeoutError(label, timeoutMs);
       const isolated = await this.executeWithDeadline(
@@ -246,12 +281,11 @@ export class ServerDataFetcher {
     timeoutMs: number,
     label: string,
   ): Promise<{ result: DataResult; fetcher?: DataFunctionKind }> {
-    const cancel = new AbortController();
-    return await withTimeoutThrow(
-      this.executeDataRequest(options, context, prepared, cancel.signal),
+    return await withDeadlineSignal(
+      (signal) => this.executeDataRequest(options, context, prepared, signal),
       timeoutMs,
       label,
-      { onTimeout: () => cancel.abort(new TimeoutError(label, timeoutMs)) },
+      context.signal,
     );
   }
 
@@ -295,13 +329,19 @@ export class ServerDataFetcher {
               if (isDataControlResult(error)) return toDataControlResult(error);
               throw error;
             }
+          }, {
+            isNeutralError: () =>
+              context.signal?.aborted === true && !(context.signal.reason instanceof TimeoutError),
           });
 
+          throwIfAborted(context.signal);
           const validated = validateDataResult(result, "getServerData");
           if (validated.redirect || validated.notFound) return validated;
 
           return { ...validated, props: validated.props ?? {} };
         } catch (error) {
+          // A render deadline is a project failure; only disconnects bypass logging.
+          if (!(context.signal?.reason instanceof TimeoutError)) throwIfAborted(context.signal);
           const durationMs = Math.round(performance.now() - start);
 
           if (error instanceof CircuitBreakerOpen) {
@@ -365,9 +405,11 @@ export class ServerDataFetcher {
       : undefined;
     const applicationIdentity = context.applicationIdentity ?? context.identity ?? null;
 
+    throwIfAborted(signal);
     const admission = await resolveDataWorkerAdmission(options);
 
     try {
+      throwIfAborted(signal);
       const workerResponse: WorkerResponse = await pool.execute(
         admission.workerId,
         [projectDir],
@@ -392,10 +434,17 @@ export class ServerDataFetcher {
           },
           sourceIntegrationPolicy: admission.sourceIntegrationPolicy,
           projectEnv: admission.projectEnv,
+          ...(admission.skills ? { skills: admission.skills } : {}),
         },
         // The host-owned worker scope names the project; a hosted runtime's
         // shared base directory does not.
-        { signal, projectKey: options.workerScope === "" ? undefined : options.workerScope },
+        {
+          signal,
+          projectKey: options.workerScope === "" ? undefined : options.workerScope,
+          hostServices: withHostAgentModelService(
+            createProjectHostServices(projectDir, options.isLocalProject),
+          ),
+        },
       );
 
       if (workerResponse.type === "error") {

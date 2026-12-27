@@ -674,10 +674,10 @@ describe("agent/runtime/call-context", () => {
         projectContext: { projectId: "project-1" },
       });
 
-      assertStringIncludes(explicit?.content ?? "", 'branch_id: "branch-9"');
+      assertStringIncludes(explicit?.content ?? "", 'branch: "branch-9"');
       assertStringIncludes(
         fallback?.content ?? "",
-        "branch_id: main (no branch_id needed for file operations)",
+        "branch: main (no branch needed for file operations)",
       );
       assertStringIncludes(fallback?.content ?? "", 'project_reference: "project-1"');
     });
@@ -851,6 +851,37 @@ describe("agent/runtime/call-context", () => {
         messages[1]?.content,
         "<environment_context>\nRuntime facts\n</environment_context>",
       );
+    });
+
+    it("states the project reference once when the environment context repeats the block", () => {
+      const messages = buildAgentCallContext({
+        instructions: "Base",
+        projectContext: { projectId: "project-1", branchId: "branch-9" },
+        environmentContext:
+          '<project_context>\nproject_reference: "stale-project"\nbranch_id: "stale-branch"\n</project_context>\n\n<studio_tabs>\nActive tab: /projects\n</studio_tabs>',
+      });
+
+      // A host that still restates the runtime's own facts (the shape Studio
+      // used to send) must not give the model a second, possibly stale project
+      // reference: the runtime's block is authoritative and the duplicate goes.
+      const dynamic = messages[1]?.content ?? "";
+      assertEquals(dynamic.match(/<project_context>/g)?.length, 1);
+      assertEquals(dynamic.includes("stale-project"), false);
+      assertEquals(dynamic.includes("stale-branch"), false);
+      assertStringIncludes(dynamic, 'project_reference: "project-1"');
+      assertStringIncludes(dynamic, 'branch: "branch-9"');
+      // Everything the host adds on top of the duplicate survives.
+      assertStringIncludes(dynamic, "<studio_tabs>\nActive tab: /projects\n</studio_tabs>");
+    });
+
+    it("keeps a host project block when the runtime renders none of its own", () => {
+      const messages = buildAgentCallContext({
+        instructions: "Base",
+        environmentContext: '<project_context>\nproject_reference: "host-only"\n</project_context>',
+      });
+
+      // Nothing authoritative to prefer, so the host's facts are all there is.
+      assertStringIncludes(messages[1]?.content ?? "", 'project_reference: "host-only"');
     });
 
     it("still emits the block when the instructions only name the tag in prose", () => {

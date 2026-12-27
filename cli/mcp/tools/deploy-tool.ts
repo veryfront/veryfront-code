@@ -12,7 +12,7 @@ import { defineSchema, lazySchema } from "veryfront/schemas";
 import type { InferSchema } from "veryfront/extensions/schema";
 import type { MCPTool } from "veryfront/mcp";
 import { getEnvironmentConfig } from "veryfront/config";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { getHostEnv } from "#cli/process-env";
 import { MISSING_API_CREDENTIAL_MESSAGE } from "../../shared/config.ts";
 import { createDeployProject, type DeployProject } from "../../shared/deployment/deploy-project.ts";

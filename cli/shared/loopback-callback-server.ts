@@ -2,7 +2,7 @@
  * Shared loopback callback transport. Callers own protocol correlation and result meaning.
  * @module cli/shared/loopback-callback-server
  */
-import { isDeno } from "veryfront/platform";
+import { isDeno } from "veryfront/internal/platform";
 import { defineError } from "veryfront/errors";
 import { DEFAULT_CALLBACK_PORT, DEFAULT_LOGIN_TIMEOUT_MS, MAX_PORT_ATTEMPTS } from "./constants.ts";
 

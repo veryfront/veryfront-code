@@ -135,11 +135,7 @@ their output is the eval report.
 Validation happens once, in the project runtime. The backend stores the
 result and does not validate values a second time.
 
-Task schema validation ships as a warning phase. A project runtime that
-includes it applies the task rows below. An earlier runtime treats task
-`inputSchema` and `outputSchema` as metadata only: it passes input and output
-through unchanged and records no violation. Workflow and agent schemas are
-enforced as shown in every release.
+The task rows below describe runtimes with task schema validation. Older runtimes may treat task schemas as metadata only. Workflow and agent schemas are enforced as shown.
 
 | Case                                                                                  | Result                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -150,7 +146,7 @@ enforced as shown in every release.
 | A task's execution result lacks, or differs from, the admitted output schema identity | Warns. The run completes. `metadata.schema_violation.phase` is `"identity"`.                                                                                                                     |
 | Submitted workflow `input` violates `inputSchema`                                     | Fails before the first step runs, with `error.code: "INPUT_VALIDATION_FAILED"` and the validation errors in `error.details`.                                                                     |
 | A workflow's final output violates `outputSchema`                                     | Fails before completion with `error.code: "OUTPUT_VALIDATION_FAILED"` and `{ path, message }` entries in `error.details.errors`. No output is stored, `onError` runs, and `onComplete` does not. |
-| An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `MAX_STEPS_REACHED`.                          |
+| An agent's final text does not parse or validate against `outputSchema`               | Fails. The run stores no partial output. A run that stops at its step limit completes only with a valid structured result; otherwise it fails with `error.code: "agent-step-budget-exhausted"`.  |
 | Submitted eval `input` violates `inputSchema`                                         | Fails before evaluation with `error.code: "INPUT_VALIDATION_FAILED"`, structured validation errors, and `output: null`.                                                                          |
 
 An agent's raw JSON Schema `outputSchema` that the registered validator fails
@@ -159,8 +155,7 @@ validator has no JSON Schema compiler, the raw schema is still sent to the
 provider, but the output is not validated locally. The run stores a JSON
 snapshot of the parsed result, as described in [Agents](#agents).
 
-The task rows marked "Warns" are the warning phase for task schemas. A later
-release fails those mismatches too. A recorded mismatch has this shape. A run
+The task rows marked "Warns" record a mismatch without failing the run. A recorded mismatch has this shape. A run
 keeps the first mismatch detected, with at most 20 errors:
 
 ```json title="schema-violation.json"
@@ -248,8 +243,11 @@ with a 4xx response and creates no run.
   text nor structured data.
 
 A hosted agent run that stops at its step limit while the model still asks for
-tools fails with `error.code: "MAX_STEPS_REACHED"`, and its AG-UI stream ends with a
-`RunError` of that code. Only a valid structured result lets it complete.
+tools fails with `error.code: "agent-step-budget-exhausted"`, and the run's event
+stream ends with a `RUN_ERROR` event of that code, whether the agent runtime or the Runs
+API stopped the run. `MAX_STEPS_REACHED` is the agent runtime's own name for the
+condition; the Runs API never stores it. Only a valid structured result lets the
+run complete.
 
 - A workflow's `output` selector returned `undefined`.
 

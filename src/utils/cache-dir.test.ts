@@ -29,6 +29,8 @@ import {
   getCacheDirFromContext,
   getHttpBundleCacheDir,
   getMdxEsmCacheDir,
+  getProjectCacheDir,
+  operatorCacheBaseDir,
   runWithCacheDir,
 } from "./cache-dir.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env/storage.ts";
@@ -80,6 +82,38 @@ describe("cache-dir", () => {
       rmSync(root, { recursive: true, force: true });
     }
     nodeCacheRoots.clear();
+  });
+
+  describe("operatorCacheBaseDir", () => {
+    const reader = (values: Record<string, string>) => (name: string) => values[name];
+
+    it("uses the configured directory, then the home cache in production, then the working directory", () => {
+      assertEquals(
+        operatorCacheBaseDir(reader({ VERYFRONT_CACHE_DIR: "/configured", HOME: "/home/a" }), "/w"),
+        "/configured",
+      );
+      assertEquals(
+        operatorCacheBaseDir(reader({ HOME: "/home/a", NODE_ENV: "production" }), "/w"),
+        join("/home/a", ".cache", "veryfront"),
+      );
+      assertEquals(
+        operatorCacheBaseDir(reader({ HOME: "/home/a" }), "/w"),
+        getProjectCacheDir("/w"),
+      );
+    });
+
+    it("reads every setting through the reader it is given", () => {
+      const asked: string[] = [];
+      operatorCacheBaseDir((name) => {
+        asked.push(name);
+        return undefined;
+      }, "/w");
+
+      assertEquals(
+        new Set(asked),
+        new Set(["HOME", "NODE_ENV", "VERYFRONT_CACHE_DIR", "VERYFRONT_MODE", "VF_CACHE_DIR"]),
+      );
+    });
   });
 
   describe("getCacheDirFromContext", () => {

@@ -4,7 +4,7 @@
  * @module cli/commands/issues
  */
 
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { cliLogger } from "#cli/utils";
 import { createIssuesManager, type Issue, type IssuePrefix, parseState } from "veryfront/issues";
 import { bold, muted, success } from "#cli/ui";

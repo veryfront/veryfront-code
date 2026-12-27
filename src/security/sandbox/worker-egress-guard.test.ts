@@ -7,6 +7,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { DnsPermissionError } from "#veryfront/platform/compat/dns.ts";
 import {
   assertWorkerEgressAllowed,
@@ -23,7 +24,7 @@ import {
   WORKER_INTERNAL_EGRESS_OVERRIDE_ENV,
   WorkerEgressBlockedError,
 } from "./worker-egress-guard.ts";
-import type { WorkerEgressFetch } from "./worker-egress-guard.ts";
+import type { WorkerEgressFetch } from "./worker-egress-types.ts";
 import {
   ARRAY_WRITE_ROUTES,
   HEADER_METHODS,
@@ -72,6 +73,26 @@ function closeTestConnection(connection: Deno.Conn): void {
 }
 
 describe("worker-egress-guard", () => {
+  it("checks admission before handing a request to the HTTP broker", async () => {
+    let calls = 0;
+    await assertRejects(
+      () =>
+        guardedEgressFetch("https://api.example.test", {}, {
+          fetchImpl: () => {
+            calls++;
+            return Promise.resolve(Response.json({}));
+          },
+          options: { httpBroker: { url: "http://127.0.0.1:1/fetch", token: "synthetic-broker" } },
+          assertBeforeSend: () => {
+            throw new Error("admission revoked");
+          },
+        }),
+      Error,
+      "admission revoked",
+    );
+    assertEquals(calls, 0);
+  });
+
   it("identifies loopback, metadata, private, and link-local addresses", () => {
     assertEquals(isInternalEgressIp("127.0.0.1"), true);
     assertEquals(isInternalEgressIp("169.254.169.254"), true);
@@ -522,7 +543,18 @@ describe("worker-egress-guard admission and shutdown", () => {
     const settledRequests = Promise.allSettled(requests);
 
     try {
-      await admissionFilled.promise;
+      // Requests that all settle first never reached the target: fail with
+      // their reason instead of waiting for an admission that cannot fill.
+      const firstSignal = await Promise.race([
+        admissionFilled.promise.then(() => "admission filled"),
+        settledRequests.then((results) => {
+          const rejection = results.find((result) => result.status === "rejected");
+          return `requests settled first: ${
+            rejection?.status === "rejected" ? String(rejection.reason) : "all fulfilled"
+          }`;
+        }),
+      ]);
+      assertEquals(firstSignal, "admission filled");
       releaseResponses.resolve();
       const results = await settledRequests;
       const fulfilled = results.filter(
@@ -634,13 +666,85 @@ describe("worker-egress-guard admission and shutdown", () => {
     );
 
     try {
-      await resolutionStarted.promise;
+      // A request that settles first never reached the SOCKS proxy: fail
+      // instead of waiting for a resolution that will not start.
+      const firstSignal = await Promise.race([
+        resolutionStarted.promise.then(() => "resolution started"),
+        pending.then((error) => `request settled before SOCKS resolution: ${String(error)}`),
+      ]);
+      assertEquals(firstSignal, "resolution started");
       broker.close();
       await broker.closed;
       assert(await pending instanceof Error);
     } finally {
       broker.close();
       await broker.closed;
+    }
+  });
+});
+
+describe("worker-egress-guard pinned tunnel receipt", () => {
+  it("distinguishes a stalled upstream dial from a wait for response headers", async () => {
+    const controller = new AbortController();
+    const timing = startRequestTiming(controller.signal, 10_000);
+    const connecting = Promise.withResolvers<void>();
+    const pending = guardedEgressFetch("http://localhost:8080/private-key", {
+      signal: controller.signal,
+    }, {
+      runtime: {
+        connect: ({ signal }) =>
+          new Promise<never>((_, reject) => {
+            signal!.addEventListener("abort", () => reject(new Error("Dial aborted")), {
+              once: true,
+            });
+            connecting.resolve();
+          }),
+      },
+      options: {
+        allowInternalEgress: true,
+        resolveHost: () => Promise.resolve(["127.0.0.1"]),
+      },
+    });
+    try {
+      await Promise.race([connecting.promise, pending]);
+      const record = timing.snapshot();
+      assertEquals(record.phase, "connect");
+      assertEquals(typeof record.dispatchMs, "number");
+      assertEquals(typeof record.connectMs, "number");
+      assertEquals(record.headersMs, undefined);
+      assertEquals(record.bodyMs, undefined);
+      assert(!JSON.stringify(record).includes("private-key"));
+    } finally {
+      controller.abort();
+      await assertRejects(() => pending);
+    }
+  });
+
+  it("rejects a response that did not arrive through the pinned tunnel", async () => {
+    const server = Deno.serve(
+      { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+      () => new Response("direct"),
+    );
+    const address = server.addr;
+    if (address.transport !== "tcp") throw new Error("expected TCP test server");
+
+    try {
+      // A client that ignores its proxy stands in for any runtime routing
+      // (NO_PROXY or otherwise) that skips the tunnel.
+      await assertRejects(
+        () =>
+          guardedEgressFetch(`http://localhost:${address.port}/`, undefined, {
+            runtime: { createHttpClient: () => Deno.createHttpClient({}) },
+            options: {
+              allowInternalEgress: true,
+              resolveHost: () => Promise.resolve(["127.0.0.1"]),
+            },
+          }),
+        WorkerEgressBlockedError,
+        "egress proxy",
+      );
+    } finally {
+      await server.shutdown();
     }
   });
 });
@@ -1017,9 +1121,11 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
       // through this runtime at all.
       let resolveHostCalls = 0;
       const pinnedDials: string[] = [];
+      const { signal } = new AbortController();
+      const timing = startRequestTiming(signal, 10_000);
       const response = await guardedEgressFetch(
         `http://localhost:${address.port}/data`,
-        undefined,
+        { signal },
         {
           fetchImpl: globalThis.fetch.bind(globalThis),
           runtime: {
@@ -1037,6 +1143,10 @@ describe("worker-egress-guard guardedEgressFetch redirect handling", () => {
           },
         },
       );
+      const record = timing.snapshot();
+      assertEquals(record.phase, "body");
+      assertEquals(typeof record.connectMs, "number");
+      assertEquals(typeof record.headersMs, "number");
       assertEquals(await response.text(), "ab");
       assertEquals(resolveHostCalls, 1, "the guard must pin through the injected resolver");
       assertEquals(

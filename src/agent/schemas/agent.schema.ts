@@ -113,11 +113,14 @@ const sourceDocumentPartShape = (v: SchemaValidator) =>
     title: v.string(),
     mediaType: v.string().optional(),
     filename: v.string().optional(),
+    page: v.number().int().min(1).optional(),
+    passage: v.string().max(2_000).optional(),
   });
 
 const attachmentMetadataFields = (v: SchemaValidator) => ({
   filename: v.string().optional(),
   uploadId: v.string().optional(),
+  estimatedTokens: v.number().int().nonnegative().optional(),
   upload_id: v.string().optional(),
   uploadPath: v.string().optional(),
   upload_path: v.string().optional(),

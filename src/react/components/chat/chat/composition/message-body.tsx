@@ -16,6 +16,7 @@ import { ToolCall } from "../components/tool-ui.tsx";
 import { StepIndicator } from "../components/step-indicator.tsx";
 import { AttachmentPill } from "../components/attachment-pill.tsx";
 import { SourcePill, useSourcesOptional } from "../components/sources.tsx";
+import { combineToolRuns, ToolGroup } from "../components/tool-group.tsx";
 import type { Source } from "../components/sources.tsx";
 
 /** Options shared by the default part renderer and `Message.Part`. */
@@ -25,6 +26,44 @@ interface RenderPartOptions {
   codeBlock?: (props: CodeBlockProps) => React.ReactNode;
   /** Element overrides forwarded to the installed Markdown renderer. */
   markdownComponents?: Components;
+}
+
+/** A stable React key for a grouped part (preserves streaming reconciliation). */
+export function groupKey(group: PartGroup, index: number): string {
+  switch (group.type) {
+    case "text":
+      return `text-${index}`;
+    case "reasoning":
+      return `reasoning-${index}`;
+    case "step":
+      return `step-${group.stepIndex}`;
+    case "file":
+      return `file-${index}`;
+    default:
+      return group.tool.toolCallId;
+  }
+}
+
+/**
+ * The default answer body: each grouped part in order, with a run of
+ * consecutive tool calls folded into one combined row.
+ */
+export function MessageAnswerParts(
+  { parts, ...opts }: RenderPartOptions & { parts: PartGroup[] },
+): React.ReactElement {
+  return (
+    <>
+      {combineToolRuns(parts, opts.stepCount).map((item) =>
+        item.type === "tools"
+          ? <ToolGroup key={`tools-${item.tools[0]!.toolCallId}`} tools={item.tools} />
+          : (
+            <React.Fragment key={groupKey(item.group, item.index)}>
+              {renderAnswerPart(item.group, opts)}
+            </React.Fragment>
+          )
+      )}
+    </>
+  );
 }
 
 /**

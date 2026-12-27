@@ -9,19 +9,19 @@ import {
   startProductionServer,
   type StartProductionServerOptions,
 } from "veryfront/server";
-import type { RuntimeAdapter } from "veryfront/platform";
+import type { RuntimeAdapter } from "veryfront/internal/platform";
 import {
   ensureBuiltinContentProcessor,
   prefetchBuiltinContentProcessor,
 } from "./ensure-content-processor.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import {
   clearReleaseAssetManifestCache,
   parseReleaseAssetManifest,
   registerManifestFetcherForRelease,
-} from "veryfront/release-assets";
+} from "veryfront/internal/release-assets";
 import { LOCAL_RELEASE_ASSET_MANIFEST_PATH } from "veryfront/build";
-import type { HostedHttpComposition } from "veryfront/server/http-host";
+import type { HostedHttpComposition } from "veryfront/internal/server/http-host";
 
 export interface StartCliProxyModeServerOptions {
   port: number;
@@ -140,7 +140,7 @@ export interface StartCliProductionServerOptions {
 }
 
 type HostedHttpHostModule = Pick<
-  typeof import("veryfront/server/http-host"),
+  typeof import("veryfront/internal/server/http-host"),
   "createHostedHttpComposition" | "readHostedHttpCompositionConfig"
 >;
 
@@ -163,7 +163,7 @@ async function composeHostedHttp(
     throw new TypeError("VERYFRONT_HOSTED_HTTP_ISOLATION requires PROXY_MODE=1");
   }
   const host =
-    await (dependencies.loadHostedHttp ?? (() => import("veryfront/server/http-host")))();
+    await (dependencies.loadHostedHttp ?? (() => import("veryfront/internal/server/http-host")))();
   const config = host.readHostedHttpCompositionConfig();
   if (!config) throw new TypeError("VERYFRONT_HOSTED_HTTP_ISOLATION changed during startup");
   return await host.createHostedHttpComposition(config);

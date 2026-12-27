@@ -5,6 +5,7 @@ import { dirname, fromFileUrl } from "#veryfront/compat/path";
 import { validateHTTPImports } from "./http-validator.ts";
 import {
   __setSourceCapabilityParserLoaderForTests,
+  type ImportMetaLocator,
   resolveStaticRouteMethods,
   resolveStaticRouteOptionsCapability,
   rewriteImportMetaLocations,
@@ -287,6 +288,51 @@ describe("rewriteImportMetaLocations", () => {
       `const text = "import metadata";`,
       "the conservative prefilter must leave parser-confirmed inert text unchanged",
     );
+  });
+
+  it("rewrites at the sites its locator reports and refuses a range outside the source", async () => {
+    const moduleUrl = "file:///project/lib/helper.ts";
+    const source = `const url = import.meta.url;`;
+    const rewrite = (locate: ImportMetaLocator) =>
+      rewriteImportMetaLocations(
+        source,
+        moduleUrl,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        locate,
+      );
+    const start = source.indexOf("import");
+    const end = source.indexOf(";");
+
+    assertEquals(
+      await rewrite(() =>
+        Promise.resolve({ sites: [{ kind: "url", start, end }], unsupported: false })
+      ),
+      `const url = ${JSON.stringify(moduleUrl)};`,
+    );
+    assertEquals(await rewrite(() => Promise.resolve(null)), null);
+    assertEquals(
+      await rewrite(() => Promise.resolve({ sites: [], unsupported: true })),
+      null,
+    );
+    for (
+      const range of [
+        { start, end: source.length + 1 },
+        { start: -1, end },
+        { start: end, end: start },
+        { start: 1.5, end },
+      ]
+    ) {
+      assertEquals(
+        await rewrite(() =>
+          Promise.resolve({ sites: [{ kind: "url", ...range }], unsupported: false })
+        ),
+        null,
+        `range ${range.start}..${range.end} must be refused`,
+      );
+    }
   });
 
   it("preserves import.meta dirname and filename for the declaring module", async () => {

@@ -18,7 +18,7 @@ import { createDeployProject, type DeployProject } from "../../shared/deployment
 import type { DeploymentRoutingConvergence } from "../../shared/deployment/control-plane.ts";
 import { stripAnsi } from "../../ui/ansi.ts";
 import { setVerboseMode } from "../../utils/index.ts";
-import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "veryfront/release-assets";
+import { RELEASE_ASSET_MANIFEST_SCHEMA_VERSION } from "veryfront/internal/release-assets";
 import { MISSING_API_CREDENTIAL_MESSAGE } from "../../shared/config.ts";
 
 /**

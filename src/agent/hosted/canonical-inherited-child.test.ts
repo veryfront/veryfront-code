@@ -1,4 +1,6 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { getRemoteIntegrationToolDiscovery } from "#veryfront/integrations/remote-tools.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { assert, assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
@@ -465,6 +467,9 @@ for (
           }, {
             headers: {
               ...renewedAuthorityHeaders(String(heartbeatCount)),
+              ...(eventPadding
+                ? { "X-Veryfront-Run-Helper-Token": `helper-${heartbeatCount}` }
+                : {}),
               "X-Veryfront-Run-Event-Token": `child-event-${heartbeatCount}${eventPadding}`,
             },
           }));
@@ -492,6 +497,7 @@ for (
             "Cache-Control": "no-store",
             "X-Veryfront-Inference-Token": "child-inference",
             "X-Veryfront-Run-Invocation-Token": "child-invocation",
+            "X-Veryfront-Run-Helper-Token": "child-helper",
             "X-Veryfront-Run-Terminal-Token": token("child", childId),
             "X-Veryfront-Run-Event-Token": "child-event",
             "X-Veryfront-Run-Renewal-Token": "child-renewal",
@@ -519,17 +525,30 @@ for (
     })!;
     const getInvocation = hostedInheritedInvocationCredentialReader(run)!;
     assertEquals(getInvocation(), "child-invocation");
+    const helpers: Array<string | null> = [];
+    const discover = () =>
+      withMockHostTransport((input, init) => {
+        helpers.push(new Request(input, init).headers.get("authorization"));
+        return Promise.resolve(Response.json({ tools: [] }));
+      }, () =>
+        getRemoteIntegrationToolDiscovery({ authToken: getInvocation(), projectSlug: "sample" }));
     const result = withHostedInheritedLease(run, async () => {
+      await discover();
       await twiceRenewed.promise;
       await mirror.appendEvents([{ type: "TEXT_MESSAGE_CONTENT", delta: "late" }]);
       await mirror.flush();
       await hostedBoundRunStatus(run, run.runId)!();
+      await discover();
       return "completed";
     });
 
     await time.tickAsync(40);
     await time.tickAsync(60);
     assertEquals(await result, "completed");
+    assertEquals(helpers, [
+      "Bearer child-helper",
+      eventPadding ? "Bearer helper-2" : "Bearer child-invocation-2",
+    ]);
     assertEquals(getInvocation(), "child-invocation-2");
     assertEquals(heartbeatAuthorization, ["Bearer child-renewal", "Bearer child-renewal-1"]);
     assertEquals(eventAuthorization, [
@@ -607,15 +626,31 @@ it("keeps current authority when a legacy heartbeat does not acknowledge credent
   assertEquals(statusAuthorization, ["Bearer child-invocation"]);
 });
 
-for (
-  const invalidRotation of [
-    "partial-v2",
-    "partial-without-ack",
-    "unknown-version",
-    "oversized-events",
-    "oversized-invocation",
-  ] as const
-) {
+const bindingMismatch = "authority binding mismatch";
+const missingAck = "acknowledgement mismatch";
+const invalidRotations: Array<[string, Record<string, string>, string]> = [
+  ["partial-v2", {
+    "Cache-Control": "no-store",
+    "X-Veryfront-Run-Credential-Rotation": "v2",
+    "X-Veryfront-Run-Invocation-Token": "partial",
+  }, bindingMismatch],
+  ["partial-without-ack", { "X-Veryfront-Run-Invocation-Token": "partial" }, missingAck],
+  ["helper-without-ack", { "X-Veryfront-Run-Helper-Token": "partial" }, missingAck],
+  ["unknown-version", { "X-Veryfront-Run-Credential-Rotation": "v3" }, missingAck],
+  ["oversized-events", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Event-Token": "x".repeat(32769),
+  }, bindingMismatch],
+  ["oversized-invocation", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Invocation-Token": "x".repeat(16385),
+  }, bindingMismatch],
+  ["oversized-helper", {
+    ...renewedAuthorityHeaders("oversized"),
+    "X-Veryfront-Run-Helper-Token": "x".repeat(16385),
+  }, "helper token is invalid"],
+];
+for (const [invalidRotation, headers, expectedError] of invalidRotations) {
   it(`fails closed for ${invalidRotation} heartbeat credential rotation`, async () => {
     using time = new FakeTime();
     const request = {
@@ -632,25 +667,7 @@ for (
             run_id: childId,
             expires_at: new Date(Date.now() + 120).toISOString(),
           }, {
-            headers:
-              invalidRotation === "oversized-events" || invalidRotation === "oversized-invocation"
-                ? {
-                  ...renewedAuthorityHeaders("oversized"),
-                  [
-                    invalidRotation === "oversized-events"
-                      ? "X-Veryfront-Run-Event-Token"
-                      : "X-Veryfront-Run-Invocation-Token"
-                  ]: "x".repeat(invalidRotation === "oversized-events" ? 32769 : 16385),
-                }
-                : invalidRotation === "partial-v2"
-                ? {
-                  "Cache-Control": "no-store",
-                  "X-Veryfront-Run-Credential-Rotation": "v2",
-                  "X-Veryfront-Run-Invocation-Token": "partial",
-                }
-                : invalidRotation === "partial-without-ack"
-                ? { "X-Veryfront-Run-Invocation-Token": "partial" }
-                : { "X-Veryfront-Run-Credential-Rotation": "v3" },
+            headers,
           }));
         }
         return Promise.resolve(Response.json({
@@ -684,16 +701,110 @@ for (
     const rejected = assertRejects(
       () => withHostedInheritedLease(run, () => new Promise<void>(() => {})),
       Error,
-      invalidRotation === "partial-v2" || invalidRotation === "oversized-events" ||
-        invalidRotation === "oversized-invocation"
-        ? "authority binding mismatch"
-        : "acknowledgement mismatch",
+      expectedError,
     );
 
     await time.tickAsync(40);
     await rejected;
   });
 }
+
+async function admitLocalChild() {
+  const parent = {
+    projectId: parentId,
+    authToken: "parent-invocation",
+    durableRootRun: { runId: "parent" },
+  } as ParsedHostedChatRequest;
+  registerHostedTerminalCredential(parent, token("parent", parentId));
+  const finalizations: Record<string, unknown>[] = [];
+  const appended: string[] = [];
+  let cursor = 0;
+  const transport: typeof fetch = async (input, init) => {
+    const req = new Request(input, init);
+    if (req.url.endsWith("/finalize")) {
+      const finalBody = await req.json();
+      finalizations.push(finalBody);
+      return Response.json({ id: childId, status: finalBody.status });
+    }
+    if (req.url.includes("/events")) {
+      const body = await req.json();
+      for (const event of body.events) appended.push(event.type);
+      cursor += body.events.length;
+      return Response.json({
+        run_id: childId,
+        appended_count: body.events.length,
+        latest_event_id: cursor,
+        latest_external_event_sequence: cursor,
+      });
+    }
+    return Response.json({
+      id: childId,
+      conversation_id: parentId,
+      output_message_id: childId,
+      status: "running",
+    }, {
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Veryfront-Run-Lease-Expires-At": new Date(Date.now() + 60_000).toISOString(),
+        "X-Veryfront-Inference-Token": "child-inference",
+        "X-Veryfront-Run-Invocation-Token": "child-invocation",
+        "X-Veryfront-Run-Terminal-Token": token("child", childId),
+        "X-Veryfront-Run-Renewal-Token": "child-renewal",
+        "X-Veryfront-Run-Event-Token": "child-event",
+        "X-Veryfront-Run-Event-Sequence": "0",
+        "X-Veryfront-Run-External-Event-Sequence": "0",
+      },
+    });
+  };
+  const admit = hostedInheritedRunAdmitter(parent, {
+    apiUrl: "https://api.example.test",
+    fetch: transport,
+  })!;
+  const child = await admit("structured", "prompt")({
+    authToken: "",
+    apiUrl: "https://api.example.test",
+    parentRunId: "parent",
+    projectId: parentId,
+    agentId: "agent",
+  });
+  return {
+    child,
+    transport: { projectId: parentId, apiUrl: "https://api.example.test", fetch: transport },
+    appended,
+    finalizations,
+  };
+}
+
+it("finalizes an inherited stream error once without appending a lifecycle event", async () => {
+  const { runInheritedLocalAgent } = await import("../composition/inherited-local-agent.ts");
+  const { child, transport, appended, finalizations } = await admitLocalChild();
+  const result = await runInheritedLocalAgent(child, transport, async (_signal, onEvent) => {
+    await onEvent?.({ type: "text-delta", id: "text", delta: "partial" });
+    await onEvent?.({ type: "error", error: "Research unavailable" });
+    return { success: false, error: "Research unavailable", executionTime: 0 };
+  });
+  assertEquals(result.success, false);
+  assertEquals(appended, ["TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END"]);
+  assertEquals(finalizations, [{
+    status: "failed",
+    error: { code: "WORKFLOW_AGENT_STEP_FAILED", message: "Research unavailable" },
+  }]);
+});
+
+it("does not commit success after an inherited stream reports a terminal error", async () => {
+  const { runInheritedLocalAgent } = await import("../composition/inherited-local-agent.ts");
+  const { child, transport, appended, finalizations } = await admitLocalChild();
+  const result = await runInheritedLocalAgent(child, transport, async (_signal, onEvent) => {
+    await onEvent?.({ type: "error", error: "Research unavailable" });
+    return { success: true, output: "partial", executionTime: 0 };
+  });
+  assertEquals(result.success, false);
+  assertEquals(appended, []);
+  assertEquals(finalizations, [{
+    status: "failed",
+    error: { code: "WORKFLOW_AGENT_STEP_FAILED", message: "Research unavailable" },
+  }]);
+});
 
 it("persists structured child text even when provider deltas already match it", async () => {
   const { runInheritedLocalAgent } = await import("../composition/inherited-local-agent.ts");
@@ -703,65 +814,8 @@ it("persists structured child text even when provider deltas already match it", 
       ['{"count":"1"}', { count: 1, enabled: true }],
     ] as const
   ) {
-    const parent = {
-      projectId: parentId,
-      authToken: "parent-invocation",
-      durableRootRun: { runId: "parent" },
-    } as ParsedHostedChatRequest;
-    registerHostedTerminalCredential(parent, token("parent", parentId));
-    let finalBody: Record<string, unknown> | undefined;
-    let cursor = 0;
-    const transport: typeof fetch = async (input, init) => {
-      const req = new Request(input, init);
-      if (req.url.endsWith("/finalize")) {
-        finalBody = await req.json();
-        return Response.json({ id: childId, status: "completed" });
-      }
-      if (req.url.includes("/events")) {
-        const body = await req.json();
-        cursor += body.events.length;
-        return Response.json({
-          run_id: childId,
-          appended_count: body.events.length,
-          latest_event_id: cursor,
-          latest_external_event_sequence: cursor,
-        });
-      }
-      return Response.json({
-        id: childId,
-        conversation_id: parentId,
-        output_message_id: childId,
-        status: "running",
-      }, {
-        headers: {
-          "Cache-Control": "no-store",
-          "X-Veryfront-Run-Lease-Expires-At": new Date(Date.now() + 60_000).toISOString(),
-          "X-Veryfront-Inference-Token": "child-inference",
-          "X-Veryfront-Run-Invocation-Token": "child-invocation",
-          "X-Veryfront-Run-Terminal-Token": token("child", childId),
-          "X-Veryfront-Run-Renewal-Token": "child-renewal",
-          "X-Veryfront-Run-Event-Token": "child-event",
-          "X-Veryfront-Run-Event-Sequence": "0",
-          "X-Veryfront-Run-External-Event-Sequence": "0",
-        },
-      });
-    };
-    const admit = hostedInheritedRunAdmitter(parent, {
-      apiUrl: "https://api.example.test",
-      fetch: transport,
-    })!;
-    const child = await admit("structured", "prompt")({
-      authToken: "",
-      apiUrl: "https://api.example.test",
-      parentRunId: "parent",
-      projectId: parentId,
-      agentId: "agent",
-    });
-    const result = await runInheritedLocalAgent(child, {
-      projectId: parentId,
-      apiUrl: "https://api.example.test",
-      fetch: transport,
-    }, async (_signal, onEvent) => {
+    const { child, transport, finalizations } = await admitLocalChild();
+    const result = await runInheritedLocalAgent(child, transport, async (_signal, onEvent) => {
       await onEvent?.({ type: "text-delta", id: "text", delta: text });
       return {
         success: true,
@@ -770,6 +824,7 @@ it("persists structured child text even when provider deltas already match it", 
       };
     });
     assertEquals(result.success, true, result.error);
+    const [finalBody] = finalizations;
     assertEquals(finalBody?.final_text, text);
     assertEquals(finalBody?.output, data);
     const replay = await runInheritedLocalAgent(
@@ -780,7 +835,7 @@ it("persists structured child text even when provider deltas already match it", 
           output: { text: finalBody?.final_text, data: finalBody?.output },
         },
       },
-      { projectId: parentId, apiUrl: "https://api.example.test", fetch: transport },
+      transport,
       () => {
         throw new Error("Stored replay must not execute the child");
       },

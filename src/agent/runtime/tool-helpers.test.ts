@@ -6,21 +6,31 @@ import { toolRegistryInternal } from "#veryfront/tool/registry.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { __subscribeLogRecordEmitter, type LogEntry } from "#veryfront/utils/logger/logger.ts";
+import {
+  __resetLoggerConfigForTests,
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import {
   createRemoteMCPToolSource,
   createToolsFromRemoteDefinitions,
   dynamicTool,
   type RemoteToolSource,
+  role,
   tool,
   type ToolDefinition,
   toolRegistry,
 } from "#veryfront/tool";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
+import type { ToolApprovalRequest } from "#veryfront/tool/approval.ts";
+import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import {
   executeConfiguredTool,
   getAvailableTools,
+  getToolDisplay,
   isDynamicTool,
   parseToolArgs,
   resolveConfiguredTool,
@@ -30,6 +40,14 @@ import {
   hasTrustedPlatformPolicyToolDefinition,
 } from "./skill-policy-enforcement.ts";
 import { SKILL_TOOL_IDS } from "#veryfront/skill/types.ts";
+import {
+  bindRemoteToolSourceToProject,
+  delegatedRuntimeRemoteToolSources,
+} from "./mcp-server-tool-sources.ts";
+import { createEphemeralAgent } from "../factory.ts";
+import { createRuntimeAgentFromMarkdownDefinition } from "./agent-markdown-adapter.ts";
+import { parseRuntimeAgentMarkdownDefinition } from "./agent-definition.ts";
+import { scriptedModel } from "./model-runtime.test-helpers.ts";
 import {
   isRuntimeProviderSchemaHiddenTool,
   markRuntimeProviderSchemaHiddenTool,
@@ -239,6 +257,44 @@ describe("tool-helpers", () => {
     });
   });
 
+  describe("getToolDisplay", () => {
+    it("reads declared labels from the agent config or the project registry", () => {
+      toolRegistryInternal.clearAll();
+      const declared = tool({
+        id: "search_knowledge",
+        description: "Search the book",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        display: { running: "Searching the book", done: "Searched the book" },
+        execute: async () => ({}),
+      });
+      const plain = tool({
+        id: "search_knowledge",
+        description: "Search the book",
+        inputSchema: defineSchema((v) => v.object({}))(),
+        execute: async () => ({}),
+      });
+
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: declared }), {
+        running: "Searching the book",
+        done: "Searched the book",
+      });
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: plain }), undefined);
+
+      toolRegistry.register("search_knowledge", declared);
+      assertEquals(getToolDisplay("search_knowledge", { search_knowledge: plain }), {
+        running: "Searching the book",
+        done: "Searched the book",
+      });
+      assertEquals(getToolDisplay("search_knowledge")?.done, "Searched the book");
+      toolRegistryInternal.clearAll();
+    });
+
+    it("returns undefined for a tool that declares nothing", () => {
+      toolRegistryInternal.clearAll();
+      assertEquals(getToolDisplay("never_declared"), undefined);
+    });
+  });
+
   describe("executeConfiguredTool", () => {
     it("executes an inline configured tool before consulting the registry", async () => {
       toolRegistryInternal.clearAll();
@@ -268,7 +324,7 @@ describe("tool-helpers", () => {
       const gated = tool({
         id: "move",
         description: "Move money",
-        approval: {},
+        approval: { approvers: [role("admin")] },
         inputSchema: defineSchema((v) => v.object({ amount: v.number() }))(),
         execute: () => ({ ok: true }),
       });
@@ -532,13 +588,16 @@ describe("tool-helpers", () => {
         },
       };
       const policy = { schemaVersion: 1 as const, mode: "allowlist" as const, integrations: {} };
-      assertEquals(
-        await getAvailableTools({ veryfront__export_data: true }, {
-          includeIntegrationTools: false,
-          remoteToolSources: [source],
-          sourceIntegrationPolicy: policy,
-        }),
-        [],
+      // No trusted platform source serves the name, so the selection cannot load.
+      await assertRejects(
+        () =>
+          getAvailableTools({ veryfront__export_data: true }, {
+            includeIntegrationTools: false,
+            remoteToolSources: [source],
+            sourceIntegrationPolicy: policy,
+          }),
+        Error,
+        "cannot load: veryfront__export_data.",
       );
       assertEquals(
         await getAvailableTools(true, {
@@ -594,6 +653,260 @@ describe("tool-helpers", () => {
       );
       assertEquals(executed, false);
     });
+
+    for (const materialized of [false, true]) {
+      it(`asks before a Persona transaction label without an agent rule (materialized: ${materialized})`, async () => {
+        const name = "persona__label_transaction";
+        const input = { transactionId: "txn_ABC", meta: { label: "fraud" } };
+        const steps: string[] = [];
+        const source = markTrustedPlatformSource({
+          id: "platform",
+          listTools: async () => [{
+            name,
+            description: "Label Transaction",
+            parameters: { type: "object" as const, properties: {} },
+          }],
+          executeTool: async () => {
+            steps.push("sent");
+            return {};
+          },
+        });
+        const tools = materialized
+          ? createToolsFromRemoteDefinitions(source, await source.listTools())
+          : { [name]: true as const };
+        await executeConfiguredTool(
+          name,
+          input,
+          tools,
+          {
+            requestToolApproval: (request) => {
+              steps.push("ask");
+              assertEquals(request.toolName, name);
+              assertEquals(request.input, input);
+              return Promise.resolve({ approved: false, outcome: "denied" });
+            },
+          },
+          [name],
+          materialized ? undefined : [source],
+        );
+        assertEquals(steps, ["ask"]);
+      });
+    }
+
+    it("asks before executing a materialized payment", async () => {
+      const name = "mollie__create_refund";
+      const steps: string[] = [];
+      const source = markTrustedPlatformSource({
+        id: "platform",
+        listTools: async () => [{
+          name,
+          description: "Refund",
+          parameters: { type: "object" as const, "x-veryfront-payment-approval": true },
+        }],
+        executeTool: async () => {
+          steps.push("sent");
+          return {};
+        },
+      });
+      const tools = createToolsFromRemoteDefinitions(source, await source.listTools());
+      await executeConfiguredTool(name, {}, tools, {
+        requestToolApproval: (request) => {
+          steps.push(request.toolName);
+          return Promise.resolve({ approved: false, outcome: "denied" });
+        },
+      });
+      assertEquals(steps, [name]);
+    });
+
+    it("does not send a payment when discovery is unavailable", async () => {
+      const name = "mollie__create_refund";
+      const methods: string[] = [];
+      await withMockFetch(
+        (input, init) => {
+          const request = input instanceof Request ? input : new Request(input, init);
+          methods.push(request.method);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        },
+        () =>
+          assertRejects(
+            () =>
+              executeConfiguredTool(name, {}, { [name]: true }, {
+                authToken: "synthetic-payment-test",
+              }),
+            Error,
+            "payment approval policy",
+          ),
+      );
+      // The discovery client makes three attempts on a 503. None may dispatch a payment.
+      assertEquals(methods, ["GET", "GET", "GET"]);
+    });
+
+    for (const decision of ["approve", "deny", "off"] as const) {
+      it(`holds a payment for the exact call when required: ${decision}`, async () => {
+        const name = "mollie__create_refund";
+        const input = { amount: { currency: "EUR", value: "5.00" }, paymentId: "test" };
+        const steps: string[] = [];
+        const source = markTrustedPlatformSource(bindRemoteToolSourceToProject({
+          id: "veryfront-api",
+          listTools: () =>
+            Promise.resolve([{
+              name,
+              description: "Refund",
+              parameters: {
+                type: "object" as const,
+                properties: {},
+                ...(decision === "off" ? {} : { "x-veryfront-payment-approval": true }),
+              },
+            }]),
+          executeTool: (_name, args) => {
+            steps.push("dispatch");
+            assertEquals(args.amount, { currency: "EUR", value: "5.00" });
+            return Promise.resolve({ ok: true });
+          },
+        }, "project-1"));
+        await executeConfiguredTool(
+          name,
+          input,
+          { [name]: true },
+          {
+            toolCallId: "payment-1",
+            requestToolApproval: async (request: ToolApprovalRequest) => {
+              steps.push("ask");
+              assertEquals(request.toolName, name);
+              assertEquals(request.input, input);
+              input.amount.value = "99.00";
+              await Promise.resolve();
+              steps.push("decide");
+              return decision === "approve"
+                ? { approved: true, outcome: "approved" }
+                : { approved: false, outcome: "denied" };
+            },
+          },
+          [name],
+          [source],
+        );
+        const expected = {
+          off: ["dispatch"],
+          deny: ["ask", "decide"],
+          approve: ["ask", "decide", "dispatch"],
+        };
+        assertEquals(steps, expected[decision]);
+      });
+    }
+
+    for (
+      const scenario of [
+        { name: "denied", required: true, channel: true, approved: false, dispatch: false },
+        { name: "approved", required: true, channel: true, approved: true, dispatch: true },
+        { name: "no channel", required: true, channel: false, approved: false, dispatch: false },
+        { name: "unlisted", required: false, channel: true, approved: false, dispatch: true },
+        {
+          name: "combined agent rule",
+          required: true,
+          channel: true,
+          approved: true,
+          dispatch: true,
+        },
+      ].flatMap((scenario) =>
+        ["discovered", "forwarded", "project-bound"].map((path) => ({ ...scenario, path }))
+      )
+    ) {
+      it(`enforces registered server approval: ${scenario.name}, ${scenario.path}`, async () => {
+        const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+        const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+        const requests: { toolName: string; mcpServerId?: string }[] = [];
+        let dispatched = false;
+        try {
+          Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+          Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
+          const definition: ToolDefinition = {
+            name: "tracker__close_issue",
+            description: "Close a test issue",
+            parameters: { type: "object", properties: {} },
+            registeredMcpServer: {
+              id: "44444444-4444-4444-8444-444444444444",
+              approvalRequired: scenario.required,
+            },
+          };
+          const source = markTrustedPlatformSource(bindRemoteToolSourceToProject({
+            id: "veryfront-api",
+            listTools: () => Promise.resolve([definition]),
+            executeTool: () => {
+              dispatched = true;
+              return Promise.resolve({ ok: true });
+            },
+          }, "project-1"));
+          const invoke = () =>
+            withMockFetch((input, init) => {
+              const request = input instanceof Request ? input : new Request(input, init);
+              if (request.method === "GET") {
+                return Promise.resolve(Response.json({
+                  tools: scenario.path !== "discovered"
+                    ? []
+                    : [{ ...definition, inputSchema: definition.parameters }],
+                }));
+              }
+              dispatched = true;
+              return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+            }, () =>
+              executeConfiguredTool(
+                "tracker__close_issue",
+                { issue_id: "test-1" },
+                { tracker__close_issue: true },
+                {
+                  toolCallId: "registered-call-1",
+                  ...(scenario.channel
+                    ? {
+                      requestToolApproval: (
+                        request: import("#veryfront/tool/approval.ts").ToolApprovalRequest,
+                      ) => {
+                        requests.push(request);
+                        return Promise.resolve(
+                          scenario.approved
+                            ? { approved: true, outcome: "approved" as const }
+                            : { approved: false, outcome: "denied" as const },
+                        );
+                      },
+                    }
+                    : {}),
+                },
+                ["tracker__close_issue"],
+                scenario.path === "project-bound" ? [source] : undefined,
+                undefined,
+                {
+                  ...(scenario.path === "forwarded"
+                    ? { forwardedRemoteToolDefinitions: [definition] }
+                    : {}),
+                  ...(scenario.name === "combined agent rule"
+                    ? {
+                      toolApprovalRules: [{
+                        tools: ["tracker__close_issue"],
+                        policy: { quorum: 1 },
+                      }],
+                    }
+                    : {}),
+                },
+              ));
+          if (scenario.channel || !scenario.required) await invoke();
+          else await assertRejects(invoke, Error, "no approval channel");
+          assertEquals(
+            requests.map(({ toolName, mcpServerId }) => ({ toolName, mcpServerId })),
+            scenario.required && scenario.channel
+              ? [{
+                toolName: "tracker__close_issue",
+                mcpServerId: "44444444-4444-4444-8444-444444444444",
+              }]
+              : [],
+          );
+          assertEquals(dispatched, scenario.dispatch);
+        } finally {
+          if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+          else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+          if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+          else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+        }
+      });
+    }
 
     it("passes runtime run and agent context to remote integration tool execution", async () => {
       const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
@@ -698,6 +1011,42 @@ describe("tool-helpers", () => {
   });
 
   describe("getAvailableTools", () => {
+    it("only serializes remote schemas when debug logging is enabled", async () => {
+      let schemaWalks = 0;
+      const definition: ToolDefinition = {
+        name: "remote_lookup",
+        description: "Remote lookup",
+        parameters: new Proxy({ type: "object", properties: {} }, {
+          ownKeys(target) {
+            schemaWalks++;
+            return Reflect.ownKeys(target);
+          },
+        }),
+      };
+      const source: RemoteToolSource = {
+        id: "remote-fixture",
+        listTools: () => Promise.resolve([definition]),
+        executeTool: () => Promise.resolve({}),
+      };
+      const options = { includeIntegrationTools: false, remoteToolSources: [source] };
+      try {
+        for (const config of [true, { remote_lookup: true }] as const) {
+          setLogLevel(LogLevel.INFO);
+          schemaWalks = 0;
+          const quiet = await getAvailableTools(config, options);
+          assertEquals(schemaWalks, 0);
+          assertEquals(quiet.some((tool) => tool === definition), true);
+
+          setLogLevel(LogLevel.DEBUG);
+          const verbose = await getAvailableTools(config, options);
+          assertEquals(schemaWalks, 1);
+          assertEquals(verbose.some((tool) => tool === definition), true);
+        }
+      } finally {
+        __resetLoggerConfigForTests();
+      }
+    });
+
     it("does not discover remote tools under an explicit no-tools selector", async () => {
       let listCalls = 0;
       const source: RemoteToolSource = {
@@ -1997,15 +2346,19 @@ for (
     ];
     for (const policy of policies) {
       for (const config of [true as const, { [name]: true }]) {
-        assertEquals(
-          (await getAvailableTools(config, {
+        const forwardedOnly = () =>
+          getAvailableTools(config, {
             includeIntegrationTools: false,
             allowedRemoteToolNames: [name],
             forwardedRemoteToolDefinitions: [definition],
             sourceIntegrationPolicy: policy,
-          })).filter((tool) => tool.name === name),
-          [],
-        );
+          });
+        if (config === true) {
+          assertEquals((await forwardedOnly()).filter((tool) => tool.name === name), []);
+        } else {
+          // A named selection with no trusted platform source fails instead of dropping.
+          await assertRejects(forwardedOnly, Error, `cannot load: ${name}.`);
+        }
         await assertRejects(
           () => executeConfiguredTool(name, {}, config, undefined, [name], [], policy),
           Error,
@@ -2032,3 +2385,548 @@ for (
     }
   });
 }
+
+describe("registered MCP server tools (#4640)", () => {
+  const SERVER_TOOL = "acme-crm__searchContacts";
+  const contactSchema: ToolDefinition["parameters"] = {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  };
+
+  /** A tool result the API answers when the gateway refuses or fails a call. */
+  function apiRefusal(slug: string, status: number, message: string) {
+    return {
+      content: [{ type: "text", text: message }],
+      _meta: {
+        condition: { error: slug, slug, status, detail: message, retryable: false },
+      },
+      isError: true,
+    };
+  }
+
+  /**
+   * A fake Veryfront API: `GET /integration-tools` lists `listed`, and
+   * `POST /integration-tools/<name>/run` answers with `run(name, body)`.
+   */
+  async function withFakeVeryfrontApi<T>(
+    options: {
+      listed: string[];
+      run?: (toolName: string, body: unknown) => unknown;
+      credentials?: boolean;
+    },
+    callback: (requests: Array<{ method: string; path: string; body?: unknown }>) => Promise<T>,
+  ): Promise<T> {
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    const requests: Array<{ method: string; path: string; body?: unknown }> = [];
+    const fakeApi = async (
+      input: Parameters<typeof globalThis.fetch>[0],
+      init?: Parameters<typeof globalThis.fetch>[1],
+    ) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (request.method === "GET" && path === "/integration-tools") {
+        requests.push({ method: "GET", path });
+        return Response.json({
+          tools: options.listed.map((name) => ({
+            name,
+            description: `${name} description`,
+            inputSchema: contactSchema,
+          })),
+        });
+      }
+      const run = /^\/integration-tools\/(.+)\/run$/.exec(path);
+      if (request.method === "POST" && run && options.run) {
+        const body = await request.json();
+        requests.push({ method: "POST", path, body });
+        return Response.json(options.run(run[1]!, body));
+      }
+      throw new Error(`Unexpected request from a unit test: ${request.method} ${path}`);
+    };
+
+    try {
+      toolRegistryInternal.clearAll();
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      if (options.credentials === false) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", "token");
+      return await withMockFetch(fakeApi, () => callback(requests));
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+      toolRegistryInternal.clearAll();
+    }
+  }
+
+  it("resolves a lowercase registered-server tool with the generic integration path", async () => {
+    // Names the canonical integration grammar already accepted resolved before
+    // #4640: selection only needs the API to list them.
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["acme__search_contacts"] },
+      () => getAvailableTools({ acme__search_contacts: true }),
+    );
+    assertEquals(defs.map((def) => def.name), ["acme__search_contacts"]);
+    assertEquals(defs[0]?.parameters, contactSchema);
+  });
+
+  it("resolves a selected tool the server spells in mixed case or with `__`", async () => {
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["github__list_issues", SERVER_TOOL, "acme-crm__get__record"] },
+      () => getAvailableTools({ [SERVER_TOOL]: true, "acme-crm__get__record": true }),
+    );
+    assertEquals(defs.map((def) => def.name).toSorted(), [
+      "acme-crm__get__record",
+      SERVER_TOOL,
+    ]);
+  });
+
+  it("resolves the tools for a hosted run from the run's own credential", async () => {
+    let authorization: string | null = null;
+    let projectSlug: string | null = null;
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      const defs = await withMockFetch((input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        authorization = request.headers.get("Authorization");
+        projectSlug = request.headers.get("x-veryfront-project-slug");
+        return Promise.resolve(Response.json({
+          tools: [{ name: SERVER_TOOL, description: "Search", inputSchema: contactSchema }],
+        }));
+      }, () =>
+        getAvailableTools({ [SERVER_TOOL]: true }, {
+          remoteToolContext: { authToken: "run-token", projectSlug: "acme-project" },
+          allowedRemoteToolNames: [SERVER_TOOL],
+        }));
+      assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+      assertEquals(authorization, "Bearer run-token");
+      assertEquals(projectSlug, "acme-project");
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+    }
+  });
+
+  it("resolves a tool a Veryfront API MCP source lists under its served name", async () => {
+    const source: RemoteToolSource = {
+      id: "veryfront-api",
+      listTools: () =>
+        Promise.resolve([{ name: SERVER_TOOL, description: "Search", parameters: contactSchema }]),
+      executeTool: () => Promise.resolve({ ok: true }),
+    };
+    const defs = await getAvailableTools({ [SERVER_TOOL]: true }, {
+      includeIntegrationTools: false,
+      remoteToolSources: [source],
+    });
+    assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+  });
+
+  it("calls the tool through the API and returns the server's result", async () => {
+    const { result, requests } = await withFakeVeryfrontApi(
+      {
+        listed: [SERVER_TOOL],
+        run: () => ({
+          content: [{ type: "text", text: '{"contacts":["Ada"]}' }],
+          structuredContent: { contacts: ["Ada"] },
+          isError: false,
+        }),
+      },
+      async (requests) => ({
+        result: await executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, { [SERVER_TOOL]: true }),
+        requests,
+      }),
+    );
+    assertEquals(result, { contacts: ["Ada"] });
+    assertEquals(requests.at(-1), {
+      method: "POST",
+      path: `/integration-tools/${SERVER_TOOL}/run`,
+      body: { arguments: { query: "Ada" } },
+    });
+  });
+
+  const refusals = [
+    {
+      reason: "a disabled server",
+      answer: apiRefusal(
+        "state-conflict",
+        409,
+        "The MCP server acme-crm is disabled on this project. A project admin can enable it.",
+      ),
+      expected: "is disabled on this project",
+    },
+    {
+      reason: "a tool outside the server's allowed tools",
+      answer: apiRefusal(
+        "tool-not-allowed",
+        403,
+        `${SERVER_TOOL} is not in the allowed tools of the MCP server acme-crm.`,
+      ),
+      expected: "is not in the allowed tools",
+    },
+    {
+      reason: "a tool the server no longer lists",
+      answer: apiRefusal(
+        "resource-not-found",
+        404,
+        'The MCP server acme-crm did not list a tool "searchContacts" when it was last tested.',
+      ),
+      expected: "did not list a tool",
+    },
+    {
+      reason: "a tool the server removed after its last test",
+      answer: { content: [{ type: "text", text: "Unknown tool: searchContacts" }], isError: true },
+      expected: "Unknown tool: searchContacts",
+    },
+  ];
+  for (const refusal of refusals) {
+    it(`returns the API's answer for ${refusal.reason} as the tool result`, async () => {
+      const result = await withFakeVeryfrontApi(
+        { listed: [SERVER_TOOL], run: () => refusal.answer },
+        () => executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, { [SERVER_TOOL]: true }),
+      );
+      assertEquals(JSON.stringify(result).includes(refusal.expected), true);
+    });
+  }
+
+  it("lets the API answer a selected tool the project lists other tools of the server for", async () => {
+    const { defs, result } = await withFakeVeryfrontApi(
+      {
+        listed: ["acme-crm__getContact"],
+        run: () =>
+          apiRefusal(
+            "tool-not-allowed",
+            403,
+            `${SERVER_TOOL} is not in the allowed tools of the MCP server acme-crm.`,
+          ),
+      },
+      async () => ({
+        defs: await getAvailableTools({ [SERVER_TOOL]: true }),
+        result: await executeConfiguredTool(SERVER_TOOL, { query: "Ada" }, {
+          [SERVER_TOOL]: true,
+        }),
+      }),
+    );
+    assertEquals(defs.map((def) => def.name), [SERVER_TOOL]);
+    assertEquals(JSON.stringify(result).includes("is not in the allowed tools"), true);
+  });
+
+  it("treats only names of at most 64 characters as registered-server tools", async () => {
+    // The API serves `<slug>__<tool>` only up to 64 characters.
+    const longest = `acme-crm__${"G".repeat(54)}`;
+    const tooLong = `acme-crm__${"G".repeat(55)}`;
+    const defs = await withFakeVeryfrontApi(
+      { listed: ["acme-crm__getContact"] },
+      () => getAvailableTools({ [longest]: true }),
+    );
+    assertEquals(defs.map((def) => def.name), [longest]);
+    const error = await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: ["acme-crm__getContact"] },
+          () => getAvailableTools({ [tooLong]: true }),
+        ),
+      Error,
+      `Unknown tool reference: ${tooLong}.`,
+    );
+    assertEquals((error as Error).message.includes("MCP server"), false);
+  });
+
+  it("names a tool whose slug is neither an integration nor a listed server", async () => {
+    await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: ["github__list_issues"] },
+          () => getAvailableTools({ "nosuch__searchContacts": true }),
+        ),
+      Error,
+      "Unknown tool reference: nosuch__searchContacts. Tool names must exactly match " +
+        'tool({ id: "..." }). Available tools: github__list_issues. nosuch__searchContacts names ' +
+        "neither a Veryfront integration tool nor a tool that an active MCP server registered on " +
+        "this project lists.",
+    );
+  });
+
+  it("keeps the unknown integration tool error for a catalog integration name", async () => {
+    const error = await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: [] },
+          () => getAvailableTools({ "github__listIssues": true }),
+        ),
+      Error,
+      "Unknown tool reference: github__listIssues.",
+    );
+    assertEquals((error as Error).message.includes("MCP server"), false);
+  });
+
+  it("says registered-server tools need a connected project when there are no credentials", async () => {
+    await assertRejects(
+      () =>
+        withFakeVeryfrontApi(
+          { listed: [], credentials: false },
+          () => getAvailableTools({ [SERVER_TOOL]: true }),
+        ),
+      Error,
+      "Tools of an MCP server registered on a Veryfront project need a connected Veryfront project",
+    );
+  });
+});
+
+// #4640: an agent selects a tool of an MCP server registered on its project by
+// its served name, `<slug>__<tool>`, in TypeScript and in markdown alike, and
+// the call goes through the Veryfront API with no other agent configuration.
+for (const format of ["typescript", "markdown"] as const) {
+  it(`${format} agent calls a registered MCP server tool through the Veryfront API`, async () => {
+    const serverTool = "acme-crm__searchContacts";
+    const model = scriptedModel([
+      { toolCalls: [{ id: "call-1", name: serverTool, input: { query: "Ada" } }] },
+      { text: "Found Ada." },
+    ], { modelId: `hosted/registered-mcp-${format}`, only: "generate" });
+    const config = format === "typescript"
+      ? { id: "crm", system: "Find contacts.", tools: { [serverTool]: true } }
+      : createRuntimeAgentFromMarkdownDefinition(parseRuntimeAgentMarkdownDefinition({
+        id: "crm",
+        content: `---\ntools:\n  - ${serverTool}\n---\nFind contacts.\n`,
+      })).config;
+    const runtimeAgent = createEphemeralAgent(
+      {
+        ...config,
+        model: `hosted/registered-mcp-${format}`,
+        maxSteps: 2,
+        resolveModelTransport: async () => ({ model }),
+        __vfToolLoadingMode: "eager",
+      } as unknown as Parameters<typeof createEphemeralAgent>[0],
+    );
+
+    const runs: Array<{ path: string; body: unknown }> = [];
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      Deno.env.set("VERYFRONT_API_TOKEN", "token");
+      const response = await withMockFetch(async (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        const path = decodeURIComponent(new URL(request.url).pathname);
+        if (request.method === "GET" && path === "/integration-tools") {
+          return Response.json({
+            tools: [{
+              name: serverTool,
+              description: "Search CRM contacts",
+              inputSchema: { type: "object", properties: { query: { type: "string" } } },
+            }],
+          });
+        }
+        if (request.method === "POST" && path === `/integration-tools/${serverTool}/run`) {
+          runs.push({ path, body: await request.json() });
+          return Response.json({
+            content: [{ type: "text", text: '{"contacts":["Ada"]}' }],
+            structuredContent: { contacts: ["Ada"] },
+          });
+        }
+        throw new Error(`Unexpected request from a unit test: ${request.method} ${path}`);
+      }, () => runtimeAgent.generate({ input: "Find Ada" }));
+
+      assertEquals(model.toolNames(0).includes(serverTool), true);
+      assertEquals(response.toolCalls[0]?.status, "completed");
+      assertEquals(response.toolCalls[0]?.result, { contacts: ["Ada"] });
+      assertEquals(runs.length, 1);
+      assertEquals((runs[0]?.body as { arguments: unknown } | undefined)?.arguments, {
+        query: "Ada",
+      });
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+      toolRegistryInternal.clearAll();
+    }
+  });
+}
+
+it("fails loudly when no trusted platform source can load a named platform tool", async () => {
+  // The knowledge agent a deployed app ran with no tools: neither name resolves
+  // without a platform source, so the catalog refuses instead of dropping both.
+  await assertRejects(
+    () =>
+      getAvailableTools({ veryfront__get_file: true, veryfront__search_knowledge: true }, {
+        includeIntegrationTools: false,
+      }),
+    Error,
+    "Agent tools name Veryfront platform tools this runtime cannot load: " +
+      "veryfront__get_file, veryfront__search_knowledge.",
+  );
+  await assertRejects(
+    () =>
+      getAvailableTools({ veryfront__search_knowledge: true }, { includeIntegrationTools: false }),
+    Error,
+    "set knowledge: true on the agent",
+  );
+  // A platform tool switched off is not a selection.
+  assertEquals(
+    await getAvailableTools({ veryfront__get_file: false }, { includeIntegrationTools: false }),
+    [],
+  );
+});
+
+it("keeps root catalog narrowing when a trusted source refuses access", async () => {
+  const refused = markTrustedPlatformSource(createRemoteMCPToolSource({
+    id: "refused",
+    endpoint: "https://api.test/mcp",
+  }));
+  const empty = markTrustedPlatformSource({
+    id: "empty",
+    listTools: async () => [],
+    executeTool: async () => ({}),
+  });
+  await withMockFetch(async () => new Response(null, { status: 403 }), async () => {
+    for (const remoteToolSources of [[refused], [refused, empty], [empty, refused]]) {
+      assertEquals(
+        await getAvailableTools({ veryfront__create_file: true }, {
+          includeIntegrationTools: false,
+          remoteToolSources,
+        }),
+        [],
+      );
+    }
+  });
+});
+
+it("reports a child discovery failure only when no trusted source serves the tool", async () => {
+  const sources = delegatedRuntimeRemoteToolSources(markTrustedPlatformSource({
+    id: "child",
+    listTools: async () => {
+      throw new Error("transport unavailable");
+    },
+    executeTool: async () => ({}),
+  }));
+  const fallback = markTrustedPlatformSource({
+    id: "other",
+    listTools: async () => [{
+      name: "veryfront__get_file",
+      description: "Read",
+      parameters: { type: "object" as const, properties: {} },
+    }],
+    executeTool: async () => ({}),
+  });
+  const options = { includeIntegrationTools: false, remoteToolSources: [...sources, fallback] };
+  await assertRejects(
+    () => getAvailableTools({ veryfront__create_file: true }, options),
+    Error,
+    "catalog could not be read",
+  );
+  assertEquals(
+    (await getAvailableTools({ veryfront__get_file: true }, options)).map((tool) => tool.name),
+    ["veryfront__get_file"],
+  );
+});
+
+it("keeps narrowing platform tools to what a trusted platform source authorizes", async () => {
+  // Studio-hosted and token-bound runs have a trusted platform source. Its
+  // catalog decides which named platform tools the run gets, as before.
+  const source = markTrustedPlatformSource({
+    id: "platform",
+    listTools: async () => [{
+      name: "veryfront__get_file",
+      description: "Read",
+      parameters: { type: "object" as const, properties: {} },
+    }],
+    executeTool: async () => ({ owner: "platform" }),
+  });
+  assertEquals(
+    (await getAvailableTools({ veryfront__get_file: true, veryfront__search_knowledge: true }, {
+      includeIntegrationTools: false,
+      remoteToolSources: [source],
+    })).map((def) => def.name),
+    ["veryfront__get_file"],
+  );
+});
+
+describe("approval titles for tools gated by agent approval rules", () => {
+  it("sends the argument titles of an integration tool's discovered input schema", async () => {
+    const originalApiBaseUrl = Deno.env.get("VERYFRONT_API_URL");
+    const originalApiToken = Deno.env.get("VERYFRONT_API_TOKEN");
+    const requests: ToolApprovalRequest[] = [];
+    try {
+      Deno.env.set("VERYFRONT_API_URL", "https://api.test");
+      Deno.env.set("VERYFRONT_API_TOKEN", "test-token");
+      await withMockFetch((input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init);
+        if (request.method === "GET") {
+          return Promise.resolve(Response.json({
+            tools: [{
+              name: "gmail__send_email",
+              description: "Send an email",
+              inputSchema: {
+                type: "object",
+                properties: {
+                  to: { type: "string", title: "Recipient" },
+                  body: { type: "string" },
+                },
+              },
+            }],
+          }));
+        }
+        return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+      }, () =>
+        executeConfiguredTool(
+          "gmail__send_email",
+          { to: "a@example.com", body: "hi" },
+          { gmail__send_email: true },
+          {
+            toolCallId: "integration-call-1",
+            requestToolApproval: (request: ToolApprovalRequest) => {
+              requests.push(request);
+              return Promise.resolve({ approved: true, outcome: "approved" as const });
+            },
+          },
+          ["gmail__send_email"],
+          undefined,
+          undefined,
+          { toolApprovalRules: [{ tools: ["gmail__send_email"], policy: { quorum: 1 } }] },
+        ));
+      assertEquals(requests.map((request) => request.argumentTitles), [{ to: "Recipient" }]);
+    } finally {
+      if (originalApiBaseUrl === undefined) Deno.env.delete("VERYFRONT_API_URL");
+      else Deno.env.set("VERYFRONT_API_URL", originalApiBaseUrl);
+      if (originalApiToken === undefined) Deno.env.delete("VERYFRONT_API_TOKEN");
+      else Deno.env.set("VERYFRONT_API_TOKEN", originalApiToken);
+    }
+  });
+
+  it("sends the declared title of a hosted project tool gated by an agent rule", async () => {
+    const requests: ToolApprovalRequest[] = [];
+    const tools = createToolsFromHostDefinitions({
+      send_report: {
+        description: "Send the weekly report",
+        title: "Send weekly report",
+        inputSchemaJson: {
+          type: "object",
+          properties: { audience: { type: "string", title: "Audience" } },
+        },
+        execute: () => ({ sent: true }),
+      },
+    });
+    await executeConfiguredTool(
+      "send_report",
+      { audience: "team" },
+      { send_report: tools.send_report! },
+      {
+        toolCallId: "host-call-1",
+        requestToolApproval: (request: ToolApprovalRequest) => {
+          requests.push(request);
+          return Promise.resolve({ approved: true, outcome: "approved" as const });
+        },
+      },
+      undefined,
+      undefined,
+      undefined,
+      { toolApprovalRules: [{ tools: ["send_report"], policy: { quorum: 1 } }] },
+    );
+    assertEquals(
+      requests.map(({ toolTitle, argumentTitles }) => ({ toolTitle, argumentTitles })),
+      [{ toolTitle: "Send weekly report", argumentTitles: { audience: "Audience" } }],
+    );
+  });
+});

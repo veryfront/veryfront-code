@@ -144,10 +144,37 @@ describe("MDXCacheAdapter", () => {
         description: "Custom Description",
       };
 
-      await adapter.setCachedBundle(testContent, testBundle, "test.mdx");
+      await adapter.setCachedBundle(testContent, testBundle, "test.mdx", frontmatter);
       const cached = await adapter.getCachedBundle(testContent, frontmatter);
 
       expect(cached?.frontmatter).toEqual(frontmatter);
+    });
+
+    it("keeps bundles compiled with different seeded frontmatter apart", async () => {
+      await adapter.setCachedBundle(
+        testContent,
+        createBundle({ compiledCode: "compiled:A" }),
+        "test.mdx",
+        { title: "A" },
+      );
+      await adapter.setCachedBundle(
+        testContent,
+        createBundle({ compiledCode: "compiled:B" }),
+        "test.mdx",
+        { title: "B" },
+      );
+
+      expect((await adapter.getCachedBundle(testContent, { title: "A" }))?.compiledCode)
+        .toBe("compiled:A");
+      expect((await adapter.getCachedBundle(testContent, { title: "B" }))?.compiledCode)
+        .toBe("compiled:B");
+      expect(await adapter.getCachedBundle(testContent)).toBeUndefined();
+      expect(await adapter.getCachedBundle(testContent, { title: "C" })).toBeUndefined();
+    });
+
+    it("treats missing and empty seeded frontmatter as the same entry", async () => {
+      await adapter.setCachedBundle(testContent, testBundle, "test.mdx");
+      expect(await adapter.getCachedBundle(testContent, {})).toBeDefined();
     });
 
     it("should handle cache miss with frontmatter", async () => {
@@ -279,6 +306,16 @@ describe("MDXCacheAdapter", () => {
       await adapter.invalidateBundle(testContent);
 
       expect(await adapter.getCachedBundle(testContent)).toBeUndefined();
+    });
+
+    it("invalidates only the bundle for the given seeded frontmatter", async () => {
+      await adapter.setCachedBundle(testContent, testBundle, "test.mdx", { title: "A" });
+      await adapter.setCachedBundle(testContent, testBundle, "test.mdx", { title: "B" });
+
+      await adapter.invalidateBundle(testContent, { title: "A" });
+
+      expect(await adapter.getCachedBundle(testContent, { title: "A" })).toBeUndefined();
+      expect(await adapter.getCachedBundle(testContent, { title: "B" })).toBeDefined();
     });
 
     it("should invalidate all bundles for a source file", async () => {
@@ -442,7 +479,7 @@ describe("MDXCacheAdapter", () => {
       await adapter.setCachedBundle(content, bundle, "/path/to/test.mdx");
 
       const hash = await adapter.computeHash(content);
-      const cacheKey = `mdx:v2:development:${hash}`;
+      const cacheKey = `mdx:v3:development:${hash}`;
       const metadata = await manifestStore.getBundleMetadata(cacheKey);
 
       expect(metadata).toBeDefined();

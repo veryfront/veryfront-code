@@ -3,6 +3,8 @@ import type { DAGInternalExecutionResult } from "./types.ts";
 
 export interface ChildGraphExecutionOptions {
   maxConcurrency?: number;
+  /** Iteration identity supplied by the loop strategy, never inferred from run ids. */
+  iteration?: number;
   /** Persisted private-loop snapshot captured before root wait reconciliation. */
   resumeWaitBoundaryNodeStates?: Readonly<Record<string, NodeState>>;
 }

@@ -64,11 +64,16 @@ export function hasDenoPermissionFlag(args: readonly string[]): boolean {
 }
 
 /**
- * Live inference providers no test process may reach. Lanes that record
- * against live services on purpose (test:record, test:tool-search-live,
- * test:local-inference) do not run through the suite runner and stay exempt.
+ * Live inference providers and Veryfront APIs no test process may reach. Lanes
+ * that record against live services on purpose (test:record,
+ * test:tool-search-live, test:local-inference) do not run through the suite
+ * runner and stay exempt. Without a base URL the framework falls back to
+ * production's API, so a test with a fixture token (vf_test) would otherwise
+ * call it and leave failed API key audits there.
  */
 export const PROVIDER_EGRESS_HOSTS: readonly string[] = Object.freeze([
+  "api.veryfront.com",
+  "api.veryfront.org",
   "api.openai.com",
   "api.anthropic.com",
   "generativelanguage.googleapis.com",
@@ -133,6 +138,19 @@ const GIT_REPOSITORY_ENV_KEYS: readonly string[] = Object.freeze([
   "GIT_WORK_TREE",
 ]);
 
+// Test hygiene: tests run against loopback servers with no outside proxy. The
+// egress guard refuses requests that a matching NO_PROXY would send around its
+// proxy, so an inherited NO_PROXY=localhost fails its tests; dropping NO_PROXY
+// alone would then send loopback traffic to an inherited HTTP(S)_PROXY.
+// Tradeoff: the test process cannot download modules through a proxy, so in a
+// proxy-only shell cache dependencies first (`deno install`).
+const PROXY_ENV_KEYS: readonly string[] = Object.freeze([
+  "ALL_PROXY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+]);
+
 export function buildTestProcessEnv(
   parentEnv: Readonly<Record<string, string>>,
   overrides: Readonly<Record<string, string>> = {},
@@ -143,6 +161,7 @@ export function buildTestProcessEnv(
   const scrubbed = new Set<string>([
     ...PROVIDER_ENV_KEYS,
     ...GIT_REPOSITORY_ENV_KEYS,
+    ...PROXY_ENV_KEYS,
   ]);
   for (const key of Object.keys(env)) {
     const normalizedKey = key.toUpperCase();
@@ -210,6 +229,7 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "cli/commands/up/command.test.ts",
   "cli/router.test.ts",
   "tests/integration/adapters/shell-adapter.test.ts",
+  "tests/integration/cli/commands/init-remote-template.test.ts",
   "tests/integration/cli/commands/unlinked-project.test.ts",
   "tests/integration/cli/integration/error-context.test.ts",
   "tests/integration/cli/integration/exit-after-output.test.ts",
@@ -221,6 +241,20 @@ const PROCESS_ISOLATED_TEST_FILES = new Set([
   "tests/integration/cli/studio-config.integration.test.ts",
   "tests/integration/cli/mcp/standalone-auth-scaffold.test.ts",
   "tests/integration/integrations/generation-precondition.test.ts",
+  // The worker pool charges process RSS growth to active requests, including allocations by peers.
+  // These drive the real pool and hold a worker busy for seconds, so a peer's allocation in
+  // that window is attributed to the worker and breaches its 512 MiB budget.
+  "tests/integration/rendering/isolated-error-pages.test.ts",
+  "tests/integration/rendering/isolated-page-packages.test.ts",
+  "tests/integration/rendering/isolated-page-render.test.ts",
+  "tests/integration/rendering/pipeline-worker-isolation.test.ts",
+  "tests/integration/security/isolated-admitted-agent-api-route.test.ts",
+  "tests/integration/security/isolated-agent-api-route.test.ts",
+  "tests/integration/security/isolated-agent-tools.test.ts",
+  "tests/integration/security/isolated-streaming-api-route.test.ts",
+  "tests/integration/security/isolated-eval-runs.test.ts",
+  "tests/integration/security/isolated-task-runs.test.ts",
+  "tests/integration/security/project-work.test.ts",
   "tests/integration/semantic-unit-boundary/cli/scaffold/missing-parent-race.test.ts",
   "tests/integration/semantic-unit-boundary/cli/shared/project-api-url.test.ts",
 ]);
@@ -243,6 +277,16 @@ export function partitionDenoSuiteFiles(
       parallel = [];
       batches.push([file]);
     } else {
+      // Coverage shards can mix the cwd lock probes with ordinary tests. Only
+      // the probes may share a process while they change the working directory.
+      if (
+        parallel.length > 0 &&
+        UNIT_CWD_EXCLUSION_FILES.includes(parallel[0]!) !==
+          UNIT_CWD_EXCLUSION_FILES.includes(file)
+      ) {
+        batches.push(parallel);
+        parallel = [];
+      }
       parallel.push(file);
       if (parallel.length === maxFilesPerProcess) {
         batches.push(parallel);

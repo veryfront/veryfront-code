@@ -1,6 +1,7 @@
 /**
  * Schema category barrel — SchemaValidator contract and inference helpers.
  *
+ * @beta
  * @module extensions/schema
  */
 

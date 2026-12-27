@@ -145,10 +145,10 @@ describe("cicd coverage workflow", () => {
     assertStringIncludes(workflow, "coverage:");
     assertStringIncludes(workflow, "name: coverage gate");
     assertStringIncludes(workflow, "needs: [coverage-shards, tested-run]");
-    // Main reuse skips the gate; only cancelled merge-group runs stop the heavy collector.
+    // Main reuse skips the gate; cancelled PR and merge-group runs stop the heavy collector.
     assertStringIncludes(
       workflow,
-      "if: ${{ always() && (github.event_name != 'merge_group' || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+      "if: ${{ always() && ((github.event_name != 'merge_group' && github.event_name != 'pull_request') || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
     );
     assertEquals(
       jobTimeoutMinutes(workflow, "coverage"),
@@ -255,7 +255,7 @@ describe("cicd coverage workflow", () => {
 
   it("keeps every Deno unit coverage path loopback-only", async () => {
     const providerDenyNet =
-      "--deny-net=api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
+      "--deny-net=api.veryfront.com,api.veryfront.org,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,api.mistral.ai,api.groq.com,api.deepseek.com,openrouter.ai,mcp.context7.com";
     const loopbackAllowNet = "--allow-net=127.0.0.1,localhost,0.0.0.0,[::1],[::]";
 
     // Integration lanes retain the provider deny-list. Unit coverage imports

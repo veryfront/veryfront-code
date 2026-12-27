@@ -7,6 +7,7 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parse } from "#std/yaml/parse";
+import { checkMinimumStarterPage } from "../../../scripts/test/npm-install-smoke.ts";
 import { inlinePublicPoolJobs } from "../../../scripts/ci/public-pool-jobs.ts";
 import {
   type InstalledCredentialProbe,
@@ -82,6 +83,43 @@ async function runArtifactGate(
 }
 
 describe("canonical npm artifact workflow", () => {
+  it("reports a clean server exit before the starter answered", async () => {
+    const server = {
+      exitCode: () => 0,
+      log: () => "Veryfront",
+    };
+    const error = await assertRejects(
+      () => checkMinimumStarterPage(server, "http://localhost/", "bun 1.3.3 dev"),
+      Error,
+      "bun 1.3.3 dev",
+    );
+    assert(error instanceof Error && "devLog" in error);
+    assertStringIncludes(error.message, "HTTP unavailable");
+    assertStringIncludes(error.message, "exit code 0");
+    assertEquals(error.devLog, "Veryfront");
+  });
+
+  it("reports the runtime, mode and server log when a starter request times out", async () => {
+    const server = { exitCode: () => undefined, log: () => "render started" };
+    const error = await assertRejects(
+      () =>
+        checkMinimumStarterPage(
+          server,
+          "http://localhost/",
+          "deno dev",
+          () =>
+            Promise.reject(
+              new DOMException("render timed out", "TimeoutError"),
+            ),
+        ),
+      Error,
+      "deno dev",
+    );
+    assert(error instanceof Error && "devLog" in error);
+    assertStringIncludes(error.message, "render timed out");
+    assertEquals(error.devLog, "render started");
+  });
+
   it("builds once and uploads SHA-addressed package and runtime artifacts", async () => {
     const jobs = await readJobs();
     const producer = asRecord(
@@ -105,6 +143,11 @@ describe("canonical npm artifact workflow", () => {
       ),
       "The producer must create the package-version and SHA-256 manifest",
     );
+    const publicApi = steps.find((step) => step.run === "deno task public-api:check");
+    assert(publicApi, "The producer must refuse unapproved breaks to stable exports");
+    assertStringIncludes(String(publicApi.if), "github.event_name == 'pull_request'");
+    assertStringIncludes(String(publicApi.if), "github.event_name == 'merge_group'");
+    assertEquals(publicApi["continue-on-error"], undefined);
     const upload = steps.find((step) =>
       String(step.uses).startsWith("actions/upload-artifact@") &&
       asRecord(step.with, "artifact upload inputs").name ===
@@ -372,7 +415,7 @@ describe("canonical npm artifact workflow", () => {
     assertEquals(node.name, "tests (node shard ${{ matrix.shard }}/4)");
     assertEquals(
       strategy["fail-fast"],
-      "${{ github.event_name == 'merge_group' }}",
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
     );
     assertEquals(matrix.shard, [1, 2, 3, 4]);
     assert(
@@ -392,11 +435,17 @@ describe("canonical npm artifact workflow", () => {
 
   it("publishes the tested artifact for both prerelease and stable releases", async () => {
     const jobs = await readJobs();
-    for (const jobName of ["prerelease", "release"] as const) {
+    // npm-rc-publication follows prerelease, which waits for the release gate.
+    const admission = asRecord(jobs.prerelease, "prerelease job");
+    assert(
+      Array.isArray(admission.needs) && admission.needs.includes("quality-gate-release"),
+      "prerelease must wait for the canonical npm artifact through the release gate",
+    );
+    for (const jobName of ["npm-rc-publication", "release"] as const) {
       const job = asRecord(jobs[jobName], `${jobName} job`);
       assert(
         Array.isArray(job.needs) &&
-          job.needs.includes("quality-gate-release") &&
+          job.needs.includes(jobName === "release" ? "quality-gate-release" : "prerelease") &&
           job.needs.includes("tested-run"),
         `${jobName} must wait for the canonical npm artifact through the release gate`,
       );
@@ -422,7 +471,7 @@ describe("canonical npm artifact workflow", () => {
       );
       const publish = namedStep(
         job,
-        jobName === "prerelease"
+        jobName === "npm-rc-publication"
           ? "Check earlier RC publications"
           : "Publish tested stable npm artifact",
       );

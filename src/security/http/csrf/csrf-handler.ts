@@ -105,7 +105,8 @@ function isExcludedCsrfPath(csrfConfig: CsrfSetting, pathname: string): boolean 
 /**
  * Framework-owned mutations that only exist while `veryfront dev` is running.
  *
- * The development client logger and the `/_dev` dashboard API are served by the
+ * The development client logger, the local chat's tool approval decisions and the
+ * `/_dev` dashboard API are served by the
  * framework, not by project code, and neither holds a `__Host-vf_csrf` cookie:
  * the logger is an inline script that fires before any user interaction, and
  * the dashboard authenticates with its own port-scoped session token. Gating
@@ -118,6 +119,8 @@ function isExcludedCsrfPath(csrfConfig: CsrfSetting, pathname: string): boolean 
  */
 function isFrameworkLocalControlSurface(method: string, pathname: string): boolean {
   if (method === "POST" && pathname === INTERNAL_ENDPOINTS.CLIENT_LOG) return true;
+  // The local chat's Approve and Deny buttons.
+  if (method === "POST" && pathname.startsWith(INTERNAL_ENDPOINTS.DEV_TOOL_APPROVALS)) return true;
   return pathname.startsWith(DEV_DASHBOARD_API_PREFIX);
 }
 

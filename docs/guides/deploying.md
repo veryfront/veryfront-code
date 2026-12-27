@@ -46,6 +46,20 @@ Before uploading source, verify that `build.outDir` contains the browser assets
 and that server-executed API routes, agents, workflows, and tasks remain in the
 project source.
 
+## Validate tools before release
+
+A Cloud release validates discovered TypeScript tools and their local helper
+imports before publishing assets. A missing import or invalid module syntax
+fails the export. The failure message names the file to fix. If it reports an
+`internal build error`, the check itself failed rather than your source: retry
+the release. Tool sources remain private and do not enter the browser assets.
+
+This check follows your configured tool discovery paths and directory agents'
+colocated tools. Files such as `search.test.ts` inside a tool discovery directory
+are included, just as they are at runtime. Keep test files outside those roots
+unless the release must validate them. Computed dynamic imports and external
+packages still resolve at runtime.
+
 ## Keep release browser artifacts together
 
 Each production build writes a content-addressed hydration runtime beside the
@@ -60,15 +74,6 @@ redirect its hashed URL to newer bytes. A release that is missing its single
 versioned runtime fails rendering instead of falling back to a potentially
 incompatible runtime.
 
-Veryfront's required browser regression job exercises the current server
-against an aged release artifact set. The build contract test also verifies
-that every promoted artifact set contains exactly one discoverable versioned
-hydration runtime, so an incompatible pairing blocks promotion in CI.
-
-This policy follows a legacy-router hydration incident and the immediate
-compatibility fix in
-[veryfront-code PR #3124](https://github.com/veryfront/veryfront-code/pull/3124).
-
 ## Push a preview
 
 Preview requests use one source generation for configuration and rendering. If
@@ -82,9 +87,12 @@ npx veryfront@latest push
 ```
 
 Push creates or links the Cloud project, uploads the current source, and prints
-the preview URL. It stores project identity in ignored
+the preview URL. It stores this machine's link in ignored
 `.veryfront/project.json` and the source digest in
-`.veryfront/push-receipt.json`. It does not write `veryfront.json`.
+`.veryfront/push-receipt.json`. It also writes `projectSlug` and `apiUrl` to
+`veryfront.json`. Commit `veryfront.json` so teammates reuse the project after
+cloning. Push keeps the file's other fields, including a legacy `apiToken`, and
+only warns about it: remove any `apiToken` before you commit.
 
 Push preserves remote-only files by default. Preview an exact mirror before
 removing them:
@@ -109,10 +117,22 @@ Deploy uses the last verified Push receipt, confirms the release source digest,
 and prints the environment URL. If the receipt is missing, Deploy first runs a
 quiet Push.
 
+After a push, Preview can add `veryfront.dependencies.lock` when it resolves
+dependencies. If the lockfile is the only addition, Merge moves the receipt
+to the target branch and keeps the original digest. Deploy still checks
+the dependency pins because they determine which versions the environment
+serves. If Deploy names the new lockfile, review the pins. Run
+`veryfront push --branch <branch>` for the release branch to record them,
+then deploy again.
+
 By default, Deploy waits up to ten minutes for the release's browser assets to
 be ready. A timeout does not establish build failure. Check the existing
 release's build state before you run Deploy again, because another Deploy
 creates a new release.
+
+Use the exact environment name, including case. If multiple environments share
+that name, `veryfront deploy` and connected `veryfront dev` report the number of
+matches and stop. Rename duplicates before you retry.
 
 For a named nonproduction environment:
 
@@ -139,18 +159,19 @@ Project references use this precedence:
 
 1. `VERYFRONT_PROJECT_SLUG` or environment configuration.
 2. `veryfront.config.ts`.
-3. Legacy `veryfront.json`.
+3. `veryfront.json`.
 4. Tenant or project ID environment references.
 5. The ignored `.veryfront/project.json` link.
 
-Keep `.veryfront/project.json` ignored unless the project intentionally uses
-committed configuration.
+Commit `veryfront.json` once it holds no `apiToken`. Keep
+`.veryfront/project.json` ignored: it is this machine's link.
 
 ## Check environment access
 
 Veryfront Cloud environments are protected by default. Open a protected URL in
-a browser signed in as a project member. To make an environment public, enable
-**Public Environment** in Veryfront Studio.
+a browser signed in as a project member. To make an environment public, select
+**Anyone with the link** under **Who can use it** on the environment in
+Veryfront Studio, then confirm **Make public**.
 
 See [Cloud environment access](./cloud-environment-access.md) for sign-in
 redirects, non-browser clients, API-token behavior, and public access.

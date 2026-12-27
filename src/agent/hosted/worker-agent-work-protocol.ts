@@ -1,0 +1,156 @@
+/**
+ * JSON protocol between the server's agent loop and the agent handler of a
+ * project worker.
+ *
+ * The server runs the agent loop, model calls, approvals and persistence. The
+ * worker evaluates one project module per request: it describes the agents and
+ * tools the module exports, runs one tool call, or resolves a system prompt
+ * function.
+ *
+ * @module agent/hosted/worker-agent-work-protocol
+ */
+
+import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
+import { defineSchema, getJsonValueSchema } from "#veryfront/schemas/index.ts";
+import { getExecutorProjectCallContextSchema } from "./executor-project-context.ts";
+
+/** Host service that receives the data events a tool publishes while it runs. */
+export const AGENT_TOOL_DATA_EVENT_SERVICE = "agent-tool-data-event";
+
+/** Host service that searches the knowledge of the run's project. */
+export const AGENT_KNOWLEDGE_SEARCH_SERVICE = "agent-knowledge-search";
+
+export const getWorkerKnowledgeSearchSchema = defineSchema((v) =>
+  v.object({
+    input: v.record(v.string(), getJsonValueSchema()),
+    config: v.object({
+      contentDir: v.string().max(4096).optional(),
+      scope: getJsonValueSchema().optional(),
+    }).strict(),
+  }).strict()
+);
+
+/** Host service that sends one sandbox API request with the run's credential. */
+export const AGENT_SANDBOX_REQUEST_SERVICE = "agent-sandbox-request";
+
+/** Host service that cancels a sandbox API request by its id. */
+export const AGENT_SANDBOX_CANCEL_SERVICE = "agent-sandbox-cancel";
+
+export const getWorkerSandboxRequestIdSchema = defineSchema((v) =>
+  v.object({ id: v.string().uuid() }).strict()
+);
+
+export const getWorkerSandboxRequestSchema = defineSchema((v) =>
+  v.object({
+    method: v.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    path: v.string().max(16_384),
+    body: v.string().optional(),
+  }).strict()
+);
+
+/** Host service that runs a platform operation the calling tool declares. */
+export const AGENT_TOOL_PLATFORM_CALL_SERVICE = "agent-tool-platform-call";
+
+export const getWorkerPlatformCallSchema = defineSchema((v) =>
+  v.object({
+    name: v.string().min(1).max(1024),
+    input: v.record(v.string(), getJsonValueSchema()),
+  }).strict()
+);
+
+const getNameSchema = defineSchema((v) => v.string().min(1).max(1024));
+
+/**
+ * What a tool learns about its call. It names the run and never carries a
+ * credential of it.
+ */
+export const getWorkerAgentToolContextSchema = defineSchema((v) => {
+  const text = () => v.string().max(1024);
+  return v.object({
+    agentId: text().optional(),
+    runId: text().optional(),
+    toolCallId: text().optional(),
+    projectId: text().optional(),
+    projectSlug: text().optional(),
+    userId: text().optional(),
+    productionMode: v.boolean().optional(),
+    releaseId: text().nullable().optional(),
+    branch: text().nullable().optional(),
+    environmentName: text().nullable().optional(),
+    progressToken: v.union([text(), v.number()]).optional(),
+    skill: getExecutorProjectCallContextSchema().optional(),
+  }).strict();
+});
+export type WorkerAgentToolContext = InferSchema<
+  ReturnType<typeof getWorkerAgentToolContextSchema>
+>;
+
+export const getWorkerAgentWorkInputSchema = defineSchema((v) =>
+  v.discriminatedUnion("op", [
+    v.object({ op: v.literal("describe-module") }).strict(),
+    v.object({ op: v.literal("resolve-system"), exportName: getNameSchema() }).strict(),
+    v.object({
+      op: v.literal("call-tool"),
+      /** The export that holds the tool: the tool itself, or the agent that defines it. */
+      exportName: getNameSchema(),
+      /** Name of the tool in its agent's `tools`, when an agent defines it. */
+      inlineName: getNameSchema().optional(),
+      input: getJsonValueSchema().optional(),
+      /** The server asked for the tool's own approval and this call was approved. */
+      approved: v.boolean(),
+      context: getWorkerAgentToolContextSchema(),
+    }).strict(),
+  ])
+);
+export type WorkerAgentWorkInput = InferSchema<ReturnType<typeof getWorkerAgentWorkInputSchema>>;
+
+const getToolDescriptionSchema = defineSchema((v) => {
+  const record = () => v.record(v.string(), getJsonValueSchema());
+  const names = () => v.array(getNameSchema()).max(1024);
+  return v.object({
+    /** Absent when the project gave no id and discovery names the tool. */
+    id: getNameSchema().optional(),
+    description: v.string(),
+    parameters: record(),
+    outputSchema: record().optional(),
+    discovery: record().optional(),
+    display: record().optional(),
+    mcp: record().optional(),
+    sensitiveArguments: names().optional(),
+    env: v.array(
+      v.object({ name: getNameSchema(), required: v.boolean(), secret: v.boolean() }).strict(),
+    ).max(1024).optional(),
+    delegatedPlatformTools: names().optional(),
+    /** The approval policy the tool declares. */
+    approval: record().optional(),
+    /** Settings of the tool that only work in the project's process. */
+    unsupported: names(),
+  }).strict();
+});
+export type WorkerAgentToolDescription = InferSchema<ReturnType<typeof getToolDescriptionSchema>>;
+
+export const getWorkerAgentModuleDescriptionSchema = defineSchema((v) => {
+  const exportNames = v.array(getNameSchema()).min(1).max(1024);
+  return v.object({
+    items: v.array(v.discriminatedUnion("kind", [
+      v.object({
+        kind: v.literal("tool"),
+        exportNames,
+        tool: getToolDescriptionSchema(),
+      }).strict(),
+      v.object({
+        kind: v.literal("agent"),
+        exportNames,
+        config: v.record(v.string(), getJsonValueSchema()),
+        /** The system prompt is a function; `resolve-system` runs it. */
+        systemFunction: v.boolean(),
+        /** Tools the agent defines in place. The others are in `config.tools`. */
+        inlineTools: v.record(v.string(), getToolDescriptionSchema()),
+        unsupported: v.array(getNameSchema()).max(1024),
+      }).strict(),
+    ])).max(4096),
+  }).strict();
+});
+export type WorkerAgentModuleDescription = InferSchema<
+  ReturnType<typeof getWorkerAgentModuleDescriptionSchema>
+>;

@@ -4,6 +4,8 @@ import { addons } from "storybook/internal/preview-api";
 import { GLOBALS_UPDATED, SET_GLOBALS } from "storybook/internal/core-events";
 import { DocsAutodocsPage } from "./docs/DocsPage";
 import { transformVeryfrontStorySource } from "./docs/transformStorySource";
+import { MarkdownRendererProvider } from "veryfront/markdown";
+import { MarkdownRenderer } from "../../templates/files/coding-agent/app/markdown-renderer.tsx";
 import "./preview.css";
 
 // Apply the selected colour mode to <html data-theme> — the attribute the chat
@@ -40,6 +42,14 @@ const withVeryfrontSurface: Decorator = (Story) => (
   </div>
 );
 
+// Every new project scaffolds this renderer, so chat answers in stories render
+// as they do in an app, not as plain Markdown source.
+const withMarkdownRenderer: Decorator = (Story) => (
+  <MarkdownRendererProvider renderer={MarkdownRenderer}>
+    <Story />
+  </MarkdownRendererProvider>
+);
+
 const preview: Preview = {
   globalTypes: {
     theme: {
@@ -54,7 +64,7 @@ const preview: Preview = {
       },
     },
   },
-  decorators: [withTheme, withVeryfrontSurface],
+  decorators: [withTheme, withVeryfrontSurface, withMarkdownRenderer],
   parameters: {
     actions: { argTypesRegex: "^on[A-Z].*" },
     backgrounds: { disable: true },
@@ -70,7 +80,13 @@ const preview: Preview = {
     },
     docs: {
       toc: false,
-      page: DocsAutodocsPage,
+      // Docs pages render examples directly and skip decorators, so the page
+      // carries the same Markdown renderer as the canvas.
+      page: () => (
+        <MarkdownRendererProvider renderer={MarkdownRenderer}>
+          <DocsAutodocsPage />
+        </MarkdownRendererProvider>
+      ),
       source: { transform: transformVeryfrontStorySource },
     },
     layout: "fullscreen",

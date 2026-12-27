@@ -1,6 +1,7 @@
 import "#veryfront/schemas/_test-setup.ts";
 import {
   assertEquals,
+  assertExists,
   assertInstanceOf,
   assertRejects,
   assertThrows,
@@ -1575,6 +1576,46 @@ describe("tool/remote-mcp", () => {
     assertEquals(canceled, true);
   });
 
+  it("accepts a call response body of exactly the limit, split inside a character", async () => {
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const envelope = (padding: string) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: "docs:tools:call:search_docs",
+        result: { content: [{ text: padding }] },
+      });
+    // "é" is two bytes and one code unit, so a text of exactly the limit has
+    // fewer code units than bytes: only the byte accounting can accept it.
+    const overhead = new TextEncoder().encode(envelope("é")).byteLength - 2;
+    const padding = "é" + "a".repeat(MAX_REMOTE_MCP_CALL_RESPONSE_BYTES - overhead - 2);
+    const serialized = envelope(padding);
+    const bytes = new TextEncoder().encode(serialized);
+    assertEquals(bytes.byteLength, MAX_REMOTE_MCP_CALL_RESPONSE_BYTES);
+
+    // Cut between the two bytes of "é" so the prefix read has to carry a
+    // partial character across chunks before it reaches the exact boundary.
+    const split =
+      new TextEncoder().encode(serialized.slice(0, serialized.indexOf("é"))).byteLength +
+      1;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, split));
+        controller.enqueue(bytes.subarray(split));
+        controller.close();
+      },
+    });
+
+    const result = await withMockFetch(
+      async () => new Response(body, { headers: { "Content-Type": "application/json" } }),
+      async () => await source.executeTool("search_docs", {}),
+    );
+
+    assertEquals(result, padding);
+  });
+
   it("rejects JSON-RPC responses with a mismatched protocol version or request id", async () => {
     const source = createRemoteMCPToolSource({
       id: "docs",
@@ -1671,6 +1712,113 @@ describe("tool/remote-mcp", () => {
     );
   });
 
+  it("accepts the MCP annotations title and ignores annotation keys it does not know", async () => {
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const calls: string[] = [];
+
+    const { tools, result } = await withMockFetch(
+      async (_input, init) => {
+        const body = JSON.parse(String(init?.body)) as { id: string; method: string };
+        calls.push(body.method);
+        if (body.method === "tools/call") {
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: '{"ok":true}' }] },
+          });
+        }
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            tools: [
+              {
+                name: "list_projects",
+                description: "List projects",
+                inputSchema: {},
+                annotations: { title: "List projects", readOnlyHint: true },
+              },
+              {
+                name: "create_draft",
+                description: "Create a draft",
+                title: "Gmail: Create draft",
+                inputSchema: {},
+                annotations: {
+                  title: "Create draft",
+                  destructiveHint: false,
+                  futureHint: { nested: ["value"] },
+                },
+              },
+            ],
+          },
+        });
+      },
+      async () => {
+        const tools = await source.listTools();
+        return { tools, result: await source.executeTool("list_projects", {}) };
+      },
+    );
+
+    assertEquals(
+      tools.map(({ name, title, annotations }) => ({ name, title, annotations })),
+      [
+        // The annotations title is the display name when the tool has no title of its own.
+        { name: "list_projects", title: "List projects", annotations: { readOnlyHint: true } },
+        {
+          name: "create_draft",
+          title: "Gmail: Create draft",
+          annotations: { destructiveHint: false },
+        },
+      ],
+    );
+    assertEquals(result, { ok: true });
+    assertEquals(calls.includes("tools/call"), true);
+  });
+
+  it("omits only the tool whose annotations are malformed", async () => {
+    const malformed: unknown[] = [
+      { readOnlyHint: "true" },
+      { title: "Search", destructiveHint: 1 },
+      { title: 7 },
+      { title: "" },
+      { title: "💥".repeat(257) },
+      ["readOnlyHint"],
+      "readOnlyHint",
+      null,
+    ];
+
+    for (const annotations of malformed) {
+      const source = createRemoteMCPToolSource({
+        id: "docs",
+        endpoint: "https://93.184.216.34",
+      });
+      const tools = await withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: {
+              tools: [
+                { name: "search_docs", description: "Search", inputSchema: {}, annotations },
+                {
+                  name: "read_doc",
+                  description: "Read",
+                  inputSchema: {},
+                  annotations: { title: "Read", readOnlyHint: true },
+                },
+              ],
+            },
+          }),
+        async () => await source.listTools(),
+      );
+
+      assertEquals(tools.map((tool) => tool.name), ["read_doc"]);
+    }
+  });
+
   it("enforces UTF-8 byte budgets for remote tool identity fields", async () => {
     const cases = [
       { name: "💥".repeat(33), description: "Tool", inputSchema: {} },
@@ -1706,7 +1854,7 @@ describe("tool/remote-mcp", () => {
       endpoint: "https://93.184.216.34",
     });
     const emptyValue: unknown[] = [];
-    const inputSchema = { enum: new Array(4_096).fill(emptyValue) };
+    const inputSchema = { enum: Array.from({ length: 4_096 }, () => emptyValue) };
 
     await assertRejects(
       () =>
@@ -1721,6 +1869,78 @@ describe("tool/remote-mcp", () => {
             }),
           async () => await source.listTools(),
         ),
+      Error,
+      "malformed input schema",
+    );
+  });
+
+  it("counts the schema root at depth zero and includes it in the node budget", async () => {
+    const nested = (depth: number) => {
+      let schema: Record<string, unknown> = {};
+      for (let index = 0; index < depth; index++) schema = { items: schema };
+      return schema;
+    };
+    const source = createRemoteMCPToolSource({
+      id: "docs",
+      endpoint: "https://93.184.216.34",
+    });
+    const list = (inputSchema: unknown, outputSchema: unknown) =>
+      withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: { tools: [{ name: "tool", description: "Tool", inputSchema, outputSchema }] },
+          }),
+        async () => await source.listTools(),
+      );
+
+    const wide = { enum: Array.from({ length: 4_094 }, () => 0) };
+    const over = { enum: Array.from({ length: 4_095 }, () => 0) };
+    const [accepted] = await list(nested(64), wide);
+    assertEquals(accepted?.parameters, nested(64));
+    assertEquals(accepted?.outputSchema, wide);
+    const [omitted] = await list(wide, nested(65));
+    assertEquals(omitted?.parameters, wide);
+    assertExists(omitted);
+    assertEquals(Object.hasOwn(omitted, "outputSchema"), false);
+    await assertRejects(() => list(nested(65), wide), Error, "malformed input schema");
+    await assertRejects(() => list(over, wide), Error, "malformed input schema");
+  });
+
+  it("keeps the remote schema byte ceiling exactly at its boundary", async () => {
+    // `{"description":"<padding>"}` is the padding plus 18 bytes of punctuation,
+    // so this pair sits either side of the 16 KiB serialized-schema ceiling.
+    const schemaOfSerializedBytes = (bytes: number) => ({
+      description: "a".repeat(bytes - 18),
+    });
+    const listTools = (inputSchema: Record<string, unknown>) => {
+      const source = createRemoteMCPToolSource({
+        id: "docs",
+        endpoint: "https://93.184.216.34",
+      });
+      return withMockFetch(
+        async () =>
+          Response.json({
+            jsonrpc: "2.0",
+            id: "docs:tools:list",
+            result: { tools: [{ name: "wide", description: "Tool", inputSchema }] },
+          }),
+        async () => await source.listTools(),
+      );
+    };
+
+    const accepted = await listTools(schemaOfSerializedBytes(16_384));
+    assertEquals(accepted.length, 1);
+    const [acceptedTool] = accepted;
+    assertExists(acceptedTool);
+    assertEquals(
+      new TextEncoder().encode(JSON.stringify(acceptedTool.parameters)).byteLength,
+      16_384,
+    );
+
+    await assertRejects(
+      () => listTools(schemaOfSerializedBytes(16_385)),
       Error,
       "malformed input schema",
     );

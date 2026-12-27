@@ -76,6 +76,16 @@
       ]
     },
     {
+      "type": "com.veryfront.delegation.unavailable",
+      "family": "Delegation",
+      "meaning": "Acting as the person was unavailable for the run.",
+      "profile": "stored",
+      "schema": "urn:veryfront:run-events:target:payloads:1#/$defs/DelegationUnavailable",
+      "envelopeRequired": [
+        "runid"
+      ]
+    },
+    {
       "type": "com.veryfront.child-run.reported",
       "family": "Child run",
       "meaning": "A child run's status was reported to a bound recipient run.",

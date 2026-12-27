@@ -21,6 +21,7 @@ import {
   requireHostPrivateApiHttps,
   resolveHostOwnedApiBaseUrl,
 } from "#veryfront/config/host-api-base.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
 import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
 import {
   assertCacheReadMaximumBytes,
@@ -336,7 +337,17 @@ export class ApiCacheBackend implements CacheBackend {
         // braces stay readable.
         const spanUrl = `${sanitizeUrlForSpan(cacheBaseUrl)}${operation}`;
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), this.timeoutMs);
+        const timing = operation === ENTRY_OPERATION || operation === READ_ENTRIES_OPERATION ||
+            operation === WRITE_ENTRIES_OPERATION
+          ? startRequestTiming(controller.signal, this.timeoutMs)
+          : undefined;
+        const timeoutId = setTimeout(() => {
+          const snapshot = timing?.snapshot();
+          controller.abort();
+          if (snapshot) {
+            logger.warn("Cache entry deadline reached", { method, operation, ...snapshot });
+          }
+        }, this.timeoutMs);
 
         try {
           const response = await withSpan(
@@ -412,6 +423,7 @@ export class ApiCacheBackend implements CacheBackend {
           if (truncated) {
             throw REQUEST_ERROR.create({
               detail: `Cache API response exceeded ${this.maxResponseBytes} bytes`,
+              context: { responseTooLarge: true },
             });
           }
           return JSON.parse(text) as T;
@@ -505,7 +517,11 @@ export class ApiCacheBackend implements CacheBackend {
         "POST",
         READ_ENTRIES_OPERATION,
         { keys: batch },
-        { onAuthority: options?.onAuthority, operation: READ_ENTRIES_OPERATION },
+        {
+          onAuthority: options?.onAuthority,
+          operation: READ_ENTRIES_OPERATION,
+          failOnError: options?.rejectOnBatchFailure === true,
+        },
       );
       if (Array.isArray(response?.data)) {
         for (const entry of response.data) {
@@ -513,6 +529,8 @@ export class ApiCacheBackend implements CacheBackend {
             hits.set(entry.key, entry.value);
           }
         }
+      } else if (options?.rejectOnBatchFailure) {
+        throw REQUEST_ERROR.create({ detail: "Batch cache read returned no entries" });
       } else {
         // Avoid multiplying an unavailable batch endpoint into per-key retries.
         logger.warn("Batch cache read failed; treating its keys as misses", {

@@ -68,6 +68,43 @@ describe("final model request budget", () => {
     return model;
   }
 
+  function pdf(uploadId: string, estimatedTokens?: number) {
+    return {
+      type: "file" as const,
+      mediaType: "application/pdf",
+      url: "https://files.example.test/" + uploadId + ".pdf",
+      filename: uploadId + ".pdf",
+      uploadId,
+      estimatedTokens,
+    };
+  }
+
+  for (const mode of ["generate", "stream"] as const) {
+    it(`sends a measured file over half the served context only as a reference in ${mode}`, async () => {
+      const model = servedModel(mode, 200_000);
+      const runtime = new AgentRuntime(`measured-${mode}`, {
+        model: model.modelId,
+        system: "Read the uploads",
+        maxSteps: 1,
+        skills: false,
+        tools: {},
+      }, { resolveModelRuntime: () => model });
+      const messages: Message[] = [{
+        id: "request",
+        role: "user",
+        parts: [pdf("boundary", 100_000), pdf("over", 100_001)],
+      }];
+      if (mode === "generate") await runtime.generate(messages);
+      else await new Response(await runtime.stream(messages)).text();
+      const prompt = JSON.stringify(model.calls[0]?.prompt);
+      assertEquals(prompt.match(/"type":"file"/g)?.length, 1);
+      assert(prompt.includes('"filename":"boundary.pdf"'));
+      assert(prompt.includes(String.raw`upload_id=\"over\"`));
+      assert(prompt.includes("content was omitted"));
+      assertEquals(messages[0]?.parts.length, 2);
+    });
+  }
+
   function historicalSkillReferences(): Message[] {
     const result = (id: string, toolName: string, value: unknown): Message[] => [{
       id: `call-${id}`,
@@ -654,6 +691,44 @@ describe("final model request budget", () => {
     assert(errorIndex >= 0);
     assertEquals(events[errorIndex]?.code, "AGENT_CONTEXT_WINDOW_EXCEEDED");
     assertEquals(model.callCount, 0);
+  });
+
+  it("gives a model the output table does not list its served output limit", async () => {
+    // veryfront-issue-inbox#5440: a served model missing from the static table
+    // (e.g. a new Claude 5 id) took the 4,096-token fallback and cut replies short.
+    __setVeryfrontCloudCatalogForTests({
+      models: [{
+        id: "new-model",
+        modelId: "acme/new-model",
+        provider: "acme",
+        surface: "openai",
+        aliases: [],
+        operations: ["chat-completions"],
+        capabilities: { limit: { output: 128_000 } },
+      }],
+    });
+    const model = scriptedModel([{ text: "acknowledged" }], {
+      modelId: "veryfront-cloud/acme/new-model",
+      only: "generate",
+    });
+    registerVeryfrontCloudModelFacts(model, () => ({
+      catalogScopeKey: "test-scope" as ReturnType<
+        typeof import("#veryfront/provider/veryfront-cloud/catalog-client.ts").veryfrontCloudCatalogScopeKey
+      >,
+      provider: "acme",
+      surface: "openai",
+      native: true,
+      transportPlan: { transport: "chat-completions", pinned: true },
+    }));
+    const runtime = new AgentRuntime("served-output-agent", {
+      model: model.modelId,
+      system: "Follow the user's request",
+      maxSteps: 1,
+      skills: false,
+      tools: {},
+    }, { resolveModelRuntime: () => model });
+    await runtime.generate("Write a long reply");
+    assertEquals(model.calls[0]?.maxOutputTokens, 128_000);
   });
 
   it("caps implicit output to the served deployment and keeps the user request", async () => {

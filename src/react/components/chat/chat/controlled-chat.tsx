@@ -1,3 +1,4 @@
+import { VisitorForms } from "./components/visitor-forms.tsx";
 import * as React from "react";
 import type { UseChatResult } from "#veryfront/agent/react";
 import { defaultChatTheme, mergeThemes } from "../theme.ts";
@@ -28,6 +29,7 @@ interface ControlledChatProps extends Omit<ChatProps, "chat"> {
 export function ControlledChat(
   {
     chat,
+    api,
     submit,
     placeholder = "Type a message...",
     maxHeight = "100%",
@@ -90,11 +92,6 @@ export function ControlledChat(
     attachments !== undefined ||
     onRemoveAttachment !== undefined ||
     onSelectAttachment !== undefined;
-  // When the caller wires no attachment props, `<Chat>` self-manages pending
-  // files through `useUpload` — the SAME hook app-mode uses — so drag/`+`
-  // uploads get an instant thumbnail (`preview`) and a resolved `url` (base64
-  // `data:` by default, or a durable POST when `uploadApi` is set). The old
-  // path only recorded name/size, so pills had no preview and never sent.
   const upload = useUpload({ url: uploadApi });
   const manageAttachments = !isAttachControlled;
 
@@ -140,6 +137,8 @@ export function ControlledChat(
   ]);
 
   const isEmpty = messages.length === 0;
+  // The message list renders unless an empty thread shows the skeleton or the idle hero.
+  const showsTranscript = !isEmpty || (!isLoading && !initializing && !emptyState);
 
   return (
     <ChatRoot
@@ -171,13 +170,10 @@ export function ControlledChat(
       className={className}
     >
       {isEmpty && (isLoading || initializing)
-        // Thread still loading its history (or agent metadata still
-        // resolving) → skeleton, not an idle placeholder.
+        // History or agent metadata still loading → skeleton, not an idle placeholder.
         ? (skeleton ?? <ChatMessagesSkeleton />)
         : isEmpty && emptyState
-        // Idle hero is opt-in: only rendered when the consumer supplies an
-        // `emptyState`. Otherwise an empty thread is just a blank canvas +
-        // composer — no "What can I help with?" placeholder.
+        // The idle hero is opt-in: without `emptyState` an empty thread is a blank canvas.
         ? (
           <ChatEmpty
             icon={emptyState.icon}
@@ -191,6 +187,8 @@ export function ControlledChat(
           <ChatMessageList
             messages={messages}
             isLoading={isLoading}
+            error={error}
+            onRetry={reload}
             theme={theme}
             renderMessage={renderMessage}
             model={activeModel || model}
@@ -206,8 +204,10 @@ export function ControlledChat(
           />
         )}
 
-      {error && <ErrorBanner error={error} onRetry={reload} />}
+      {/* With no transcript to end, the notice sits above the composer instead. */}
+      {error && !showsTranscript && <ErrorBanner error={error} onRetry={reload} />}
 
+      <VisitorForms api={api} chat={chat} />
       <ChatInput
         input={input}
         onChange={onChange}

@@ -127,7 +127,7 @@ accepted by the upstream endpoint, including very large inline images.
 
 OpenAI currently supports `gpt-6-luna` on this endpoint. The capability is
 available as optional `LLMProvider.createDecisions`, returning `DecisionRuntime`
-from `veryfront/provider/types`. OpenAI Decisions and TypeSafe's Jev System One
+from `veryfront/internal/provider/types`. OpenAI Decisions and TypeSafe's Jev System One
 API require separate adapters: their endpoints, input fields, question maps,
 and predicate representations differ.
 
@@ -149,6 +149,11 @@ export default agent({
   providerTools: ["web_search"],
 });
 ```
+
+This needs your own `OPENAI_API_KEY`.
+Web search and web fetch are not available on Veryfront-hosted models, because
+Veryfront processes hosted inference in the EU only. See
+[Web search and web fetch](../../docs/guides/tools.md#web-search-and-web-fetch).
 
 | Contract                    | Supported value                                                                                     |
 | --------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -261,3 +266,12 @@ The extension surfaces typed provider errors:
 If the extension is not installed and an `openai/*` model is requested, the error message is:
 
 > OpenAI provider not installed. Add @veryfront/ext-llm-openai to use openai/* models.
+
+### File input
+
+Inline user file parts reach the provider for format validation. Unsupported
+remote uploads remain references for tools. Native OpenAI with
+`openAITransport: "chat-completions"` accepts base64 PDF data URLs as `file`
+content parts, for both generation and streaming. Remote PDF URLs still require
+Responses. Auto transport continues to prefer Responses for documents.
+OpenAI-compatible endpoints retain their existing file input restrictions.

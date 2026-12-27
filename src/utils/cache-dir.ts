@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "#veryfront/compat/path/index.ts";
-import { cwd, getHostEnv } from "#veryfront/platform/compat/process.ts";
+import { cwd, getHostEnv, getHostEnvExcludingEnvFile } from "#veryfront/platform/compat/process.ts";
 import {
   createFileSystem,
   type FileSystem,
@@ -94,6 +94,8 @@ export function getProjectCacheDir(projectDir: string): string {
   return join(projectDir, ".cache");
 }
 
+type EnvReader = (name: string) => string | undefined;
+
 function getDefaultCacheBaseDir(): string {
   const home = getHostEnv("HOME");
   const isProduction = getHostEnv("NODE_ENV") === "production" ||
@@ -106,12 +108,37 @@ function getDefaultCacheBaseDir(): string {
   return getProjectCacheDir(cwd());
 }
 
+/** The rule of {@link getDefaultCacheBaseDir}, over a given environment. */
+function defaultCacheBaseDirFrom(env: EnvReader, workingDirectory: string): string {
+  const home = env("HOME");
+  const isProduction = env("NODE_ENV") === "production" ||
+    env("VERYFRONT_MODE") === "production";
+  return home && isProduction
+    ? join(home, ".cache", "veryfront")
+    : getProjectCacheDir(workingDirectory);
+}
+
 export function getCacheBaseDir(): string {
   return (
     getCacheDirFromContext() ??
       getHostEnv("VERYFRONT_CACHE_DIR") ?? getHostEnv("VF_CACHE_DIR") ??
       getDefaultCacheBaseDir()
   );
+}
+
+/**
+ * The cache root the operator configured. Unlike {@link getCacheBaseDir} it
+ * ignores the request's cache directory and values from a project's env
+ * files, so it is the same for every project a server hosts.
+ */
+export function getOperatorCacheBaseDir(): string {
+  return operatorCacheBaseDir(getHostEnvExcludingEnvFile, cwd());
+}
+
+/** {@link getOperatorCacheBaseDir} over a given environment: every setting it reads comes from `env`. */
+export function operatorCacheBaseDir(env: EnvReader, workingDirectory: string): string {
+  return env("VERYFRONT_CACHE_DIR") ?? env("VF_CACHE_DIR") ??
+    defaultCacheBaseDirFrom(env, workingDirectory);
 }
 
 export function getMdxEsmCacheDir(): string {

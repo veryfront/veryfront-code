@@ -5,9 +5,9 @@ import { parse } from "#std/yaml/parse";
 // Use the standard GitHub-hosted pool for PR, main, and merge-queue jobs.
 // The organization has no ubuntu-latest-m runner, so selecting that label
 // leaves publication and merge-queue jobs without an assigned machine.
-const LINUX_RUNNER = "ubuntu-latest";
+const LINUX_RUNNER = "ubuntu-24.04";
 const CANARY_RUNNER =
-  "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}";
+  "${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}";
 const OTHER_RUNNERS = ["windows-2022", "${{ matrix.os }}"];
 
 function asRecord(value: unknown, context: string): Record<string, unknown> {
@@ -156,7 +156,7 @@ const POOL_WORKFLOW_REF = `veryfront/veryfront-code/.github/workflows/${POOL_WOR
 const PUBLIC_POOL = "veryfront-public";
 const REPOSITORY = "veryfront/veryfront-code";
 const PUBLIC_POOL_RUNNER =
-  "${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-latest' }}";
+  "${{ inputs.ubuntu26 && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'ubuntu-26.04' || vars.CI_RUNNER_PUBLIC == 'veryfront-public' && github.repository == 'veryfront/veryfront-code' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && 'veryfront-public' || 'ubuntu-24.04' }}";
 const PUBLIC_POOL_JOBS = [
   "ci",
   "codeql",
@@ -249,7 +249,7 @@ describe("public runner pool workflow", () => {
       );
     }
     const unknown = jobs["unknown-job"]!;
-    assertEquals(unknown["runs-on"], "ubuntu-latest");
+    assertEquals(unknown["runs-on"], "ubuntu-24.04");
     const listed = String(unknown.if).match(/fromJSON\('(\[.*\])'\), inputs\.job\) \}\}$/);
     assert(listed, "an unknown job name must fail instead of skipping every job");
     assertEquals(JSON.parse(listed[1]).sort(), PUBLIC_POOL_JOBS);
@@ -267,7 +267,7 @@ describe("public runner pool workflow", () => {
     ];
     for (const vars of [{}, { CI_RUNNER_PUBLIC: "" }, { CI_RUNNER_PUBLIC: "true" }]) {
       for (const github of events) {
-        assertEquals(selectRunner(github, { ubuntu26: false }, vars), "ubuntu-latest");
+        assertEquals(selectRunner(github, { ubuntu26: false }, vars), "ubuntu-24.04");
       }
     }
   });
@@ -279,24 +279,24 @@ describe("public runner pool workflow", () => {
       ["push to main", event("push"), PUBLIC_POOL],
       ["merge group", event("merge_group", "refs/heads/gh-readonly-queue/main/pr-1"), PUBLIC_POOL],
       ["same-repository pull request", pullRequest(REPOSITORY, "octocat"), PUBLIC_POOL],
-      ["push to another branch", event("push", "refs/heads/feature"), "ubuntu-latest"],
+      ["push to another branch", event("push", "refs/heads/feature"), "ubuntu-24.04"],
       [
         "another repository",
         event("push", "refs/heads/main", "someone/veryfront-code"),
-        "ubuntu-latest",
+        "ubuntu-24.04",
       ],
-      ["fork pull request", pullRequest("someone/veryfront-code", "someone"), "ubuntu-latest"],
-      ["Dependabot pull request", pullRequest(REPOSITORY, "dependabot[bot]"), "ubuntu-latest"],
+      ["fork pull request", pullRequest("someone/veryfront-code", "someone"), "ubuntu-24.04"],
+      ["Dependabot pull request", pullRequest(REPOSITORY, "dependabot[bot]"), "ubuntu-24.04"],
       [
         "Dependabot-triggered pull request run",
         pullRequest(REPOSITORY, "octocat", "dependabot[bot]"),
-        "ubuntu-latest",
+        "ubuntu-24.04",
       ],
-      ["manual dispatch", event("workflow_dispatch"), "ubuntu-latest"],
-      ["pull_request_target", event("pull_request_target"), "ubuntu-latest"],
-      ["workflow_run", event("workflow_run"), "ubuntu-latest"],
-      ["issue_comment", event("issue_comment"), "ubuntu-latest"],
-      ["schedule", event("schedule"), "ubuntu-latest"],
+      ["manual dispatch", event("workflow_dispatch"), "ubuntu-24.04"],
+      ["pull_request_target", event("pull_request_target"), "ubuntu-24.04"],
+      ["workflow_run", event("workflow_run"), "ubuntu-24.04"],
+      ["issue_comment", event("issue_comment"), "ubuntu-24.04"],
+      ["schedule", event("schedule"), "ubuntu-24.04"],
     ];
     for (const [label, github, expected] of cases) {
       assertEquals(selectRunner(github, { ubuntu26: false }, on), expected, label);

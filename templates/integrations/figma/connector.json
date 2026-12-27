@@ -71,7 +71,7 @@
       }
     ],
     "notes": [
-      "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tool that posts comments.",
+      "The connection requests current_user:read, file_content:read, file_comments:read and file_comments:write. file_comments:write is only needed by the tools that post and delete comments.",
       "Tools that create, update, send or delete data are marked as writes and need write authority; the other tools are read-only."
     ],
     "documentation": "https://developers.figma.com/docs/rest-api/oauth-apps/"
@@ -147,6 +147,45 @@
       }
     },
     {
+      "id": "figma__get_images",
+      "name": "Get Images",
+      "description": "Get temporary node image URLs",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.figma.com/v1/images/{fileKey}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true
+          },
+          "ids": {
+            "type": "string",
+            "in": "query",
+            "description": "Comma-separated node IDs to render, for example frame IDs from Get File. Returns { images: { nodeId: url } }; the URLs are temporary and expire",
+            "required": true
+          },
+          "format": {
+            "type": "string",
+            "in": "query",
+            "description": "Image format: png, jpg, svg or pdf. Figma uses png when omitted"
+          },
+          "scale": {
+            "type": "number",
+            "in": "query",
+            "description": "Image scale from 0.01 to 4. Figma uses 1 when omitted"
+          },
+          "version": {
+            "type": "string",
+            "in": "query",
+            "description": "File version ID to render instead of the current version"
+          }
+        }
+      }
+    },
+    {
       "id": "figma__post_comment",
       "name": "Post Comment",
       "description": "Post comment",
@@ -168,9 +207,37 @@
             "description": "Comment text",
             "required": true
           },
+          "comment_id": {
+            "type": "string",
+            "description": "ID of a root comment to reply to. Omit to start a new thread. Replies to a reply are rejected by Figma."
+          },
           "client_meta": {
             "type": "object",
             "description": "Optional Figma comment position metadata"
+          }
+        }
+      }
+    },
+    {
+      "id": "figma__delete_comment",
+      "name": "Delete Comment",
+      "description": "Delete own comment",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://api.figma.com/v1/files/{fileKey}/comments/{commentId}",
+        "params": {
+          "fileKey": {
+            "type": "string",
+            "in": "path",
+            "description": "Figma file key",
+            "required": true
+          },
+          "commentId": {
+            "type": "string",
+            "in": "path",
+            "description": "ID of a comment posted by the connected user. Figma rejects deleting other users' comments",
+            "required": true
           }
         }
       }

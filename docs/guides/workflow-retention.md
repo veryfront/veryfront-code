@@ -8,7 +8,7 @@ Remove old execution records from a persistent workflow backend after the retent
 
 ## Before you start
 
-Use an existing persistent backend shared with your workflow workers. Plan the initial maintenance window described below before starting the retention process.
+Use an existing persistent backend shared with your workflow workers. Workers can keep running while retention runs.
 
 ## Remove old terminal workflow runs
 
@@ -18,10 +18,8 @@ never eligible. The cutoff is exclusive, and each call deletes at most `limit`
 runs. The sweep does not modify workflow definitions, schedules, tasks,
 webhooks, or prompts.
 
-Run the scheduler as one long-lived maintenance process. Before its first
-start, stop every workflow worker. Restart the workers only after the initial
-repair finishes, and keep this process running so every scheduled sweep reuses
-the same backend.
+Run the sweep on a schedule. It can run beside live workers, and several
+processes can run it against the same store at once.
 
 ```ts
 import { reapTerminalRuns, RedisBackend } from "veryfront/workflow";
@@ -75,22 +73,39 @@ Redis stores a completion-time index and reads at most `limit + 1` candidate
 records per sweep without hydrating run input, output, or context. Completion
 times use numeric Redis scores, so ordering stays chronological for every valid
 JavaScript `Date`. One deletion script cleans at most 100 indexed stream
-messages for a run, then defers final deletion if more remain. Each call
-requests one run-key `SCAN` page with `COUNT 100` and reads at most 100 queue
-entries during repair. Redis completes both repair cycles before
-returning candidates. Once both finish, that backend instance queries the
-completed index directly and does not restart repair between deletion batches.
-A new backend instance performs its own bounded repair. The queue cycle uses a
-fixed stream high-water mark, so current queue traffic does not keep the
-one-time repair open forever.
+messages for a run, then defers final deletion if more remain. During repair,
+each call reads one page of about 100 run ids from the store's own run set with
+`SSCAN`, so repair cost follows the store's run count rather than the size of
+the database, and reads at most 100 queue entries. Redis completes both repair cycles before
+returning candidates. The queue cycle uses a fixed stream high-water mark, so
+current queue traffic does not keep the one-time repair open forever.
 
-Before a new Redis maintenance backend starts its first retention sweep,
-stop every workflow worker. Run the repair until `hasMore` becomes `false`, then
-restart workers on the version that provides retention and keep the maintenance
-backend long-lived. Repeat this drain if you replace the maintenance backend.
-The repair requeues Redis pending deliveries that the maintenance process does
-not own, so running it beside active workers can duplicate their work. During
+Redis records repair progress in the store, so the repair runs once per store,
+not once per process, and resumes where it stopped after a restart. An `SSCAN`
+cursor is only valid on the Redis server process that issued it, so the run
+cycle starts again from the beginning after a failover or Redis restart. A process reads the progress again after it takes the repair lock. During
 repair, `hasMore` can be `true` even when one sweep examines no eligible runs.
+A per-store lock lets one process advance the repair at a time. A sweep that
+finds the lock held returns no candidates with `hasMore` set to `false`, and
+the next scheduled sweep continues.
+
+After the repair, every sweep also checks one page of pending Redis deliveries,
+so a delivery that was still fresh during the repair is freed once its consumer
+stops for good. This check uses only commands available since Redis 5. The repair and these checks requeue a pending Redis delivery
+owned by another consumer only when all of these hold:
+
+- Redis reports the delivery idle for at least 2 minutes, twice the default
+  stalled-run threshold.
+- No process holds the run's lock or stalled-run claim.
+- The run is not `running` or `waiting`.
+
+The workflow executor holds the run lock only while it executes the run, and
+only when locking is enabled. It releases the lock while a run waits, so the
+run status, not the lock, protects a waiting run. A consumer that holds a
+delivery for more than 2 minutes, without the run lock, for a run that is
+`pending` or finished can have it requeued. A pending delivery that does not
+meet all three conditions stays pending and keeps its run out of retention
+until the worker acknowledges it.
 
 ## Verify the sweep
 

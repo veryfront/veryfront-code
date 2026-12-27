@@ -374,6 +374,25 @@
           }
         }
       }
+    },
+    {
+      "id": "databricks__get_sql_warehouse",
+      "name": "Get SQL Warehouse",
+      "description": "Get SQL warehouse status",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://{{env.DATABRICKS_HOST}}/api/2.0/sql/warehouses/{warehouseId}",
+        "params": {
+          "warehouseId": {
+            "type": "string",
+            "in": "path",
+            "description": "SQL warehouse ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

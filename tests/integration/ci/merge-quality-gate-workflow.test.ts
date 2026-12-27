@@ -14,7 +14,7 @@ const WORKFLOW_PATH = new URL(
 );
 // Cancellation runs from an immutable main commit, never the queued revision.
 const TRUSTED_CANCELLATION_WORKFLOW =
-  "veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64";
+  "veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac";
 const REQUIRED_DEPENDENCIES = [
   "ci",
   "coverage",
@@ -216,7 +216,7 @@ function withoutQlty(run: string): string {
 }
 
 describe("merge quality gate workflow", () => {
-  it("runs fixture generator regressions in the script task and required source checks", async () => {
+  it("runs the script test task in the required source checks", async () => {
     const config = JSON.parse(await readRepoFile("deno.json"));
     assertStringIncludes(
       config.tasks["test:scripts"],
@@ -224,15 +224,13 @@ describe("merge quality gate workflow", () => {
     );
     const jobs = asRecord((await readWorkflow()).jobs, "workflow jobs");
     const sourceChecks = asRecord(jobs.ci, "source checks");
+    const strategy = asRecord(sourceChecks.strategy, "source check strategy");
+    const matrix = asRecord(strategy.matrix, "source check matrix");
+    assert((matrix.check as string[]).includes("scripts"));
     const steps = sourceChecks.steps as YamlRecord[];
-    const fixtureStep = steps.find((step) =>
-      step.run === "deno task test:file scripts/generate-runs-fixtures.test.ts"
-    );
-    assert(
-      fixtureStep,
-      "source checks must execute the fixture generator suite",
-    );
-    assertEquals(fixtureStep.if, "${{ matrix.check == 'typecheck' }}");
+    const checkStep = steps.find((step) => step.name === "Run ${{ matrix.check }}");
+    assert(checkStep, "source checks must run the selected check");
+    assertStringIncludes(String(checkStep.run), "scripts) deno task test:scripts ;;");
     const gate = asRecord(jobs["quality-gate-merge"], "merge quality gate");
     assert((gate.needs as string[]).includes("ci"));
   });
@@ -297,7 +295,7 @@ describe("merge quality gate workflow", () => {
       const sha = "0123456789abcdef0123456789abcdef01234567";
       for (
         const [upstream, code, expected] of [
-          [sha, 0, `check --upstream ${sha} --no-progress --no-upgrade-check --summary `],
+          [sha, 0, `check --upstream ${sha} --no-progress --no-upgrade-check `],
           ["", 1, "::error::No base commit to compare against\n"],
           ["main", 1, "::error::No base commit to compare against\n"],
           [`${sha};echo unsafe`, 1, "::error::No base commit to compare against\n"],
@@ -797,6 +795,148 @@ describe("merge quality gate workflow", () => {
     for (const result of results) assertEquals(result.status, "fulfilled", String(result));
   });
 
+  it("does not upload or require LCOV after a failed coverage shard", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "jobs");
+    const steps = asRecord(jobs["coverage-shards"], "coverage shards").steps as YamlRecord[];
+    const failed = { success: false, failure: true, cancelled: false };
+    const skipped = { "steps.transfer.outcome": "skipped", "steps.retry.outcome": "skipped" };
+    const upload = steps.find((step) => step.id === "transfer");
+    const gate = steps.find((step) => step.name === "Require coverage upload");
+    assert(upload && gate);
+    assert(evaluateWorkflowCondition(String(upload.if), {}));
+    assertEquals(evaluateWorkflowCondition(String(upload.if), {}, failed), false);
+    assertEquals(evaluateWorkflowCondition(String(gate.if), skipped, failed), false);
+  });
+
+  it("retries the coverage transfer once only for a pre-send connection timeout", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "jobs");
+    for (
+      const [job, action] of [["coverage-shards", "upload"], ["coverage", "download"]] as const
+    ) {
+      const steps = asRecord(jobs[job], job).steps as YamlRecord[];
+      const transfers = steps.filter((step) =>
+        String(step.uses).startsWith(`actions/${action}-artifact@`)
+      );
+      assertEquals(transfers.length, 2, job);
+      const [first, retry] = transfers;
+      assert(first && retry);
+      assertEquals(first.id, "transfer");
+      assertEquals(first["continue-on-error"], true);
+      assertStringIncludes(
+        String(asRecord(first.env, "env").NODE_OPTIONS),
+        "--import=./scripts/ci/coverage-connection.mjs",
+      );
+      assertEquals(retry.id, "retry");
+      assertEquals(retry.uses, first.uses);
+      assertEquals(retry.with, first.with);
+      assertEquals(retry["continue-on-error"], undefined);
+      for (const step of transfers) assertEquals(step["timeout-minutes"], 4);
+      if (action === "upload") {
+        assertEquals(asRecord(first.with, "upload")["if-no-files-found"], "error");
+      }
+      const gate = steps[steps.indexOf(retry) + 1];
+      assert(gate);
+      assertEquals(gate.run, "exit 1");
+      assertEquals(gate["continue-on-error"], undefined);
+      for (
+        const [outcome, timeout, second, shouldRetry, shouldFail] of [
+          ["success", "", "skipped", false, false],
+          ["failure", "", "skipped", false, true],
+          ["failure", "true", "success", true, false],
+          ["failure", "true", "failure", true, true],
+          ["failure", "true", "skipped", true, true],
+        ] as const
+      ) {
+        const context = {
+          "steps.transfer.outcome": outcome,
+          "steps.transfer.outputs.connect_timeout": timeout,
+          "steps.retry.outcome": second,
+        };
+        assertEquals(evaluateWorkflowCondition(String(retry.if), context), shouldRetry);
+        assertEquals(evaluateWorkflowCondition(String(gate.if), context), shouldFail);
+        assertEquals(
+          evaluateWorkflowCondition(String(retry.if), context, {
+            success: false,
+            failure: true,
+            cancelled: false,
+          }),
+          false,
+        );
+      }
+    }
+  });
+
+  it("distinguishes a failed connection from an ambiguous artifact write", async () => {
+    const directory = await makeTempDir();
+    try {
+      const output = `${directory}/outputs`;
+      for (
+        const [method, code, syscall, expected, repeat = "once"] of [
+          ["CreateArtifact", "ETIMEDOUT", "connect", true],
+          ["ListArtifacts", "ETIMEDOUT", "connect", true],
+          ["FinalizeArtifact", "ETIMEDOUT", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "read", false],
+          ["CreateArtifact", "ECONNREFUSED", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "", false],
+          ["CreateArtifact", "aggregate", "connect", true],
+          ["ListArtifacts", "aggregate", "connect", true],
+          ["CreateArtifact", "aggregate-mixed", "connect", false],
+          ["CreateArtifact", "aggregate-read", "connect", false],
+          ["CreateArtifact", "aggregate-empty", "connect", false],
+          ["CreateArtifact", "ETIMEDOUT", "connect", false, "twice"],
+        ] as const
+      ) {
+        await Deno.writeTextFile(output, "");
+        // Fail lookup locally before any packets leave the process.
+        const result = await new Deno.Command("node", {
+          args: [
+            "-e",
+            `
+            const [method, code, syscall, repeat] = process.argv.slice(1);
+            for (let i = 0; i < (repeat === "twice" ? 2 : 1); i++) {
+              const request = require("node:https").request({
+                host: "fixture.invalid",
+                method: "POST",
+                path: "/twirp/github.actions.results.api.v1.ArtifactService/" + method,
+                lookup: (_, options, done) => {
+                  let error = Object.assign(new Error(), {code, syscall});
+                  if (code.startsWith("aggregate")) {
+                    const errors = code === "aggregate-empty" ? [] : [
+                      Object.assign(new Error(), {code: "ETIMEDOUT", syscall: "connect"}),
+                      Object.assign(new Error(), {
+                        code: code === "aggregate-mixed" ? "ECONNREFUSED" : "ETIMEDOUT",
+                        syscall: code === "aggregate-read" ? "read" : "connect",
+                      }),
+                    ];
+                    error = Object.assign(new AggregateError(errors), {code: "ETIMEDOUT"});
+                  }
+                  process.nextTick(done, error);
+                },
+              });
+              request.on("error", () => { process.exitCode = 1; });
+              request.end();
+            }
+          `,
+            method,
+            code,
+            syscall,
+            repeat,
+          ],
+          env: {
+            GITHUB_OUTPUT: output,
+            NODE_OPTIONS: "--import=./scripts/ci/coverage-connection.mjs",
+          },
+          signal: AbortSignal.timeout(10_000),
+        }).output();
+        assertEquals(result.code, 1);
+        assertEquals(new TextDecoder().decode(result.stderr), "");
+        assertEquals(await Deno.readTextFile(output), expected ? "connect_timeout=true\n" : "");
+      }
+    } finally {
+      await Deno.remove(directory, { recursive: true });
+    }
+  });
+
   it("uploads raw shard reports so block ids are normalized only in the final merge", async () => {
     const jobs = asRecord((await readWorkflow()).jobs, "cicd workflow jobs");
     const shards = asRecord(jobs["coverage-shards"], "coverage shards job");
@@ -924,12 +1064,12 @@ describe("merge quality gate workflow", () => {
     }
   });
 
-  it("stops the heavy coverage collector only for cancelled merge-group runs", async () => {
+  it("stops the heavy coverage collector for cancelled PR and merge-group runs", async () => {
     const jobs = asRecord((await readWorkflow()).jobs, "cicd workflow jobs");
     const coverage = asRecord(jobs.coverage, "coverage gate job");
     assertEquals(
       coverage.if,
-      "${{ always() && (github.event_name != 'merge_group' || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
+      "${{ always() && ((github.event_name != 'merge_group' && github.event_name != 'pull_request') || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}",
     );
     for (const name of ["tests", "merged-coverage-gate", "quality-gate-merge"]) {
       assertStringIncludes(String(asRecord(jobs[name], name).if), "always()");
@@ -952,7 +1092,10 @@ describe("merge quality gate workflow", () => {
 
     assertEquals(matrix.shard, Array.from({ length: 16 }, (_, i) => i + 1));
     assertEquals(coverageShards.name, "coverage shard ${{ matrix.shard }}/16");
-    assertEquals(strategy["fail-fast"], "${{ github.event_name == 'merge_group' }}");
+    assertEquals(
+      strategy["fail-fast"],
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
+    );
     const steps = (coverageShards.steps as unknown[]).map((step) =>
       asRecord(step, "coverage shard step")
     );
@@ -1386,7 +1529,7 @@ describe("trusted merge-group cancellation workflow", () => {
       assertEquals(observer.needs, [name]);
       assertEquals(
         observer.if,
-        "${{ failure() && github.event_name == 'merge_group' }}",
+        "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
       );
       assertEquals(observer.uses, TRUSTED_CANCELLATION_WORKFLOW);
       assertEquals(observer.permissions, { actions: "write" });
@@ -1405,8 +1548,41 @@ describe("trusted merge-group cancellation workflow", () => {
       if (target.strategy !== undefined) {
         assertEquals(
           asRecord(target.strategy, `${name} matrix`)["fail-fast"],
-          "${{ github.event_name == 'merge_group' }}",
+          "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
         );
+      }
+    }
+  });
+
+  it("cancels failed trusted PR and queue jobs without admitting forks or other events", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "workflow jobs");
+    for (const [name, value] of Object.entries(jobs)) {
+      if (!name.startsWith("cancel-after-")) continue;
+      const observer = asRecord(value, name);
+      for (
+        const event of [
+          "pull_request",
+          "merge_group",
+          "push",
+          "workflow_dispatch",
+          "pull_request_target",
+        ]
+      ) {
+        for (const headRepo of ["veryfront/veryfront-code", "contributor/veryfront-code", ""]) {
+          for (const failed of [false, true]) {
+            assertEquals(
+              evaluateWorkflowCondition(String(observer.if), {
+                "github.event_name": event,
+                "github.repository": "veryfront/veryfront-code",
+                "github.event.pull_request.head.repo.full_name": headRepo,
+              }, { success: !failed, failure: failed, cancelled: false }),
+              failed &&
+                (event === "merge_group" ||
+                  (event === "pull_request" && headRepo === "veryfront/veryfront-code")),
+              `${name}: ${event} from ${headRepo}, failed=${failed}`,
+            );
+          }
+        }
       }
     }
   });
@@ -1424,7 +1600,7 @@ describe("trusted merge-group cancellation workflow", () => {
     }
   });
 
-  it("cancels only merge-group runs while preserving always aggregators", async () => {
+  it("admits trusted PR and merge-group cancellation while preserving always aggregators", async () => {
     const workflow = asRecord(
       parse(await readRepoFile(".github/workflows/cancel-failed-merge-group.yml")),
       "cancel workflow",
@@ -1434,7 +1610,35 @@ describe("trusted merge-group cancellation workflow", () => {
     const jobs = asRecord(workflow.jobs, "cancel jobs");
     assertEquals(Object.keys(jobs), ["cancel"]);
     const job = asRecord(jobs.cancel, "cancel job");
-    assertEquals(job.if, "${{ github.event_name == 'merge_group' }}");
+    for (
+      const event of [
+        "pull_request",
+        "merge_group",
+        "push",
+        "workflow_dispatch",
+        "pull_request_target",
+      ]
+    ) {
+      for (
+        const headRepo of [
+          "veryfront/veryfront-code",
+          "contributor/veryfront-code",
+          "",
+        ]
+      ) {
+        assertEquals(
+          evaluateWorkflowCondition(String(job.if), {
+            "github.event_name": event,
+            "github.repository": "veryfront/veryfront-code",
+            "github.event.pull_request.head.repo.full_name": headRepo,
+          }),
+          event === "merge_group" ||
+            (event === "pull_request" &&
+              headRepo === "veryfront/veryfront-code"),
+          `${event} from ${headRepo || "no PR"}`,
+        );
+      }
+    }
     assertEquals(job["timeout-minutes"], 2);
     assert(Array.isArray(job.steps));
     assertEquals(job.steps.length, 1);
@@ -1487,13 +1691,16 @@ describe("trusted merge-group cancellation workflow", () => {
   });
 });
 
-it("merge-group binary e2e owns its process group and preserves other event behavior", async () => {
+it("PR and merge-group binary e2e own their process group and preserve other event behavior", async () => {
   const workflow = asRecord(parse(await Deno.readTextFile(WORKFLOW_PATH)), "workflow");
   const job = asRecord(asRecord(workflow.jobs, "jobs")["tests-binary-e2e"], "binary e2e");
   const steps = (job.steps as unknown[]).map((step) => asRecord(step, "step"));
   const native = steps.find((step) => step.name === "Run cancellable binary e2e");
   assert(native, "merge-group binary e2e must use a native cancellable step");
-  assertEquals(native.if, "${{ github.event_name == 'merge_group' }}");
+  assertEquals(
+    native.if,
+    "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
+  );
   assertEquals(native["timeout-minutes"], 30);
   assertEquals(native.shell, "bash");
   const script = String(native.run);
@@ -1512,7 +1719,10 @@ it("merge-group binary e2e owns its process group and preserves other event beha
   }
   const retry = steps.find((step) => String(step.uses).startsWith("nick-fields/retry@"));
   assert(retry);
-  assertEquals(retry.if, "${{ github.event_name != 'merge_group' }}");
+  assertEquals(
+    retry.if,
+    "${{ github.event_name != 'merge_group' && github.event_name != 'pull_request' }}",
+  );
   assertEquals(retry.with, {
     timeout_minutes: 30,
     max_attempts: 2,

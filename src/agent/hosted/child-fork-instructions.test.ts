@@ -23,19 +23,19 @@ Deno.test("buildHostedChildForkInstructions states project context without tool 
   assertEquals(result.includes("create_sandbox"), false);
 });
 
-Deno.test("buildHostedChildForkInstructions includes provided branch_id", () => {
+Deno.test("buildHostedChildForkInstructions includes the provided branch", () => {
   const result = buildHostedChildForkInstructions({
     projectId: "proj-123",
     branchId: "branch-456",
   });
 
-  assert(result.includes('branch_id: "branch-456"'));
+  assert(result.includes('branch: "branch-456"'));
 });
 
-Deno.test("buildHostedChildForkInstructions shows main branch without branch_id", () => {
+Deno.test("buildHostedChildForkInstructions shows main without a branch", () => {
   const result = buildHostedChildForkInstructions({ projectId: "proj-123", branchId: null });
 
-  assert(result.includes("branch_id: main"));
+  assert(result.includes("branch: main"));
 });
 
 Deno.test("buildHostedChildForkInstructions omits project context when projectId is empty", () => {

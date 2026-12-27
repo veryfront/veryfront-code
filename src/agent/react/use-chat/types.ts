@@ -58,6 +58,14 @@ export interface OnToolCallArg {
 export interface UseChatError extends Error {
   /** Machine-readable terminal error code supplied by the agent runtime, when available. */
   readonly code?: string;
+  /**
+   * What to show instead of `message` for a failure whose recovery is setup
+   * rather than another press: the first line leads, the rest are drawn under
+   * it, and no retry is offered. Set only where the hook knows that setup, as
+   * for a run that found no model credentials. `message` still carries the
+   * runtime's own sentence, so a log or an `onError` handler keeps it.
+   */
+  readonly guidance?: readonly string[];
 }
 
 /** Options accepted by use chat. */

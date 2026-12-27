@@ -1,7 +1,8 @@
 ---
 title: "veryfront/index.client"
 description: "Browser- and SSR-safe helpers from the `veryfront` package. This entrypoint exposes the root package's client-safe configuration, platform, routing, data, and security helpers without server bootstrap functions. Most app code can import these helpers from `veryfront`; use this explicit entrypoint when a browser or SSR module needs to declare that boundary directly."
-order: 15
+order: 16
+status: stable
 ---
 
 ## Import
@@ -57,7 +58,6 @@ export function GET() {
 | `parseJsonBody`          | Parse and validate a JSON request body.                                                                                                                                                                            | [source](https://github.com/veryfront/veryfront-code/blob/main/src/security/input-validation/parsers.ts)      |
 | `parseQueryParams`       | Parse and validate query parameters from a bounded request URL.                                                                                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/security/input-validation/parsers.ts)      |
 | `redirect`               | Redirect the request from a data loader.                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/data/helpers.ts)                           |
-| `sanitizeData`           | Sanitize JSON-like data by HTML-encoding string values and removing keys that can mutate an object's prototype chain.                                                                                              | [source](https://github.com/veryfront/veryfront-code/blob/main/src/security/input-validation/sanitizers.ts)   |
 | `serverError`            | Create a 500 Internal Server Error response.                                                                                                                                                                       | [source](https://github.com/veryfront/veryfront-code/blob/main/src/platform/compat/http/responses.ts)         |
 | `unauthorized`           | Create a 401 Unauthorized response.                                                                                                                                                                                | [source](https://github.com/veryfront/veryfront-code/blob/main/src/platform/compat/http/responses.ts)         |
 

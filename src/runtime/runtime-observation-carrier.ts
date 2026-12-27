@@ -1,5 +1,5 @@
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
-import { defineSchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 import type { InferSchema } from "#veryfront/extensions/schema/index.ts";
 import type { ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 import type { AgentRunEventSink } from "./model-call-context.ts";

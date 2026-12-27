@@ -1,4 +1,10 @@
 import {
+  renamedPlatformToolNameCounterpart,
+  reservedRenamedPlatformToolNames,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import { isReservedPlatformToolName } from "#veryfront/tool/platform-tool-policy.ts";
+import {
   hostedInheritedInvocationCredentialReader,
   hostedInheritedRootRunId,
   hostedInheritedTaskInput,
@@ -52,6 +58,7 @@ import {
 } from "./child-fork-runtime-start.ts";
 import { prepareDefaultHostedChildForkSandboxToolSources } from "./child-fork-tool-sources.ts";
 import type { AgentServiceMcpServerConfig } from "../service/mcp-server-config.ts";
+import { inheritAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import { executeHostedChildForkToolInput } from "./child-fork-execution-runner.ts";
 import { createHostedChildInvokeTool } from "./child-invoke-tool.ts";
 import {
@@ -83,6 +90,7 @@ import {
   type HostedChildForkToolInput,
   type HostedChildInvocationContext,
   withHostedChildInvocationContext,
+  withResolvedHostedChildForkDescription,
 } from "./child-tool-input.ts";
 import type {
   DefaultHostedChildForkToolAssemblyResult,
@@ -311,10 +319,17 @@ export const defaultHostedInvokeAgentInputSchema = lazySchema(
 type ParsedDefaultHostedInvokeAgentInput = InferSchema<
   ReturnType<typeof getDefaultHostedInvokeAgentInputSchema>
 >;
-export type DefaultHostedInvokeAgentInput =
+/** Default hosted invoke agent input as the model sends it: `description` may be absent. */
+export type DefaultHostedInvokeAgentToolCallInput =
   & Omit<ParsedDefaultHostedInvokeAgentInput, "context">
   & {
     context?: ParsedDefaultHostedInvokeAgentInput["context"];
+  };
+/** Default hosted invoke agent input with the task description resolved. */
+export type DefaultHostedInvokeAgentInput =
+  & Omit<DefaultHostedInvokeAgentToolCallInput, "description">
+  & {
+    description: string;
   };
 
 const DEFAULT_USER_AGENT_MODEL = "opus";
@@ -462,14 +477,53 @@ function withoutDeniedForkTools(
           return false;
         }
         if (!hasTrustedHostToolProvenance(tool)) return true;
-        if (selected.has(toolName)) return true;
         const legacyName = platformMcpLegacyName(toolName);
+        // A denial of either name of a renamed platform tool denies the platform
+        // tool under both names, whether or not a project tool carries the
+        // written name and whether or not the child selects the tool. Any other
+        // platform tool keeps the selection and collision rules.
+        const renamedName = renamedPlatformToolNameCounterpart(legacyName);
+        if (renamedName !== undefined) {
+          return !denied.has(legacyName) && !denied.has(`veryfront__${legacyName}`) &&
+            !denied.has(renamedName) && !denied.has(`veryfront__${renamedName}`);
+        }
+        if (selected.has(toolName)) return true;
         const hasProjectCollision = projectToolNames.has(legacyName);
         return !denied.has(`veryfront__${legacyName}`) &&
           (hasProjectCollision || !denied.has(legacyName));
       }),
     ),
   };
+}
+
+/**
+ * Names a child request may not select. A denial of either name of a renamed
+ * platform tool also excludes the other name, unless a project tool of the
+ * assembled catalog carries that name: a project tool is excluded only by the
+ * exact name written.
+ */
+function forkExcludedToolNames(
+  deniedToolNames: readonly string[],
+  toolSources: DefaultHostedChildForkToolAssemblySourceResult,
+): Set<string> {
+  const projectToolNames = new Set<string>();
+  if (toolSources.ok) {
+    for (const [name, tool] of Object.entries(toolSources.forkTools)) {
+      if (hasTrustedHostToolProvenance(tool)) continue;
+      projectToolNames.add(name);
+      if (tool.shortName !== undefined) projectToolNames.add(tool.shortName);
+    }
+  }
+  const excluded = new Set(deniedToolNames);
+  for (const deniedName of deniedToolNames) {
+    const renamedName = renamedPlatformToolNameCounterpart(deniedName);
+    if (renamedName !== undefined && !projectToolNames.has(renamedName)) excluded.add(renamedName);
+    // The reserved names only ever name the platform tool.
+    for (const reservedName of reservedRenamedPlatformToolNames(deniedName)) {
+      excluded.add(reservedName);
+    }
+  }
+  return excluded;
 }
 
 /**
@@ -580,16 +634,17 @@ async function prepareForkToolAssembly<TContext extends DefaultHostedInvokeAgent
     durableChildRun?: HostedChildRunIdentifiers;
   },
 ): Promise<DefaultHostedChildForkToolAssemblyResult> {
+  const assembledSources = await prepareForkToolSources(
+    options,
+    config,
+    input.childAgentId,
+    input.childConfig,
+    input.abortSignal,
+    input.durableChildRun,
+  );
   const toolSources = withoutProviderOnlyForkTools(
     withoutDeniedForkTools(
-      await prepareForkToolSources(
-        options,
-        config,
-        input.childAgentId,
-        input.childConfig,
-        input.abortSignal,
-        input.durableChildRun,
-      ),
+      assembledSources,
       input.childConfig?.deniedToolNames,
       input.childConfig?.toolNames,
     ),
@@ -615,7 +670,9 @@ async function prepareForkToolAssembly<TContext extends DefaultHostedInvokeAgent
     requestedTools,
     allowedTools: input.childConfig?.toolNames,
     ...(input.childConfig?.deniedToolNames?.length
-      ? { excludedTools: new Set(input.childConfig.deniedToolNames) }
+      ? {
+        excludedTools: forkExcludedToolNames(input.childConfig.deniedToolNames, assembledSources),
+      }
       : {}),
     activeProjectId: options.context.projectId || null,
     activeBranchId: options.context.branchId,
@@ -677,6 +734,7 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
     toolCallId: string;
     abortSignal?: AbortSignal;
     sourceIntegrationPolicy?: SourceIntegrationPolicyManifest;
+    requestToolApproval?: ToolExecutionContext["requestToolApproval"];
   },
   runtimeOptions: {
     childAgentId: string;
@@ -806,7 +864,11 @@ async function executeForkTask<TContext extends DefaultHostedInvokeAgentContext>
       logger: options.logger,
       pendingToolLogWriter: options.logger,
       writeLog: writeHostedChildExecutionLog,
-      startRuntime: options.startRuntime ?? startHostedChildForkRuntimeWithHostTools,
+      // The child's calls follow the account rules of the run that delegates to it.
+      startRuntime: (startInput) =>
+        (options.startRuntime ?? startHostedChildForkRuntimeWithHostTools)(
+          inheritAccountApprovalRules(startInput, execution.requestToolApproval),
+        ),
       shouldRethrowError: options.shouldRethrowError,
       instrumentation,
       sourceIntegrationPolicy: execution.sourceIntegrationPolicy,
@@ -845,12 +907,24 @@ function applyChildAgentExecutionConfig(
     : new Set(childConfig.toolNames);
   // Alias candidates survive until the assembled catalog can establish their
   // provenance. Final selection intersects the resolved child and parent lists.
-  const requestedTools = input.tools?.filter((toolName) =>
-    deniedToolNames?.includes(toolName) !== true &&
-    (allowedToolNames === undefined || allowedToolNames.has(toolName) ||
-      allowedToolNames.has(platformMcpLegacyName(toolName)) ||
-      (!toolName.includes("__") && allowedToolNames.has(`veryfront__${toolName}`)))
-  );
+  // Both names of a renamed platform tool name one tool. A child selector for
+  // either name keeps a request for it as a candidate, and the final selection
+  // admits only the platform tool. A denial of either name drops a request made
+  // under the reserved platform name. A request under a bare name may be a
+  // project tool, so only its exact name is matched here and the assembled
+  // catalog decides the rest.
+  const requestedTools = input.tools?.filter((requestedName) => {
+    const names = withRenamedPlatformToolNames([requestedName]);
+    const deniableNames = isReservedPlatformToolName(requestedName) && names.length > 1
+      ? names.concat(names.map(platformMcpLegacyName))
+      : [requestedName];
+    return !deniableNames.some((toolName) => deniedToolNames?.includes(toolName) === true) &&
+      (allowedToolNames === undefined || names.some((toolName) =>
+        allowedToolNames.has(toolName) ||
+        allowedToolNames.has(platformMcpLegacyName(toolName)) ||
+        (!toolName.includes("__") && allowedToolNames.has(`veryfront__${toolName}`))
+      ));
+  });
 
   return {
     ...input,
@@ -876,6 +950,7 @@ export const defaultHostedInvokeAgentToolInternals = {
   withoutProviderOnlyForkTools,
   withoutUnavailableOptionalStudioRequestedTools,
   withoutDeniedForkTools,
+  forkExcludedToolNames,
 };
 
 /** Execute default hosted invoke agent tool. */
@@ -997,6 +1072,7 @@ async function executeDefaultHostedInvokeAgentToolWithCapability<
               toolCallId,
               abortSignal: runtimeOptions.abortSignal ?? abortSignal,
               sourceIntegrationPolicy,
+              requestToolApproval: executionContext?.requestToolApproval,
             },
             {
               childAgentId,
@@ -1162,7 +1238,7 @@ export function createDefaultHostedInvokeAgentTool<
   const runEventWriterCapability = options.runEventWriterCapability ??
     getActiveHostedRunEventWriterCapability();
   return createHostedChildInvokeTool<
-    DefaultHostedInvokeAgentInput,
+    DefaultHostedInvokeAgentToolCallInput,
     DefaultHostedInvokeAgentToolResult
   >({
     inputSchema: defaultHostedInvokeAgentInputSchema,
@@ -1172,13 +1248,15 @@ export function createDefaultHostedInvokeAgentTool<
     ],
     buildFailureResult: buildHostedDurableChildInvokeFailureResult,
     decorateResult: withRootOwnedChildResultHint,
-    execute: (input, executionOptions) =>
-      executeDefaultHostedInvokeAgentToolWithCapability(
+    execute: (callInput, executionOptions) => {
+      const input = withResolvedHostedChildForkDescription(callInput);
+      return executeDefaultHostedInvokeAgentToolWithCapability(
         options,
         input,
         resolveChildAgentId(options, input),
         executionOptions,
         runEventWriterCapability,
-      ),
+      );
+    },
   });
 }

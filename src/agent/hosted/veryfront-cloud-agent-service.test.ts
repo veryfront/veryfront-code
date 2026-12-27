@@ -20,12 +20,12 @@ import {
 import { register, unregister } from "#veryfront/extensions/contracts.ts";
 import { SandboxShellToolsProviderName } from "#veryfront/extensions/sandbox/index.ts";
 import {
-  createRemoteMCPToolSource,
   type RemoteMCPToolSourceConfig,
   type RemoteToolSource,
   tool,
   toolRegistry,
 } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import { defineSchema } from "#veryfront/schemas/index.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { agentLogger } from "#veryfront/utils/logger/index.ts";
@@ -315,7 +315,7 @@ Deno.test("root and child runtimes use the deployment-owned remote MCP factory",
 
   assertStrictEquals(
     getRemoteToolSourceFactory({ options: {} } as never),
-    createRemoteMCPToolSource,
+    createPlatformRemoteMCPToolSource,
   );
 });
 
@@ -1664,11 +1664,16 @@ Deno.test("createNodeVeryfrontCloudAgentServiceRuntime accepts entrypointUrl for
   });
 });
 
-Deno.test("startNodeVeryfrontCloudAgentService registers the service with the control plane", async () => {
+/** Starts and stops a registering service, and returns the control-plane requests it made. */
+async function controlPlaneCallsOfRegisteredService(
+  identity: Record<string, string>,
+  builtin = false,
+): Promise<Array<{ url: string; init: RequestInit | undefined }>> {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
   await withTempDir(async (rootDir) => {
-    writeMarkdownAgentDefinition(rootDir, "support");
+    const agentId = builtin ? "veryfront" : "support";
+    writeMarkdownAgentDefinition(rootDir, agentId);
     const originalFetch = globalThis.fetch;
-    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     globalThis.fetch = (input, init) => {
       calls.push({ url: input.toString(), init });
       return Promise.resolve(
@@ -1702,8 +1707,8 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
 
     try {
       const bundle = await startNodeVeryfrontCloudAgentService({
-        serviceName: "registered-service-test",
-        agentId: "support",
+        serviceName: builtin ? "veryfront-agent" : "registered-service-test",
+        agentId,
         runtimeSource: { type: "release", releaseId: "release-42" },
         entrypointUrl: pathToFileURL(resolve(rootDir, "main.ts")),
         signals: [],
@@ -1711,9 +1716,9 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
           NODE_ENV: "test",
           VERYFRONT_API_URL: "https://api.example.com",
           VERYFRONT_API_TOKEN: "token-1",
-          VERYFRONT_PROJECT_ID: "11111111-1111-4111-a111-111111111111",
+          ...(builtin ? {} : { VERYFRONT_PROJECT_ID: "11111111-1111-4111-a111-111111111111" }),
           VERYFRONT_AGENT_SERVICE_URL: "https://agent.example.com",
-          VERYFRONT_AGENT_SERVICE_KEY: "registered-service-test:key",
+          ...identity,
           VERYFRONT_AGENT_SERVICE_REGISTRATION: "enabled",
           VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS: "60000",
           PORT: "0",
@@ -1724,12 +1729,47 @@ Deno.test("startNodeVeryfrontCloudAgentService registers the service with the co
     } finally {
       globalThis.fetch = originalFetch;
     }
-
-    assertEquals(calls.length, 1);
-    assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
-    assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
-    assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
   });
+  return calls;
+}
+
+const REGISTERED_SERVICE_URL =
+  "https://api.example.com/agent-runtimes/push-services/22222222-2222-4222-a222-222222222222";
+
+Deno.test("startNodeVeryfrontCloudAgentService registers the service with the control plane", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({
+    VERYFRONT_AGENT_SERVICE_KEY: "registered-service-test:key",
+  });
+
+  // A configured key can be shared with an instance that is still running, so
+  // stopping this one leaves the registration in place.
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0]?.url, "https://api.example.com/agent-runtimes/push-services");
+  assertEquals(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer token-1");
+  assertEquals(JSON.parse(String(calls[0]?.init?.body)).scope_kind, "project");
+  assertEquals(JSON.parse(String(calls[0]?.init?.body)).metadata, undefined);
+});
+
+Deno.test("the built-in service registers the model from its loaded definition", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({}, true);
+  const body = JSON.parse(String(calls[0]?.init?.body));
+  assertEquals(body.scope_kind, "global");
+  assertEquals(body.metadata, { agent_model: "openai/gpt-5.4" });
+});
+
+Deno.test("startNodeVeryfrontCloudAgentService removes an instance-scoped registration when it stops", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({ POD_UID: "pod-uid-1" });
+
+  assertEquals(calls.map((call) => [call.init?.method, call.url]), [
+    ["POST", "https://api.example.com/agent-runtimes/push-services"],
+    ["DELETE", REGISTERED_SERVICE_URL],
+  ]);
+});
+
+Deno.test("startNodeVeryfrontCloudAgentService keeps a registration whose key no instance identity scopes", async () => {
+  const calls = await controlPlaneCallsOfRegisteredService({});
+
+  assertEquals(calls.map((call) => call.init?.method), ["POST"]);
 });
 
 Deno.test("startNodeVeryfrontCloudAgentService preserves startup error when registration rollback fails", async () => {

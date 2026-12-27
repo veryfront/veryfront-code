@@ -7,6 +7,7 @@
  * receipt checkpoints. Lower-level family helpers and generated read-frame
  * constructors stay internal while the profile contracts settle.
  *
+ * @beta
  * @module events/ag-ui
  */
 

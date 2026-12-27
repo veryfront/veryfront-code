@@ -15,6 +15,7 @@ import type { CacheBackend } from "#veryfront/cache/types.ts";
 import {
   __setDistributedCacheAccessorForTests,
   __setDistributedCacheFallbackForTests,
+  flushHttpBundleCacheWrites,
 } from "./http-cache-wrapper.ts";
 import { fingerprintImportMap, type HttpCacheIdentityMetadata } from "./http-cache-helpers.ts";
 import { CACHE_INVARIANT_VIOLATION } from "./http-cache-invariants.ts";
@@ -798,22 +799,15 @@ describe("transforms/esm/in-flight-manager", () => {
           message: "code write did not become visible",
         });
         assertEquals(entries.get(`${VERSION}:code:hash-cold`), "const a = 1;");
-        assertEquals(map.has("hash-cold"), false, "a visible code key is not refresh completion");
+        // Distributed writes are queued, so a refresh records its timestamp
+        // without waiting for (or depending on) the backend write.
+        assertEquals(map.has("hash-cold"), true, "a queued refresh records its timestamp");
         releaseCodeWrite.resolve();
-
-        await waitFor(() => map.has("hash-cold"), {
-          timeout: 3_000,
-          interval: 10,
-        });
-        assertEquals(
-          map.get("hash-cold") !== undefined,
-          true,
-          "a completed refresh records its timestamp",
-        );
+        await flushHttpBundleCacheWrites();
       } finally {
         releaseCodeWrite.resolve();
         try {
-          await waitFor(() => map.has("hash-cold"), { timeout: 3_000, interval: 10 });
+          await flushHttpBundleCacheWrites();
         } finally {
           __setDistributedCacheAccessorForTests(null);
         }
@@ -849,7 +843,8 @@ describe("transforms/esm/in-flight-manager", () => {
         Promise.resolve(next.backend)
       );
       const time = new FakeTime();
-      const check = assertRejects(() => checkGatedRefresh("write-failure"));
+      // A failed backend write is logged, not surfaced to the refresh.
+      const check = checkGatedRefresh("write-failure");
       try {
         await time.tickAsync(0);
         for (let second = 0; second < 10; second++) await time.tickAsync(1_000);
@@ -863,6 +858,7 @@ describe("transforms/esm/in-flight-manager", () => {
         const settled = completed.catch((error) => error);
         for (let second = 0; second < 4; second++) await time.tickAsync(1_000);
         assertEquals(await settled, undefined, "the next refresh uses the restored accessor");
+        await flushHttpBundleCacheWrites();
         assertEquals(next.entries.get(`${VERSION}:code:hash-after-failure`), "const a = 1;");
       } finally {
         __setDistributedCacheAccessorForTests(null);
@@ -886,6 +882,7 @@ describe("transforms/esm/in-flight-manager", () => {
           timeout: 3_000,
           interval: 10,
         });
+        await flushHttpBundleCacheWrites();
         assertEquals(entries.get(`${VERSION}:code:hash-control`), "const a = 1;");
         assertEquals(
           entries.has(`${VERSION}:code:hash-recent`),
@@ -915,6 +912,7 @@ describe("transforms/esm/in-flight-manager", () => {
           timeout: 3_000,
           interval: 10,
         });
+        await flushHttpBundleCacheWrites();
         assertEquals(entries.get(`${VERSION}:code:hash-stale`), "const a = 1;");
         assertEquals(
           (map.get("hash-stale") ?? 0) > stale,

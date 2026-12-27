@@ -77,6 +77,17 @@ describe("server/utils/error-html", () => {
       assertIncludes(html, "could not be found");
     });
 
+    it("keeps an app's own error pages free of the logomark unless asked", () => {
+      for (const html of [ErrorPages.notFound("/missing"), ErrorPages.serverError()]) {
+        assertEquals(html.includes('class="logomark"'), false);
+        assertEquals(html.includes('class="light"'), false);
+      }
+
+      const branded = ErrorPages.notFound(undefined, { branded: true });
+      assertIncludes(branded, 'class="logomark"');
+      assertIncludes(branded, '<html lang="en" class="light">');
+    });
+
     it("should generate serverError page", () => {
       const html = ErrorPages.serverError("Render failed");
 
@@ -94,6 +105,20 @@ describe("server/utils/error-html", () => {
       const html = ErrorPages.undeployed();
 
       assertIncludes(html, "Not Yet Deployed");
+    });
+
+    it("should generate projectExecutionLimitExceeded page", () => {
+      const html = ErrorPages.projectExecutionLimitExceeded();
+      assertIncludes(html, "504");
+      assertIncludes(html, "Execution Limit Exceeded");
+      assertIncludes(html, "code exceeded its execution limit");
+    });
+
+    it("should generate projectWorkerRestarted page", () => {
+      const html = ErrorPages.projectWorkerRestarted();
+      assertIncludes(html, "503");
+      assertIncludes(html, "Project Worker Restarted");
+      assertIncludes(html, "Try again.");
     });
 
     it("should generate memoryPressure page", () => {

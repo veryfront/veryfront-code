@@ -1546,7 +1546,7 @@
           "npm:micromark-util-combine-extensions@2.0.1",
           "npm:micromark-util-types@2.0.2",
           "npm:micromark@4.0.2",
-          "npm:parse5@7.3.0",
+          "npm:parse5@8.1.1",
           "npm:rehype-highlight@7.0.2",
           "npm:rehype-raw@7.0.0",
           "npm:rehype-sanitize@6.0.0",
@@ -1574,7 +1574,7 @@
         "dependencies": [
           "jsr:@std/assert@1.0.19",
           "jsr:@std/testing@1.0.17",
-          "npm:postcss-selector-parser@7.1.6",
+          "npm:postcss-selector-parser@7.1.8",
           "npm:postcss@8.5.29"
         ]
       },
@@ -1584,7 +1584,7 @@
           "jsr:@std/testing@1.0.17",
           "npm:@tailwindcss/forms@0.5.11",
           "npm:daisyui@5.5.14",
-          "npm:postcss-selector-parser@7.1.6",
+          "npm:postcss-selector-parser@7.1.8",
           "npm:tailwind-scrollbar-hide@2.0.0",
           "npm:tailwindcss-animate@1.0.7",
           "npm:tailwindcss@4.2.2",
@@ -1680,7 +1680,7 @@
           "npm:@opentelemetry/semantic-conventions@1.43.0",
           "npm:gaxios@7.2.0",
           "npm:gcp-metadata@8.1.2",
-          "npm:protobufjs@7.6.5"
+          "npm:protobufjs@7.6.6"
         ]
       },
       "extensions/ext-observability-sentry": {

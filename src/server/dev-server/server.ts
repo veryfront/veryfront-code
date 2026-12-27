@@ -1,4 +1,9 @@
 import { serverLogger as logger } from "#veryfront/utils";
+import { MAX_INTEGRATION_NAME_LENGTH } from "#veryfront/integrations/limits.ts";
+import {
+  createLocalControlAccessDeniedResponse,
+  isTrustedLocalControlRequest,
+} from "#veryfront/security/http/local-control-request.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
 import { buildLocalhostUrl, LOCALHOST } from "#veryfront/config";
 import { basename } from "#veryfront/compat/path";
@@ -46,6 +51,37 @@ const fsAdapterLog = logger.component("fs-adapter");
 const devServerLog = logger.component("dev-server");
 const devLog = logger.component("dev");
 const hmrLog = logger.component("hmr");
+
+/** No project, credentials or redirect URLs cross this boundary. */
+async function handleIntegrationConnect(
+  req: Request,
+  options: DevServerOptions,
+): Promise<Response> {
+  if (
+    req.method !== "POST" || !isTrustedLocalControlRequest(req) ||
+    req.headers.get("origin") !== new URL(req.url).origin
+  ) return createLocalControlAccessDeniedResponse(req);
+
+  const reply = (status: number) =>
+    new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+  const integration = req.headers.get("x-veryfront-integration");
+  const scope = req.headers.get("x-veryfront-scope");
+  if (
+    !integration || integration.length > MAX_INTEGRATION_NAME_LENGTH ||
+    !/^[a-z0-9][a-z0-9_-]*$/.test(integration) ||
+    (scope !== "user" && scope !== "project")
+  ) return reply(400);
+  if (!options.onIntegrationConnect) return reply(404);
+
+  try {
+    const signal = options.signal ? AbortSignal.any([req.signal, options.signal]) : req.signal;
+    const confirmed = await options.onIntegrationConnect(integration, scope, signal);
+    return reply(confirmed ? 204 : 409);
+  } catch {
+    // The host error may contain private handoff information.
+    return reply(409);
+  }
+}
 
 function normalizeSlug(value: string | undefined): string | undefined {
   const normalized = value?.trim();
@@ -302,6 +338,9 @@ export class DevServer {
       // Before middleware and the interceptor read any header: run credentials
       // must be out of the headers project code could reach.
       const sealed = sealIngressCredentials(req);
+      if (new URL(sealed.url).pathname === "/_veryfront/integration-connect") {
+        return await handleIntegrationConnect(sealed, this.options);
+      }
       return await runWithDevServerCacheDir(
         this.options.projectDir,
         () => interceptedHandler(sealed),

@@ -9,7 +9,7 @@ globalThis.fetch = async () => {
   fetches++;
   throw new Error("Network prohibited in native header probe");
 };
-const { defineAgentService } = await import("veryfront/agent");
+const { defineAgentService } = await import("veryfront/internal/agent");
 const canary = "synthetic-package-header-canary";
 const headers = new Headers({ "X-Veryfront-Inference-Token": canary });
 const response = new Response(null);

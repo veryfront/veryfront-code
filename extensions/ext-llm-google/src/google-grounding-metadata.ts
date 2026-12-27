@@ -1,4 +1,4 @@
-import { readRecord } from "veryfront/provider/shared";
+import { readRecord } from "veryfront/internal/provider/shared";
 
 const APPENDED_OBJECT_ARRAY_FIELDS = [
   "groundingChunks",

@@ -1,6 +1,6 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
-import type { RuntimePromptMessage } from "veryfront/provider/shared";
+import type { RuntimePromptMessage } from "veryfront/internal/provider/shared";
 import {
   __resetVeryfrontCloudCatalogForTests,
   __setVeryfrontCloudCatalogForTests,

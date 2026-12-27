@@ -8,27 +8,40 @@
  * @module security/sandbox/project-worker
  */
 
+import { getRequestContext, getRequestLogger } from "#veryfront/utils/logger/request-context.ts";
+import type { Logger } from "#veryfront/utils/logger/logger.ts";
+import {
+  getWorkerConsoleLevelMask,
+  isWorkerConsoleLevelEnabled,
+  WORKER_CONSOLE_LIMIT_MESSAGE,
+  WORKER_CONSOLE_MESSAGE_LIMIT,
+  WorkerConsoleBudget,
+} from "./worker-console.ts";
 import { serverLogger } from "#veryfront/utils";
-import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
+import { getActiveTraceparent, withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { validateIsolatedSsrRendererModuleUrl } from "#veryfront/extensions/rendering/index.ts";
 import {
   INVALID_ARGUMENT,
+  PROJECT_WORKER_RESTARTED,
   SSR_OUTPUT_LIMIT_EXCEEDED,
   TIMEOUT_ERROR,
   UNKNOWN_ERROR,
 } from "#veryfront/errors";
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
-import {
-  type ResolveWorkerHost,
-  startWorkerEgressBroker,
-  type WorkerEgressBroker,
-} from "./worker-egress-guard.ts";
+import { startWorkerEgressBroker, type WorkerEgressBroker } from "./worker-egress-guard.ts";
+import type { ResolveWorkerHost } from "./worker-egress-types.ts";
 import type { WorkerPermissions } from "./worker-permissions.ts";
+import { type ProjectRunnerPermissions, ProjectRunnerProcess } from "./project-runner-process.ts";
 import { createWorkerReadScopeGenerationAudit } from "./worker-read-scope.ts";
 import { deserializeWorkerError } from "./worker-error-boundary.ts";
+import { isRouteStreamMessageType, RouteRequestStream } from "./route-request-stream.ts";
 import type {
   IsolatedHeadRegistration,
+  RouteStreamBreach,
+  RouteStreamLimits,
   SerializedError,
+  WorkerHostCallResult,
+  WorkerHostServices,
   WorkerRequest,
   WorkerResponse,
   WorkerSSRExecutionOpen,
@@ -40,14 +53,18 @@ import type {
   WorkerStreamFrame,
 } from "./worker-types.ts";
 import {
+  DEFAULT_ROUTE_STREAM_LIMITS,
   MAX_ISOLATED_HEAD_PAYLOAD_CHARS,
   MAX_ISOLATED_HEAD_REGISTRATIONS,
+  MAX_WORKER_HOST_CALL_NAME_CHARS,
+  MAX_WORKER_HOST_CALLS_PER_REQUEST,
   MAX_WORKER_REQUEST_ID_CHARS,
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
 } from "./worker-types.ts";
 
+const consoleBudget = new WorkerConsoleBudget();
 const logger = serverLogger.component("project-worker");
 const textEncoder = new TextEncoder();
 const NativeMessageChannel = MessageChannel;
@@ -93,10 +110,14 @@ const setBytes = Uint8Array.prototype.set;
 let workerPostMessage: ((...args: never[]) => unknown) | undefined;
 
 function postWorkerMessage(
-  worker: Worker,
+  worker: Worker | ProjectRunnerProcess,
   message: unknown,
   transfer?: readonly Transferable[],
 ): void {
+  if (worker instanceof ProjectRunnerProcess) {
+    worker.postMessage(message, transfer);
+    return;
+  }
   const postMessage = workerPostMessage ??= worker.postMessage as (...args: never[]) => unknown;
   apply(
     postMessage,
@@ -276,8 +297,9 @@ function snapshotWorkerPermissions(value: unknown): Readonly<WorkerPermissions> 
 // Intersection with the DOM `WorkerOptions` so the value is assignable to the
 // `Worker` constructor without suppression — Deno reads the extra `deno` field
 // at runtime even though the DOM lib type doesn't declare it.
-type ScopedWorkerPermissions = Omit<WorkerPermissions, "net"> & {
+type ScopedWorkerPermissions = Omit<WorkerPermissions, "net" | "write"> & {
   net: readonly string[] | boolean;
+  write: readonly string[] | boolean;
 };
 type ExtendedWorkerOptions = WorkerOptions & {
   deno?: { permissions: Readonly<ScopedWorkerPermissions> };
@@ -287,6 +309,8 @@ export interface ProjectWorkerOptions {
   projectId: string;
   permissions: WorkerPermissions;
   requestTimeoutMs: number;
+  /** Limits of a streamed route response; unset limits keep their defaults. */
+  routeStreamLimits?: Partial<RouteStreamLimits>;
   workerScriptUrl?: string;
   /** Extension-owned renderer module imported only for isolated SSR requests. */
   isolatedSsrRendererModuleUrl?: string;
@@ -294,14 +318,95 @@ export interface ProjectWorkerOptions {
   egressResolveHost?: ResolveWorkerHost;
   /** Host-owned policy snapshot. Project code must never be able to change it. */
   allowInternalEgress: boolean;
+  /**
+   * Where the worker script runs: a Worker in this process (default) or a
+   * runner process of its own. Custom worker scripts support only "worker".
+   */
+  runner?: "worker" | "process";
+  /**
+   * Runner processes started ahead of time. A worker that runs in a process
+   * takes one when there is one, and starts its own when there is not.
+   */
+  runnerSpares?: {
+    take(permissions?: Readonly<ProjectRunnerPermissions>): ProjectRunnerProcess | null;
+  };
 }
 
 interface PendingRequest {
+  consoleLogger?: Logger;
+  consoleProject?: string;
   resolve: (value: WorkerResponse) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   expectedTypes: readonly string[];
   ssr?: SSRWireState;
+  /** Services this request's project code may call; absent means none. */
+  hostServices?: WorkerHostServices;
+  /** Host service calls of this request that have not settled. */
+  activeHostCalls: number;
+  /** Ends the host service work this request started; set by its first call. */
+  hostCallAbort?: AbortController;
+  /** Streaming and cancellation state of an API route or work request. */
+  route?: RouteRequestStream;
+  /** A work request learns that its worker stopped, apart from its own failures. */
+  isWork?: boolean;
+}
+
+function endPendingRequest(pending: PendingRequest | undefined): void {
+  pending?.hostCallAbort?.abort();
+  pending?.route?.dispose();
+}
+
+/**
+ * Requests awaiting a worker response. A request leaves the map on every way
+ * it can end, so removing it here is what ends its host service work.
+ */
+class PendingRequests extends Map<string, PendingRequest> {
+  override delete(id: string): boolean {
+    endPendingRequest(this.get(id));
+    return super.delete(id);
+  }
+
+  override clear(): void {
+    for (const pending of this.values()) endPendingRequest(pending);
+    super.clear();
+  }
+}
+
+/** Per-request options for {@link ProjectWorker.execute}. */
+export interface ProjectWorkerExecuteOptions {
+  hostServices?: WorkerHostServices;
+  /**
+   * Cancels an API route or work request: the worker is told to stop that request and
+   * is replaced only if it does not answer in time. Other request kinds
+   * ignore it.
+   */
+  signal?: AbortSignal;
+  /**
+   * Called before the worker is replaced because a streamed response passed a
+   * limit or a cancelled request did not stop. May return the error the
+   * request ends with.
+   */
+  onStreamBreach?: (kind: RouteStreamBreach) => Error | undefined;
+  /**
+   * Called when a cancelled work request ends while its project code still
+   * runs. `settled` resolves once that code has ended or the worker stopped.
+   */
+  onWorkLingers?: (settled: Promise<void>) => void;
+}
+
+/** Requests the worker can stop on their own, and whose console output is forwarded. */
+function isCancellableRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route" ||
+    request.type === "run-work";
+}
+
+function createStreamBreachError(kind: RouteStreamBreach): Error {
+  return TIMEOUT_ERROR.create({
+    detail: kind === "cancel"
+      ? "Worker did not stop a cancelled request in time"
+      : `Worker response stream passed its ${kind} limit`,
+  });
 }
 
 interface StreamHandler {
@@ -500,6 +605,8 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
         : ["data-result", "prepared-module-capacity", "error"];
     case "render-ssr":
       return ["ssr-wire-result", "ssr-wire-error", "ssr-output-limit"];
+    case "run-work":
+      return ["work-result", "prepared-module-capacity", "error"];
     default:
       // Runtime callers can still cross the TypeScript boundary. The worker
       // owns validation and reports unknown request kinds as a typed error.
@@ -510,17 +617,22 @@ function expectedResponseTypes(request: WorkerRequest): readonly string[] {
 export class ProjectWorker {
   readonly projectId: string;
 
-  private worker: Worker | null = null;
+  private worker: Worker | ProjectRunnerProcess | null = null;
   private controlPort: MessagePort | null = null;
   private workerGeneration: string | null = null;
-  private pending = new Map<string, PendingRequest>();
+  private readonly pending = new PendingRequests();
+  /** Cancelled work whose project code still runs, by request id. */
+  private readonly lingeringWork = new Map<string, () => void>();
   private streamHandlers = new Map<string, StreamHandler>();
   private idleListeners = new Set<() => void>();
   private suppressIdleNotifications = false;
   private requestTimeoutMs: number;
+  private readonly routeStreamLimits: RouteStreamLimits;
   private readonly permissions: Readonly<WorkerPermissions>;
   private readonly assertReadScopeGenerationConfined: () => void;
   private workerScriptUrl?: string;
+  private readonly runner: "worker" | "process";
+  private readonly runnerSpares: ProjectWorkerOptions["runnerSpares"];
   private readonly isolatedSsrRendererModuleUrl?: string;
   private egressResolveHost?: ResolveWorkerHost;
   private readonly allowInternalEgress: boolean;
@@ -537,7 +649,10 @@ export class ProjectWorker {
       this.permissions.read,
     );
     this.requestTimeoutMs = requireRequestTimeoutMs(options.requestTimeoutMs);
+    this.routeStreamLimits = { ...DEFAULT_ROUTE_STREAM_LIMITS, ...options.routeStreamLimits };
     this.workerScriptUrl = options.workerScriptUrl;
+    this.runner = options.runner === "process" ? "process" : "worker";
+    this.runnerSpares = options.runnerSpares;
     this.isolatedSsrRendererModuleUrl = options.isolatedSsrRendererModuleUrl === undefined
       ? undefined
       : validateIsolatedSsrRendererModuleUrl(options.isolatedSsrRendererModuleUrl);
@@ -550,6 +665,35 @@ export class ProjectWorker {
 
   get status(): WorkerStatus {
     return this._status;
+  }
+
+  /**
+   * Resident memory of this worker's runner process in bytes, or undefined
+   * when the worker has no connected runner process. Throws when a connected
+   * runner has stopped reporting its memory.
+   */
+  readRunnerMemoryBytes(): number | undefined {
+    return this.worker instanceof ProjectRunnerProcess ? this.worker.readMemoryBytes() : undefined;
+  }
+
+  /**
+   * Resident memory this worker's runner process has taken on since it
+   * connected, in bytes, or undefined when the worker has no connected runner
+   * process. Throws when a connected runner has stopped reporting its memory.
+   */
+  readRunnerMemoryGrowthBytes(): number | undefined {
+    return this.worker instanceof ProjectRunnerProcess
+      ? this.worker.readMemoryGrowthBytes()
+      : undefined;
+  }
+
+  /**
+   * CPU time this worker's runner process has used since it started, in
+   * milliseconds, or undefined when the worker runs in the host process.
+   * Throws when a runner has stopped reporting.
+   */
+  readRunnerCpuMs(): number | undefined {
+    return this.worker instanceof ProjectRunnerProcess ? this.worker.readCpuMs() : undefined;
   }
 
   get requestCount(): number {
@@ -590,19 +734,46 @@ export class ProjectWorker {
         message: "Custom project worker scripts cannot use unrestricted network permissions",
       });
     }
+    if (this.workerScriptUrl && this.runner === "process") {
+      throw INVALID_ARGUMENT.create({
+        message: "Custom project worker scripts cannot run in a runner process",
+      });
+    }
 
     this.assertReadScopeGenerationConfined();
 
     const allowInternalEgress = this.allowInternalEgress;
     let workerPermissions: Readonly<ScopedWorkerPermissions> = this.permissions;
+    // A runner process is taken first: its broker sockets live in the runner's
+    // own socket directory, the one place a sandboxed runner can reach.
+    const runnerProcess = this.runner === "process"
+      ? this.runnerSpares?.take() ?? new ProjectRunnerProcess({})
+      : undefined;
     if (this.permissions.net === true) {
-      this.egressBroker = startWorkerEgressBroker({
-        allowInternalEgress,
-        resolveHost: this.egressResolveHost,
-      });
+      // A runner process reaches the broker through socket files, so it needs
+      // no internet socket of its own. Deno asks for read and write permission
+      // on a socket file it connects to.
+      try {
+        this.egressBroker = startWorkerEgressBroker(
+          { allowInternalEgress, resolveHost: this.egressResolveHost },
+          undefined,
+          runnerProcess ? "unix" : "tcp",
+          runnerProcess?.reserveSocketDirectory(),
+        );
+      } catch (error) {
+        runnerProcess?.terminate();
+        throw error;
+      }
+      const { netAllowlist, socketPaths } = this.egressBroker.config;
       workerPermissions = freezeObject({
         ...this.permissions,
-        net: snapshotPermissionScope(this.egressBroker.config.netAllowlist, "net"),
+        net: snapshotPermissionScope(netAllowlist, "net"),
+        ...(socketPaths.length === 0 ? {} : {
+          read: this.permissions.read === true
+            ? true
+            : freezeObject([...(this.permissions.read || []), ...socketPaths]),
+          write: this.permissions.write || freezeObject([...socketPaths]),
+        }),
       });
     }
 
@@ -614,12 +785,13 @@ export class ProjectWorker {
         deno: { permissions: workerPermissions },
       };
 
-      this.worker = new Worker(workerUrl, workerOptions);
+      if (runnerProcess) runnerProcess.adopt(workerPermissions);
+      this.worker = runnerProcess ?? new Worker(workerUrl, workerOptions);
       this.workerGeneration = crypto.randomUUID();
       const startedWorker = this.worker;
       this._status = "idle";
 
-      if (this.workerScriptUrl) {
+      if (this.workerScriptUrl && startedWorker instanceof Worker) {
         startedWorker.onmessage = (event: MessageEvent) => {
           if (this.worker !== startedWorker) return;
           this.handleMessage(event.data);
@@ -669,13 +841,15 @@ export class ProjectWorker {
         );
       }
 
-      startedWorker.onerror = (event) => {
+      startedWorker.onerror = (event: Event) => {
         apply(eventPreventDefault, event, []);
         if (this.worker !== startedWorker) return;
         logger.error("Worker error");
         this.failWorker("crashed", "Worker crashed");
       };
     } catch (error) {
+      // A runner that never became this worker's still holds its directory.
+      runnerProcess?.terminate();
       void this.beginShutdown("terminated", "Worker startup failed");
       throw error;
     }
@@ -685,8 +859,15 @@ export class ProjectWorker {
 
   /**
    * Execute a request in this worker. Returns a typed response.
+   *
+   * An API route that streams its response resolves with a `route-stream`
+   * result as soon as the response head arrives. The request stays pending,
+   * with its host services, until that body ends, fails or is cancelled.
    */
-  execute(request: WorkerRequest): Promise<WorkerResponse> {
+  execute(
+    request: WorkerRequest,
+    options: ProjectWorkerExecuteOptions = {},
+  ): Promise<WorkerResponse> {
     let requestId: string;
     try {
       requestId = requireWorkerRequestId(request.id);
@@ -702,7 +883,7 @@ export class ProjectWorker {
           );
         }
         this.assertReadScopeGenerationConfined();
-        if (this.pending.has(requestId)) {
+        if (this.pending.has(requestId) || this.lingeringWork.has(requestId)) {
           return Promise.reject(UNKNOWN_ERROR.create({ detail: "Duplicate worker request id" }));
         }
         if (request.type === "render-ssr" && request.delivery !== "string") {
@@ -712,6 +893,11 @@ export class ProjectWorker {
             }),
           );
         }
+        const signal = isCancellableRequest(request) ? options.signal : undefined;
+        if (signal?.aborted) {
+          const reason: unknown = signal.reason;
+          return Promise.reject(reason instanceof Error ? reason : new Error(String(reason)));
+        }
 
         this._requestCount++;
         this._lastActivityAt = Date.now();
@@ -719,25 +905,58 @@ export class ProjectWorker {
 
         return new Promise<WorkerResponse>((resolve, reject) => {
           const ssr = request.type === "render-ssr" ? this.createSSRWireState("string") : undefined;
+          const timeoutMs = request.type === "run-work"
+            ? requireRequestTimeoutMs(request.timeoutMs)
+            : this.requestTimeoutMs;
           const timer = setTimeout(() => {
-            this.pending.delete(requestId);
             const timeoutError = TIMEOUT_ERROR.create({
-              detail: `Worker request timed out after ${this.requestTimeoutMs}ms`,
+              detail: `Worker request timed out after ${timeoutMs}ms`,
             });
+            if (request.type === "run-work") {
+              // Only this request is late. The worker's other work keeps running.
+              this.pending.get(requestId)?.route?.cancel(timeoutError);
+              return;
+            }
+            this.pending.delete(requestId);
             this.terminate();
             reject(timeoutError);
-          }, this.requestTimeoutMs);
+          }, timeoutMs);
 
-          this.pending.set(requestId, {
+          const traceparent = getActiveTraceparent();
+          const entry: PendingRequest = {
             resolve,
             reject,
             timer,
             expectedTypes: expectedResponseTypes(request),
+            consoleProject: getRequestContext()?.projectId ?? this.projectId,
+            consoleLogger: isCancellableRequest(request)
+              ? getRequestLogger()?.child({
+                ...(traceparent
+                  ? { trace_id: traceparent.split("-")[1], span_id: traceparent.split("-")[2] }
+                  : {}),
+                event_kind: "route_console",
+                user_visible: "true",
+              })
+              : undefined,
             ssr,
-          });
+            hostServices: options.hostServices,
+            activeHostCalls: 0,
+          };
+          if (isCancellableRequest(request)) {
+            entry.route = this.openRouteRequest(requestId, entry, options);
+            entry.isWork = request.type === "run-work";
+          }
+          this.pending.set(requestId, entry);
           try {
             if (ssr) this.postSSRExecutionOpen(requestId, ssr);
-            this.postToWorker(request);
+            this.postToWorker(
+              isCancellableRequest(request)
+                ? {
+                  ...request,
+                  consoleLevelMask: entry.consoleLogger ? getWorkerConsoleLevelMask() : 0,
+                }
+                : request,
+            );
           } catch {
             clearTimeout(timer);
             this.pending.delete(requestId);
@@ -936,6 +1155,7 @@ export class ProjectWorker {
             timer,
             expectedTypes: expectedResponseTypes(request),
             ssr: state,
+            activeHostCalls: 0,
           });
 
           try {
@@ -991,6 +1211,7 @@ export class ProjectWorker {
         },
         timer,
         expectedTypes: ["pong"],
+        activeHostCalls: 0,
       });
 
       try {
@@ -1067,6 +1288,46 @@ export class ProjectWorker {
     );
   }
 
+  /** Bind the streaming state of one route request to this worker. */
+  private openRouteRequest(
+    id: string,
+    entry: PendingRequest,
+    options: ProjectWorkerExecuteOptions,
+  ): RouteRequestStream {
+    const settleCaller = entry.reject;
+    const route: RouteRequestStream = new RouteRequestStream(id, this.routeStreamLimits, {
+      post: (message) => this.postToWorker(message),
+      copyFrame: copyTightFixedWorkerFrame,
+      resolve: (response) => {
+        clearTimeout(entry.timer);
+        // From here on a worker failure ends the body, not the settled call.
+        entry.reject = (error) => route.fail(error);
+        entry.resolve(response);
+      },
+      reject: (error) => {
+        clearTimeout(entry.timer);
+        settleCaller(error);
+      },
+      release: () => {
+        if (this.pending.get(id) !== entry) return;
+        this.pending.delete(id);
+        this.updateIdleStatus();
+      },
+      fail: (reason) => this.failWorker("crashed", reason),
+      linger: () => {
+        const settled = Promise.withResolvers<void>();
+        this.lingeringWork.set(id, settled.resolve);
+        options.onWorkLingers?.(settled.promise);
+      },
+      breach: (kind) => {
+        const error = options.onStreamBreach?.(kind) ?? createStreamBreachError(kind);
+        this.terminate();
+        return error;
+      },
+    }, options.signal);
+    return route;
+  }
+
   private postToWorker(message: unknown): void {
     if (this.controlPort) {
       apply(messagePortPostMessage, this.controlPort, [message]);
@@ -1126,18 +1387,20 @@ export class ProjectWorker {
     }
     if (hadActiveWork) this.notifyIdleListeners();
 
+    // A runner process has ended only once the process itself has exited.
+    const runnerClosed = worker instanceof ProjectRunnerProcess ? worker.closed : Promise.resolve();
     if (!egressBroker) {
-      completion.resolve();
+      void runnerClosed.then(() => completion.resolve());
       return completion.promise;
     }
 
     void egressBroker.closed.then(
-      () => completion.resolve(),
+      () => runnerClosed,
       (error) => {
         logger.debug("Worker egress broker shutdown failed", { error });
-        completion.resolve();
+        return runnerClosed;
       },
-    );
+    ).then(() => completion.resolve());
     return completion.promise;
   }
 
@@ -1197,13 +1460,52 @@ export class ProjectWorker {
       return;
     }
 
+    if (type === "route-console") {
+      const id = readOwnDataProperty(data, "id");
+      const level = readOwnDataProperty(data, "level");
+      const message = readOwnDataProperty(data, "message");
+      if (
+        typeof id !== "string" || typeof message !== "string" ||
+        message.length > WORKER_CONSOLE_MESSAGE_LIMIT ||
+        (level !== "debug" && level !== "info" && level !== "warn" && level !== "error")
+      ) return;
+      const pending = this.pending.get(id);
+      const requestLogger = pending?.consoleLogger;
+      if (!requestLogger || !isWorkerConsoleLevelEnabled(level)) return;
+      const project = pending?.consoleProject ?? this.projectId;
+      const limited = readOwnDataProperty(data, "limited");
+      if (limited !== undefined && limited !== true) return;
+      if (limited && (level !== "warn" || message !== WORKER_CONSOLE_LIMIT_MESSAGE)) return;
+      const accepted = consoleBudget.take(project);
+      if (limited || !accepted) {
+        if (consoleBudget.warnOnce(project)) requestLogger.warn(WORKER_CONSOLE_LIMIT_MESSAGE);
+        return;
+      }
+      requestLogger[level](message);
+      return;
+    }
+
+    if (type === "host-call") {
+      this.handleHostCall(data as Readonly<Record<string, unknown>>);
+      return;
+    }
+
     const id = readOwnDataProperty(data, "id");
     if (typeof id !== "string") {
       this.failWorker("crashed", "Worker returned an invalid control response");
       return;
     }
+    if (type === "work-settled") {
+      this.lingeringWork.get(id)?.();
+      this.lingeringWork.delete(id);
+      return;
+    }
     const pending = this.pending.get(id);
     if (!pending) {
+      if (isRouteStreamMessageType(type)) {
+        this.failWorker("crashed", "Worker sent a response stream message for no open request");
+        return;
+      }
       logger.warn("Received response for unknown request", {
         responseType: type,
       });
@@ -1213,6 +1515,7 @@ export class ProjectWorker {
       this.failWorker("crashed", "Worker mixed the generic and isolated SSR protocols");
       return;
     }
+    if (pending.route?.accept(type, data)) return;
     if (!apply(arrayIncludes, pending.expectedTypes, [type])) {
       this.failWorker("crashed", "Worker returned a response for the wrong request type");
       return;
@@ -1223,6 +1526,76 @@ export class ProjectWorker {
     this.updateIdleStatus();
 
     pending.resolve(data as WorkerResponse);
+  }
+
+  /**
+   * Run a host service for a request that is still running in this worker.
+   *
+   * The service comes from the request's own `hostServices`, which the host
+   * built for that request. A call for a request that has settled is dropped;
+   * an unknown service or too many calls in flight is answered as a failure.
+   * The service's signal aborts when the request ends, however it ends.
+   */
+  private handleHostCall(message: Readonly<Record<string, unknown>>): void {
+    const id = readOwnDataProperty(message, "id");
+    const callId = readOwnDataProperty(message, "callId");
+    const service = readOwnDataProperty(message, "service");
+    if (
+      typeof id !== "string" ||
+      typeof callId !== "string" || callId.length === 0 ||
+      callId.length > MAX_WORKER_HOST_CALL_NAME_CHARS ||
+      typeof service !== "string" || service.length === 0 ||
+      service.length > MAX_WORKER_HOST_CALL_NAME_CHARS
+    ) {
+      this.failWorker("crashed", "Worker sent an invalid host service call");
+      return;
+    }
+    const pending = this.pending.get(id);
+    if (!pending) return;
+
+    const startedWorker = this.worker;
+    const reply = (ok: boolean, value?: unknown): void => {
+      if (this.worker !== startedWorker || this.pending.get(id) !== pending) return;
+      const result: WorkerHostCallResult = ok
+        ? { type: "host-call-result", id, callId, ok: true, value }
+        : { type: "host-call-result", id, callId, ok: false };
+      try {
+        this.postToWorker(result);
+      } catch {
+        if (!ok) {
+          this.failWorker("crashed", "Worker control channel failed");
+          return;
+        }
+        // The service returned a value that cannot be cloned.
+        reply(false);
+      }
+    };
+
+    const services = pending.hostServices;
+    const handler = services && Object.hasOwn(services, service) ? services[service] : undefined;
+    if (
+      typeof handler !== "function" ||
+      pending.activeHostCalls >= MAX_WORKER_HOST_CALLS_PER_REQUEST
+    ) {
+      reply(false);
+      return;
+    }
+
+    pending.activeHostCalls++;
+    pending.hostCallAbort ??= new AbortController();
+    const { signal } = pending.hostCallAbort;
+    const payload = readOwnDataProperty(message, "payload");
+    void (async () => {
+      try {
+        const value = await handler(payload, { signal });
+        pending.activeHostCalls--;
+        reply(true, value);
+      } catch {
+        pending.activeHostCalls--;
+        logger.warn("Host service call failed", { service });
+        reply(false);
+      }
+    })();
   }
 
   private handleSSRWireMessage(message: SSRWireMessage): void {
@@ -1397,9 +1770,17 @@ export class ProjectWorker {
   }
 
   private rejectAllPending(reason: string): void {
+    for (const settle of this.lingeringWork.values()) settle();
+    this.lingeringWork.clear();
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
-      pending.reject(UNKNOWN_ERROR.create({ detail: reason }));
+      pending.reject(
+        pending.isWork
+          ? PROJECT_WORKER_RESTARTED.create({
+            detail: "The project's worker stopped while this request was running",
+          })
+          : UNKNOWN_ERROR.create({ detail: reason }),
+      );
       this.pending.delete(id);
     }
 

@@ -107,3 +107,21 @@ explicit capability metadata for sensitive extension boundaries.
 Release jobs run `build/report-artifact-sizes.ts` after npm package and binary
 builds. The command writes a Markdown size table to the job summary and does not
 enforce a size limit.
+
+## Generate the REST SDK
+
+`deno task contracts:api:generate` consumes the format-2 API SDK kit pinned in
+`src/api/contract/`. It generates request and response types, one factory per
+public domain, an unexported internal factory, and a coverage ledger. The API
+repository owns the kit, its operation contracts and explicit exclusions.
+
+To update the pin, copy the exact committed `openapi.sdk.json` bytes from a
+reviewed API commit into the contract directory. Update `pin.json` with that
+commit and the file's SHA-256, then run generation. Review newly eligible methods,
+exclusion changes and schema changes together. Never edit generated output.
+
+`deno task contracts:api:check` checks the pin hash, regenerates in memory and
+fails on missing methods, missing metadata, unsupported kit formats, duplicate
+operation IDs, obsolete domain files or any output drift. CI runs this check and
+the focused generator and transport regression tests. Generation uses the pinned
+`openapi-typescript` development tool; runtime modules do not import it.

@@ -53,8 +53,6 @@ function createRecordingTransport(responses: Response[]) {
 const WIRE_CONVERSATION = {
   id: CONVERSATION_ID,
   project_id: PROJECT_ID,
-  responding_agent_id: null,
-  type: "chat",
   title: "Release notes",
   summary: null,
   status: "active",
@@ -81,8 +79,6 @@ const WIRE_CONVERSATION = {
 const SDK_CONVERSATION: ConversationDetails = {
   id: CONVERSATION_ID,
   projectId: PROJECT_ID,
-  respondingAgentId: null,
-  type: "chat",
   title: "Release notes",
   summary: null,
   status: "active",
@@ -195,6 +191,68 @@ function attached(responses: Response[]) {
 }
 
 describe("conversations SDK collection methods", () => {
+  it("reads conversations without type or responding_agent_id alongside legacy rows", async () => {
+    const current = WIRE_CONVERSATION;
+    const legacy = { ...WIRE_CONVERSATION, type: "project_agent", responding_agent_id: "agent-1" };
+    const { transport } = createRecordingTransport([
+      Response.json({ data: [current, legacy], page_info: EMPTY_PAGE_INFO }),
+      Response.json(current),
+      Response.json({ ...current, initial_message_id: MESSAGE_ID }, { status: 201 }),
+      Response.json({ ...current, status: "archived" }),
+    ]);
+
+    const page = await Conversation.list({}, { transport });
+    assertEquals(page.data[0]?.details, SDK_CONVERSATION);
+    assertEquals(page.data[1]?.details, SDK_CONVERSATION);
+    const conversation = await Conversation.get(CONVERSATION_ID, { transport });
+    assertEquals(conversation.details, SDK_CONVERSATION);
+    const created = await Conversation.create({}, { transport });
+    assertEquals(created.details, { ...SDK_CONVERSATION, initialMessageId: MESSAGE_ID });
+    const updated = await conversation.update({ status: "archived" });
+    assertEquals(updated.details, { ...SDK_CONVERSATION, status: "archived" });
+  });
+
+  it("rejects a retired type filter before sending a broader list request", async () => {
+    const { transport, requests } = createRecordingTransport([]);
+    const filter = { projectReference: PROJECT_ID, type: "channel" };
+    await assertRejects(
+      () => Conversation.list(filter, { transport }),
+      TypeError,
+      "Conversation.list no longer supports type",
+    );
+    assertEquals(requests, []);
+  });
+
+  it("omits a legacy create category and preserves nested types", async () => {
+    const { transport, requests } = createRecordingTransport([
+      Response.json(WIRE_CONVERSATION, { status: 201 }),
+    ]);
+    const input = { type: "chat" as const, metadata: { type: "ticket" } };
+    await Conversation.create(input, { transport });
+    assertEquals(requests[0]?.body, { metadata: { type: "ticket" } });
+  });
+
+  it("does not turn a legacy child request into an ordinary conversation", async () => {
+    const { transport, requests } = createRecordingTransport([]);
+    const input = { projectReference: PROJECT_ID, type: "project_agent" };
+    await assertRejects(
+      () => Conversation.create(input, { transport }),
+      TypeError,
+      "Conversation.create no longer supports type",
+    );
+    assertEquals(requests, []);
+  });
+
+  it("ignores retired fields even when their values fall outside the old enum", async () => {
+    for (const type of ["secret-type", null]) {
+      const { conversation } = attached([
+        Response.json({ ...WIRE_CONVERSATION, type, responding_agent_id: 123 }),
+      ]);
+      const updated = await conversation.update({ title: "Release notes" });
+      assertEquals(updated.details, SDK_CONVERSATION);
+    }
+  });
+
   it("lists conversations with the canonical query names and returns clients", async () => {
     const { transport, requests } = createRecordingTransport([
       Response.json({
@@ -205,7 +263,6 @@ describe("conversations SDK collection methods", () => {
 
     const page = await Conversation.list({
       projectReference: "my-project",
-      type: "chat",
       participantIds: [USER_ID, MESSAGE_ID],
       agentId: "assistant",
       userId: USER_ID,
@@ -221,7 +278,6 @@ describe("conversations SDK collection methods", () => {
     assertEquals(url.pathname, "/conversations");
     assertEquals(Object.fromEntries(url.searchParams), {
       project_reference: "my-project",
-      type: "chat",
       participant_ids: `${USER_ID},${MESSAGE_ID}`,
       agent_id: "assistant",
       user_id: USER_ID,
@@ -268,7 +324,6 @@ describe("conversations SDK collection methods", () => {
 
     const conversation = await Conversation.create({
       projectReference: PROJECT_ID,
-      type: "chat",
       title: "Release notes",
       metadata: { source: "sdk" },
       idempotencyKey: "create-1",
@@ -285,7 +340,6 @@ describe("conversations SDK collection methods", () => {
     assertEquals(requests[0]?.headers.get("Content-Type"), "application/json");
     assertEquals(requests[0]?.body, {
       project_reference: PROJECT_ID,
-      type: "chat",
       title: "Release notes",
       metadata: { source: "sdk" },
       idempotency_key: "create-1",
@@ -764,7 +818,6 @@ describe("conversations SDK request handling", () => {
       ["status", (c) => c.getMessage(MESSAGE_ID), { ...WIRE_MESSAGE, status: "secret-status" }],
       ["role", (c) => c.getMessage(MESSAGE_ID), { ...WIRE_MESSAGE, role: "system" }],
       ["sender_type", (c) => c.getMessage(MESSAGE_ID), { ...WIRE_MESSAGE, sender_type: "bot" }],
-      ["type", (c) => c.update({ title: "x" }), { ...WIRE_CONVERSATION, type: "secret-type" }],
       ["status", (c) => c.update({ title: "x" }), { ...WIRE_CONVERSATION, status: "paused" }],
       ["role", (c) => c.createParticipant({ userId: USER_ID }), {
         ...WIRE_PARTICIPANT,

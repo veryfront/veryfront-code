@@ -253,6 +253,37 @@
           "transform": "account"
         }
       }
+    },
+    {
+      "id": "digitalocean__list_droplet_snapshots",
+      "name": "List Droplet Snapshots",
+      "description": "List Droplet snapshots",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.digitalocean.com/v2/droplets/{dropletId}/snapshots",
+        "params": {
+          "dropletId": {
+            "type": "string",
+            "in": "path",
+            "description": "Droplet ID",
+            "required": true
+          },
+          "page": {
+            "type": "number",
+            "in": "query",
+            "description": "Page number",
+            "default": 1
+          },
+          "per_page": {
+            "type": "number",
+            "in": "query",
+            "description": "Snapshots per page (max 200)",
+            "default": 20
+          }
+        }
+      }
     }
   ],
   "prompts": [

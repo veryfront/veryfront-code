@@ -18,9 +18,9 @@ import {
   guardedExactHttpLoopbackOutboundFetch,
   guardedOutboundFetch,
 } from "#cli/outbound-fetch";
-import { cwd } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { cwd } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { randomSuffix } from "#cli/shared/slug";
 
 import {
@@ -563,9 +563,7 @@ export const vfRemoteSearchFiles: MCPTool<RemoteSearchFilesInput, RemoteSearchFi
             pattern: input.pattern,
             is_regex: input.is_regex,
             case_sensitive: input.case_sensitive,
-            // The project text search takes `limit`. The branch search route
-            // takes only `max_results`.
-            ...(input.branch ? { max_results: input.max_results } : { limit: input.max_results }),
+            limit: input.max_results,
           },
         });
 
@@ -820,7 +818,6 @@ const getRemoteCreateProjectInput = defineSchema((v) =>
     templateSlug: v.string().optional().describe(
       "Template project slug to fork from (e.g., 'blank', 'ai-agent', 'docs-agent')",
     ),
-    is_public: v.boolean().optional().describe("Whether the project is public (default: false)"),
   })
 );
 const remoteCreateProjectInput = lazySchema(getRemoteCreateProjectInput);
@@ -841,8 +838,7 @@ export const vfRemoteCreateProject: MCPTool<RemoteCreateProjectInput, RemoteCrea
   inputSchema: remoteCreateProjectInput,
   execute: async (input) => {
     const result = await createProjectWithRetry(input.slug, {
-      templateSlug: input.templateSlug,
-      isPublic: input.is_public,
+      template_slug: input.templateSlug,
     });
 
     if (!result.ok) return { success: false, error: result.error };

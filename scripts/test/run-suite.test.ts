@@ -110,6 +110,57 @@ describe("native filesystem watcher measurement isolation", () => {
   });
 });
 
+describe("worker memory accounting", () => {
+  it("isolates the worker from process-wide RSS growth in integration and coverage", () => {
+    const errorPages =
+      "tests/integration/rendering/isolated-error-pages.test.ts";
+    const packages =
+      "tests/integration/rendering/isolated-page-packages.test.ts";
+    const render = "tests/integration/rendering/isolated-page-render.test.ts";
+    const pipeline =
+      "tests/integration/rendering/pipeline-worker-isolation.test.ts";
+    const admitted =
+      "tests/integration/security/isolated-admitted-agent-api-route.test.ts";
+    const streaming =
+      "tests/integration/security/isolated-streaming-api-route.test.ts";
+    const agent = "tests/integration/security/isolated-agent-api-route.test.ts";
+    const work = "tests/integration/security/project-work.test.ts";
+    const tools = "tests/integration/security/isolated-agent-tools.test.ts";
+    const evals = "tests/integration/security/isolated-eval-runs.test.ts";
+    const tasks = "tests/integration/security/isolated-task-runs.test.ts";
+    const peer = "tests/integration/runs/canonical-v1-read.test.ts";
+    const isolated = [
+      errorPages,
+      packages,
+      render,
+      pipeline,
+      admitted,
+      agent,
+      tools,
+      streaming,
+      evals,
+      tasks,
+      work,
+    ];
+    for (const limit of [50, 100, null]) {
+      assertEquals(
+        partitionDenoSuiteFiles(
+          [peer, ...isolated, "other.test.ts"],
+          limit,
+        ),
+        [
+          [peer],
+          ...isolated.map((file) => [file]),
+          ["other.test.ts"],
+        ],
+      );
+    }
+    for (const file of isolated) {
+      assertEquals(shouldRunDenoBatchInParallel(true, [file]), false);
+    }
+  });
+});
+
 describe("native command deadline measurement isolation", () => {
   it("runs native command latency assertions alone in unit and coverage batches", () => {
     const commandTest = "src/platform/compat/process/command.test.ts";
@@ -152,6 +203,7 @@ describe("suite planning parity", () => {
       ],
       "e2e:binary": [
         "tests/integration/compiled-binary-e2e.memory-recycle.test.ts",
+        "tests/integration/compiled-binary-e2e.module-load-guard.test.ts",
         "tests/integration/compiled-binary-e2e.shard-1.test.ts",
         "tests/integration/compiled-binary-e2e.shard-2.test.ts",
         "tests/integration/compiled-binary-e2e.shard-3.test.ts",

@@ -94,7 +94,13 @@ Buffered execution:
 ```ts
 const result = await sandbox.runCommand("ls -la");
 console.log(result.stdout, result.stderr, result.exitCode);
+if (result.stdoutTruncated || result.stderrTruncated) {
+  console.warn("The sandbox returned partial output.");
+}
 ```
+
+Check each flag for `false` when you need complete output. A missing flag means the sandbox
+did not report whether it cut that stream short.
 
 Streaming execution:
 
@@ -220,6 +226,11 @@ await sandbox.updateLifetime({ ttlMode: "duration", ttlHours: 4 });
 await sandbox.close();
 ```
 
+`checkHealth()` and `checkReadiness()` report a runtime that is not ready as a
+result rather than an error: `ok` is `false` whether the API answers the typed
+probe body with 200 or with 503. A 503 that carries anything else, and every
+other error status, is still thrown.
+
 `checkHealth()` and `checkReadiness()` do not record activity. `heartbeat()`
 records activity but does not extend fixed expiry. `getEnvironment()` returns
 redacted values. A creation response must explicitly identify ephemeral storage before automatic
@@ -234,16 +245,7 @@ new workspace explicitly when you intend to replace it.
 
 ## Migrate from the previous sandbox SDK
 
-Deploy the canonical `/sandboxes` API before upgrading SDK consumers. This
-SDK requires that API contract, including the validated camelCase workspace
-metadata and command responses described in this guide. The API and SDK do
-not negotiate versions. A missing route or an incompatible response fails
-with a request or response-validation error.
-
-Before publishing the SDK, verify `sandbox.checkReadiness()`, `Sandbox.capabilities()` and
-`sandbox.runCommand("pwd")` against the deployed API in the target environment. Verify
-that `close()` preserves a persistent workspace by reconnecting with `Sandbox.get(id)`.
-Keep the release blocked until these checks pass.
+Use an API that supports `/sandboxes` and the response types described in this guide. A missing route or incompatible response fails with a request or response-validation error.
 
 Update callers to these names. This release removes the old names without aliases.
 

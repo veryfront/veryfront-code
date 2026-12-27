@@ -1236,12 +1236,13 @@ export interface RuntimeAgentIngressCredentials {
 const INGRESS_CREDENTIAL_FIELDS = ["inferenceAuthToken", "sourceAuthToken"] as const;
 
 /**
- * An invocation whose body credential differs from the same credential sent
- * as an ingress header. The message names the field only, never a value.
+ * An invocation whose body carries a credential that may arrive only as an
+ * ingress header. The runtime refuses the request rather than use or drop the
+ * body value. The message names the field only, never a value.
  */
 export class RuntimeAgentIngressCredentialConflictError extends Error {
   constructor(readonly field: IngressCredentialField) {
-    super(`credentials.${field} does not match its ingress header`);
+    super(`credentials.${field} must arrive as its ingress header, not in the body`);
     this.name = "RuntimeAgentIngressCredentialConflictError";
   }
 }
@@ -1250,10 +1251,9 @@ type IngressCredentialField = (typeof INGRESS_CREDENTIAL_FIELDS)[number];
 
 /**
  * Put the ingress header credentials into the copied invocation, where the
- * schema validates them like body credentials. A header is used when the body
- * leaves the field out or carries the same value; a body field that differs
- * from its header is returned as a conflict, and nothing is merged for it. An
- * invocation without a `credentials` record is left as it is: the header
+ * schema validates them. The body must leave both fields out: a body that
+ * carries either one, with or without its header, is returned as a conflict.
+ * An invocation without a `credentials` record is left as it is: the header
  * credentials only accompany the body's `authToken`.
  */
 function mergeIngressCredentials(
@@ -1268,10 +1268,9 @@ function mergeIngressCredentials(
   defineOwnData(input, "credentials", credentials);
   for (let index = 0; index < INGRESS_CREDENTIAL_FIELDS.length; index++) {
     const field = INGRESS_CREDENTIAL_FIELDS[index]!;
+    if (ObjectHasOwn(credentials, field)) return field;
     const header = ingressCredentials[field];
     if (header === null) continue;
-    const body = readOwn(credentials, field);
-    if (body !== undefined && body !== header) return field;
     defineOwnData(credentials, field, header);
   }
   return undefined;

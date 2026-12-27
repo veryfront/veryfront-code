@@ -14,6 +14,7 @@
 #   - Choose "External" user type (or "Internal" for Workspace)
 #   - Fill in app name, support email
 #   - Add scope: gmail.modify (read, drafts, send, labels, and Trash)
+#   - To create or delete filters, also add gmail.settings.basic
 #   - Add your email as a test user (required for development)
 #
 # STEP 4: Create OAuth Credentials
@@ -30,3 +31,6 @@
 
 GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=your-client-secret
+
+# To create or delete filters, set this to true, restart the app and reconnect Gmail.
+GMAIL_FILTER_WRITES_ENABLED=false

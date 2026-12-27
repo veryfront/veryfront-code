@@ -238,6 +238,43 @@
           }
         }
       }
+    },
+    {
+      "id": "ionos__list_volumes",
+      "name": "List Volumes",
+      "description": "List data center volumes",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.ionos.com/cloudapi/v6/datacenters/{datacenterId}/volumes",
+        "params": {
+          "datacenterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Virtual data center UUID",
+            "required": true
+          },
+          "depth": {
+            "type": "number",
+            "in": "query",
+            "description": "Detail level from 0 to 10. Use 1 to include volume properties.",
+            "default": 1
+          },
+          "limit": {
+            "type": "number",
+            "in": "query",
+            "description": "Maximum number of elements to return",
+            "default": 25
+          },
+          "offset": {
+            "type": "number",
+            "in": "query",
+            "description": "First element to include (pagination offset)",
+            "default": 0
+          }
+        }
+      }
     }
   ],
   "prompts": [

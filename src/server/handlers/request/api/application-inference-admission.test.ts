@@ -56,6 +56,35 @@ function encryptedAdmission(body: Record<string, unknown>, token = INFERENCE_TOK
   };
 }
 
+const RUN_EVENT_TOKEN = "synthetic-run-event-token";
+
+function sealedRunEventToken(body: Record<string, unknown>, use?: "run_event") {
+  assert(typeof body.inferencePublicKey === "string");
+  return encryptApplicationInferenceToken({
+    publicKey: body.inferencePublicKey,
+    runId: RUN_ID,
+    expiresAt: EXPIRES_AT,
+    inferenceToken: RUN_EVENT_TOKEN,
+    ...(use ? { use } : {}),
+  });
+}
+
+function admitWith(
+  respond: (request: Request) => Promise<Response>,
+  proxyToken?: string,
+) {
+  const admit = createHostApplicationInferenceAdmission(
+    new Request("https://synthetic.example.test/api/ag-ui"),
+    { ...context(), proxyToken },
+    {
+      getHostEnv: hostEnv(HOST_ENV),
+      createOriginBoundFetch: () => (input, init) => respond(new Request(input, init)),
+    },
+  );
+  if (!admit) throw new Error("Expected hosted admission");
+  return admit;
+}
+
 function tamperBase64(value: string): string {
   return `${value.slice(0, -1)}${value.endsWith("A") ? "B" : "A"}`;
 }
@@ -103,7 +132,7 @@ describe("host application inference admission", () => {
     const requests: Request[] = [];
     const admit = createHostApplicationInferenceAdmission(
       new Request("https://synthetic.example.test/api/ag-ui"),
-      context(),
+      { ...context(), proxyToken: "synthetic-project-token" },
       {
         getHostEnv: hostEnv(HOST_ENV),
         createOriginBoundFetch: (origin) => async (input, init) => {
@@ -141,6 +170,7 @@ describe("host application inference admission", () => {
       "/internal/application-agui-inference/admissions",
     );
     assertEquals(admissionRequest.headers.get("authorization"), BASIC_AUTH);
+    assertEquals(admissionRequest.headers.get("x-token"), "synthetic-project-token");
     assertEquals(admissionRequest.headers.get("content-type"), "application/json");
     const admissionBody = await readJsonBody(admissionRequest);
     assertEquals({
@@ -155,6 +185,7 @@ describe("host application inference admission", () => {
       requestId: "dynamic-request-id",
       agentId: "assistant",
       inferencePublicKey: admissionBody.inferencePublicKey,
+      runEventToken: true,
     });
     assert(typeof admissionBody.inferencePublicKey === "string");
     assertEquals(admissionBody.inferencePublicKey.length > 0, true);
@@ -168,10 +199,69 @@ describe("host application inference admission", () => {
       `/internal/application-agui-inference/runs/${RUN_ID}/finalize`,
     );
     assertEquals(finalizeRequest.headers.get("authorization"), BASIC_AUTH);
+    assertEquals(finalizeRequest.headers.has("x-token"), false);
     assertEquals(await readJsonBody(finalizeRequest), {
       status: "completed",
       inferenceToken: INFERENCE_TOKEN,
     });
+  });
+
+  it("opens the run event token the API sealed for this run", async () => {
+    const admission = await admitWith(async (request) => {
+      const body = await readJsonBody(request);
+      assertEquals(body.runEventToken, true);
+      return Response.json({
+        ...encryptedAdmission(body),
+        encryptedRunEventToken: sealedRunEventToken(body, "run_event"),
+      });
+    })("assistant");
+
+    assertEquals(admission.inferenceToken, INFERENCE_TOKEN);
+    assertEquals(admission.runEventToken, RUN_EVENT_TOKEN);
+  });
+
+  it("refuses a run event token sealed as an inference token", async () => {
+    await assertRejects(
+      () =>
+        admitWith(async (request) => {
+          const body = await readJsonBody(request);
+          return Response.json({
+            ...encryptedAdmission(body),
+            encryptedRunEventToken: sealedRunEventToken(body),
+          });
+        })("assistant"),
+      Error,
+    );
+  });
+
+  it("sends no project token when the request has none", async () => {
+    let sent: boolean | undefined;
+    await admitWith(async (request) => {
+      sent = request.headers.has("x-token");
+      return Response.json(encryptedAdmission(await readJsonBody(request)));
+    })("assistant");
+
+    assertEquals(sent, false);
+  });
+
+  it("asks once more without the event token when the API refuses the field", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const projectTokens: Array<string | null> = [];
+    const admission = await admitWith(async (request) => {
+      projectTokens.push(request.headers.get("x-token"));
+      const body = await readJsonBody(request);
+      bodies.push(body);
+      if (body.runEventToken === true) {
+        return Response.json({ detail: "Unrecognized key: runEventToken" }, { status: 400 });
+      }
+      return Response.json(encryptedAdmission(body));
+    }, "synthetic-project-token")("assistant");
+
+    assertEquals(bodies.map((body) => body.runEventToken), [true, undefined]);
+    assertEquals(projectTokens, ["synthetic-project-token", "synthetic-project-token"]);
+    assertEquals(bodies[0]!.requestId === bodies[1]!.requestId, false);
+    assertEquals(admission.inferenceToken, INFERENCE_TOKEN);
+    assertEquals(admission.runEventToken, undefined);
   });
 
   it("rejects a refused admission without parsing the response body", async () => {

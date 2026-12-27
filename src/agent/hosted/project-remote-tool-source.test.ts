@@ -1,4 +1,6 @@
 import { listProjectScopedRemoteToolNames } from "#veryfront/tool/project-scoped-remote-tools.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { bindAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   assertEquals,
   assertExists,
@@ -14,13 +16,13 @@ import type {
   ToolExecutionContext,
 } from "#veryfront/tool";
 import {
+  createHostedMcpToolPolicySource,
   createHostedProjectRemoteToolSource,
   createHostedProjectRemoteToolSources,
   type HostedStudioProjectReferenceResolver,
   resolveHostedStudioProjectToolInput,
 } from "./project-remote-tool-source.ts";
 import { NETWORK_ERROR, PERMISSION_DENIED, TIMEOUT_ERROR, VeryfrontError } from "#veryfront/errors";
-import { FakeTime } from "#std/testing/time";
 import { createUnconfirmedProjectContextSwitchResult } from "../project/context.ts";
 
 it("forwards owner disposal through the hosted project source without changing run scope", async () => {
@@ -186,8 +188,17 @@ Deno.test("createHostedProjectRemoteToolSource scopes tool listings and hydrates
   ]);
 });
 
+/** Make the next listing refetch: a call names a tool the cached catalog lacks. */
+async function refreshCatalog(source: RemoteToolSource): Promise<unknown> {
+  await source.listTools();
+  return await source.executeTool("not_advertised", {}).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+}
+
 describe("hosted project remote tool catalog resilience", () => {
-  it("retains file tools after a catalog timeout", async () => {
+  it("serves every listing and call of a run from one catalog fetch", async () => {
     let listCalls = 0;
     const executeCalls: Array<{ toolName: string; args: unknown }> = [];
     const source = createHostedProjectRemoteToolSource({
@@ -195,12 +206,6 @@ describe("hosted project remote tool catalog resilience", () => {
         id: "veryfront-mcp",
         async listTools() {
           listCalls++;
-          if (listCalls > 1) {
-            throw new DOMException(
-              "Chat stream idle timeout after 120000ms during response_pending",
-              "TimeoutError",
-            );
-          }
           return [
             projectFileTool("create_file"),
             projectFileTool("get_file"),
@@ -232,7 +237,7 @@ describe("hosted project remote tool catalog resilience", () => {
       }),
       { success: true, version: 2 },
     );
-    assertEquals(listCalls, 2);
+    assertEquals(listCalls, 1);
     assertEquals(executeCalls, [{
       toolName: "update_file",
       args: {
@@ -243,71 +248,43 @@ describe("hosted project remote tool catalog resilience", () => {
     }]);
   });
 
-  it("treats framework timeout errors as transient", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls > 1) {
-            throw TIMEOUT_ERROR.create({ detail: "timed out" });
-          }
-          return [
-            projectFileTool("create_file"),
-            projectFileTool("get_file"),
-            projectFileTool("update_file"),
-          ];
+  for (
+    const [label, transientError] of [
+      ["a timeout", () => new DOMException("Chat stream idle timeout", "TimeoutError")],
+      ["a framework timeout error", () => TIMEOUT_ERROR.create({ detail: "timed out" })],
+    ] as const
+  ) {
+    it(`keeps the previous catalog when a refresh fails with ${label}`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw transientError();
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
         },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
+        defaultProjectId: "project-1",
+      });
+
+      const refused = await refreshCatalog(source);
+      assertInstanceOf(refused, VeryfrontError);
+      assertEquals(refused.slug, "permission-denied");
+      assertEquals(listCalls, 2, "the refresh must have reached the source once");
+      assertEquals(
+        (await source.listTools()).map((tool) => tool.name),
+        ["update_file"],
+        "a failed refresh must not be cached",
+      );
+      assertEquals(listCalls, 3, "the next listing must retry the refresh");
+      assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+      assertEquals(listCalls, 3, "a successful refresh must be cached again");
     });
-
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file", "get_file", "update_file"],
-      "VeryfrontError timeout must keep the cached catalog",
-    );
-    assertEquals(listCalls, 2, "the framework timeout must have reached the source once");
-  });
-
-  it("honors the backoff window after a transient failure", async () => {
-    using time = new FakeTime();
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw new DOMException("Chat stream idle timeout", "TimeoutError");
-          }
-          return [projectFileTool("create_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    await source.listTools();
-    await source.listTools();
-    assertEquals(
-      (await source.listTools()).map((tool) => tool.name),
-      ["create_file"],
-      "cached catalog must be served inside the backoff window",
-    );
-    assertEquals(listCalls, 2, "third call inside the backoff window must not hit the source");
-
-    time.tick(1_001);
-    await source.listTools();
-    assertEquals(listCalls, 3, "call after the backoff window must refresh");
-  });
+  }
 
   it("does not reuse a catalog after a project switch", async () => {
     let projectId = "project-1";
@@ -335,6 +312,31 @@ describe("hosted project remote tool catalog resilience", () => {
       DOMException,
       "Timed out",
     );
+  });
+
+  it("does not reuse a catalog after a branch switch", async () => {
+    let branchId = "branch-1";
+    let listCalls = 0;
+    const source = createHostedProjectRemoteToolSource({
+      source: {
+        id: "veryfront-mcp",
+        async listTools() {
+          listCalls++;
+          if (listCalls > 1) throw new DOMException("Timed out", "TimeoutError");
+          return [projectFileTool("update_file")];
+        },
+        async executeTool() {
+          return { success: true };
+        },
+      },
+      defaultProjectId: "project-1",
+      getActiveBranchId: () => branchId,
+    });
+
+    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
+    branchId = "branch-2";
+
+    await assertRejects(() => source.listTools(), DOMException, "Timed out");
   });
 
   it("does not reuse a catalog across authorization contexts", async () => {
@@ -365,17 +367,49 @@ describe("hosted project remote tool catalog resilience", () => {
     );
   });
 
-  it("does not retain a catalog after a permission failure", async () => {
+  for (
+    const [slug, failure] of [
+      ["permission-denied", () => PERMISSION_DENIED.create({ detail: "Catalog access denied" })],
+      ["network-error", () => NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" })],
+    ] as const
+  ) {
+    it(`does not retain a catalog after a ${slug} refresh failure`, async () => {
+      let listCalls = 0;
+      const source = createHostedProjectRemoteToolSource({
+        source: {
+          id: "veryfront-mcp",
+          async listTools() {
+            listCalls++;
+            if (listCalls === 2) throw failure();
+            if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
+            return [projectFileTool("update_file")];
+          },
+          async executeTool() {
+            return { success: true };
+          },
+        },
+        defaultProjectId: "project-1",
+      });
+
+      const error = await refreshCatalog(source);
+      assertInstanceOf(error, VeryfrontError);
+      assertEquals(error.slug, slug);
+      await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    });
+  }
+
+  it("fetches again for a waiting caller when the caller that started the shared fetch is cancelled", async () => {
     let listCalls = 0;
+    let releaseFirst!: () => void;
     const source = createHostedProjectRemoteToolSource({
       source: {
         id: "veryfront-mcp",
-        async listTools() {
+        async listTools(context) {
           listCalls++;
-          if (listCalls === 2) {
-            throw PERMISSION_DENIED.create({ detail: "Catalog access denied" });
+          if (listCalls === 1) {
+            await new Promise<void>((resolve) => releaseFirst = resolve);
+            context?.abortSignal?.throwIfAborted();
           }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
           return [projectFileTool("update_file")];
         },
         async executeTool() {
@@ -385,38 +419,15 @@ describe("hosted project remote tool catalog resilience", () => {
       defaultProjectId: "project-1",
     });
 
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "permission-denied");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
-  });
+    const controller = new AbortController();
+    const cancelled = source.listTools({ abortSignal: controller.signal });
+    const waiting = source.listTools();
+    controller.abort(new Error("step cancelled"));
+    releaseFirst();
 
-  it("does not retain a catalog after a validation failure", async () => {
-    let listCalls = 0;
-    const source = createHostedProjectRemoteToolSource({
-      source: {
-        id: "veryfront-mcp",
-        async listTools() {
-          listCalls++;
-          if (listCalls === 2) {
-            throw NETWORK_ERROR.create({ detail: "Malformed remote tool catalog" });
-          }
-          if (listCalls === 3) throw new DOMException("Timed out", "TimeoutError");
-          return [projectFileTool("update_file")];
-        },
-        async executeTool() {
-          return { success: true };
-        },
-      },
-      defaultProjectId: "project-1",
-    });
-
-    assertEquals((await source.listTools()).map((tool) => tool.name), ["update_file"]);
-    const error = await assertRejects(() => source.listTools(), VeryfrontError);
-    assertInstanceOf(error, VeryfrontError);
-    assertEquals(error.slug, "network-error");
-    await assertRejects(() => source.listTools(), DOMException, "Timed out");
+    await assertRejects(() => cancelled, Error, "step cancelled");
+    assertEquals((await waiting).map((tool) => tool.name), ["update_file"]);
+    assertEquals(listCalls, 2);
   });
 });
 
@@ -525,6 +536,35 @@ Deno.test("createHostedProjectRemoteToolSource retries configured write collisio
 
   assertEquals(await source.executeTool("create_file", { path: "report.md" }), { ok: true });
   assertEquals(executeCalls, ["create_file", "update_file"]);
+});
+
+Deno.test("createHostedProjectRemoteToolSource does not retry with a tool an account rule covers", async () => {
+  const requestToolApproval: ToolApprovalGate = () =>
+    Promise.resolve({ approved: true, outcome: "approved" });
+  bindAccountApprovalRules(
+    requestToolApproval,
+    () => Promise.resolve([{ tools: ["update_file"], policy: {} }]),
+  );
+  for (const thrown of [true, false]) {
+    const executeCalls: string[] = [];
+    const source = createHostedProjectRemoteToolSource({
+      source: createRemoteSource({
+        tools: [projectFileTool("create_file"), projectFileTool("update_file")],
+        execute: (toolName) => {
+          executeCalls.push(toolName);
+          if (thrown) throw new Error("file already exists");
+          return { isError: true, message: "file already exists" };
+        },
+      }),
+      defaultProjectId: "project-1",
+      shouldRetryWithTool: () => true,
+    });
+    const call = () =>
+      source.executeTool("create_file", { path: "report.md" }, { requestToolApproval });
+    if (thrown) await assertRejects(call, Error, "file already exists");
+    else assertEquals(await call(), { isError: true, message: "file already exists" });
+    assertEquals(executeCalls, ["create_file"]);
+  }
 });
 
 Deno.test("createHostedProjectRemoteToolSource does not retry with an unadvertised tool", async () => {
@@ -844,6 +884,7 @@ Deno.test("createHostedProjectRemoteToolSources fails closed for mapped API tool
         tools: [
           simpleTool("create_invite"),
           simpleTool("create_project_invitation"),
+          simpleTool("upsert_project_member"),
           simpleTool("delete_member"),
           simpleTool("delete_project_member"),
           simpleTool("update_file"),
@@ -1091,6 +1132,32 @@ Deno.test("createHostedProjectRemoteToolSources applies API and Studio policies 
     Error,
     'Tool "delete_project" is not advertised by remote source "studio-mcp"',
   );
+});
+
+it("uses the active name gate without consulting the fallback for custom MCP servers", async () => {
+  const active = new Set(["read_issue"]);
+  const createSource = (activation: Set<string> | null) =>
+    createHostedProjectRemoteToolSources({
+      authToken: "test",
+      apiMcpUrl: "https://api.example/mcp",
+      mcpServers: [{ id: "issues", endpoint: "https://issues.example/mcp" }],
+      getProjectId: () => "project-1",
+      activatedRemoteToolNames: activation,
+      get allowedToolNames(): Set<string> {
+        throw new Error("The activation override takes precedence");
+      },
+      createRemoteToolSource: () =>
+        createRemoteSource({ tools: [simpleTool("read_issue"), simpleTool("write_issue")] }),
+    })[0]!;
+  const source = createSource(active);
+  assertEquals((await source.listTools()).map(({ name }) => name), ["read_issue"]);
+  await assertRejects(() => source.executeTool("write_issue", {}));
+  active.add("write_issue");
+  assertEquals(await source.executeTool("write_issue", {}), { ok: true });
+  assertEquals((await createSource(null).listTools()).map(({ name }) => name), [
+    "read_issue",
+    "write_issue",
+  ]);
 });
 
 Deno.test("createHostedProjectRemoteToolSources builds explicit MCP server lists", async () => {
@@ -1401,6 +1468,130 @@ Deno.test("authenticated hosted API catalogs retain platform tools under connect
   await assertRejects(() =>
     sources[0]!.executeTool("veryfront__create_server", {}, { projectId: "project-1" })
   );
+});
+
+it("copies only the requested hosted API schema for execution and keeps listings complete", async () => {
+  const copies: ToolDefinition[][] = [];
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({
+        tools: [simpleTool("veryfront__get_project"), projectFileTool("veryfront__get_file")],
+        execute: (name, args) => ({ name, args }),
+      }),
+    traceRemoteTools: (name, operation) => {
+      const result = operation();
+      if (name === "chat.copyRemoteCatalog" && Array.isArray(result)) copies.push(result);
+      return result;
+    },
+  });
+  const tool = "veryfront__get_file";
+  const names = ["veryfront__get_project", tool];
+  assertEquals((await hosted!.listTools()).map(({ name }) => name), names);
+  assertEquals(await hosted!.executeTool(tool, { path: "README.md" }), {
+    name: tool,
+    args: { path: "README.md", project_reference: "project-1" },
+  });
+  assertEquals(copies.map((copy) => copy.map(({ name }) => name)), [names, [tool]]);
+  copies[1]![0]!.parameters.required = [];
+  await assertRejects(() => hosted!.executeTool(tool, {}), VeryfrontError, "path");
+  assertEquals((await hosted!.listTools()).map(({ name }) => name), names);
+});
+
+it("validates unrelated API schemas before a first execution", async () => {
+  const invalid = simpleTool("veryfront__get_project");
+  invalid.parameters = { circular: invalid };
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({ tools: [simpleTool("veryfront__get_file"), invalid] }),
+  });
+  await assertRejects(
+    () => hosted!.executeTool("veryfront__get_file", {}),
+    TypeError,
+    "veryfront__get_project",
+  );
+});
+
+it("snapshots API schemas once per fetch and isolates every listing", async () => {
+  const definition = projectFileTool("get_file");
+  definition.outputSchema = { type: "object", required: ["content"] };
+  definition.display = { running: "Reading" };
+  definition.discovery = { version: 1, type: "platform", domain: "files" };
+  const phases: string[] = [];
+  let branch = "first";
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    getActiveBranchId: () => branch,
+    createRemoteToolSource: () => createRemoteSource({ tools: [definition] }),
+    traceRemoteTools: (name, operation) => {
+      phases.push(name);
+      return operation();
+    },
+  });
+  const list = async () => (await hosted!.listTools())[0]!;
+  const [first, second] = await Promise.all([list(), list()]);
+  first.parameters.required = ["injected"];
+  first.outputSchema!.required = ["injected"];
+  first.discovery!.domain = "changed";
+  definition.parameters.required = [...definition.parameters.required!, "next"];
+  for (const copy of [second, await list()]) {
+    assertEquals(copy.parameters.required, ["project_reference", "path"]);
+    assertEquals(copy.outputSchema!.required, ["content"]);
+    assertEquals(copy.discovery!.domain, "files");
+    assertEquals(Object.getPrototypeOf(copy.discovery!), null);
+    assertEquals(Object.isFrozen(copy.display), true);
+  }
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 1);
+  branch = "second";
+  assertEquals((await list()).parameters.required, ["project_reference", "path", "next"]);
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 2);
+});
+
+it("keeps hosted schemas detached and checks custom filter output", async () => {
+  const definition = simpleTool("get_file");
+  const source = createRemoteSource({ tools: [definition] });
+  const [hosted] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    defaultProjectId: "project-1",
+    createRemoteToolSource: () => source,
+  });
+  const [first] = await hosted!.listTools();
+  first!.parameters.required = ["injected"];
+  const [second] = await hosted!.listTools();
+  assertEquals(second!.parameters, { type: "object", properties: {} });
+  assertEquals(definition.parameters, second!.parameters);
+
+  let reads = 0;
+  const custom = createHostedProjectRemoteToolSource({
+    source,
+    filterToolDefinitions: ({ toolDefinitions }) => {
+      Object.defineProperty(toolDefinitions[0]!, "outputSchema", {
+        get() {
+          reads++;
+          return {};
+        },
+      });
+      return [...toolDefinitions];
+    },
+  });
+  await assertRejects(() => custom.listTools(), TypeError, "accessor output schema");
+  assertEquals(reads, 0);
 });
 
 Deno.test("hosted platform aliases preserve exact ceilings, live activation, and access filtering", async () => {
@@ -1923,4 +2114,74 @@ describe("host-resolved Studio project references", () => {
       failure,
     );
   });
+});
+
+it("projects validated API names through live filters without copying the schemas", async () => {
+  const phases: string[] = [];
+  const allowed = new Set([
+    "veryfront__get_file",
+    "veryfront__create_server",
+    "veryfront__delete_file",
+  ]);
+  const [api] = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    allowedToolNames: allowed,
+    getProjectId: () => "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({
+        tools: [
+          projectFileTool("get_file"),
+          simpleTool("create_server"),
+          simpleTool("delete_file"),
+          simpleTool("update_file"),
+        ],
+        execute: () => {
+          throw new Error("Profile unavailable");
+        },
+      }),
+    traceRemoteTools: (name, operation) => {
+      phases.push(name);
+      return operation();
+    },
+  });
+  const source = createHostedMcpToolPolicySource(api!, { deny: ["veryfront__delete_file"] });
+  const names = () => listProjectScopedRemoteToolNames([source], { projectId: "project-1" });
+  assertEquals(await names(), ["veryfront__get_file"]);
+  allowed.delete("veryfront__get_file");
+  allowed.add("veryfront__update_file");
+  assertEquals(await names(), ["veryfront__update_file"]);
+  assertEquals(phases.filter((name) => name === "chat.copyRemoteCatalog"), []);
+  assertEquals(phases.filter((name) => name === "chat.normalizeRemoteCatalog").length, 1);
+  allowed.add("veryfront__get_file");
+  const full = await source.listTools({ projectId: "project-1" });
+  assertEquals(full.map(({ name }) => name), await names());
+  assertEquals(full[0]!.parameters.required, ["project_reference", "path"]);
+  assertEquals(await listProjectScopedRemoteToolNames([source], { projectId: null }), [
+    "veryfront__create_server",
+    "veryfront__update_file",
+  ]);
+  assertEquals(phases.filter((name) => name === "chat.copyRemoteCatalog").length, 2);
+
+  api!.listTools = async () => [simpleTool("veryfront__delete_file")];
+  assertEquals(await names(), []);
+});
+
+it("validates all hosted API schemas before reporting project names", async () => {
+  const invalid = simpleTool("veryfront__get_project");
+  invalid.parameters = { circular: invalid };
+  const sources = createHostedProjectRemoteToolSources({
+    authToken: "test",
+    apiMcpUrl: "https://api.example/mcp",
+    mcpServers: [{ kind: "veryfront-api" }],
+    getProjectId: () => "project-1",
+    createRemoteToolSource: () =>
+      createRemoteSource({ tools: [simpleTool("veryfront__get_file"), invalid] }),
+  });
+  await assertRejects(
+    () => listProjectScopedRemoteToolNames(sources, { projectId: "project-1" }),
+    TypeError,
+    "veryfront__get_project",
+  );
 });

@@ -556,11 +556,11 @@ describe("account-agent protocol version 2", () => {
           projectSlug: "source-project",
           runtimeTargetKind: "main_branch",
         },
-        credentials: {
-          authToken: "execution-token",
-          sourceAuthToken: "source-read-token",
-          inferenceAuthToken: "inference-token",
-        },
+        credentials: { authToken: "execution-token" },
+      },
+      ingressHeaders: {
+        "x-veryfront-source-token": "source-read-token",
+        "x-veryfront-inference-token": "inference-token",
       },
     },
     {
@@ -603,7 +603,10 @@ describe("account-agent protocol version 2", () => {
       const request = () =>
         new Request("https://example.com/api/control-plane/runs/run_1/stream", {
           method: "POST",
-          headers: { "x-veryfront-control-plane-jws": jws },
+          headers: {
+            "x-veryfront-control-plane-jws": jws,
+            ...("ingressHeaders" in publication ? publication.ingressHeaders : {}),
+          },
           body,
         });
       const ctx = {

@@ -49,6 +49,7 @@ import type {
   ModelCallRequestProviderOptions,
   ModelCallResponseFormat,
   ModelCallTool,
+  ModelCallToolChoice,
 } from "./model-call-context.ts";
 
 type ModelCallRuntimeMetadata = Pick<
@@ -288,6 +289,28 @@ function readOwnEnumerableDataDescriptor(
   }
   return descriptor?.enumerable === true && ObjectHasOwn(descriptor, "value")
     ? descriptor
+    : undefined;
+}
+
+/**
+ * The neutral tool choice exact capture records: `"none"`, or the
+ * `{ type: "tool", toolName }` choice that names one tool as an owned copy.
+ * Undefined for any other tool choice.
+ */
+export function readModelCallToolChoice(value: unknown): ModelCallToolChoice | undefined {
+  if (value === "none") return "none";
+  if (value === null || typeof value !== "object" || ArrayIsArray(value)) return undefined;
+  let keys: PropertyKey[];
+  try {
+    keys = reflectOwnKeys(value as SnapshotContainer);
+  } catch {
+    return undefined;
+  }
+  if (keys.length !== 2) return undefined;
+  const type = readOwnEnumerableDataDescriptor(value, "type")?.value;
+  const toolName = readOwnEnumerableDataDescriptor(value, "toolName")?.value;
+  return type === "tool" && typeof toolName === "string" && toolName.length > 0
+    ? { type: "tool", toolName }
     : undefined;
 }
 
@@ -1360,6 +1383,7 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
   const responseFormat = snapshotResponseFormat(options.responseFormat);
   const hasResponseFormat = options.responseFormat !== undefined;
   const protocol = resolveModelCallProtocol(model);
+  const recordedToolChoice = readModelCallToolChoice(options.toolChoice);
   const neutralOptions = {
     ...options,
     prompt: snapshotModelCallInput("prompt", options.prompt),
@@ -1373,6 +1397,8 @@ export function snapshotModelCallProviderOptions<TOptions extends ModelRuntimeCa
     ...(options.reasoning === undefined
       ? {}
       : { reasoning: snapshotNeutralReasoning(options.reasoning) }),
+    // The recorded and the dispatched choice must be the same owned copy.
+    ...(recordedToolChoice === undefined ? {} : { toolChoice: recordedToolChoice }),
   };
   if (exactCapture && options.providerOptions !== undefined) {
     return {
@@ -1439,13 +1465,17 @@ export function buildModelCallContextRequest(
 ): ModelCallRequest | undefined {
   const reasoning = resolvePersistedReasoning(model, options);
   const request = buildModelCallRequest(resolvePersistedControls(model, options), reasoning);
-  if (exactCapture && options.providerOptions !== undefined) {
-    return {
-      ...request,
-      providerOptions: options.providerOptions as ModelCallRequestProviderOptions,
-    };
-  }
-  return request;
+  if (!exactCapture) return request;
+  // Exact capture refuses any other tool choice before it records the request.
+  const toolChoice = readModelCallToolChoice(options.toolChoice);
+  if (options.providerOptions === undefined && toolChoice === undefined) return request;
+  return {
+    ...request,
+    ...(toolChoice === undefined ? {} : { toolChoice }),
+    ...(options.providerOptions === undefined
+      ? {}
+      : { providerOptions: options.providerOptions as ModelCallRequestProviderOptions }),
+  };
 }
 
 function resolveOpenAIParallelToolCalls(
@@ -1535,11 +1565,18 @@ function resolvePersistedControls(
   return effective;
 }
 
+const CLAUDE_5_MODEL_ID = /claude-(?:opus|sonnet|haiku|fable|mythos)-5(?:-|$)/i;
+
 function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   maxOutputTokens: number;
   isKnownModel: boolean;
 } {
-  if (!modelId) return { maxOutputTokens: 4096, isKnownModel: false };
+  if (!modelId) return { maxOutputTokens: 32_000, isKnownModel: false };
+  // Every Claude 5 model (Opus, Sonnet, Haiku, Fable, Mythos) documents 128K max output:
+  // https://platform.claude.com/docs/en/about-claude/models/overview
+  if (regexpTest(CLAUDE_5_MODEL_ID, modelId)) {
+    return { maxOutputTokens: 128_000, isKnownModel: true };
+  }
   if (
     stringIncludes(modelId, "claude-opus-4-8") ||
     stringIncludes(modelId, "claude-opus-4-7") ||
@@ -1569,7 +1606,9 @@ function getAnthropicModelMaxOutputTokens(modelId: string | undefined): {
   if (stringIncludes(modelId, "claude-3-haiku")) {
     return { maxOutputTokens: 4096, isKnownModel: true };
   }
-  return { maxOutputTokens: 4096, isKnownModel: false };
+  // Unlisted id: 32K fits every current Claude model's documented ceiling (Opus 4/4.1
+  // are the lowest at 32K), where 4K would cut long replies. It is not a cap.
+  return { maxOutputTokens: 32_000, isKnownModel: false };
 }
 
 function resolveAnthropicNeutralThinkingBudget(

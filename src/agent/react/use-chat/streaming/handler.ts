@@ -1,3 +1,5 @@
+import { captureFormAnswer, formLifecyclePart } from "#veryfront/chat/form-answer.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import { AGENT_ERROR } from "#veryfront/errors/error-registry/agent.ts";
 import {
   createAgUiChatEventDecoderState,
@@ -268,7 +270,7 @@ function processStreamEvent(
       return;
 
     case "text-end":
-      handleTextEnd(parsed, state);
+      handleTextEnd(parsed, state, onUpdate, getBuildParts);
       return;
 
     case "tool-input-start":
@@ -329,13 +331,16 @@ function processStreamEvent(
         Object.hasOwn(parsed, "data") &&
         parsed.data !== undefined
       ) {
+        const data = parsed.type === formLifecyclePart
+          ? captureFormAnswer(parsed.data)
+          : parsed.data;
         handleDataPart(
-          { type: parsed.type, data: parsed.data },
+          { type: parsed.type, data },
           state,
           onUpdate,
           getBuildParts,
         );
-        onData(parsed.data);
+        onData(data);
       }
       return;
   }
@@ -379,7 +384,7 @@ function processChatStreamEvent(
       return;
 
     case "text-end":
-      handleTextEnd(event, state);
+      handleTextEnd(event, state, onUpdate, getBuildParts);
       return;
 
     case "tool-input-start":
@@ -433,7 +438,8 @@ function processChatStreamEvent(
 
     default:
       if (event.type.startsWith("data-")) {
-        const data = (event as { data?: unknown }).data;
+        const raw = (event as { data?: unknown }).data;
+        const data = event.type === formLifecyclePart ? captureFormAnswer(raw) : raw;
         if (data === undefined) return;
         handleDataPart({ type: event.type, data }, state, onUpdate, getBuildParts);
         onData(data);
@@ -551,7 +557,12 @@ function handleTextDelta(
   emitUpdate(state, onUpdate, getBuildParts);
 }
 
-function handleTextEnd(parsed: Record<string, unknown>, state: StreamingState): void {
+function handleTextEnd(
+  parsed: Record<string, unknown>,
+  state: StreamingState,
+  onUpdate: StreamingCallbacks["onUpdate"],
+  getBuildParts: () => ChatMessagePart[],
+): void {
   const textId = getTextBlockId(parsed) ?? state.currentTextId;
   const block = state.textBlocks.get(textId);
   if (!block) return;
@@ -560,6 +571,7 @@ function handleTextEnd(parsed: Record<string, unknown>, state: StreamingState): 
   if (block.text) {
     state.messageParts.push({ type: "text", text: block.text, state: "done" });
   }
+  emitUpdate(state, onUpdate, getBuildParts);
 }
 
 function handleDataPart(
@@ -664,6 +676,9 @@ function handleToolInputStart(
 
   const toolCallId = (parsed.toolCallId as string) || generateClientId("tool");
   const providerExecuted = getProviderExecuted(parsed);
+  // Wire data: normalize rather than trust, so a malformed or oversized label
+  // cannot reach the renderer.
+  const display = normalizeToolDisplay(parsed.display);
   const toolCall: OrderedToolCall = {
     toolCallId,
     toolName: (parsed.toolName as string) || "unknown",
@@ -671,6 +686,7 @@ function handleToolInputStart(
     state: "input-streaming",
     dynamic: parsed.dynamic === true,
     ...(providerExecuted !== undefined ? { providerExecuted } : {}),
+    ...(display ? { display } : {}),
     order: state.partOrderCounter++,
   };
 

@@ -6,6 +6,7 @@ import { buildAgentCallContext } from "../runtime/call-context.ts";
 import type { RuntimeSkillLoaderToolName } from "../runtime/skill-prompt.ts";
 import type { RuntimeSkillDefinition } from "../runtime/skill-metadata.ts";
 import { CANONICAL_LOAD_SKILL_TOOL_ID, LOAD_SKILL_TOOL_ID } from "../platform-tool-names.ts";
+import { renderVeryfrontDocsOrigin } from "./docs-origin.ts";
 
 const apply = Reflect.apply;
 const arrayIncludes = Array.prototype.includes;
@@ -40,9 +41,11 @@ export function resolveHostedRuntimeSkillLoaderToolName(
 export function createVeryfrontCloudRuntimeSystemMessages(
   input: CreateVeryfrontCloudRuntimeSystemMessagesInput,
 ): ChatSystemMessage[] {
-  const instructions = Array.isArray(input.agent.system) && input.agent.system.length === 0
-    ? input.agent.instructions
-    : input.agent.system ?? input.agent.instructions;
+  const instructions = renderVeryfrontDocsOrigin(
+    Array.isArray(input.agent.system) && input.agent.system.length === 0
+      ? input.agent.instructions
+      : input.agent.system ?? input.agent.instructions,
+  );
   return buildAgentCallContext({
     instructions,
     anthropicProviderAlias: "veryfront-cloud",

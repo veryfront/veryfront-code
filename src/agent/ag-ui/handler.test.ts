@@ -6,6 +6,7 @@ import {
 } from "./connected-local-runtime.ts";
 import type { ExternalAgentWorkerClient } from "../service/external-worker-client.ts";
 import { runWithVeryfrontCloudContext } from "#veryfront/provider/veryfront-cloud/context.ts";
+import { useServedCatalogForTests } from "#veryfront/provider/veryfront-cloud/catalog-client.test-helpers.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { runWithProjectEnv } from "#veryfront/server/project-env";
 import {
@@ -17,6 +18,7 @@ import {
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { createError, toError } from "#veryfront/errors/veryfront-error.ts";
 import { type AgUiCompletion, AgUiRequestSchema, createAgUiHandler } from "./handler.ts";
+import { AGENT_CHECK_HEADER, AGENT_NOT_FOUND_RESPONSE_ERROR } from "./agent-check.ts";
 import {
   type ApplicationInferenceAdmission,
   runWithApplicationInferenceAdmission,
@@ -29,7 +31,18 @@ import { registerSkill, skillRegistryInternal } from "#veryfront/skill/registry.
 import { getEffectiveAgentSystem } from "../runtime/effective-agent-system.ts";
 import { flattenSystemInstructions } from "../runtime/tool-inventory.ts";
 import type { ModelRuntime, ModelRuntimeCallOptions } from "#veryfront/provider/types.ts";
+import { registerVeryfrontCloudModelFacts } from "#veryfront/provider/veryfront-cloud/model-catalog.ts";
+import { runWithMandatoryRunEventSink } from "#veryfront/runtime/run-event-sink-context.ts";
+import {
+  bindRuntimeObservationWriterCapability,
+  createRuntimeObservationWriterCapability,
+} from "#veryfront/runtime/runtime-observation-carrier.ts";
+import type { AgentRunEventSink } from "#veryfront/runtime/model-call-context.ts";
 import type { Agent, AgentResponse, Message } from "../types.ts";
+import { createChatUiMessageStreamFromDataStream } from "../streaming/chat-ui-message-stream.ts";
+import { createAgUiChatUiChunkEncoder } from "./chat-ui-chunk-encoder.ts";
+import { formatAgUiEvent } from "#veryfront/internal-agents/ag-ui-sse.ts";
+import type { ChatMessageMetadata, ChatUiMessageChunk } from "#veryfront/chat/protocol.ts";
 
 const encoder = new TextEncoder();
 
@@ -128,7 +141,166 @@ function createTestAgent() {
   };
 }
 
+/** A run's data stream as hosted chat and a deployed page both receive it. */
+const HOSTED_PARITY_RUN: Record<string, unknown>[] = [
+  { type: "message-start", messageId: "assistant-msg-1" },
+  { type: "reasoning-start", id: "reasoning-1" },
+  { type: "reasoning-delta", id: "reasoning-1", delta: "Search first." },
+  { type: "reasoning-end", id: "reasoning-1" },
+  { type: "reasoning-start", id: "reasoning-1" },
+  { type: "reasoning-delta", id: "reasoning-1", delta: "Search first." },
+  { type: "reasoning-end", id: "reasoning-1" },
+  { type: "tool-input-start", toolCallId: "search-1", toolName: "lookup" },
+  { type: "tool-input-delta", toolCallId: "search-1", inputTextDelta: '{"query":"pulpit"}' },
+  {
+    type: "tool-input-available",
+    toolCallId: "search-1",
+    toolName: "lookup",
+    input: { query: "pulpit" },
+  },
+  { type: "tool-output-available", toolCallId: "search-1", output: { found: true } },
+  {
+    type: "tool-input-available",
+    toolCallId: "late-1",
+    toolName: "lookup",
+    input: { query: "ladder" },
+  },
+  { type: "tool-output-available", toolCallId: "late-1", output: { found: false } },
+  { type: "text-start", id: "text-1" },
+  { type: "text-delta", id: "text-1", delta: "He climbs a side ladder." },
+  { type: "text-end", id: "text-1" },
+  { type: "message-finish" },
+];
+
+function createDataStream(events: readonly Record<string, unknown>[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const event of events) controller.enqueue(encodeDataStreamEvent(event));
+      controller.close();
+    },
+  });
+}
+
+/** Frame names and payloads, without the per-run ids and clocks that always differ. */
+function comparableFrames(
+  frames: readonly { event: string; payload: Record<string, unknown> }[],
+): { event: string; payload: Record<string, unknown> }[] {
+  const volatile = new Set([
+    "elapsedMs",
+    "emittedAt",
+    "timestamp",
+    "messageId",
+    "parentMessageId",
+    "stepId",
+  ]);
+  for (const { event, payload } of frames) {
+    if (event !== "RunFinished" && event !== "RunError") continue;
+    assert(Number.isInteger(payload.timestamp) && (payload.timestamp as number) >= 0);
+    assertEquals(payload.timestamp, payload.emittedAt);
+    assert((payload.timestamp as number) <= Date.now(), "terminal stamp must precede receipt");
+  }
+  return frames.map(({ event, payload }) => ({
+    event,
+    payload: Object.fromEntries(Object.entries(payload).filter(([key]) => !volatile.has(key))),
+  }));
+}
+
+function parseSseFrames(body: string): { event: string; payload: Record<string, unknown> }[] {
+  return body.split("\n\n").filter((block) => block.startsWith("event: ")).map((block) => {
+    const [eventLine, dataLine] = block.split("\n");
+    return {
+      event: eventLine!.slice("event: ".length),
+      payload: JSON.parse(dataLine!.slice("data: ".length)) as Record<string, unknown>,
+    };
+  });
+}
+
 describe("agent/ag-ui-handler", () => {
+  it("streams a deployed page's run through the same chat stream as hosted chat", async () => {
+    const hostedEncoder = createAgUiChatUiChunkEncoder({ modelId: "anthropic/claude-sonnet-4-6" });
+    const hostedFrames: { event: string; payload: Record<string, unknown> }[] = [];
+    for await (
+      const chunk of createChatUiMessageStreamFromDataStream({
+        stream: createDataStream(HOSTED_PARITY_RUN),
+      })
+    ) {
+      hostedFrames.push(
+        ...hostedEncoder.encode(chunk as ChatUiMessageChunk<ChatMessageMetadata>),
+      );
+    }
+    hostedFrames.push(...hostedEncoder.finalize(null));
+    const hostedWire = parseSseFrames(
+      hostedFrames.map(({ event, payload }) =>
+        new TextDecoder().decode(formatAgUiEvent(event, payload))
+      ).join(""),
+    );
+
+    const testAgent = createTestAgent();
+    testAgent.agent.stream = async () =>
+      ({
+        toDataStreamResponse: () =>
+          new Response(createDataStream(HOSTED_PARITY_RUN), {
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      }) as Awaited<ReturnType<Agent["stream"]>>;
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: crypto.randomUUID(),
+          messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hi" }] }],
+        }),
+      }),
+    );
+    const deployedFrames = parseSseFrames(await response.text()).filter(({ event }) =>
+      event !== "RunStarted" && event !== "StateSnapshot" && event !== "MessagesSnapshot"
+    );
+
+    assertEquals(comparableFrames(deployedFrames), comparableFrames(hostedWire));
+  });
+
+  it("reports a custom stream's finish usage and structured result on RunFinished", async () => {
+    const testAgent = createTestAgent();
+    testAgent.agent.stream = async () =>
+      ({
+        toDataStreamResponse: () =>
+          new Response(
+            createDataStream([
+              { type: "message-start", messageId: "assistant-msg-1" },
+              { type: "text-start", id: "text-1" },
+              { type: "text-delta", id: "text-1", delta: "42" },
+              { type: "text-end", id: "text-1" },
+              {
+                type: "message-finish",
+                finishReason: "stop",
+                usage: { inputTokens: 3, outputTokens: 5 },
+                object: { answer: 42 },
+              },
+            ]),
+            { headers: { "Content-Type": "text/event-stream" } },
+          ),
+      }) as Awaited<ReturnType<Agent["stream"]>>;
+
+    const response = await createAgUiHandler({ agent: testAgent.agent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ id: "msg-1", role: "user", parts: [{ type: "text", text: "hi" }] }],
+        }),
+      }),
+    );
+    const finished = parseSseFrames(await response.text()).find(({ event }) =>
+      event === "RunFinished"
+    );
+
+    const metadata = finished?.payload.metadata as Record<string, unknown> | undefined;
+    assertEquals(metadata?.inputTokens, 3);
+    assertEquals(metadata?.outputTokens, 5);
+    assertEquals(finished?.payload.result, { answer: 42 });
+  });
+
   it("applies defaults for optional AG-UI fields", () => {
     const parsed = AgUiRequestSchema.parse({
       messages: [{
@@ -140,6 +312,151 @@ describe("agent/ag-ui-handler", () => {
 
     assertEquals(parsed.tools, []);
     assertEquals(parsed.context, []);
+  });
+
+  it("answers an agent check without reading the body or running the agent", async () => {
+    const testAgent = createTestAgent();
+    const check = () =>
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { [AGENT_CHECK_HEADER]: "1" },
+      });
+
+    const present = await createAgUiHandler({ agent: testAgent.agent })(check());
+    assertEquals(present.status, 204);
+    assertEquals(testAgent.capturedMessages.length, 0, "the agent did not run");
+
+    const missing = await createAgUiHandler("agent-check-missing-agent")(check());
+    assertEquals(missing.status, 404);
+    assertEquals(await missing.json(), { error: AGENT_NOT_FOUND_RESPONSE_ERROR });
+  });
+
+  for (const credential of [undefined, "Bearer invalid"]) {
+    it(`rejects ${credential ?? "missing"} credentials before running the agent`, async () => {
+      const testAgent = createTestAgent();
+      let contextCalls = 0;
+      const handler = createAgUiHandler({
+        agent: testAgent.agent,
+        authorize: (request: Request) => request.headers.get("authorization") === "Bearer valid",
+        context: () => {
+          contextCalls++;
+          return {};
+        },
+      });
+      const request = agUiRequest();
+      if (credential) request.headers.set("authorization", credential);
+      const response = await handler(request);
+      assertEquals(response.status, 401);
+      assertEquals(contextCalls, 0);
+      assertEquals(testAgent.clearMemoryCalls, 0);
+      assertEquals(testAgent.capturedMessages.length, 0);
+    });
+  }
+
+  it("allows an asynchronously authorized request and preserves its body", async () => {
+    const testAgent = createTestAgent();
+    let authorizations = 0;
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: async (request: Request) => {
+        authorizations++;
+        await request.json();
+        return request.headers.get("authorization") === "Bearer valid";
+      },
+    });
+    const request = agUiRequest();
+    request.headers.set("authorization", "Bearer valid");
+    const response = await handler(request);
+    assertEquals(response.status, 200);
+    assertStringIncludes(await response.text(), "hello from runtime");
+    assertEquals(testAgent.capturedMessages.length, 1);
+    assertEquals(authorizations, 1);
+  });
+
+  it("returns an authorization Response unchanged without resolving an agent", async () => {
+    const rejection = new Response("Sign in", { status: 403, headers: { "x-auth": "required" } });
+    const handler = createAgUiHandler("missing-auth-agent", { authorize: () => rejection });
+    assertEquals(await handler(agUiRequest()), rejection);
+  });
+
+  it("fails closed when authorization throws", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: () => {
+        throw new Error("synthetic auth failure");
+      },
+    });
+    const response = await handler(agUiRequest());
+    assertEquals(response.status, 500);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("does not expose authorization schema errors as request errors", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({
+      agent: testAgent.agent,
+      authorize: () => {
+        throw Object.assign(new Error("private session schema"), {
+          issues: [{ path: ["sessionRole"], message: "expected admin" }],
+        });
+      },
+    });
+    const response = await handler(agUiRequest());
+    assertEquals(response.status, 500);
+    assertEquals(await response.json(), { error: "Internal server error" });
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("bounds bodies before exposing them to authorization", async () => {
+    let calls = 0;
+    const handler = createAgUiHandler("missing-auth-agent", {
+      authorize: async (request) => {
+        calls++;
+        await request.text();
+        return false;
+      },
+    });
+    const response = await handler(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        body: "x".repeat(1024 * 1024 + 1),
+      }),
+    );
+    assertEquals(response.status, 413);
+    assertEquals(calls, 0);
+  });
+
+  it("retains the options authorizer when config specifies undefined", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({ agent: testAgent.agent, authorize: undefined }, {
+      authorize: () => false,
+    });
+    assertEquals((await handler(agUiRequest())).status, 401);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("authorizes implicit routes with the public options overload", async () => {
+    const handler = createAgUiHandler({ authorize: () => false });
+    assertEquals((await handler(agUiRequest())).status, 401);
+  });
+
+  it("lets the config authorizer take precedence over the options authorizer", async () => {
+    const testAgent = createTestAgent();
+    const handler = createAgUiHandler({ agent: testAgent.agent, authorize: () => false }, {
+      authorize: () => true,
+    });
+    assertEquals((await handler(agUiRequest())).status, 401);
+    assertEquals(testAgent.clearMemoryCalls, 0);
+  });
+
+  it("authorizes agent checks before resolving an agent", async () => {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { [AGENT_CHECK_HEADER]: "1" },
+    });
+    const handler = createAgUiHandler("missing-auth-agent", { authorize: () => false });
+    assertEquals((await handler(request)).status, 401);
   });
 
   it("streams AG-UI events from a direct agent instance", async () => {
@@ -819,8 +1136,8 @@ describe("agent/ag-ui-handler", () => {
     };
     const runtime = createConnectedLocalRuntime(options, {
       client: {
-        registerWorker: () => Promise.resolve({ id: "worker" }),
-        heartbeatWorker: () => Promise.resolve({}),
+        createWorker: () => Promise.resolve({ id: "worker" }),
+        heartbeat: () => Promise.resolve({}),
         claimRun: () =>
           Promise.resolve({
             run_id: "run-1",
@@ -1091,6 +1408,7 @@ describe("agent/ag-ui-handler", () => {
   });
 
   it("keeps omitted hosted models when restrictions rebuild the agent", async () => {
+    using _catalog = useServedCatalogForTests();
     let resolvedModel = "";
     const model: ModelRuntime<ModelRuntimeCallOptions> = {
       provider: "mistral",
@@ -1383,6 +1701,220 @@ describe("agent/ag-ui-handler", () => {
     assertEquals(observedToolNames.includes("agent_writer"), true);
   });
 
+  /** Scripted steps: "search" calls the knowledge tool, "empty" stops with no text. */
+  function createKnowledgeSearchProbeModel(
+    toolChoices: unknown[],
+    steps: readonly ("search" | "empty" | "answer")[] = ["search", "answer"],
+  ) {
+    const model: ModelRuntime<ModelRuntimeCallOptions> = {
+      provider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+      doGenerate: () => {
+        throw new Error("Expected the streaming path");
+      },
+      doStream: (options) => {
+        toolChoices.push(options.toolChoice);
+        const step = steps[toolChoices.length - 1] ?? "answer";
+        return Promise.resolve({
+          stream: new ReadableStream<unknown>({
+            start(controller) {
+              if (step === "search") {
+                controller.enqueue({
+                  type: "tool-call",
+                  toolCallId: `search-call-${toolChoices.length}`,
+                  toolName: "veryfront__search_knowledge",
+                  input: '{"query":"Father Mapple pulpit"}',
+                });
+                controller.enqueue({ type: "finish", finishReason: "tool-calls" });
+              } else if (step === "empty") {
+                controller.enqueue({ type: "finish", finishReason: "stop" });
+              } else {
+                controller.enqueue({ type: "text-delta", id: "text-1", delta: "searched-answer" });
+                controller.enqueue({ type: "finish", finishReason: "stop" });
+              }
+              controller.close();
+            },
+          }),
+        });
+      },
+    };
+    return model;
+  }
+
+  async function runKnowledgeAgentTurn(
+    id: string,
+    model: ModelRuntime<ModelRuntimeCallOptions>,
+    knowledgeSearchFirst?: boolean,
+    maxSteps = 4,
+  ): Promise<string> {
+    const knowledgeAgent = createEphemeralAgent({
+      id,
+      system: "Answer only from the book knowledge.",
+      knowledge: true,
+      ...(knowledgeSearchFirst === undefined ? {} : { knowledgeSearchFirst }),
+      maxSteps,
+      resolveModelTransport: () => Promise.resolve({ model }),
+    });
+    const handler = createAgUiHandler({ agent: knowledgeAgent });
+    const response = await handler(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runId: `run_${id}`,
+          threadId: crypto.randomUUID(),
+          messages: [{
+            id: "msg-1",
+            role: "user",
+            parts: [{ type: "text", text: "How does Father Mapple get into his pulpit?" }],
+          }],
+        }),
+      }),
+    );
+    return await response.text();
+  }
+
+  it("makes a model-less knowledge agent search before its first answer step", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first",
+      createKnowledgeSearchProbeModel(toolChoices),
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices.length, 2);
+    assertEquals(toolChoices[0], { type: "tool", toolName: "veryfront__search_knowledge" });
+    // The tool-result continuation is unconstrained.
+    assertEquals(toolChoices[1], undefined);
+  });
+
+  it("makes a knowledge agent search first on an exactly captured Veryfront Cloud call", async () => {
+    const projectId = "11111111-1111-4111-8111-111111111111";
+    const canonicalRunId = "22222222-2222-4222-8222-222222222222";
+    const toolChoices: unknown[] = [];
+    const captured: unknown[] = [];
+    const model: ModelRuntime<ModelRuntimeCallOptions> = {
+      ...createKnowledgeSearchProbeModel(toolChoices),
+      provider: "veryfront-cloud",
+      modelId: "veryfront-cloud/openai/gpt-test",
+    };
+    registerVeryfrontCloudModelFacts(model, () => ({
+      provider: "openai",
+      surface: "openai",
+      native: true,
+      transportPlan: { transport: "chat-completions", pinned: true },
+    }));
+    const sink: AgentRunEventSink = (event) => {
+      if (
+        event.type !== "AGENT_RUN_MODEL_CALL_CONTEXT_RECORDED" || "kind" in event ||
+        event.modelCallId === undefined
+      ) {
+        return undefined;
+      }
+      captured.push(event.request?.toolChoice);
+      return {
+        eventId: String(captured.length),
+        projectId,
+        runId: canonicalRunId,
+        modelCallId: event.modelCallId,
+      };
+    };
+    bindRuntimeObservationWriterCapability(
+      sink,
+      createRuntimeObservationWriterCapability({
+        scope: { runId: "33333333-3333-4333-8333-333333333333", canonicalRunId, projectId },
+      }),
+    );
+
+    const body = await runWithMandatoryRunEventSink(
+      sink,
+      () => runKnowledgeAgentTurn("ag-ui-knowledge-search-first-captured", model),
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    const searchFirst = { type: "tool", toolName: "veryfront__search_knowledge" };
+    assertEquals(toolChoices, [searchFirst, undefined]);
+    assertEquals(captured, [searchFirst, undefined]);
+  });
+
+  it("fails a deployed run whose agent names platform tools it cannot load", async () => {
+    // The agent shape a build wrote for a knowledge agent: platform tool names,
+    // no knowledge selector. Without a platform source the run used to reach
+    // the model with no tools and answer from memory.
+    const toolChoices: unknown[] = [];
+    const deployedAgent = createEphemeralAgent({
+      id: "ag-ui-unloadable-platform-tools",
+      system: "Answer only from the book knowledge.",
+      tools: { veryfront__get_file: true, veryfront__search_knowledge: true },
+      resolveModelTransport: () =>
+        Promise.resolve({ model: createKnowledgeSearchProbeModel(toolChoices, ["answer"]) }),
+    });
+    const response = await createAgUiHandler({ agent: deployedAgent })(
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          runId: "run_unloadable_platform_tools",
+          threadId: crypto.randomUUID(),
+          messages: [{
+            id: "msg-1",
+            role: "user",
+            parts: [{ type: "text", text: "How does Father Mapple get into his pulpit?" }],
+          }],
+        }),
+      }),
+    );
+    const frames = parseSseFrames(await response.text());
+
+    const runError = frames.find((frame) => frame.event === "RunError");
+    assertStringIncludes(
+      String(runError?.payload.message),
+      "cannot load: veryfront__get_file, veryfront__search_knowledge.",
+    );
+    assertEquals(frames.some((frame) => frame.event === "TextMessageContent"), false);
+    assertEquals(toolChoices, []);
+  });
+
+  it("leaves the first step unconstrained when a knowledge agent opts out of searching first", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first-opt-out",
+      createKnowledgeSearchProbeModel(toolChoices),
+      false,
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices, [undefined, undefined]);
+  });
+
+  it("does not force a knowledge search when the turn has only one step", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first-one-step",
+      createKnowledgeSearchProbeModel(toolChoices, ["answer"]),
+      undefined,
+      1,
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices, [undefined]);
+  });
+
+  it("does not force a second search on the runtime's empty-response recovery step", async () => {
+    const toolChoices: unknown[] = [];
+    const body = await runKnowledgeAgentTurn(
+      "ag-ui-knowledge-search-first-empty-recovery",
+      createKnowledgeSearchProbeModel(toolChoices, ["search", "empty", "answer"]),
+    );
+
+    assertStringIncludes(body, "searched-answer");
+    assertEquals(toolChoices, [
+      { type: "tool", toolName: "veryfront__search_knowledge" },
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("does not re-inject knowledge when a restricted AG-UI allowlist excludes it", async () => {
     let observedToolNames: string[] = [];
     const model: ModelRuntime<ModelRuntimeCallOptions> = {
@@ -1442,6 +1974,7 @@ describe("agent/ag-ui-handler", () => {
   });
 
   it("keeps admitted restricted knowledge outside an AG-UI allowlist", async () => {
+    using _catalog = useServedCatalogForTests();
     let observedToolNames: string[] = [];
     let admissions = 0;
     let finalized: string | undefined;
@@ -2154,6 +2687,8 @@ describe("agent/ag-ui-handler", () => {
               encodeDataStreamEvent({
                 type: "tool-input-available",
                 toolCallId: "tool-call-1",
+                toolName: "client_confirm",
+                input: { approved: true },
               }),
             );
 
@@ -2963,4 +3498,92 @@ describe("agent/ag-ui-handler onComplete (server-side persistence)", () => {
     // fire. This pins the documented persist-on-clean-delivery semantic.
     assertEquals(completeCalls, 0);
   });
+
+  it("stops reading the agent's stream when the client disconnects", async () => {
+    const upstreamCancelled = deferred();
+    let delta = 0;
+    const agent: Agent = {
+      ...createFinishingAgent(),
+      stream: async () => {
+        // Never finishes on its own: only a cancel stops it.
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encodeDataStreamEvent({ type: "text-start", id: "text-1" }));
+          },
+          async pull(controller) {
+            await new Promise((r) => setTimeout(r, 2));
+            delta += 1;
+            controller.enqueue(
+              encodeDataStreamEvent({ type: "text-delta", id: "text-1", delta: `${delta} ` }),
+            );
+          },
+          cancel() {
+            upstreamCancelled.resolve();
+          },
+        });
+        return {
+          toDataStreamResponse: () =>
+            new Response(stream, { headers: { "Content-Type": "text/event-stream" } }),
+        };
+      },
+    } as Agent;
+
+    const response = await createAgUiHandler({ agent })(agUiRequest());
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+
+    const cancelled = await Promise.race([
+      upstreamCancelled.promise.then(() => true),
+      new Promise<boolean>((r) => setTimeout(() => r(false), 500)),
+    ]);
+    assert(cancelled, "the agent's stream was still being read after the client left");
+  });
+});
+
+describe("visitor stream lifecycle", () => {
+  for (const status of ["submitted", "cancelled", "expired"]) {
+    it("delivers the created token once and then " + status, async () => {
+      const { agent } = createTestAgent();
+      agent.stream = async (input) => {
+        const publish = input.context?.publishDataEvent;
+        assert(typeof publish === "function");
+        const name = "veryfront.input_request.lifecycle";
+        await publish({
+          type: name,
+          name,
+          value: {
+            action: "created",
+            inputRequest: { id: "form", status: "open", answerToken: "visitor-fixture" },
+          },
+        });
+        await publish({
+          type: name,
+          name,
+          value: { action: "updated", inputRequest: { id: "form", status } },
+        });
+        return { toDataStreamResponse: () => new Response(createDataStream(HOSTED_PARITY_RUN)) };
+      };
+      const response = await createAgUiHandler({ agent })(
+        new Request("https://app.example.test/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            messages: [{ id: "user", role: "user", parts: [{ type: "text", text: "Book" }] }],
+          }),
+        }),
+      );
+      const body = await response.text();
+      const frames = parseSseFrames(body).filter((frame) => frame.event.startsWith("InputRequest"));
+      assertEquals(frames.map((frame) => frame.event), [
+        "InputRequestCreated",
+        "InputRequestUpdated",
+      ]);
+      assertEquals(frames.map((frame) => frame.payload.inputRequest), [
+        { id: "form", status: "open", answerToken: "visitor-fixture" },
+        { id: "form", status },
+      ]);
+      assertEquals(body.split("visitor-fixture").length, 2);
+    });
+  }
 });

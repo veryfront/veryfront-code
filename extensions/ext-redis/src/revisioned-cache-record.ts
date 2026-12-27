@@ -2,7 +2,7 @@ import {
   type CacheRevisionSnapshot,
   requireCacheExchangeResult,
   snapshotCacheRevisionResult,
-} from "veryfront/extensions/distributed/cache-support";
+} from "veryfront/internal/extensions/distributed/cache-support";
 
 const RECORD_PREFIX = "\0VFCAS1\0";
 const MAX_SIGNED_REDIS_INTEGER = "9223372036854775807";

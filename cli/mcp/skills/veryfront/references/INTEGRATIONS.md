@@ -52,10 +52,10 @@ When no connection exists, ask the person to run
 
 On MCP, use the connection tools instead of copying URLs from tool errors:
 
-- `create_connect_session` with `project_reference`, `name`, `scope`, and
+- `create_connection_session` with `project_reference`, `name`, `scope`, and
   `redirect_uri` returns a one-time `connect_url`. Give the link to the person
   and ask them to open it before `expires_at`.
-- `get_connection_status` with `project_reference`, `name`, and `scope` reports
+- `check_connection_status` with `project_reference`, `name`, and `scope` reports
   `connected` and the `connection_id`. Not connected is a result, not an error.
 - `delete_connection` with `project_reference`, `name`, `connection_id`,
   `scope`, and `confirm: true` disconnects one connection. Run it only when the

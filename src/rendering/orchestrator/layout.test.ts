@@ -1,9 +1,26 @@
 import "#veryfront/schemas/_test-setup.ts";
-import { assertEquals, assertStrictEquals } from "#veryfront/testing/assert.ts";
+import { MDX_COMPILE_ERROR } from "#veryfront/errors";
+import {
+  __subscribeLogRecordEmitter,
+  type LogEntry,
+  LogLevel,
+  refreshLoggerConfig,
+  setLogLevel,
+} from "#veryfront/utils/logger/logger.ts";
+import {
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { LayoutOrchestrator } from "./layout.ts";
+import {
+  clearSSRModuleCache,
+  globalModuleCache,
+} from "#veryfront/modules/react-loader/ssr-module-loader/cache/index.ts";
 import { createLayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
 import type { LayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
 import { type LayoutCollector, LayoutCompiler } from "#veryfront/rendering/layouts/index.ts";
@@ -368,6 +385,58 @@ describe("rendering/orchestrator/layout", () => {
     }
   });
 
+  it("keeps nested MDX source out of preload, summary and application logs", async () => {
+    const original = mdxRenderer.loadModuleESM;
+    const failure = MDX_COMPILE_ERROR.create({ detail: "Invalid <SourceMarker>" });
+    const projectDir = "/layout-error";
+    const orchestrator = new LayoutOrchestrator({
+      projectDir,
+      projectId: "layout-error",
+      projectSlug: "layout-error",
+      contentSourceId: "layout-error",
+      adapter: createMockAdapter(),
+      config: validateVeryfrontConfig({ react: { version: React.version } }),
+      mode: "production",
+      environment: "production",
+      layoutCollector: {} as LayoutCollector,
+      layoutCompiler: {} as LayoutCompiler,
+      layoutCache: createLayoutComponentCache(),
+      componentRegistry: {},
+    });
+    const layouts: LayoutItem[] = [{
+      kind: "mdx",
+      path: `${projectDir}/PathMarker.mdx`,
+      bundle: { compiledCode: LAYOUT_SOURCE },
+    }];
+    const entries: LogEntry[] = [];
+    const unsubscribe = __subscribeLogRecordEmitter((entry) => entries.push(entry));
+    setLogLevel(LogLevel.DEBUG);
+    try {
+      mdxRenderer.loadModuleESM = () => Promise.reject(failure);
+      const summary = await orchestrator.preloadLayoutModules(layouts);
+      assertStringIncludes(summary.mdxFailures[0]!.error, "SourceMarker");
+      const thrown = await assertRejects(() =>
+        orchestrator.applyLayoutsAndWrappers(
+          React.createElement("div"),
+          { entity: { path: "/layout-error/page.mdx", slug: "" } } as EntityInfo,
+          undefined,
+          layouts,
+        )
+      );
+      assertStrictEquals(thrown, failure);
+      assertEquals(JSON.stringify(entries).includes("Marker"), false);
+      assertEquals(
+        entries.filter((entry) => entry.context?.rule === "mdx-compile-error").length,
+        2,
+      );
+    } finally {
+      mdxRenderer.loadModuleESM = original;
+      unsubscribe();
+      refreshLoggerConfig();
+      clearImportMapCache();
+    }
+  });
+
   it("threads the trusted local-project identity through MDX layout preloading", async () => {
     clearImportMapCache();
     const projectDir = "/<PROJECT_DIR>";
@@ -566,6 +635,60 @@ describe("rendering/orchestrator/layout", () => {
     } finally {
       // The apply phase bundles the framework providers, so release the
       // bundler service the render started.
+      const esbuild = await import("veryfront/extensions/bundler");
+      await esbuild.stop();
+    }
+  });
+
+  it("reuses the preloaded framework providers when it wraps the page", async () => {
+    const orchestrator = new LayoutOrchestrator({
+      projectDir: "/provider-preload",
+      projectId: "provider-preload",
+      projectSlug: "provider-preload",
+      contentSourceId: "release-1",
+      adapter: createLayoutSourceAdapter("/provider-preload/app/layout.tsx"),
+      config: validateVeryfrontConfig({ react: { version: React.version } }),
+      mode: "production",
+      environment: "production",
+      layoutCollector: {} as LayoutCollector,
+      layoutCompiler: {} as LayoutCompiler,
+      layoutCache: createLayoutComponentCache(),
+      componentRegistry: {},
+    });
+    const requestUrl = new URL("https://site.test/");
+    clearSSRModuleCache();
+
+    try {
+      const providers = await orchestrator.preloadFrameworkProviders({ requestUrl });
+      assertEquals(globalModuleCache.size > 0, true, "expected the preload to load the providers");
+      clearSSRModuleCache();
+
+      await orchestrator.applyLayoutsAndWrappers(
+        React.createElement("div") as React.ReactElement,
+        { entity: { path: "/provider-preload/app/page.tsx", slug: "" } } as EntityInfo,
+        undefined,
+        [],
+        undefined, // layoutDataMap
+        requestUrl,
+        undefined, // params
+        undefined, // frontmatter
+        undefined, // headings
+        undefined, // projectSlug
+        undefined, // clientPageIsland
+        undefined, // pageProps
+        undefined, // dependencyPinningCacheKey
+        undefined, // dependencyPinningDependencies
+        undefined, // dependencyPinningSource
+        undefined, // signal
+        undefined, // environment
+        undefined, // dependencyPinningConfiguredVersions
+        undefined, // reactPeers
+        providers,
+      );
+
+      assertEquals(globalModuleCache.size, 0, "wrapping the page must not load them again");
+    } finally {
+      clearSSRModuleCache();
       const esbuild = await import("veryfront/extensions/bundler");
       await esbuild.stop();
     }

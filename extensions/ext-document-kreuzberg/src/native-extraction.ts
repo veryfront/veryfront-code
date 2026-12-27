@@ -16,7 +16,7 @@ import JSZip from "jszip";
 import type {
   DocumentExtractionProgressEvent,
   KreuzbergExtractor,
-} from "veryfront/extensions/compat";
+} from "veryfront/internal/extensions/compat";
 import {
   emptyIfOnlyPageMarkers,
   escapePageMarkerLookalikes,

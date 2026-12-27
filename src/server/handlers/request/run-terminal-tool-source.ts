@@ -11,17 +11,21 @@ import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { terminalRoute } from "#veryfront/agent/conversation/terminal-route.ts";
 import {
   bindTerminalRunResponseIdentity,
+  currentRunToolDefinitions,
   hasCurrentTerminalRunCredentialAuthority,
   isTerminalRunToolName,
   RUN_TERMINAL_TOOL_CALL_ID_HEADER,
   terminalToolCallIdHeaderValue,
 } from "#veryfront/agent/runtime/terminal-run-control.ts";
-import {
-  createRemoteMCPToolSourceFactoryWithTransport,
-  type RemoteMCPToolSourceConfig,
+import type {
+  RemoteMCPToolSourceConfig,
+  RemoteToolSource,
+  ToolExecutionContext,
 } from "#veryfront/tool";
-import type { RemoteToolSource, ToolExecutionContext } from "#veryfront/tool";
-import { shareRemoteMCPProtocolState } from "#veryfront/tool/remote-mcp.ts";
+import {
+  createPlatformRemoteMCPToolSourceFactoryWithTransport,
+  createSharedPlatformMCPConfig,
+} from "#veryfront/tool/remote-mcp.ts";
 import { disposeRemoteToolSources } from "#veryfront/tool/remote-tool-source-owner.ts";
 import {
   INGRESS_RUN_EVENT_TOKEN_HEADER,
@@ -51,13 +55,13 @@ export function createRunPlatformToolSource(
     | null = null,
 ): RemoteToolSource {
   const hostApi = resolveHostOwnedSourceApiBaseUrl();
-  createSource ??= createRemoteMCPToolSourceFactoryWithTransport({
+  createSource ??= createPlatformRemoteMCPToolSourceFactoryWithTransport({
     trustedEndpoints: [`${hostApi}/mcp`],
     requestFetch: createVeryfrontApiOriginBoundOutboundFetch(hostApi),
   });
   // Only the ordinary source runs discovery; the credential-specialized
   // sources reuse the protocol and header annotations it records.
-  const shared = shareRemoteMCPProtocolState(config);
+  const shared = createSharedPlatformMCPConfig(config);
   const ordinary = createSource(shared);
   let mutationSource: RemoteToolSource | null = null;
   if (fileWriter) {
@@ -130,7 +134,7 @@ export function createRunPlatformToolSource(
           : [ordinary, terminalSource],
         context,
       ),
-    listTools: (context) => ordinary.listTools(context),
+    listTools: async (context) => currentRunToolDefinitions(await ordinary.listTools(context)),
     executeTool: (name, args, context) =>
       isTerminalRunToolName(name) && context?.runId === terminal.runId &&
         hasCurrentTerminalRunCredentialAuthority(context)

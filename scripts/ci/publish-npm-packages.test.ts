@@ -68,7 +68,7 @@ async function runBash(
   env: Record<string, string>,
 ): Promise<Deno.CommandOutput> {
   return await new Deno.Command("bash", {
-    args: ["-c", source],
+    args: ["-c", "curl() { return 7; }\n" + source],
     env: { ...env, SCRIPT_PATH: scriptPath },
     stdout: "piped",
     stderr: "piped",
@@ -105,6 +105,7 @@ function releasePublishScript(npmMockBody: string[]): string {
     "set -euo pipefail",
     'source "$SCRIPT_PATH"',
     "npm() {",
+    '  if [ "$1" = config ]; then return 1; fi',
     LOG_NPM_CALL,
     ...npmMockBody,
     "}",
@@ -161,7 +162,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "$CURRENT_TAGS"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "$CURRENT_TAGS"; }',
           "rc_tag_for_package veryfront",
         ].join("\n"),
         { CURRENT_TAGS: current ? `rc: ${current}` : "", VERSION: candidate! },
@@ -176,7 +177,7 @@ describe("npm package publishing", () => {
       [
         "set -euo pipefail",
         'source "$SCRIPT_PATH"',
-        'npm() { echo "npm error code E503" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; echo "npm error code E503" >&2; return 1; }',
         "rc_tag_for_package veryfront",
       ].join("\n"),
       { VERSION: "0.1.2-rc.200" },
@@ -191,7 +192,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "$CURRENT_TAGS"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "$CURRENT_TAGS"; }',
           "rc_tag_for_package veryfront",
         ].join("\n"),
         { CURRENT_TAGS: `rc: ${current}`, VERSION: "0.1.2-rc.200" },
@@ -253,7 +254,8 @@ describe("npm package publishing", () => {
   // Versions carry npm attestations unless listed in unattested.
   type Packument =
     | { rc?: string; versions: string[]; unattested?: string[] }
-    | { missing: true };
+    | { missing: true }
+    | { unreadable: true };
   async function runRcTagSettle(
     reads: Packument[] | Record<string, Packument[]>,
     env: Record<string, string> = {},
@@ -292,7 +294,6 @@ describe("npm package publishing", () => {
           ),
         ),
       );
-      await Deno.writeTextFile(`${stateDir}/read-count`, "0");
       const markersFile = `${stateDir}/markers.json`;
       await Deno.writeTextFile(markersFile, JSON.stringify(markers));
       const output = await runBash(
@@ -301,13 +302,24 @@ describe("npm package publishing", () => {
           'source "$SCRIPT_PATH"',
           "sleep() { :; }",
           "package_dirs() { printf '%s\\n' $PACKAGE_DIRS; }",
+          // Each side waits for the other request to start. Bound a serial regression.
+          'if [[ "${PAIR_READS:-}" == true ]]; then',
+          '  mkfifo "$STATE_DIR/alpha" "$STATE_DIR/beta"',
+          '  exec 7<> "$STATE_DIR/alpha" 8<> "$STATE_DIR/beta"',
+          "fi",
           "curl() {",
           '  local key="${!#}"; key="${key##*/}"',
-          '  local counter="$STATE_DIR/count-$key" n total',
+          '  local counter="$STATE_DIR/count-$key" n',
           '  n=$(cat "$counter" 2>/dev/null || echo 0); echo $((n + 1)) > "$counter"',
-          '  total=$(cat "$STATE_DIR/read-count"); echo $((total + 1)) > "$STATE_DIR/read-count"',
+          '  if [[ "${PAIR_READS:-}" == true ]]; then',
+          '    case "$key" in',
+          "      alpha) echo ready >&7; read -r -t 5 <&8 || return 7 ;;",
+          "      beta) echo ready >&8; read -r -t 5 <&7 || return 7 ;;",
+          "    esac",
+          "  fi",
           '  local doc; doc=$(jq -c --arg key "$key" --argjson n "$n" \'.[$key] | (.[$n] // .[-1])\' "$READS_FILE")',
           '  if [ "$(jq -r \'.missing // false\' <<< "$doc")" = true ]; then printf \'{"error":"Not found"}\\n404\'; return 0; fi',
+          '  if [ "$(jq -r \'.unreadable // false\' <<< "$doc")" = true ]; then printf \'{"error":"Bad gateway"}\\n502\'; return 0; fi',
           '  jq -c \'{"dist-tags": (if .rc then {rc: .rc} else {} end), versions: ((.unattested // []) as $u | .versions | map(. as $v | {key: $v, value: (if ($u | index($v)) != null then {dist: {}} else {dist: {attestations: {provenance: {}}}} end)}) | from_entries)}\' <<< "$doc"',
           "  printf '\\n200'",
           "}",
@@ -318,7 +330,9 @@ describe("npm package publishing", () => {
           "gh() {",
           '  case "$*" in',
           '    *"artifacts?name=rc-publication-intent"*) jq -r \'.[] | "\\(.id) \\(.run) \\(.at // "2026-12-07T10:00:00Z")"\' "$MARKERS_FILE" ;;',
-          '    *"artifacts?name=rc-publication-settled"*) printf \'%s %s\\n\' $SETTLED_RUNS ;;',
+          "    *\"artifacts?name=rc-publication-settled\"*) printf '%s %s\\n' $SETTLED_RUNS ;;",
+          '    *"artifacts?name=rc-publication-deferred-"*)',
+          '      if [[ "$*" == *"name=rc-publication-deferred-$DEFERRED_ID&"* ]]; then echo 99; fi ;;',
           '    *"/zip") local id="${2##*/artifacts/}"; id="${id%/zip}"; (cd "$STATE_DIR" && jq -r --argjson id "$id" \'.[] | select(.id == $id) | .version\' "$MARKERS_FILE" > version && jq -r --argjson id "$id" \'.[] | select(.id == $id) | (.packages // ["@veryfront/ext-yaml"])[]\' "$MARKERS_FILE" > packages && zip -q - version packages) ;;',
           "    *) return 1 ;;",
           "  esac",
@@ -331,16 +345,31 @@ describe("npm package publishing", () => {
           READS_FILE: readsFile,
           MARKERS_FILE: markersFile,
           SETTLED_RUNS: "",
+          DEFERRED_ID: "",
+          RC_PUBLICATION_MARKER: stateDir + "/rc-publication",
           GITHUB_REPOSITORY: "veryfront/veryfront-code",
           GITHUB_RUN_ID: "500",
           VERSION: "0.1.1289-rc.26376",
           NPM_RC_TAG_SETTLE_ROUNDS: "6",
+          // 2026-12-07T10:30:00Z: half an hour after the default intent time.
+          NPM_RC_NOW_EPOCH_SECONDS: "1796639400",
           ...env,
         },
       );
+      const readsByPackage: Record<string, number> = {};
+      for await (const entry of Deno.readDir(stateDir)) {
+        if (entry.name.startsWith("count-")) {
+          readsByPackage[decodeURIComponent(entry.name.slice("count-".length))] = Number(
+            await Deno.readTextFile(`${stateDir}/${entry.name}`),
+          );
+        }
+      }
       return {
         output,
-        reads: Number(await Deno.readTextFile(`${stateDir}/read-count`)),
+        reads: Object.values(readsByPackage).reduce((sum, n) => sum + n, 0),
+        readsByPackage,
+        deferred: await Deno.readTextFile(stateDir + "/rc-publication.deferred")
+          .catch(() => ""),
       };
     });
   }
@@ -503,6 +532,36 @@ describe("npm package publishing", () => {
     );
   });
 
+  it("checks a deferred intent once and still requires two clean rounds when it lands", async () => {
+    const intent = { id: 7, run: "400", version: "0.1.1289-rc.26376" };
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      VERSION: "0.1.1289-rc.26377",
+      DEFERRED_ID: "7",
+    };
+    const missing = { missing: true } as const;
+    const packages = { "@veryfront/ext-yaml": [missing], "@veryfront/ext-react-ssr": [missing] };
+    const repeat = await runRcTagSettle(packages, env, [
+      { ...intent, packages: Object.keys(packages) },
+    ]);
+    assertEquals(repeat.output.code, 75);
+    assertEquals(repeat.readsByPackage, { "@veryfront/ext-yaml": 1 });
+    assertEquals(repeat.deferred, "");
+
+    const fresh = await runRcTagSettle([missing], env, [{ ...intent, id: 71 }]);
+    assertEquals(fresh.output.code, 75);
+    assertEquals(fresh.reads, 6);
+    assertEquals(fresh.deferred, "71\n");
+
+    const visible = { rc: intent.version, versions: [intent.version] };
+    const transient = await runRcTagSettle([visible, missing], env, [intent]);
+    assertEquals(transient.output.code, 75);
+    assertEquals(transient.reads, 2);
+    const landed = await runRcTagSettle([visible], env, [intent]);
+    assertEquals(landed.output.code, 0, decoder.decode(landed.output.stderr));
+    assertEquals(landed.reads, 2);
+  });
+
   it("publishes once an earlier run's unsettled version has landed", async () => {
     const { output } = await runRcTagSettle(
       [{
@@ -521,6 +580,327 @@ describe("npm package publishing", () => {
       decoder.decode(output.stdout),
       "Every earlier RC publication has settled.",
     );
+  });
+
+  // npm acknowledged ext-react-ssr@0.1.1290-rc.27476 at 20:13 and held it in
+  // publish-time scanning, while every other package of that batch landed. Its
+  // intent blocked every later run until the artifact would expire.
+  const STUCK_INTENT = {
+    id: 7,
+    run: "400",
+    version: "0.1.1290-rc.27476",
+    packages: ["@veryfront/ext-react-ssr", "@veryfront/ext-yaml"],
+    at: "2026-12-13T20:13:50Z",
+  };
+  const STUCK_REGISTRY = {
+    "@veryfront/ext-react-ssr": [{
+      rc: "0.1.1290-rc.27470",
+      versions: ["0.1.1290-rc.27470"],
+    }],
+    "@veryfront/ext-yaml": [{
+      rc: "0.1.1290-rc.27476",
+      versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+    }],
+  };
+  // 2026-12-15T22:00:00Z, past the 48-hour abandon age of the stuck intent.
+  const AFTER_ABANDON_AGE = "1797372000";
+
+  it("treats a long-unconfirmed version npm never showed as abandoned", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(
+      stdout,
+      "::warning::Run 400 recorded 0.1.1290-rc.27476 more than 48 hours ago and npm still does not show it for: @veryfront/ext-react-ssr. Treating that publication as abandoned.",
+    );
+    assertStringIncludes(stdout, "Every earlier RC publication has settled.");
+  });
+
+  it("checks abandoned intents concurrently with one fresh read per package per round", async () => {
+    const second = { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" };
+    const intents = [
+      { ...STUCK_INTENT, packages: ["alpha", "shared"] },
+      { ...second, packages: ["beta", "shared"] },
+    ];
+    const env = {
+      SETTLE_COMMAND: "run_rc_unsettled_check",
+      NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      NPM_RC_TAG_SETTLE_ROUNDS: "2",
+      PAIR_READS: "true",
+    };
+    const missing = { missing: true } as const;
+    const registry = {
+      alpha: [missing],
+      beta: [missing],
+      shared: [{ rc: STUCK_INTENT.version, versions: [STUCK_INTENT.version] }],
+    };
+    const { output, readsByPackage } = await runRcTagSettle(registry, env, intents);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 2, shared: 2 });
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(stdout, "Run 400 recorded " + STUCK_INTENT.version);
+    assertStringIncludes(stdout, "does not show it for: alpha.");
+    assertStringIncludes(stdout, "Run 401 recorded " + second.version);
+    assertStringIncludes(stdout, "does not show it for: beta shared.");
+
+    // Only the second candidate is visible. Its tag falls behind in round two.
+    const lagging = { rc: STUCK_INTENT.version, versions: [second.version] };
+    const failed = await runRcTagSettle(
+      {
+        ...registry,
+        shared: [missing, lagging],
+      },
+      env,
+      intents,
+    );
+    assertEquals(failed.output.code, 75);
+    assertStringIncludes(decoder.decode(failed.output.stderr), "Run 401 may still land");
+    assert(!decoder.decode(failed.output.stdout).includes("Every earlier RC publication"));
+    assertEquals(failed.deferred, "");
+
+    // A hard evaluation error in one intent takes precedence over another's hold.
+    const invalid = await runRcTagSettle(
+      {
+        ...registry,
+        alpha: [{ unreadable: true }],
+        beta: [missing, { rc: "invalid", versions: [second.version] }],
+      },
+      env,
+      intents,
+    );
+    assertEquals(invalid.output.code, 1, decoder.decode(invalid.output.stderr));
+    assertStringIncludes(decoder.decode(invalid.output.stderr), "Could not evaluate the rc tag");
+    assertStringIncludes(decoder.decode(invalid.output.stderr), "Run 401 may still land");
+  });
+
+  it("rechecks only pending abandoned intents before checking recent ones", async () => {
+    const missing = { missing: true } as const;
+    const second = { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" };
+    const recent = {
+      ...STUCK_INTENT,
+      id: 9,
+      run: "402",
+      at: "2026-12-15T21:59:00Z",
+      packages: ["recent"],
+    };
+    const { output, readsByPackage, deferred } = await runRcTagSettle(
+      {
+        alpha: [missing],
+        beta: [missing, { unreadable: true }, missing],
+        recent: [missing],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+        NPM_RC_TAG_SETTLE_ROUNDS: "4",
+      },
+      [recent, { ...STUCK_INTENT, packages: ["alpha"] }, { ...second, packages: ["beta"] }],
+    );
+    assertEquals(output.code, 75, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 4, recent: 4 });
+    assertEquals(deferred, "9\n");
+    const stdout = decoder.decode(output.stdout);
+    assertStringIncludes(stdout, "Run 401 recorded");
+    assert(stdout.indexOf("Run 401 recorded") < stdout.indexOf("Run 402 did not confirm"));
+    assertStringIncludes(decoder.decode(output.stderr), "Run 402 may still land");
+  });
+
+  it("reads prior tags concurrently in each of two fresh rounds", async () => {
+    const missing = { missing: true } as const;
+    const { output, readsByPackage } = await runRcTagSettle(
+      { alpha: [missing], beta: [missing] },
+      { SETTLE_SCOPE: "prior", NPM_RC_TAG_SETTLE_ROUNDS: "2", PAIR_READS: "true" },
+    );
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(readsByPackage, { alpha: 2, beta: 2 });
+  });
+
+  it("keeps refusing a version npm may still release from scanning", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        // 2026-12-15T06:00:00Z: past npm's 24-hour scanning window, but under
+        // the 48-hour abandon age.
+        NPM_RC_NOW_EPOCH_SECONDS: "1797314400",
+      },
+      [STUCK_INTENT],
+    );
+    // 75: npm may still land it, which the workflow reports as a hold.
+    assertEquals(output.code, 75);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Run 400 may still land 0.1.1290-rc.27476 on npm. Refusing to publish 0.1.1290-rc.27480",
+    );
+  });
+
+  it("never abandons an old intent whose version is visible but rc lags", async () => {
+    const { output } = await runRcTagSettle(
+      {
+        "@veryfront/ext-react-ssr": [{
+          rc: "0.1.1290-rc.27470",
+          versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+        }],
+        "@veryfront/ext-yaml": STUCK_REGISTRY["@veryfront/ext-yaml"],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  it("never abandons an old intent while npm cannot be read", async () => {
+    const { output } = await runRcTagSettle(
+      {
+        ...STUCK_REGISTRY,
+        "@veryfront/ext-react-ssr": [{ unreadable: true }],
+      },
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [STUCK_INTENT],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(decoder.decode(output.stderr), "Run 400 may still land");
+  });
+
+  describe("rc-hold-report", () => {
+    // 2026-12-15T06:00:00Z, about 34 hours after STUCK_INTENT was recorded.
+    const LATER = { SETTLE_COMMAND: "run_rc_hold_report", NPM_RC_NOW_EPOCH_SECONDS: "1797314400" };
+
+    it("reports a version npm acknowledged two hours ago and still does not show", async () => {
+      const { output } = await runRcTagSettle(STUCK_REGISTRY, LATER, [STUCK_INTENT]);
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(
+        decoder.decode(output.stdout).trim().split("\n").map((line) => JSON.parse(line)),
+        [{
+          version: "0.1.1290-rc.27476",
+          run_id: "400",
+          recorded_at: "2026-12-13T20:13:50Z",
+          missing: ["@veryfront/ext-react-ssr"],
+          details: ["@veryfront/ext-react-ssr: npm does not show 0.1.1290-rc.27476"],
+        }],
+      );
+    });
+
+    it("reports a visible version whose rc tag is behind", async () => {
+      const { output } = await runRcTagSettle(
+        {
+          ...STUCK_REGISTRY,
+          "@veryfront/ext-react-ssr": [{
+            rc: "0.1.1290-rc.27470",
+            versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476"],
+          }],
+        },
+        LATER,
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).details, [
+        "@veryfront/ext-react-ssr: rc is behind 0.1.1290-rc.27476",
+      ]);
+    });
+
+    it("reads each package once however many publications name it", async () => {
+      const { output, readsByPackage } = await runRcTagSettle(STUCK_REGISTRY, LATER, [
+        STUCK_INTENT,
+        { ...STUCK_INTENT, id: 8, run: "401", version: "0.1.1290-rc.27477" },
+      ]);
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout).trim().split("\n").length, 2);
+      assertEquals(readsByPackage, { "@veryfront/ext-react-ssr": 1, "@veryfront/ext-yaml": 1 });
+    });
+
+    it("reports nothing before the alert age", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, NPM_RC_HOLD_ALERT_AFTER_SECONDS: "200000" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout), "");
+    });
+
+    it("reports nothing once the publication settled", async () => {
+      const { output } = await runRcTagSettle(
+        STUCK_REGISTRY,
+        { ...LATER, SETTLED_RUNS: "400 2026-12-14T00:00:00Z" },
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(decoder.decode(output.stdout), "");
+    });
+
+    it("counts a package npm cannot be read for as missing", async () => {
+      const { output } = await runRcTagSettle(
+        { ...STUCK_REGISTRY, "@veryfront/ext-yaml": [{ unreadable: true }] },
+        LATER,
+        [STUCK_INTENT],
+      );
+      assertEquals(output.code, 0, decoder.decode(output.stderr));
+      assertEquals(JSON.parse(decoder.decode(output.stdout)).missing, [
+        "@veryfront/ext-react-ssr",
+        "@veryfront/ext-yaml",
+      ]);
+    });
+
+    it("fails when an intent cannot be read", async () => {
+      const { output } = await runRcTagSettle(STUCK_REGISTRY, LATER, [
+        { ...STUCK_INTENT, version: "$(touch pwned)" },
+      ]);
+      assertEquals(output.code, 1);
+      assertStringIncludes(decoder.decode(output.stderr), "names an invalid version");
+    });
+  });
+
+  it("refuses an intent whose creation time cannot be read", async () => {
+    const { output } = await runRcTagSettle(
+      STUCK_REGISTRY,
+      {
+        SETTLE_COMMAND: "run_rc_unsettled_check",
+        VERSION: "0.1.1290-rc.27480",
+        NPM_RC_NOW_EPOCH_SECONDS: AFTER_ABANDON_AGE,
+      },
+      [{ ...STUCK_INTENT, at: "yesterday" }],
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "has no readable creation time",
+    );
+  });
+
+  it("refuses to publish once an abandoned version lands late and rc lags", async () => {
+    // The abandoned write lands after rc.27480, moving rc back to rc.27476.
+    const { output } = await runRcTagSettle(
+      [{
+        rc: "0.1.1290-rc.27476",
+        versions: ["0.1.1290-rc.27470", "0.1.1290-rc.27476", "0.1.1290-rc.27480"],
+      }],
+      { SETTLE_SCOPE: "prior", VERSION: "0.1.1290-rc.27481" },
+    );
+    assertNotEquals(output.code, 0);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "Refusing to publish 0.1.1290-rc.27481",
+    );
+    assertEquals(output.code, 75);
   });
 
   it("refuses to publish when an unsettled marker names an invalid version", async () => {
@@ -771,6 +1151,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = dist-tag ]; then echo "rc: 0.1.1289-rc.26376"; return 0; fi',
             "  return 91",
@@ -857,6 +1238,7 @@ describe("npm package publishing", () => {
           "rc_tag_for_package() { echo rc; }",
           "wait_for_npm_git_head() { return 0; }",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ]; then return 1; fi',
           "}",
@@ -902,6 +1284,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  if [ "$1" = "view" ]; then return 1; fi',
             '  printf "%s\\n" "npm error auth Bearer fixture-publish-token" >&2',
             '  printf "%s\\n" "npm error cache=/tmp/npm-private/publish.log" >&2',
@@ -957,7 +1340,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             'package_dirs() { printf "%s\\n" "package_dirs" >> "$CALL_LOG"; }',
-            'npm() { printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
+            'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
             publishFunction,
           ].join("\n"),
           {
@@ -1013,7 +1396,7 @@ describe("npm package publishing", () => {
               "set -euo pipefail",
               'source "$SCRIPT_PATH"',
               'package_dirs() { printf "%s\\n" "package_dirs" >> "$CALL_LOG"; }',
-              'npm() { printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
+              'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "npm $*" >> "$CALL_LOG"; }',
               publishFunction,
             ].join("\n"),
             {
@@ -1064,7 +1447,7 @@ describe("npm package publishing", () => {
             "verify_npm_compatibility_artifact() { :; }",
             'deno() { for dir in $(package_dirs); do run_rc_publish_package "$dir"; done; }',
             "package_dirs() { printf '%s\\n' \"$PACKAGE_DIR\"; }",
-            'npm() { printf "%s\\n" "$*" >> "$NPM_LOG"; }',
+            'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "$*" >> "$NPM_LOG"; }',
             publishFunction,
           ].join("\n"),
           {
@@ -1101,6 +1484,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1138,6 +1522,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1183,6 +1568,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -1273,11 +1659,7 @@ describe("npm package publishing", () => {
         const sleeps = lines.filter((line) => line === "sleep").length;
         assertEquals(
           sleeps,
-          scenario === "converges" || scenario === "budget"
-            ? 2
-            : scenario === "exhausted"
-            ? 3
-            : 0,
+          { converges: 2, budget: 2, exhausted: 3 }[scenario as string] ?? 0,
         );
         if (scenario === "converges") {
           assertEquals(lines.slice(2), [
@@ -1315,6 +1697,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1347,6 +1730,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1378,6 +1762,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1438,6 +1823,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1479,6 +1865,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1521,6 +1908,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1561,7 +1949,7 @@ describe("npm package publishing", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { printf "%s\\n" "$*" >> "$NPM_LOG"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\\n" "$*" >> "$NPM_LOG"; }',
           "sleep() { :; }",
           'wait_for_npm_git_head "veryfront" && exit 3',
           "exit 0",
@@ -1595,6 +1983,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  count="$(cat "$COUNT_FILE")"',
           "  count=$((count + 1))",
           '  printf "%s" "$count" > "$COUNT_FILE"',
@@ -1641,6 +2030,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -1695,6 +2085,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
           "    return 0",
@@ -1747,6 +2138,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "version" ]; then',
           '    printf "%s\\n" "$VERSION"',
@@ -1800,6 +2192,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$3" = "gitHead" ]; then',
           '    printf "%s\\n" "$GITHUB_SHA"',
@@ -1847,6 +2240,7 @@ describe("npm package publishing", () => {
           '  printf "%s\\n" "@veryfront/ext-existing" "@veryfront/ext-new"',
           "}",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "view" ] && [ "$2" = "@veryfront/ext-existing@*" ] && [ "$3" = "name" ]; then',
           '    printf "%s\\n" "@veryfront/ext-existing"',
@@ -2037,6 +2431,7 @@ describe("npm package publishing", () => {
             'source "$SCRIPT_PATH"',
             'package_names_from_workspace() { printf "%s\\n" "@veryfront/ext-existing"; }',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$3" = "name" ]; then printf "%s\\n" "@veryfront/ext-existing"; return 0; fi',
             '  printf "%s\\n" "$LOOKUP_ERROR" >&2',
@@ -2081,6 +2476,7 @@ describe("npm package publishing", () => {
           'source "$SCRIPT_PATH"',
           'package_names_from_workspace() { printf "%s\\n" "@veryfront/ext-first" "veryfront"; }',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$3" = "name" ]; then printf "%s\\n" "registered"; return 0; fi',
           '  if [ "$2" = "@veryfront/ext-first@0.1.1285" ]; then',
@@ -2118,6 +2514,7 @@ describe("npm package publishing", () => {
           '  printf "%s\\n" "@veryfront/ext-existing"',
           "}",
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "view" ] && [ "$3" = "name" ]; then',
           '    printf "%s\\n" "@veryfront/ext-existing"',
@@ -2183,6 +2580,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2246,6 +2644,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2288,9 +2687,19 @@ describe("npm package publishing", () => {
     "npm error code TLOG_CREATE_ENTRY_ERROR",
     "npm error error creating tlog entry - (409) an equivalent entry already exists in the transparency log with UUID 24296fb24b8ad77a",
   ].join("\n");
+  // Recorded from code main run 48753024221: Rekor answered entry creation
+  // with a 500 on three packages in one second; the next attempts passed.
+  const REKOR_SERVER_ERROR_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (500) unexpected result from transparency log",
+  ].join("\n");
+  const REKOR_BAD_GATEWAY_OUTPUT = [
+    "npm error code TLOG_CREATE_ENTRY_ERROR",
+    "npm error error creating tlog entry - (502) bad gateway",
+  ].join("\n");
   const OTHER_TLOG_OUTPUT = [
     "npm error code TLOG_CREATE_ENTRY_ERROR",
-    "npm error error creating tlog entry - (500) internal server error",
+    "npm error error creating tlog entry - (400) invalid entry",
   ].join("\n");
 
   const runTlogPublish = async (
@@ -2311,6 +2720,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -2358,7 +2768,24 @@ describe("npm package publishing", () => {
       assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
     });
 
-    it(`fails at once on any other transparency-log error in ${publishFunction}`, async () => {
+    for (
+      const [status, failure] of [
+        ["500", REKOR_SERVER_ERROR_OUTPUT],
+        ["502", REKOR_BAD_GATEWAY_OUTPUT],
+      ]
+    ) {
+      it(`retries a Rekor ${status} transparency-log server error in ${publishFunction}`, async () => {
+        const { output, publishes } = await runTlogPublish(
+          publishFunction,
+          failure,
+        );
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
+        assertEquals(publishes.length, 2);
+        assertStringIncludes(decoder.decode(output.stdout), "attempt 1/");
+      });
+    }
+
+    it(`fails at once on a Rekor 4xx other than 409 in ${publishFunction}`, async () => {
       const { output, publishes } = await runTlogPublish(
         publishFunction,
         OTHER_TLOG_OUTPUT,
@@ -2430,6 +2857,7 @@ describe("npm package publishing", () => {
               "set -euo pipefail",
               'source "$SCRIPT_PATH"',
               "npm() {",
+              '  if [ "$1" = config ]; then return 1; fi',
               LOG_NPM_CALL,
               '  if [ "$1" = "publish" ]; then',
               '    printf "%s\\n" "$IDENTITY_TOKEN_OUTPUT"',
@@ -2487,6 +2915,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -2600,6 +3029,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E403"',
@@ -2644,6 +3074,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E404"',
@@ -2696,6 +3127,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           LOG_NPM_CALL,
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E404"',
@@ -2739,6 +3171,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -2793,6 +3226,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -2862,6 +3296,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    if [ "$(grep -c "^publish" "$NPM_LOG")" -gt 1 ]; then',
@@ -2927,6 +3362,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -2993,6 +3429,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             '  printf "%s\\n" "$*" >> "$NPM_LOG"',
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3091,6 +3528,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    printf "%s\\n" "$CONFLICT_OUTPUT"',
@@ -3159,6 +3597,7 @@ describe("npm package publishing", () => {
             "set -euo pipefail",
             'source "$SCRIPT_PATH"',
             "npm() {",
+            '  if [ "$1" = config ]; then return 1; fi',
             LOG_NPM_CALL,
             '  if [ "$1" = "publish" ]; then',
             '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -3289,6 +3728,7 @@ describe("npm package publishing", () => {
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
           "npm() {",
+          '  if [ "$1" = config ]; then return 1; fi',
           '  printf "%s\\n" "$*" >> "$NPM_LOG"',
           '  if [ "$1" = "publish" ]; then',
           '    printf "%s\\n" "npm error code E403"',
@@ -3350,6 +3790,7 @@ describe("npm package publishing", () => {
               // wait_for_npm_git_head sleeps between polls; keep the test bounded
               "sleep() { :; }",
               "npm() {",
+              '  if [ "$1" = config ]; then return 1; fi',
               '  printf "%s\\n" "$*" >> "$NPM_LOG"',
               '  if [ "$1" = "publish" ]; then',
               '    if [ "$(grep -c "^publish" "$NPM_LOG")" -eq 1 ]; then',
@@ -3432,9 +3873,9 @@ describe("RC publication deadline", () => {
           new URL("../../.github/workflows/cicd.yml", import.meta.url),
         ),
       ) as {
-        jobs: { prerelease: { steps: { name?: string; run?: string }[] } };
+        jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
       };
-      const publish = workflow.jobs.prerelease.steps.find((step) =>
+      const publish = workflow.jobs["npm-rc-publication"].steps.find((step) =>
         step.name === "Publish tested RC npm artifact"
       )!;
       await withTempDir(async (stateDir) => {
@@ -3449,6 +3890,7 @@ describe("RC publication deadline", () => {
           ].join("\n"),
           {
             PUBLISH_STATUS: String(status),
+            GITHUB_OUTPUT: `${stateDir}/output`,
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
           },
@@ -3468,15 +3910,105 @@ describe("RC publication deadline", () => {
     });
   }
 
+  for (
+    const [settle, code, settled] of [[0, 0, true], [75, 0, false], [124, 0, false], [
+      9,
+      9,
+      false,
+    ]] as const
+  ) {
+    let outcome = "a held version";
+    if (code) outcome = "a failure";
+    else if (settled) outcome = "settled";
+    it(`treats settle status ${settle} after an acknowledged publish as ${outcome}`, async () => {
+      const workflow = parse(
+        await Deno.readTextFile(
+          new URL("../../.github/workflows/cicd.yml", import.meta.url),
+        ),
+      ) as {
+        jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
+      };
+      const publish = workflow.jobs["npm-rc-publication"].steps.find((step) =>
+        step.name === "Publish tested RC npm artifact"
+      )!;
+      await withTempDir(async (stateDir) => {
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            'timeout() { case "$*" in *" rc-tag-settle own") return "$SETTLE_STATUS" ;; *) return 0 ;; esac; }',
+            'mkdir -p "$RC_PUBLICATION_MARKER"; echo @veryfront/ext-yaml > "$RC_PUBLICATION_MARKER/packages"',
+            publish.run!,
+          ].join("\n"),
+          {
+            SETTLE_STATUS: String(settle),
+            VERSION: "0.1.0-rc.1",
+            GITHUB_OUTPUT: `${stateDir}/output`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
+          },
+        );
+        assertEquals(output.code, code, decoder.decode(output.stderr));
+        const outputs = await Deno.readTextFile(`${stateDir}/output`).catch(() => "");
+        assertEquals(outputs.includes("settled=true"), settled);
+        if (settle === 75 || settle === 124) {
+          assertStringIncludes(
+            decoder.decode(output.stdout),
+            "::warning::npm acknowledged 0.1.0-rc.1",
+          );
+        }
+      });
+    });
+  }
+
+  it("records the active intent on deferral even when timeout stops the check", async () => {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
+    };
+    const check = workflow.jobs["npm-rc-publication"].steps.find((step) =>
+      step.name === "Check earlier RC publications"
+    )!;
+    for (const status of [75, 124, 137]) {
+      await withTempDir(async (stateDir) => {
+        const output = await runBash(
+          [
+            "set -euo pipefail",
+            "deno() { :; }",
+            "timeout() {",
+            '  if [[ "$*" == *" rc-unsettled-check" ]]; then',
+            '    echo 7 > "$RC_PUBLICATION_MARKER.deferred"',
+            '    return "$STATUS"',
+            "  fi",
+            "}",
+            check.run!,
+          ].join("\n"),
+          {
+            STATUS: String(status),
+            VERSION: "0.1.0-rc.1",
+            GITHUB_OUTPUT: `${stateDir}/output`,
+            GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
+            RC_PUBLICATION_MARKER: `${stateDir}/rc-publication`,
+          },
+        );
+        assertEquals(output.code, 0, decoder.decode(output.stderr));
+        const outputs = await Deno.readTextFile(`${stateDir}/output`);
+        assertStringIncludes(outputs, "deferred=true\n");
+        assertStringIncludes(outputs, "deferred-intent=7\n");
+      });
+    }
+  });
+
   it("records the publication intent only after both earlier-run checks pass", async () => {
     const workflow = parse(
       await Deno.readTextFile(
         new URL("../../.github/workflows/cicd.yml", import.meta.url),
       ),
     ) as {
-      jobs: { prerelease: { steps: { name?: string; run?: string }[] } };
+      jobs: { "npm-rc-publication": { steps: { name?: string; run?: string }[] } };
     };
-    const check = workflow.jobs.prerelease.steps.find((step) =>
+    const check = workflow.jobs["npm-rc-publication"].steps.find((step) =>
       step.name === "Check earlier RC publications"
     )!;
     for (const failing of ["", " rc-tag-settle prior", " rc-unsettled-check"]) {
@@ -3511,6 +4043,7 @@ describe("RC publication deadline", () => {
           {
             FAILING: failing,
             GITHUB_REPOSITORY: "veryfront/veryfront-code",
+            GITHUB_OUTPUT: `${stateDir}/output`,
             GITHUB_RUN_ID: "500",
             GITHUB_STEP_SUMMARY: `${stateDir}/summary`,
             VERSION: "0.1.1289-rc.26376",
@@ -3713,7 +4246,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         'rc_tag_for_package() { if [ "$1" = extension ]; then echo rc-history; else echo rc; fi; }',
-        'npm() { printf "%s\n" "npm error code E404" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; printf "%s\n" "npm error code E404" >&2; return 1; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -3742,7 +4275,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         "rc_tag_for_package() { echo rc-history; }",
-        'npm() { case "$*" in "view npm@0.1.0-rc.1 version") echo 0.1.0-rc.1 ;; "view npm@0.1.0-rc.1 gitHead") echo other-head ;; "view "*" version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; case "$*" in "view npm@0.1.0-rc.1 version") echo 0.1.0-rc.1 ;; "view npm@0.1.0-rc.1 gitHead") echo other-head ;; "view "*" version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -3775,7 +4308,7 @@ describe("RC metadata verification order", () => {
         "canonical_tarball_for_package_dir() { echo package.tgz; }",
         'jq() { echo "$PACKAGE_DIR"; }',
         "rc_tag_for_package() { echo rc-history; }",
-        'npm() { case "$*" in "view extension@0.1.0-rc.1 version") printf "%s\n" "npm error code E503" >&2; printf "%s\n" "npm error 503 Service Unavailable" >&2; return 1 ;; "view npm@0.1.0-rc.1 version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; case "$*" in "view extension@0.1.0-rc.1 version") printf "%s\n" "npm error code E503" >&2; printf "%s\n" "npm error 503 Service Unavailable" >&2; return 1 ;; "view npm@0.1.0-rc.1 version") printf "%s\n" "npm error code E404" >&2; return 1 ;; *) return 90 ;; esac; }',
         'rc_publish_package_dir() { echo "UNSAFE-PUBLISH"; }',
         "run_rc_publish",
       ].join("\n"),
@@ -3803,7 +4336,7 @@ describe("RC metadata verification order", () => {
         "set -euo pipefail",
         'source "$SCRIPT_PATH"',
         "jq() { echo veryfront; }",
-        'npm() { echo "npm error code ETIMEDOUT" >&2; return 1; }',
+        'npm() { if [ "$1" = config ]; then return 1; fi; echo "npm error code ETIMEDOUT" >&2; return 1; }',
         'publish_npm_package_with_retry() { echo "UNSAFE-PUBLISH"; }',
         "rc_publish_package_dir package",
       ].join("\n"),
@@ -3960,7 +4493,7 @@ describe("npm core publication suspension", () => {
         [
           "set -euo pipefail",
           'source "$SCRIPT_PATH"',
-          'npm() { echo "unexpected npm $*"; }',
+          'npm() { if [ "$1" = config ]; then return 1; fi; echo "unexpected npm $*"; }',
           "verify_npm_compatibility_artifact() { echo unexpected-verify; }",
           call,
         ].join("\n"),
@@ -3990,89 +4523,467 @@ describe("npm core publication suspension", () => {
     );
   });
 
-  it("writes the tested core tarball and its provenance as release assets", async () => {
+  async function writeReleaseArtifact(
+    stateDir: string,
+    artifactDir: string,
+    packages: Array<{ name: string; file: string; manifest?: Record<string, unknown> }>,
+  ): Promise<void> {
+    await Deno.mkdir(artifactDir);
+    const entries = [];
+    for (const [index, { name, file, manifest }] of packages.entries()) {
+      const packageRoot = `${stateDir}/staging-${index}/package`;
+      await Deno.mkdir(packageRoot, { recursive: true });
+      await Deno.writeTextFile(
+        `${packageRoot}/package.json`,
+        JSON.stringify({ name, version: "0.1.0", gitHead: sha, ...manifest }),
+      );
+      const tar = await new Deno.Command("tar", {
+        args: ["-czf", `${artifactDir}/${file}`, "package"],
+        cwd: `${stateDir}/staging-${index}`,
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assertEquals(tar.code, 0, decoder.decode(tar.stderr));
+      entries.push({
+        name,
+        version: "0.1.0",
+        file,
+        sha256: await sha256File(`${artifactDir}/${file}`),
+      });
+    }
+    await Deno.writeTextFile(
+      `${artifactDir}/manifest.json`,
+      JSON.stringify({
+        schemaVersion: 1,
+        rootPackage: "veryfront",
+        rootExtensionNames: [],
+        packages: entries,
+      }),
+    );
+  }
+
+  const RELEASE_PACKAGES = [
+    { name: "veryfront", file: "veryfront-0.1.0.tgz" },
+    { name: "@veryfront/ext-yaml", file: "veryfront-ext-yaml-0.1.0.tgz" },
+  ];
+
+  async function runReleaseAssets(
+    stateDir: string,
+    env: Record<string, string> = {},
+    names = "@veryfront/ext-yaml veryfront",
+  ) {
+    const outputDir = `${stateDir}/release`;
+    await Deno.mkdir(outputDir);
+    const output = await runBash(
+      [
+        "set -euo pipefail",
+        'source "$SCRIPT_PATH"',
+        "verify_npm_compatibility_artifact() { :; }",
+        "package_names_from_workspace() { printf '%s\\n' $NAMES; }",
+        'run_release_assets "$OUTPUT_DIR"',
+      ].join("\n"),
+      {
+        VERSION: "0.1.0",
+        GITHUB_SHA: sha,
+        NPM_PACK_DIR: `${stateDir}/artifact`,
+        OUTPUT_DIR: outputDir,
+        NAMES: names,
+        PATH: Deno.env.get("PATH") ?? "",
+        ...env,
+      },
+    );
+    return { output, outputDir };
+  }
+
+  it("attaches every package's tested tarball, its provenance and an index", async () => {
     await withTempDir(async (stateDir) => {
-      const artifactDir = `${stateDir}/artifact`;
-      const outputDir = `${stateDir}/release`;
-      await writeCanonicalTarballArtifact(stateDir, artifactDir);
-      await Deno.mkdir(outputDir);
-      const output = await runBash(
-        [
-          "set -euo pipefail",
-          'source "$SCRIPT_PATH"',
-          "verify_npm_compatibility_artifact() { :; }",
-          'run_core_release_assets "$OUTPUT_DIR"',
-        ].join("\n"),
-        {
-          VERSION: "0.1.0",
-          GITHUB_SHA: sha,
-          NPM_PACK_DIR: artifactDir,
-          OUTPUT_DIR: outputDir,
-          PATH: Deno.env.get("PATH") ?? "",
-        },
-      );
+      await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, RELEASE_PACKAGES);
+      const { output, outputDir } = await runReleaseAssets(stateDir);
       assertEquals(output.code, 0, decoder.decode(output.stderr));
-      const tarball = await Deno.readFile(`${outputDir}/veryfront-0.1.0.tgz`);
-      assertEquals(
-        tarball,
-        await Deno.readFile(`${artifactDir}/veryfront-0.1.0.tgz`),
-      );
-      const digest = new Uint8Array(
-        await crypto.subtle.digest("SHA-512", tarball),
-      );
-      const integrity = `sha512-${btoa(String.fromCharCode(...digest))}`;
-      assertEquals(
-        JSON.parse(
-          await Deno.readTextFile(
-            `${outputDir}/veryfront-0.1.0.npm-provenance.json`,
+      assertEquals([...Deno.readDirSync(outputDir)].map((entry) => entry.name).sort(), [
+        "veryfront-0.1.0.npm-provenance.json",
+        "veryfront-0.1.0.release-packages.json",
+        "veryfront-0.1.0.tgz",
+        "veryfront-ext-yaml-0.1.0.npm-provenance.json",
+        "veryfront-ext-yaml-0.1.0.tgz",
+      ]);
+      for (const { name, file } of RELEASE_PACKAGES) {
+        const tarball = await Deno.readFile(`${outputDir}/${file}`);
+        assertEquals(tarball, await Deno.readFile(`${stateDir}/artifact/${file}`));
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-512", tarball));
+        const integrity = `sha512-${btoa(String.fromCharCode(...digest))}`;
+        assertEquals(
+          JSON.parse(
+            await Deno.readTextFile(
+              `${outputDir}/${file.replace(/\.tgz$/, ".npm-provenance.json")}`,
+            ),
           ),
-        ),
+          {
+            schema_version: 1,
+            package: { name, version: "0.1.0", integrity },
+            git_head: sha,
+            repository: "https://github.com/veryfront/veryfront-code",
+          },
+        );
+      }
+      assertEquals(
+        JSON.parse(await Deno.readTextFile(`${outputDir}/veryfront-0.1.0.release-packages.json`)),
         {
           schema_version: 1,
-          package: { name: "veryfront", version: "0.1.0", integrity },
+          version: "0.1.0",
           git_head: sha,
           repository: "https://github.com/veryfront/veryfront-code",
+          npm_core_suspended: false,
+          packages: ["@veryfront/ext-yaml", "veryfront"],
         },
       );
     });
   });
 
+  it("records a suspended core in the index and refuses an unknown suspension value", async () => {
+    for (
+      const [value, code, recorded] of [["true", 0, true], ["", 0, false], [
+        "yes",
+        1,
+        undefined,
+      ]] as const
+    ) {
+      await withTempDir(async (stateDir) => {
+        await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, RELEASE_PACKAGES);
+        const { output, outputDir } = await runReleaseAssets(stateDir, {
+          NPM_CORE_PUBLISH_SUSPENDED: value,
+        });
+        assertEquals(output.code, code, decoder.decode(output.stderr));
+        if (code !== 0) {
+          assertEquals([...Deno.readDirSync(outputDir)], []);
+          return;
+        }
+        const index = JSON.parse(
+          await Deno.readTextFile(`${outputDir}/veryfront-0.1.0.release-packages.json`),
+        );
+        assertEquals(index.npm_core_suspended, recorded);
+      });
+    }
+  });
+
   for (
-    const [label, env, message] of [
+    const [label, packages, env, names, message] of [
       [
         "a short commit",
+        RELEASE_PACKAGES,
         { GITHUB_SHA: "0123456" },
+        undefined,
         "full lowercase commit SHA",
       ],
-      ["another version", { VERSION: "0.2.0" }, "Canonical artifact file"],
+      [
+        "another version",
+        RELEASE_PACKAGES,
+        { VERSION: "0.2.0" },
+        undefined,
+        "Canonical artifact file",
+      ],
+      [
+        "an extension missing from the tested artifact",
+        RELEASE_PACKAGES.slice(0, 1),
+        {},
+        undefined,
+        "Canonical artifact file for @veryfront/ext-yaml",
+      ],
+      [
+        "an extension packed from another commit",
+        [RELEASE_PACKAGES[0], { ...RELEASE_PACKAGES[1], manifest: { gitHead: "f".repeat(40) } }],
+        {},
+        undefined,
+        "does not contain @veryfront/ext-yaml@0.1.0",
+      ],
+      [
+        "a package list without the core",
+        RELEASE_PACKAGES,
+        {},
+        "@veryfront/ext-yaml",
+        "Could not list the release packages",
+      ],
+      [
+        "a package name outside the scope",
+        RELEASE_PACKAGES,
+        {},
+        "veryfront left-pad",
+        "cannot name a release asset",
+      ],
     ] as const
   ) {
     it(`refuses release assets for ${label}`, async () => {
       await withTempDir(async (stateDir) => {
-        const artifactDir = `${stateDir}/artifact`;
-        const outputDir = `${stateDir}/release`;
-        await writeCanonicalTarballArtifact(stateDir, artifactDir);
-        await Deno.mkdir(outputDir);
-        const output = await runBash(
-          [
-            "set -euo pipefail",
-            'source "$SCRIPT_PATH"',
-            "verify_npm_compatibility_artifact() { :; }",
-            'run_core_release_assets "$OUTPUT_DIR"',
-          ].join("\n"),
-          {
-            VERSION: "0.1.0",
-            GITHUB_SHA: sha,
-            NPM_PACK_DIR: artifactDir,
-            OUTPUT_DIR: outputDir,
-            PATH: Deno.env.get("PATH") ?? "",
-            ...env,
-          },
-        );
+        await writeReleaseArtifact(stateDir, `${stateDir}/artifact`, [...packages]);
+        const { output, outputDir } = await runReleaseAssets(stateDir, env, names);
         assertEquals(output.code === 0, false);
         assertStringIncludes(decoder.decode(output.stderr), message);
         assertEquals([...Deno.readDirSync(outputDir)], []);
       });
     });
   }
+});
+
+function stableVersionMetadataBody(
+  scenario: string,
+  packageName: string,
+): string {
+  if (scenario === "malformed JSON") return "not-json";
+  const hashes: Record<string, unknown> = {
+    "wrong hash": "other-head",
+    "invalid hash": 123,
+  };
+  const metadata: Record<string, unknown> = {
+    name: scenario === "wrong package" ? "other" : packageName,
+    version: scenario === "wrong version" ? "0.1.1" : "0.1.0",
+  };
+  if (scenario !== "missing hash") {
+    metadata.gitHead = hashes[scenario] ?? "expected-head";
+  }
+  return JSON.stringify(metadata);
+}
+
+describe("stable version endpoint metadata", () => {
+  for (const packageName of ["veryfront", "@veryfront/example"]) {
+    for (
+      const scenario of [
+        "visible",
+        "404",
+        "missing hash",
+        "wrong hash",
+        "wrong package",
+        "wrong version",
+        "invalid hash",
+        "malformed JSON",
+        "server error",
+        "transport error",
+      ]
+    ) {
+      it(`${packageName}: ${scenario}`, async () => {
+        await withTempDir(async (stateDir) => {
+          const log = `${stateDir}/calls`;
+          const count = `${stateDir}/count`;
+          await Deno.writeTextFile(log, "");
+          await Deno.writeTextFile(count, "0");
+          const body = stableVersionMetadataBody(scenario, packageName);
+          const output = await runBash(
+            [
+              "set -euo pipefail",
+              'source "$SCRIPT_PATH"',
+              'npm() { if [ "$1" = config ]; then echo https://registry.npmjs.org/; else echo "npm:$*" >> "$LOG"; echo "$GITHUB_SHA"; fi; }',
+              "curl() {",
+              '  echo "curl:$*" >> "$LOG"',
+              '  n=$(cat "$COUNT"); n=$((n + 1)); echo "$n" > "$COUNT"',
+              '  if [ "$SCENARIO" = "transport error" ]; then return 7; fi',
+              '  if [ "$SCENARIO" = "server error" ]; then printf \'%s\\n\' "{}" 503; return; fi',
+              '  if [ "$SCENARIO" = "404" ] && [ "$n" = 1 ]; then printf \'%s\\n\' "{}" 404; return; fi',
+              "  printf '%s\\n' \"$BODY\" 200",
+              "}",
+              'sleep() { echo sleep >> "$LOG"; }',
+              'wait_for_stable_npm_git_heads "$PACKAGE_NAME"',
+            ].join("\n"),
+            {
+              VERSION: "0.1.0",
+              GITHUB_SHA: "expected-head",
+              BODY: body,
+              PACKAGE_NAME: packageName,
+              SCENARIO: scenario,
+              LOG: log,
+              COUNT: count,
+              NPM_GIT_HEAD_WAIT_ATTEMPTS: "2",
+              NPM_GIT_HEAD_WAIT_DELAY_SECONDS: "0",
+            },
+          );
+          const calls = await Deno.readTextFile(log);
+          const fallback = scenario === "server error" ||
+            scenario === "transport error";
+          const success = fallback || scenario === "visible" ||
+            scenario === "404";
+          assertEquals(
+            output.code === 0,
+            success,
+            decoder.decode(output.stderr),
+          );
+          assertStringIncludes(calls, "Cache-Control: no-cache");
+          assertStringIncludes(calls, "--max-time 60");
+          assertStringIncludes(
+            calls,
+            `https://registry.npmjs.org/${encodeURIComponent(packageName)}/0.1.0`,
+          );
+          assertEquals(calls.includes("npm:view"), fallback, calls);
+          assertEquals(
+            calls.includes("sleep"),
+            scenario === "404" || scenario === "missing hash",
+            calls,
+          );
+          const requestCounts: Record<string, string> = {
+            "404": "2\n",
+            "missing hash": "3\n",
+          };
+          assertEquals(
+            await Deno.readTextFile(count),
+            requestCounts[scenario] ?? "1\n",
+          );
+          // The release log must say whether the version document or only its
+          // gitHead is missing.
+          const waitLines = decoder.decode(output.stdout)
+            .split("\n").filter((line) => line.startsWith("Waiting for npm"));
+          const expectedState: Record<string, string> = {
+            "404": "version-missing",
+            "missing hash": "git-head-missing",
+          };
+          if (expectedState[scenario]) {
+            assertEquals(waitLines.length > 0, true, "no wait line logged");
+            for (const line of waitLines) {
+              assertStringIncludes(line, `, ${expectedState[scenario]})`);
+            }
+          } else {
+            assertEquals(waitLines, []);
+          }
+        });
+      });
+    }
+  }
+});
+
+describe("Verify release asset attestations", () => {
+  async function verifyStep(): Promise<string> {
+    const workflow = parse(
+      await Deno.readTextFile(
+        new URL("../../.github/workflows/cicd.yml", import.meta.url),
+      ),
+    ) as {
+      jobs: {
+        "publish-public-release": { steps: { name?: string; run?: string }[] };
+      };
+    };
+    return workflow.jobs["publish-public-release"].steps.find((step) =>
+      step.name === "Verify release asset attestations"
+    )!.run!;
+  }
+
+  // A fake gh records each call and holds it until eight run at once, so a
+  // serial loop times out instead of passing. It refuses the assets named in
+  // UNATTESTED, and, like a cold runner racing on the TUF cache, any verify
+  // that is not handed the trusted root fetched once up front.
+  const fakeGh = `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "$STATE_DIR/calls"
+if [ "$2" = trusted-root ]; then
+  [ -z "\${TRUSTED_ROOT_FAILS:-}" ] || { echo "tuf refresh failed" >&2; exit 1; }
+  echo '{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}'
+  exit 0
+fi
+asset="$3"
+[ "$4" = --custom-trusted-root ] && grep -q trustedroot "$5" ||
+  { echo "no valid Sigstore verifiers could be initialized" >&2; exit 1; }
+touch "$STATE_DIR/running.\${asset##*/}"
+for _ in $(seq 1 200); do
+  [ "$(ls "$STATE_DIR" | grep -c '^running\\.')" -ge 8 ] && break
+  sleep 0.05
+done
+[ "$(ls "$STATE_DIR" | grep -c '^running\\.')" -ge 8 ] || { echo "ran alone" >&2; exit 2; }
+case " $UNATTESTED " in
+  *" \${asset##*/} "*) echo "no attestations found for \${asset##*/}" >&2; exit 1 ;;
+esac
+echo "verified"
+`;
+
+  async function runVerify(
+    assets: string[],
+    unattested: string[],
+    extraEnv: Record<string, string> = {},
+  ): Promise<{ output: Deno.CommandOutput; calls: string[] }> {
+    return await withTempDir(async (dir) => {
+      await Deno.mkdir(`${dir}/bin`);
+      await Deno.mkdir(`${dir}/state`);
+      await Deno.mkdir(`${dir}/public-release-assets`);
+      await Deno.mkdir(`${dir}/tmp`);
+      await Deno.writeTextFile(`${dir}/bin/gh`, fakeGh, { mode: 0o755 });
+      for (const asset of assets) {
+        await Deno.writeTextFile(
+          `${dir}/public-release-assets/${asset}`,
+          asset,
+        );
+      }
+      const output = await runBash(
+        ['cd "$WORK_DIR"', await verifyStep()].join("\n"),
+        {
+          WORK_DIR: dir,
+          STATE_DIR: `${dir}/state`,
+          PATH: `${dir}/bin:${Deno.env.get("PATH")}`,
+          UNATTESTED: unattested.join(" "),
+          GITHUB_REPOSITORY: "veryfront/veryfront-code",
+          SOURCE_DIGEST: "abc123",
+          RUNNER_TEMP: `${dir}/tmp`,
+          ...extraEnv,
+        },
+      );
+      const calls = (await Deno.readTextFile(`${dir}/state/calls`).catch(() =>
+        ""
+      ))
+        .split("\n").filter(Boolean).sort()
+        .map((call) => call.replaceAll(dir, "$DIR"));
+      return { output, calls };
+    });
+  }
+
+  const assets = Array.from(
+    { length: 12 },
+    (_, i) => `veryfront-ext-${i}-0.1.0.tgz`,
+  );
+
+  it("verifies every asset concurrently against one trusted root", async () => {
+    const { output, calls } = await runVerify(assets, []);
+    assertEquals(output.code, 0, decoder.decode(output.stderr));
+    assertEquals(
+      calls,
+      [
+        "attestation trusted-root",
+        ...assets.map((asset) =>
+          `attestation verify public-release-assets/${asset}` +
+          " --custom-trusted-root $DIR/tmp/attestation-trusted-root.jsonl" +
+          " --repo veryfront/veryfront-code" +
+          " --signer-workflow veryfront/veryfront-code/.github/workflows/cicd.yml" +
+          " --source-digest abc123 --deny-self-hosted-runners"
+        ),
+      ].sort(),
+    );
+    assertEquals(decoder.decode(output.stdout), "");
+  });
+
+  it("fails before verifying when the trusted root cannot be fetched", async () => {
+    const { output, calls } = await runVerify(assets, [], {
+      TRUSTED_ROOT_FAILS: "1",
+    });
+    assertNotEquals(output.code, 0);
+    assertEquals(calls, ["attestation trusted-root"]);
+    assertStringIncludes(decoder.decode(output.stderr), "tuf refresh failed");
+  });
+
+  it("fails, names each unattested asset and still verifies the rest", async () => {
+    const tampered = [assets[3]!, assets[10]!];
+    const { output, calls } = await runVerify(assets, tampered);
+    assertNotEquals(output.code, 0);
+    assertEquals(calls.length, assets.length + 1);
+    const stderr = decoder.decode(output.stderr);
+    for (const asset of tampered) {
+      assertStringIncludes(
+        stderr,
+        `::error::Release asset ${asset} failed attestation verification`,
+      );
+      assertStringIncludes(stderr, `no attestations found for ${asset}`);
+    }
+    assert(!stderr.includes(`Release asset ${assets[0]} failed`), stderr);
+  });
+
+  it("fails when there is no asset to verify", async () => {
+    const { output, calls } = await runVerify([], []);
+    assertNotEquals(output.code, 0);
+    assertEquals(calls, []);
+    assertStringIncludes(
+      decoder.decode(output.stderr),
+      "No release assets to verify",
+    );
+  });
 });

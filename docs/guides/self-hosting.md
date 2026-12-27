@@ -38,6 +38,7 @@ Choose substitutes for managed capabilities before you deploy.
 | Source-controlled project knowledge        | Supported                               | Use the local project directory and the project knowledge tools.          |
 | Integration tools                          | Supported subset                        | Use a local catalog source or a managed backing API.                      |
 | Sandbox sessions                           | Requires a backing API or service layer | Configure authenticated sandbox session APIs.                             |
+| Your own isolated executors                | Not supported                           | Run each project as its own deployment to separate projects.              |
 | Veryfront Cloud routing, storage, and runs | Requires Veryfront Cloud                | These capabilities depend on project and control-plane context.           |
 
 ## Configure local integrations
@@ -64,6 +65,16 @@ itself, but an enabled isolation surface runs its project worker with the Deno
 credential. Run local integration sources outside effective isolated worker
 surfaces.
 
+A server in proxy mode that does not run project code itself needs
+`WORKER_ISOLATION_PROCESS=1` when an isolation surface is on, and does not start
+without it. The project worker then runs in a process of its own. This works on
+the Deno and compiled servers.
+
+On such a compiled server, set `VERYFRONT_MODULE_LOAD_GUARD=report` to log each
+module outside the server release that the server process imports, requires or
+starts as a worker. Set it to `block` to refuse those modules. It is off by
+default, and `block` stops startup where it cannot apply.
+
 With `WORKER_ISOLATION_API=1`, API routes run in the project worker, but the
 project's agents stay registered in the host process. A route that serves an
 agent by id, such as `createAgUiHandler("assistant")`, resolves its `context`
@@ -72,6 +83,84 @@ streams the AG-UI response. The `context` value must be plain data. The
 `beforeStream`, `onComplete` and `runtimeRestrictions` options, and injected
 tools with a `sessionManager`, run route code during the stream, so an isolated
 route that uses them answers `501`.
+
+With `WORKER_ISOLATION_AGENTS=1`, the project worker evaluates agent and tool
+modules. The host still runs the agent loop, model calls and tool approvals,
+and sends each tool call to the worker. An agent run fails with an error that
+names the setting when the agent, one of its tools or an agent it delegates to
+uses something the worker cannot provide yet: agent hooks and middleware,
+`mcpServers`, `memory`, `sandbox`, `outputSchema`, a tool `approval` function or
+delegated integration tools.
+Knowledge search and the sandbox API work in a tool: the host sends their
+requests with the credential of the run. Output of a sandbox command arrives
+when the command ends. A tool cannot open a direct connection to a sandbox.
+In a run of a deployed project, an approved call of a project tool runs only
+after the platform confirms its start. Without that confirmation, for example
+from a platform that does not support it, the call fails and the tool does not
+run.
+
+Set `CONFIRM_APPROVED_TOOL_STARTS=1` to require the same confirmation for
+approved calls that run in the server, without `WORKER_ISOLATION_AGENTS`. It is
+off by default. Turn it on only with a platform that supports confirmed starts.
+Calls approved in the local chat of `veryfront dev` or through your own approval
+store need no confirmation.
+
+Project environment variables are available while a tool or a `system` function
+runs, not while a module loads.
+
+With `WORKER_ISOLATION_MIDDLEWARE=1`, a server that may not run project code
+itself runs the project's root `middleware.ts` in the project worker, in a
+process of its own. Without it, such a server answers `503` for a project that
+has middleware. The middleware behaves as it does elsewhere, with these limits:
+
+- It must start reading the request body before it calls `next()`.
+- It can read at most 10 MiB of a body, and return at most 10 MiB of its own. A
+  body it passes on has no limit.
+- A response body it transforms is sent when it is complete, not as a stream.
+- It may run for 30 seconds, without the time `next()` takes.
+- A response it clones is read in full, so the size and time limits apply to it.
+  Don't clone an event stream.
+- If a handler behind `next()` fails and the middleware catches the error, the
+  error has a general message. An error it does not catch stays the same.
+- Values in its memory, such as counters, are lost when its worker is replaced.
+- A request counts against the project's limit of active middleware requests
+  until `next()` answers.
+- If the worker stops or runs out of time, the server answers `503`.
+
+`WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
+apart from all others, so a server can hold up to twice as many processes. API
+routes behind the middleware also need `WORKER_ISOLATION_API=1`.
+
+The project worker also runs the project's tasks. A module's tasks are listed
+without the project's environment variables, so which tasks it exports cannot
+depend on them. The host starts their child
+runs, sends their knowledge and sandbox requests, and records their steps. In
+the worker, `ctx.dataDir` is not set, and a task that calls a Veryfront Cloud
+model through an agent fails with an error that names the reason. Use
+`ctx.runChild` to run an agent from a task.
+One server runs up to eight tasks of a project at a time, and fewer when they
+come from different releases or environments. A run that finds no room within ten
+seconds fails and can be retried. A task that waits for its child runs keeps its
+place.
+
+The project worker runs the project's evals too: it loads their datasets and
+runs their metrics and checks. The host calls the eval's agent or tool and the
+models of judges, reads dataset files, and stores the report. A dataset file
+must be inside the project and not a link. The file, and the recorded result of
+each case, may hold up to 10 MiB, and all results of a run up to 32 MiB: the
+case that goes over a limit ends the run. Evals are listed without the project's
+environment variables, as tasks are. An eval whose own code calls a Veryfront Cloud model through an
+agent fails with an error that names the reason. Use an eval of that agent.
+A tool that calls such an agent fails the same way.
+
+A server that many projects share runs tasks and evals only in a process of
+their own: also set `WORKER_ISOLATION_PROCESS=1` and
+`WORKER_ISOLATION_PROCESS_LAUNCHER`. Without them, these runs fail with an error
+that names the settings.
+
+The host evaluates no other project primitive while the setting is on: runs of
+workflows fail with an error, and prompts, resources, schedules and webhooks are
+not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:
@@ -302,6 +391,20 @@ veryfront serve
 Open [http://localhost:3000](http://localhost:3000) and confirm the app works
 with the production build.
 
+To use the Veryfront Cloud AI Gateway with `serve`, set both the credential and
+project in the server environment:
+
+```bash
+export VERYFRONT_API_KEY="<API_KEY>"
+export VERYFRONT_PROJECT_SLUG="<PROJECT_SLUG>"
+veryfront serve
+```
+
+`VERYFRONT_API_TOKEN` remains supported and takes precedence over
+`VERYFRONT_API_KEY`. `serve` does not load the stored login or local project
+link that `veryfront dev` uses. A direct provider key, such as
+`OPENAI_API_KEY`, does not need a Cloud project. See [Providers](./providers.md).
+
 ## Create a container
 
 You must ship the whole project directory, not just `dist/`. Add a
@@ -484,58 +587,3 @@ not require Veryfront Cloud.
 
 For production server options, see the
 [Server reference](../api-reference/veryfront/server.md).
-
-## Isolated HTTP broker composition
-
-For a deployment that supplies isolated HTTP executors, compose `createInstalledHttpBroker` and `createRuntimeSourceAuthorizer` from `veryfront/server/http-broker`. The host-owned registry binds each project, named environment and immutable release to its independently admitted source-built image digest and project configuration snapshot. The authorizer first checks the caller’s exact-release read grant, then checks the active environment through the existing project API with a host-owned read-only project credential. Both checks use the fixed HTTPS origin before allocation. Source credentials remain on the broker. They are never copied into executor configuration. Set the broker’s `requestLifetimeMs` to cover the configured host request timeout and supported response streams, including preparation. It defaults to 75 seconds and accepts 1 millisecond through 24 hours; allocator lifetime policy can impose a stricter limit.
-
-Pass the returned `hostedHttp` option to `startProductionServer` in proxy mode with host project execution disabled. Retire the production server and await the broker's shutdown and settlement when stopping the process. The deployment must supply the authenticated broker Pod identity, the existing scoped allocator client and authenticated executor transport. It must independently qualify image provenance and the selected runtime's isolation. Configuration or library tests alone do not establish deployed isolation.
-
-### Installed Production agents
-
-Use `createInstalledCanonicalAgentService` from `veryfront/server/http-broker` for
-API-signed agent runs backed by installed project releases. It composes dispatch
-admission, source discovery, model/tool policy, persistence and authenticated run
-control. A shared agent executes from its source project's selected Production
-release; the consuming project's identity still owns the conversation, billing
-and run records. Consumers do not receive source-project membership or credentials.
-
-Supply the same host-owned `installations`, allocator and authenticated transport
-used by the isolated HTTP broker. Each registry entry must bind a source project
-ID, environment ID and immutable release ID to a digest-pinned image. Names and
-slugs identify the namespace but cannot replace those bindings. The host must
-also supply API signature verification, fixed API/inference/MCP destinations and
-explicit model/tool budgets. Do not load those settings from agent metadata.
-
-For a deployment that already owns its model/tool composition, the lower-level
-`createInstalledProjectAgentSessionResolver` uses that same registry:
-
-```ts
-import {
-  createInstalledProjectAgentSessionResolver,
-  type InstalledProjectAgentSessionOptions,
-} from "veryfront/server/http-broker";
-
-function createSourceSessions(source: InstalledProjectAgentSessionOptions) {
-  return createInstalledProjectAgentSessionResolver({
-    ...source,
-    lifetimeMs: 300_000,
-    preparationMs: 30_000,
-  });
-}
-```
-
-The resolver exposes `resolveBoundSource` for the authenticated ingress metadata
-lookup. Call the resolver itself only with verified ingress after live dispatch
-admission. It returns session configuration, not permission to execute: the
-canonical authorizer must still validate the writer, terminal authority and
-consuming run. Missing, ambiguous or mismatched source bindings fail closed.
-HTTP application variables are not forwarded to the agent executor.
-
-The default allocation lifetime is five minutes and preparation defaults to thirty
-seconds. Both are bounded by the signed run deadline; preparation is also bounded
-by the whole allocation lifetime. Expired requests are rejected before dispatch
-admission. Retire the composed service with `close()` and await `settled` during
-shutdown. The API's publication and audience checks remain required; exposing this
-entry point alone does not enable account agents or prove a deployed image's
-isolation. Qualify matching source images and the real deployment before activation.

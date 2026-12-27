@@ -21,7 +21,9 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "baseUrl": "../..",
     "paths": {
-      "veryfront": ["./npm/esm/src/index.d.ts"],
+      "veryfront/extensions": ["./npm/esm/src/extensions/index.d.ts"],
+      "veryfront/extensions/llm": ["./npm/esm/src/extensions/llm/index.d.ts"],
+      "veryfront": ["./npm/esm/src/public.d.ts"],
       "react": ["./storybook/node_modules/@types/react"],
       "react/jsx-runtime": ["./storybook/node_modules/@types/react/jsx-runtime"],
       "react/jsx-dev-runtime": ["./storybook/node_modules/@types/react/jsx-dev-runtime"],
@@ -30,13 +32,16 @@
       "veryfront/ui": ["./npm/esm/src/react/components/ui/index.d.ts"],
       "veryfront/ui/icons": ["./npm/esm/src/react/components/ui/icons/index.d.ts"],
       "veryfront/chat": ["./npm/esm/src/chat/index.d.ts"],
-      "veryfront/chat/message-prep": ["./npm/esm/src/chat/message-prep.d.ts"],
+      "veryfront/internal/chat/message-prep": ["./npm/esm/src/chat/message-prep.d.ts"],
       "veryfront/chat/types": ["./npm/esm/src/chat/types.d.ts"],
       "veryfront/chat/uploads": ["./npm/esm/src/chat/upload-handler.d.ts"],
       "veryfront/runs/target": ["./npm/esm/src/runs/target/index.d.ts"],
       "veryfront/schedule": ["./npm/esm/src/schedule/index.d.ts"],
       "veryfront/trigger": ["./npm/esm/src/trigger/index.d.ts"],
       "veryfront/webhook": ["./npm/esm/src/webhook/index.d.ts"],
+      "@veryfront/ext-llm-anthropic": ["./npm/extensions/ext-llm-anthropic/esm/index.d.ts"],
+      "@veryfront/ext-llm-google": ["./npm/extensions/ext-llm-google/esm/index.d.ts"],
+      "@veryfront/ext-llm-openai": ["./npm/extensions/ext-llm-openai/esm/extensions/ext-llm-openai/src/index.d.ts"],
       "@veryfront/ext-observability-sentry/node": [
         "./npm/extensions/ext-observability-sentry/esm/node.d.ts"
       ]

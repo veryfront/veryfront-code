@@ -1,7 +1,8 @@
 ---
 title: "veryfront/knowledge"
 description: "Project knowledge retrieval helpers."
-order: 17
+order: 18
+status: stable
 ---
 
 ## Import
@@ -9,11 +10,11 @@ order: 17
 ```ts
 import {
   createSearchKnowledgeTool,
+  enableHostKnowledgeSearch,
+  findUnmatchedProjectKnowledgeScopeIncludes,
   formatKnowledgeContext,
   inspectOkfDocument,
   normalizedProjectKnowledgeScopeGrantsAnyPath,
-  normalizeKnowledgeQuery,
-  normalizeProjectKnowledgeScopeSelector,
 } from "veryfront/knowledge";
 ```
 
@@ -41,6 +42,8 @@ const result = await knowledge.retrieve("SSO login failure");
 | Name                                           | Description                                                                                                                                                                                                                                                                                               | Source                                                                                        |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `createSearchKnowledgeTool`                    | Create a project-authored knowledge tool with a configurable ID and hosted-compatible response shape.                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
+| `enableHostKnowledgeSearch`                    |                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
+| `findUnmatchedProjectKnowledgeScopeIncludes`   | Scope entries that grant paths but match none of `paths`.                                                                                                                                                                                                                                                 | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `formatKnowledgeContext`                       | Format search results into a deterministic prompt context block.                                                                                                                                                                                                                                          | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `inspectOkfDocument`                           | Inspect the basic OKF document contract at the pinned revision.                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/okf-document.ts) |
 | `normalizedProjectKnowledgeScopeGrantsAnyPath` |                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
@@ -49,12 +52,14 @@ const result = await knowledge.retrieve("SSO login failure");
 | `projectKnowledge`                             | Create a project knowledge helper backed by the configured RAG store.                                                                                                                                                                                                                                     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `projectKnowledgeScopeSelectorGrantsAnyPath`   |                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `searchProjectKnowledge`                       | Search the local OKF knowledge manifest with the response shape of Veryfront Cloud's `veryfront__search_knowledge` operation. Two inputs differ from the hosted operation: `lookup_target` names one knowledge file (a path or `{ path }`) rather than a source, and `limit` defaults to 8 rather than 6. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
+| `searchRunProjectKnowledge`                    |                                                                                                                                                                                                                                                                                                           | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 
 ### Types
 
 | Name                                      | Description                                                                        | Source                                                                                        |
 | ----------------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `CreateSearchKnowledgeToolOptions`        |                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
+| `HostKnowledgeSearch`                     | What a project worker sends to have its server search the run's knowledge.         | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `NormalizedProjectKnowledgeScopeSelector` |                                                                                    | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/index.ts)        |
 | `OkfDocumentDiagnostic`                   | An actionable source defect, rather than a reason to discard document content.     | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/okf-document.ts) |
 | `OkfDocumentInspection`                   | Lossless source plus decoded metadata; inspection does not serialize or edit YAML. | [source](https://github.com/veryfront/veryfront-code/blob/main/src/knowledge/okf-document.ts) |

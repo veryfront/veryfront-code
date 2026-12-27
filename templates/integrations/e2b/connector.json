@@ -199,6 +199,35 @@
           }
         }
       }
+    },
+    {
+      "id": "e2b__get_sandbox_metrics",
+      "name": "Get Sandbox Metrics",
+      "description": "Get sandbox CPU and memory usage",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.e2b.app/sandboxes/{sandboxID}/metrics",
+        "params": {
+          "sandboxID": {
+            "type": "string",
+            "in": "path",
+            "description": "Identifier of the sandbox",
+            "required": true
+          },
+          "start": {
+            "type": "number",
+            "in": "query",
+            "description": "Start of the interval in Unix seconds"
+          },
+          "end": {
+            "type": "number",
+            "in": "query",
+            "description": "End of the interval in Unix seconds"
+          }
+        }
+      }
     }
   ],
   "prompts": [

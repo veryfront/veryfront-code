@@ -5,6 +5,7 @@ import {
   bindToolCallStartOccurrence,
 } from "#veryfront/runtime/tool-call-occurrence-carrier.ts";
 import type { ChatFinishReason, ChatStreamEvent } from "#veryfront/chat/protocol.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import type {
   ChatDynamicToolUiPart,
   ChatUiMessage,
@@ -27,6 +28,7 @@ import {
   normalizeChatUiMessageStream,
 } from "../../chat/chat-ui-message-helpers.ts";
 import { deriveKnowledgeSourceDocumentChunk } from "../../chat/knowledge-source-document.ts";
+import { KnowledgePassageCitations } from "../../chat/knowledge-passage-citations.ts";
 import {
   bindRuntimeObservation,
   getPrivateRuntimeObservationSchema,
@@ -124,6 +126,7 @@ type ToolPart = {
   providerExecuted?: boolean;
   output?: unknown;
   errorText?: string;
+  display?: Readonly<ToolDisplay>;
 };
 
 type DataPart = {
@@ -313,10 +316,17 @@ function observeChatStreamEvent(input: {
           ...(event.providerExecuted !== undefined
             ? { providerExecuted: event.providerExecuted }
             : {}),
+          ...(event.display ? { display: event.display } : {}),
         });
         state.nextOrder += 1;
-      } else if (event.providerExecuted !== undefined) {
-        state.toolParts.get(event.toolCallId)!.providerExecuted = event.providerExecuted;
+      } else {
+        const existing = state.toolParts.get(event.toolCallId)!;
+        if (event.providerExecuted !== undefined) {
+          existing.providerExecuted = event.providerExecuted;
+        }
+        if (event.display) {
+          existing.display = event.display;
+        }
       }
 
       const pendingToolDelta = state.pendingToolDeltas.get(event.toolCallId);
@@ -437,6 +447,8 @@ function observeChatStreamEvent(input: {
         mediaType: event.mediaType,
         title: event.title,
         ...(event.filename ? { filename: event.filename } : {}),
+        ...(event.page !== undefined ? { page: event.page } : {}),
+        ...(event.passage !== undefined ? { passage: event.passage } : {}),
         order: existingSource?.order ?? state.nextOrder,
       });
       if (!existingSource) {
@@ -546,7 +558,7 @@ function buildResponseMessageParts(state: FrameworkUiMessageState): ChatUiMessag
   for (const toolPart of state.toolParts.values()) {
     const basePart: Pick<
       ChatDynamicToolUiPart,
-      "type" | "toolName" | "toolCallId" | "input" | "providerExecuted"
+      "type" | "toolName" | "toolCallId" | "input" | "providerExecuted" | "display"
     > = {
       type: "dynamic-tool",
       toolName: toolPart.toolName,
@@ -555,6 +567,9 @@ function buildResponseMessageParts(state: FrameworkUiMessageState): ChatUiMessag
       ...(toolPart.providerExecuted !== undefined
         ? { providerExecuted: toolPart.providerExecuted }
         : {}),
+      // A reloaded conversation renders from these parts, so a declaration that
+      // is dropped here survives the live stream and vanishes on replay.
+      ...(toolPart.display ? { display: toolPart.display } : {}),
     };
 
     const part: ChatUiMessage["parts"][number] = toolPart.state === "output-available"
@@ -766,6 +781,8 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
   });
   const materializedToolCallIds = new Set<string>();
   const derivedSourceDocumentIds = new Set<string>();
+  const passageCitations = new KnowledgePassageCitations();
+  const toolNameOf = (toolCallId: string) => state.toolParts.get(toolCallId)?.toolName;
   let finishReason: ChatFinishReason = "stop";
   let manuallyPaused = false;
   const dedupeReasoning = createChatUiMessageChunkDeduper<MessageMetadata>();
@@ -815,9 +832,21 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
           materializedToolCallIds,
           event,
         });
-        const chatEvents = chatEventEncoder.encode(event);
+        const occurrenceId =
+          options.privateToolCallAdmissions && event.type === "tool-input-start" &&
+            typeof privateToolCallOccurrenceId === "string"
+            ? privateToolCallOccurrenceId
+            : undefined;
+        const chatEvents = chatEventEncoder.encode(
+          occurrenceId !== undefined
+            ? { ...event, privateToolCallOccurrenceId: occurrenceId }
+            : event,
+        ).flatMap((chatEvent) => passageCitations.apply(chatEvent, toolNameOf));
         finishReason = chatEventEncoder.state.finishReason;
         for (const chatEvent of chatEvents) {
+          if (occurrenceId !== undefined && chatEvent.type === "tool-input-start") {
+            state.toolParts.delete(chatEvent.toolCallId);
+          }
           const replacesDerivedSourceDocument = chatEvent.type === "source-document" &&
             state.sourceDocumentParts.has(chatEvent.sourceId) &&
             derivedSourceDocumentIds.delete(chatEvent.sourceId);
@@ -855,11 +884,8 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
           ) {
             bindToolResultSequence(chunk, trustedToolResultSequence);
           }
-          if (
-            options.privateToolCallAdmissions && event.type === "tool-input-start" &&
-            chunk?.type === "tool-input-start" && typeof privateToolCallOccurrenceId === "string"
-          ) {
-            bindToolCallStartOccurrence(chunk, privateToolCallOccurrenceId);
+          if (occurrenceId !== undefined && chunk?.type === "tool-input-start") {
+            bindToolCallStartOccurrence(chunk, occurrenceId);
           }
           if (
             options.privateToolCallAdmissions && event.type === "tool-input-start" &&
@@ -893,6 +919,7 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
             continue;
           }
           derivedSourceDocumentIds.add(sourceChunk.sourceId);
+          passageCitations.noteSource(sourceChunk.sourceId);
           observeChatStreamEvent({
             event: sourceChunk,
             responseMessageId,
@@ -914,6 +941,14 @@ export function createChatUiMessageStreamFromDataStream<TMessageMetadata = Messa
         for (const chunk of pendingChunks) {
           yield chunk;
         }
+      }
+
+      // A runtime stream can finish without `text-end`: close its open text so the last
+      // quoted sentence gets its marker and every cited passage gets its source.
+      for (const chatEvent of passageCitations.finish()) {
+        observeChatStreamEvent({ event: chatEvent, responseMessageId, state });
+        const chunk = toUiChunk(chatEvent);
+        if (chunk) yield chunk;
       }
 
       for (const [toolCallId, pendingToolDelta] of state.pendingToolDeltas.entries()) {

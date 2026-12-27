@@ -258,26 +258,14 @@ describe("generate-api-reference", () => {
       const integrationsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/integrations.md`,
       );
-      const integrationsImport = integrationsReference.split("## Import")[1]
-        ?.split("## ")[0] ?? "";
-      assertEquals(
-        integrationsImport.includes("executeRemoteIntegrationTool"),
-        false,
-      );
       // The short import sample is curated; every public helper must still be documented.
       assertStringIncludes(integrationsReference, "| `getConnectorNames`");
-      // Deprecated APIs remain documented for existing callers.
-      assertStringIncludes(
-        integrationsReference,
-        "| `executeRemoteIntegrationTool`",
-      );
 
       const taskReference = await Deno.readTextFile(
         `${outputDir}/veryfront/task.md`,
       );
       const taskImport = taskReference.split("## Import")[1]?.split("## ")[0] ??
         "";
-      assertEquals(taskImport.includes("deriveTaskId"), false);
       assertStringIncludes(taskImport, "runTask");
 
       const routerReference = await Deno.readTextFile(
@@ -304,6 +292,9 @@ describe("generate-api-reference", () => {
       const mcpReference = await Deno.readTextFile(
         `${outputDir}/veryfront/mcp.md`,
       );
+      const securityReference = await Deno.readTextFile(
+        `${outputDir}/veryfront/security.md`,
+      );
       const providerReference = await Deno.readTextFile(
         `${outputDir}/veryfront/provider.md`,
       );
@@ -312,6 +303,11 @@ describe("generate-api-reference", () => {
       );
       const extensionsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/extensions.md`,
+      );
+      assertMatch(
+        extensionsReference,
+        /import \{[^}]*default as defaultExport[^}]*\} from "veryfront\/extensions\/ext-eval-report-mlflow";/,
+        "default exports in deep imports need a local binding",
       );
       assertEquals(
         rootReference.includes(
@@ -420,13 +416,13 @@ describe("generate-api-reference", () => {
         /^\|\s*Name\s*\|\s*Description\s*\|\s*Source\s*\|$/m,
       );
       assertMatch(
-        providerReference,
-        /^\|\s*`RuntimeMetadata`\s*\|\s*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
+        securityReference,
+        /^\|\s*`CORSConfig`\s*\|[^\n]*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/security\/http\/middleware\/types\.ts\)\s*\|$/m,
         "first-line declarations must keep a file source link",
       );
       assertMatch(
         providerReference,
-        /^\|\s*`ModelRuntimeGenerateResult`\s*\|\s*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
+        /^\|\s*`ModelRuntime`\s*\|[^\n]*\|\s*\[source\]\(https:\/\/github\.com\/veryfront\/veryfront-code\/blob\/main\/src\/provider\/types\.ts\)\s*\|$/m,
         "declarations below the first line must keep a stable file source link",
       );
       assertMatch(
@@ -501,7 +497,8 @@ describe("generate-api-reference", () => {
       );
       assertEquals(agentReference.includes("ExecutorHttpRuntime"), false);
       assertStringIncludes(serverReference, "createVeryfrontServer");
-      assertStringIncludes(agentReference, "AgentRuntime");
+      assertStringIncludes(agentReference, "createEphemeralAgent");
+      assertEquals(agentReference.includes("AgentRuntime"), false);
       assertEquals(
         agentReference.includes("serverResolvedResumeToolCall"),
         false,
@@ -510,9 +507,6 @@ describe("generate-api-reference", () => {
         agentReference.includes("serverResolvedToolExposureCheckpoint"),
         false,
       );
-      assertStringIncludes(agentReference, "### `ParsedHostedChatRequest`");
-      assertStringIncludes(agentReference, "`agentId`");
-      assertStringIncludes(agentReference, "`forwardedProps`");
       const runEventsReference = await Deno.readTextFile(
         `${outputDir}/veryfront/run-events.md`,
       );
@@ -548,22 +542,36 @@ describe("generate-api-reference", () => {
         runEventsReference.includes("fall back to the raw payload"),
         false,
       );
-      assertStringIncludes(serverReference, "veryfront/server/http-resolver");
-      assertStringIncludes(serverReference, "veryfront/server/http-host");
+      assertEquals(
+        serverReference.includes("veryfront/server/http-"),
+        false,
+        "internal entry points must stay out of the public reference",
+      );
+      assertStringIncludes(
+        serverReference,
+        "**Beta:** this import path can change in a minor release.",
+      );
+      assertMatch(serverReference, /^---\n[^]*?^status: beta\n---$/m);
+      assertMatch(agentReference, /^---\n[^]*?^status: stable\n---$/m);
+      const platformReference = await Deno.readTextFile(
+        `${outputDir}/veryfront/platform.md`,
+      );
+      assertStringIncludes(platformReference, "veryfront/platform/env");
+      assertMatch(platformReference, /^status: stable$/m);
       const packageConfig = JSON.parse(
         await Deno.readTextFile(new URL("../../deno.json", import.meta.url)),
       );
       assertEquals(
-        packageConfig.exports["./server/http-runtime"],
+        packageConfig.exports["./internal/server/http-runtime"],
         "./src/server/isolated-http/application-runtime.ts",
         "executor bootstraps must retain their package entrypoint",
       );
       assertEquals(
-        packageConfig.exports["./server/http-broker"],
+        packageConfig.exports["./internal/server/http-broker"],
         "./src/server/isolated-http/index.ts",
       );
       assertEquals(
-        packageConfig.exports["./agent/executor-runtime"],
+        packageConfig.exports["./internal/agent/executor-runtime"],
         "./src/agent/hosted/executor-runtime-entrypoint.ts",
       );
       assertEquals(

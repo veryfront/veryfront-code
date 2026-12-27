@@ -22,7 +22,7 @@ import {
   PROXY_ROUTING_INVALIDATION_PLATFORM,
   PROXY_ROUTING_INVALIDATION_SUBJECT,
 } from "#veryfront/proxy/routing-invalidation.ts";
-import { base64urlEncode, base64urlEncodeBytes } from "veryfront/utils";
+import { base64urlEncode, base64urlEncodeBytes } from "veryfront/internal/utils";
 import { tryResolve } from "veryfront/extensions/contracts";
 import { runStandaloneProxyRuntime } from "../../cli/commands/serve/proxy-runtime.ts";
 

@@ -23,12 +23,15 @@ import {
 import { extractionPlanForMimeType } from "./extraction-config.ts";
 import { KreuzbergDocumentExtractor } from "./index.ts";
 import { extractNativeDocument } from "./native-extraction.ts";
+import { extractPdfTextWithPdfium } from "./pdfium-text-extraction.ts";
 import {
   assertThreePageBlankMiddleMarkers,
   buildBlankPdf,
   buildPdfWithPageTexts,
   buildTextDensePdf,
   buildThreePagePdfWithBlankMiddle,
+  buildWrappedParagraphPdf,
+  WRAPPED_PARAGRAPH_LINES,
 } from "./test-utils.ts";
 
 /** Page 2 shows a marker-shaped string as visible text. */
@@ -39,6 +42,23 @@ function assertMarkerShapedTextEscaped(content: string): void {
   const generated = [...content.matchAll(/<!-- page (\d+) -->/g)].map((match) => match[1]);
   assertEquals(generated, ["1", "2", "3"]);
   assertStringIncludes(content, "&lt;!-- page 999 -->");
+}
+
+/**
+ * The wrapped paragraph of `buildWrappedParagraphPdf` is one line; its heading,
+ * table rows and footnote keep their own lines; no digit moved.
+ */
+function assertWrappedParagraphUnwrapped(content: string): void {
+  assertStringIncludes(content, `${WRAPPED_PARAGRAPH_LINES.join(" ")}1`);
+  const lines = content.split(/\r?\n/);
+  for (const line of ["Transport security", "Protocol Version", "TLS 1.3"]) {
+    assert(lines.includes(line), `line kept: ${line}`);
+  }
+  assert(lines.includes("1 Earlier versions are disabled."), "footnote kept");
+}
+
+function withoutWhitespace(text: string): string {
+  return text.replace(/\s/g, "");
 }
 
 function toBytes(text: string): Uint8Array {
@@ -185,6 +205,18 @@ describe("ext-document-kreuzberg integration", () => {
     assert(growthMiB < 256, `WASM worker grew the process by ${growthMiB.toFixed(0)} MiB`);
   });
 
+  it("unwraps a wrapped PDF paragraph from the PDFium worker", opts, async () => {
+    const buffer = await buildWrappedParagraphPdf();
+    const raw = await extractPdfTextWithPdfium(new Uint8Array(buffer));
+    const content = await new KreuzbergDocumentExtractor({
+      isDenoRuntime: true,
+      extractWithNativeProcessDeno: () => Promise.reject(new Error("native unavailable")),
+      logger: { warn: () => {} },
+    }).extractInWorker(buffer, "application/pdf");
+    assertWrappedParagraphUnwrapped(content);
+    assertEquals(withoutWhitespace(content), withoutWhitespace(raw));
+  });
+
   for (const mode of ["whole-file", "progress"] as const) {
     it(`marks every PDF page in a native ${mode} parse`, opts, async () => {
       const buffer = await buildThreePagePdfWithBlankMiddle();
@@ -193,6 +225,22 @@ describe("ext-document-kreuzberg integration", () => {
         emitProgress: () => {},
       });
       assertThreePageBlankMiddleMarkers(content);
+    });
+
+    it(`unwraps a wrapped PDF paragraph from a native ${mode} parse`, opts, async () => {
+      const buffer = await buildWrappedParagraphPdf();
+      const raw = await extractNativeDocument(buffer.slice(0), "application/pdf", {
+        mode,
+        emitProgress: () => {},
+      });
+      const content = await new KreuzbergDocumentExtractor({
+        isDenoRuntime: true,
+        extractWithNativeProcessDeno: (bytes, mimeType) =>
+          extractNativeDocument(bytes, mimeType, { mode, emitProgress: () => {} }),
+        extractInWorkerDeno: () => Promise.reject(new Error("worker fallback must not run")),
+      }).extractInWorker(buffer, "application/pdf");
+      assertWrappedParagraphUnwrapped(content);
+      assertEquals(withoutWhitespace(content), withoutWhitespace(raw));
     });
 
     it(`escapes marker-shaped PDF text in a native ${mode} parse`, opts, async () => {

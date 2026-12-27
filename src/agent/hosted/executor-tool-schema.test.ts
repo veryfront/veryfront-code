@@ -102,6 +102,85 @@ describe("executor tool schema", () => {
     );
   });
 
+  it("omits absent registration metadata and rejects invalid bindings", () => {
+    const source = { name: "tracker__close_issue", description: "Close", parameters: {} };
+    const limits = executorToolLimits();
+    assertEquals(
+      executorToolDefinition({ ...source, registeredMcpServer: undefined }, limits),
+      source,
+    );
+    for (
+      const registeredMcpServer of [
+        null,
+        { id: "invalid", approvalRequired: true },
+        { id: "44444444-4444-4444-8444-444444444444", approvalRequired: "false" },
+      ]
+    ) {
+      assertThrows(
+        () => executorToolDefinition({ ...source, registeredMcpServer }, limits),
+        TypeError,
+      );
+    }
+  });
+
+  it("carries a tool's published approval and refuses one that is not a valid policy", () => {
+    const source = { name: "transfer", description: "Move money", parameters: { type: "object" } };
+    const limits = executorToolLimits();
+    const approval = {
+      approvers: [{ kind: "role" as const, role: "admin" as const }],
+      stepUpSeconds: 300,
+    };
+    assertEquals(executorToolDefinition({ ...source, approval }, limits).approval, approval);
+    assertEquals(
+      executorToolDefinition({ ...source, approval: { perCall: true } }, limits).approval,
+      {
+        perCall: true,
+      },
+    );
+    assertEquals(
+      executorToolDefinition({ ...source, approval: undefined }, limits).approval,
+      undefined,
+    );
+    // Gates with nobody in common publish an empty list: still a gate, which refuses every call.
+    assertEquals(
+      executorToolDefinition({ ...source, approval: { approvers: [] } }, limits).approval,
+      { approvers: [] },
+    );
+    for (
+      const invalid of [
+        { perCall: false },
+        { perCall: true, quorum: 2 },
+        { summary: "text" },
+        { approvers: [{ kind: "group", name: "x" }] },
+        { quorum: 0 },
+        { unknown: 1 },
+        "required",
+        null,
+      ]
+    ) {
+      assertThrows(
+        () => executorToolDefinition({ ...source, approval: invalid }, limits),
+        TypeError,
+      );
+    }
+  });
+
+  it("carries a tool's sensitive arguments and refuses a list it cannot read", () => {
+    const source = {
+      name: "pay",
+      description: "Pay someone",
+      parameters: { type: "object", properties: { iban: { type: "string" } } },
+    };
+    const limits = executorToolLimits();
+    const read = (sensitiveArguments: unknown) =>
+      executorToolDefinition({ ...source, sensitiveArguments }, limits).sensitiveArguments;
+    assertEquals(read(["iban"]), ["iban"]);
+    assertEquals(read(undefined), undefined);
+    for (const invalid of ["iban", ["amount"], [1], [""], null, { iban: true }]) {
+      assertThrows(() => read(invalid), TypeError);
+    }
+  });
+
   it("preserves bounded discovery metadata through executor definition validation", () => {
     const discovery = {
       version: 1 as const,

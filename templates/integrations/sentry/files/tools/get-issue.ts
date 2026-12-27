@@ -6,19 +6,22 @@ export default tool({
   id: "sentry-get-issue",
   description:
     "Get detailed information about a specific Sentry issue including error details, stack traces, and recent events. Use this to investigate and debug specific errors.",
-  inputSchema: defineSchema((v) => v.object({
-    issueId: v.string().describe("The ID of the issue to retrieve"),
-    includeEvents: v
-      .boolean()
-      .default(true)
-      .describe("Whether to include recent events for this issue"),
-    eventLimit: v
-      .number()
-      .min(1)
-      .max(50)
-      .default(5)
-      .describe("Number of recent events to include (1-50)"),
-  }))(),
+  mcp: { annotations: { readOnlyHint: true, destructiveHint: false } },
+  inputSchema: defineSchema((v) =>
+    v.object({
+      issueId: v.string().describe("The ID of the issue to retrieve"),
+      includeEvents: v
+        .boolean()
+        .default(true)
+        .describe("Whether to include recent events for this issue"),
+      eventLimit: v
+        .number()
+        .min(1)
+        .max(50)
+        .default(5)
+        .describe("Number of recent events to include (1-50)"),
+    })
+  )(),
   async execute({ issueId, includeEvents, eventLimit }) {
     const issue = await getIssue(issueId);
 

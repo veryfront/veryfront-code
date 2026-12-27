@@ -5,7 +5,7 @@
  * Runtime-agnostic: works on Deno, Node.js, and Bun.
  *************************************************/
 
-import { getTerminalSize, isStdoutTTY } from "veryfront/platform";
+import { getTerminalSize, isStdoutTTY } from "veryfront/internal/platform";
 import { pad as sharedPad } from "#cli/ui/box";
 import { ANSI_REGEX, RESET, stripAnsi } from "./ansi.ts";
 

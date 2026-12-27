@@ -1,6 +1,13 @@
-import { assertEquals, assertStringIncludes, assertThrows } from "#std/assert";
+import {
+  assertEquals,
+  assertMatch,
+  assertNotEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "#std/assert";
 import { describe, it } from "#std/testing/bdd";
 import {
+  buildSbom,
   componentsForManifestBoundary,
   componentsFromEsmShImports,
   componentsFromLock,
@@ -8,6 +15,7 @@ import {
   dependencyIndexForAllManifests,
   dependencySummaryMarkdown,
   sbomOutputsForAllManifests,
+  sbomTimestamp,
   SENSITIVE_DEPENDENCY_BOUNDARIES,
   SUPPORTED_LOCK_VERSIONS,
 } from "./generate-sbom.ts";
@@ -502,6 +510,54 @@ describe("SBOM checksum encoding", () => {
         },
       });
       assertThrows(() => componentsFromLock(lock), Error, "Invalid SHA");
+    }
+  });
+});
+
+describe("reproducible SBOM output", () => {
+  const config = { name: "veryfront", version: "1.2.3" };
+  const components = [{
+    type: "library" as const,
+    name: "left-pad",
+    version: "1.3.0",
+    purl: "pkg:npm/left-pad@1.3.0",
+  }];
+  const timestamp = "2026-12-15T00:02:49.000Z";
+
+  it("gives byte-identical documents for equal inputs and an equal timestamp", async () => {
+    const first = await buildSbom(config, "veryfront", components, timestamp);
+    const second = await buildSbom(config, "veryfront", components, timestamp);
+
+    assertEquals(JSON.stringify(first), JSON.stringify(second));
+    assertEquals(first.metadata.timestamp, timestamp);
+    assertMatch(
+      first.serialNumber,
+      /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+  });
+
+  it("gives a different serial number when the document differs", async () => {
+    const base = await buildSbom(config, "veryfront", components, timestamp);
+    const otherComponent = await buildSbom(config, "veryfront:cli/deno.json", components, timestamp);
+    const otherTime = await buildSbom(
+      config,
+      "veryfront",
+      components,
+      "2026-12-15T00:02:50.000Z",
+    );
+
+    assertNotEquals(base.serialNumber, otherComponent.serialNumber);
+    assertNotEquals(base.serialNumber, otherTime.serialNumber);
+  });
+
+  it("reads the timestamp from whole epoch seconds", () => {
+    assertEquals(sbomTimestamp("1797292969"), "2026-12-15T00:02:49.000Z");
+    assertEquals(sbomTimestamp("0"), "1970-01-01T00:00:00.000Z");
+  });
+
+  it("rejects a source date epoch that is not whole seconds", () => {
+    for (const value of ["", " 1", "-1", "1.5", "01", "1e3", "abc", "1797292969000"]) {
+      assertThrows(() => sbomTimestamp(value), Error, "--source-date-epoch");
     }
   });
 });

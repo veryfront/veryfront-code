@@ -1,8 +1,14 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentRunToolCallAdmissionReceipt } from "./tool-call-admission-receipt.ts";
+import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
 
-const storage = new AsyncLocalStorage<{
+// The storage carries native `run` and `getStore` as its own properties, and
+// `Object.freeze` is captured here, so tenant code that replaces them on the
+// shared prototypes later never receives the admission scope, its receipt or
+// its admission callback.
+const objectFreeze = Object.freeze;
+
+const storage = createPrivateAsyncLocalStorage<{
   active: boolean;
   readonly receipt: Readonly<AgentRunToolCallAdmissionReceipt>;
   readonly assertActive: () => void;
@@ -29,7 +35,7 @@ export function bindToolCallAdmissionOwner(
   owner: { runId: string; canonicalRunId: string; projectId: string },
 ): void {
   if (owners.get(callback)) throw new TypeError("Tool-call admission owner already bound");
-  owners.set(callback, Object.freeze({ ...owner }));
+  owners.set(callback, objectFreeze({ ...owner }));
 }
 
 export function getToolCallAdmissionOwner(callback: AdmitExecutorToolCall) {
@@ -44,7 +50,7 @@ export async function runWithToolCallAdmissionReceipt<T>(
   source?: AdmitExecutorToolCall,
 ): Promise<T> {
   assertActive();
-  const scope = { active: true, receipt: Object.freeze({ ...receipt }), assertActive, source };
+  const scope = { active: true, receipt: objectFreeze({ ...receipt }), assertActive, source };
   try {
     return await storage.run(scope, operation);
   } finally {

@@ -333,6 +333,31 @@
           "transform": "result"
         }
       }
+    },
+    {
+      "id": "cloudflare__get_dns_record",
+      "name": "Get DNS Record",
+      "description": "Get DNS record by ID",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.cloudflare.com/client/v4/zones/{zoneId}/dns_records/{recordId}",
+        "params": {
+          "zoneId": {
+            "type": "string",
+            "in": "path",
+            "description": "Zone ID",
+            "required": true
+          },
+          "recordId": {
+            "type": "string",
+            "in": "path",
+            "description": "DNS record ID",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

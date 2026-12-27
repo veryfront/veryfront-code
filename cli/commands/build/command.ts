@@ -1,10 +1,18 @@
-import { basename, dirname, isAbsolute, join, relative, resolve } from "veryfront/platform/path";
+import { validateBuildApprovals } from "#cli/approval-validation";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "veryfront/internal/platform/path";
 import { runtime } from "#cli/runtime-adapter";
-import { isNotFoundError, type RuntimeAdapter } from "veryfront/platform";
+import { isNotFoundError, type RuntimeAdapter } from "veryfront/internal/platform";
 import { getConfig, type VeryfrontConfig } from "veryfront/config";
 import { CONFIG_INVALID } from "veryfront/errors";
 import { buildProduction } from "veryfront/build";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { cliLogger, exitProcessAfterOutput } from "#cli/utils";
 import { displayBuildConfig, displayBuildStart } from "./config-display.ts";
 import { handleBuildError } from "./error-handler.ts";
@@ -292,6 +300,7 @@ export function buildCommand(options: BuildOptions): Promise<void> {
         const stats = await runWithBundlerShutdown(async () => {
           const adapter = await runtime.get();
           const config = await getConfig(options.projectDir, adapter);
+          await validateBuildApprovals(options.projectDir, config);
           // Resolved from the loaded config, so the displayed, reported and
           // written output directory are the same one.
           outputDir = resolveBuildOutputDir(options.projectDir, options.outputDir, config);

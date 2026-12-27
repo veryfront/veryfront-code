@@ -3,10 +3,12 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { parse } from "#std/yaml/parse";
 import { statusOfNeeds, workflowJobStarts } from "./workflow-condition.ts";
 
-// Fork code never runs in this workflow on `pull_request`: every job skips, and
-// the merge-group run of an enqueued fork pull request is the real gate. A
-// required check that is skipped counts as passing, so the summary checks skip
-// with the jobs they summarize instead of failing on their skipped inputs.
+// Fork code never runs in this workflow on `pull_request`: every job that
+// checks out or runs code skips, and the merge-group run of an enqueued fork
+// pull request is the real gate. A required check that is skipped counts as
+// passing, so the summary checks skip with the jobs they summarize instead of
+// failing on their skipped inputs. The `ci` matrix cannot report that way, so a
+// code-free placeholder posts its three required names.
 
 type YamlRecord = Record<string, unknown>;
 
@@ -26,6 +28,9 @@ const SUMMARY_CHECKS = {
 } as const;
 type SummaryJob = keyof typeof SUMMARY_CHECKS;
 const SUMMARY_JOBS = Object.keys(SUMMARY_CHECKS) as SummaryJob[];
+// The one job that starts on a fork pull request. It posts the required
+// `ci (format)`, `ci (lint)` and `ci (typecheck)` contexts and runs no code.
+const FORK_CI_JOB = "ci-fork-pull-request";
 
 interface Event {
   label: string;
@@ -188,11 +193,59 @@ async function runSummaryStep(
 }
 
 describe("cicd checks on fork pull requests", () => {
-  it("runs no job, summary checks included, for a fork pull request", async () => {
+  it("starts only the code-free ci placeholder for a fork pull request", async () => {
     const results = simulate(await readJobs(), FORK_PULL_REQUEST);
     const started = [...results].filter(([, result]) => result !== "skipped").map(([job]) => job);
 
-    assertEquals(started, [], "fork code reaches CI only through the merge queue");
+    assertEquals(
+      started,
+      [FORK_CI_JOB],
+      "fork code reaches CI only through the merge queue",
+    );
+  });
+
+  it("reports the required ci contexts on a fork pull request without running any code", async () => {
+    const jobs = await readJobs();
+    const job = asRecord(jobs[FORK_CI_JOB], FORK_CI_JOB);
+
+    // A matrix job skipped by its `if:` reports one check under its unexpanded
+    // name, so the skipped `ci` matrix never posts these contexts on a fork
+    // pull request. The placeholder has to run to post them.
+    const ci = asRecord(jobs.ci, "ci");
+    assertEquals(ci.name, undefined, "ci legs report as `ci (<check>)` by default");
+    const ciChecks = asRecord(asRecord(ci.strategy, "ci strategy").matrix, "ci matrix").check;
+    const checks = asRecord(asRecord(job.strategy, "placeholder strategy").matrix, "matrix").check;
+    assertEquals(job.name, "ci (${{ matrix.check }})");
+    assertEquals(checks, ["format", "lint", "typecheck"]);
+    for (const check of checks as string[]) {
+      assert((ciChecks as string[]).includes(check), `ci must run ${check} in the merge queue`);
+    }
+
+    assertEquals(job.needs, undefined);
+    assertEquals(job.permissions, {});
+    assertEquals(job["runs-on"], asRecord(jobs.tests, "tests")["runs-on"]);
+    assert(Array.isArray(job.steps), "placeholder steps must be an array");
+    assertEquals(job.steps.length, 1, "the placeholder only prints a notice");
+    const step = asRecord(job.steps[0], "placeholder step");
+    assertEquals(step.uses, undefined, "the placeholder checks out and calls nothing");
+    assertEquals(Object.keys(step).sort(), ["env", "name", "run"]);
+    assertEquals(step.env, { CHECK: "${{ matrix.check }}" });
+    const run = String(step.run);
+    assert(run.startsWith('echo "::notice::$CHECK '), "the placeholder only prints a notice");
+    assert(!/[;&|`\n]|\$\(|\$\{\{/.test(run), "the placeholder runs one echo and no expression");
+  });
+
+  it("starts the ci placeholder on fork pull requests and nowhere else", async () => {
+    const jobs = await readJobs();
+    for (const event of TRUSTED_EVENTS) {
+      const results = simulate(jobs, event);
+      assertEquals(
+        results.get(FORK_CI_JOB),
+        "skipped",
+        `the ci matrix owns the required names on a ${event.label}`,
+      );
+    }
+    assertEquals(simulate(jobs, MERGE_GROUP).get("ci"), "success", "the merge queue runs ci");
   });
 
   it("skips the summary checks on fork pull requests and nowhere else", async () => {

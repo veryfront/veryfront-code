@@ -12,7 +12,7 @@ import {
   _resetEnvironmentConfig,
   createTestEnvironmentConfig,
 } from "#veryfront/config/environment-config.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { parseUpArgs, UpArgsSchema, upCommand } from "./index.ts";
 import type { ParsedArgs } from "#cli/shared/types";
 import { normalizeProjectSlug } from "#cli/shared/slug";
@@ -166,6 +166,7 @@ const VERIFIED_RESULT: LiveSourceResult = {
   environmentId: "environment-1",
   url: "https://verified.example.test/dashboard",
   urlVerification: "responded",
+  sourceMatch: "unavailable",
   protected: false,
   commitSha: "a".repeat(40),
   sourceDigest: "sha256:verified",
@@ -195,12 +196,16 @@ function identityResponse(): Response {
   return Response.json({ id: "user-1", email: "dev@example.com" });
 }
 
+const OWN_ACCOUNT_ID = "11111111-1111-4111-8111-111111111111";
+
 /**
- * Fetch stub for the cases whose only legitimate call is the auth check.
+ * Fetch stub for the cases whose only legitimate calls are the auth check and
+ * the account check of the linked project.
  *
  * Everything else rejects: with Deploy Execution injected, up should reach the
- * network for nothing but `GET /me`, and a stub that answers anything would
- * hide the day up starts calling the control plane again.
+ * network for nothing but `GET /me` and the project's account, and a stub
+ * that answers anything would hide the day up starts calling the control
+ * plane again.
  */
 function authCheckOnlyFetch(): typeof fetch {
   return ((input: string | URL | Request, init?: RequestInit) => {
@@ -208,6 +213,25 @@ function authCheckOnlyFetch(): typeof fetch {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/me") {
       return Promise.resolve(identityResponse());
+    }
+    if (request.method === "GET" && url.pathname === "/accounts") {
+      return Promise.resolve(Response.json({
+        data: [{
+          id: OWN_ACCOUNT_ID,
+          slug: "dev",
+          name: "Dev",
+          kind: "personal",
+          membership: { role: "owner" },
+        }],
+      }));
+    }
+    if (request.method === "GET" && url.pathname === "/projects/linked-up") {
+      return Promise.resolve(Response.json({
+        id: "project-linked",
+        slug: "linked-up",
+        account_id: OWN_ACCOUNT_ID,
+        account_name: "Dev",
+      }));
     }
     throw new Error(`Unexpected request: ${request.method} ${url.pathname}`);
   }) as typeof fetch;
@@ -311,7 +335,7 @@ describe("Up Command", () => {
   });
 
   describe("upCommand", () => {
-    it("authenticates from the explicit project directory", async () => {
+    it("authenticates with shell credentials for the explicit project directory", async () => {
       const projectDir = await Deno.makeTempDir();
       const authHome = await Deno.makeTempDir();
       const { deployProject, requests } = recordingDeployProject(VERIFIED_OUTCOME);
@@ -327,7 +351,6 @@ describe("Up Command", () => {
             JSON.stringify(
               {
                 projectSlug: "target-project",
-                apiToken: "target-config-token",
                 apiUrl: "https://target-control.example.test/api",
               },
               null,
@@ -336,7 +359,8 @@ describe("Up Command", () => {
           }\n`,
         );
         const env = createTestEnvironmentConfig({
-          apiToken: undefined,
+          apiToken: "target-shell-token",
+          apiUrl: "https://target-control.example.test/api",
           homeDir: authHome,
           xdgConfigHome: authHome,
         });
@@ -344,15 +368,17 @@ describe("Up Command", () => {
         await withMockFetch(
           ((input: string | URL | Request, init?: RequestInit) => {
             const request = input instanceof Request ? input : new Request(input, init);
-            requestedUrl = request.url;
-            requestedAuth = request.headers.get("Authorization") ?? "";
+            if (new URL(request.url).pathname.endsWith("/me")) {
+              requestedUrl = request.url;
+              requestedAuth = request.headers.get("Authorization") ?? "";
+            }
             return Promise.resolve(identityResponse());
           }) as typeof fetch,
           () => rejectExit(() => upCommand({ projectDir }, env, { deployProject })),
         );
 
         assertEquals(requestedUrl, "https://target-control.example.test/api/me");
-        assertEquals(requestedAuth, "Bearer target-config-token");
+        assertEquals(requestedAuth, "Bearer target-shell-token");
         assertEquals(requests.length, 1);
         assertEquals(requests[0]?.projectDir, projectDir);
       } finally {
@@ -497,10 +523,12 @@ describe("Up Command", () => {
           success: true,
           data: {
             projectSlug: "verified-slug",
+            account: { id: OWN_ACCOUNT_ID, name: "Dev" },
             dryRun: false,
             studioUrl: "https://veryfront.com/projects/verified-slug?branch=main",
             previewUrl: VERIFIED_RESULT.url,
             urlVerification: "responded",
+            sourceMatch: "unavailable",
             warnings: [],
             nextCommand: "veryfront deploy",
           },
@@ -509,6 +537,43 @@ describe("Up Command", () => {
         setJsonMode(false);
         resetInteractiveMode();
         await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+
+    it("says the Preview serves the pushed source only once that is confirmed", async () => {
+      for (
+        const [sourceMatch, expected] of [
+          ["confirmed", "  Preview serves the pushed source."],
+          [
+            "unconfirmed",
+            "  Preview URL responds, but the pushed source is not confirmed yet; it may take a moment to appear.",
+          ],
+        ] as const
+      ) {
+        const projectDir = await createLinkedProjectDir();
+        const { deployProject } = recordingDeployProject({
+          kind: "live-source",
+          result: { ...VERIFIED_RESULT, protected: true, sourceMatch },
+        });
+        try {
+          setNonInteractive(true);
+          const { output } = await captureLog(() =>
+            withMockFetch(
+              authCheckOnlyFetch(),
+              () => upCommand({ projectDir }, authenticatedEnv(projectDir), { deployProject }),
+            )
+          );
+
+          const lines = output.map(stripAnsi);
+          assertEquals(lines.includes(expected), true, sourceMatch);
+          assertEquals(
+            lines.includes("  Preview URL responds; new source may take a moment to appear."),
+            false,
+          );
+        } finally {
+          resetInteractiveMode();
+          await Deno.remove(projectDir, { recursive: true });
+        }
       }
     });
 
@@ -574,6 +639,7 @@ describe("Up Command", () => {
           success: true,
           data: {
             projectSlug: "linked-up",
+            account: { id: OWN_ACCOUNT_ID, name: "Dev" },
             dryRun: true,
             plannedActions: ["push-source", "deploy-preview"],
           },

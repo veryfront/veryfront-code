@@ -15,7 +15,7 @@ describe("shared/inference-setup", () => {
   it("names the Cloud AI Gateway path and discloses the source sync", () => {
     assertStringIncludes(text, "Veryfront Cloud AI Gateway");
     assertStringIncludes(text, "veryfront login");
-    assertStringIncludes(text, 'answer Yes to "Use Veryfront Cloud?"');
+    assertStringIncludes(text, 'select Veryfront Cloud at "How should your agent get a model?"');
     // Linked dev uploads the source to the Cloud preview at startup
     // (createConnectedDevSourceSync), so the copy must say so.
     assertStringIncludes(text, "syncs your source to its Cloud preview");

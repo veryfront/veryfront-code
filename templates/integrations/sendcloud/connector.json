@@ -107,6 +107,7 @@
       "name": "Create Shipment",
       "description": "Create shipment",
       "requiresWrite": true,
+      "kind": "payment_adjacent",
       "endpoint": {
         "method": "POST",
         "url": "https://panel.sendcloud.sc/api/v3/shipments/announce",

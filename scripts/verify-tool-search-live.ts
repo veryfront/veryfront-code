@@ -105,7 +105,7 @@ const SEARCH_RESULT_KEYS = [
   "nextStep",
   "resultCount",
 ] as const;
-const SEARCH_MATCH_KEYS = ["description", "name", "status"] as const;
+const SEARCH_MATCH_KEYS = ["description", "name", "signature", "status"] as const;
 const PROOF_KEYS = [
   "completed",
   "loadingPath",
@@ -303,6 +303,7 @@ function validateSearchResult(value: unknown): void {
     !hasExactKeys(match as Record<string, unknown>, SEARCH_MATCH_KEYS) ||
     (match as Record<string, unknown>).name !== TARGET_TOOL ||
     (match as Record<string, unknown>).description !== TARGET_DESCRIPTION ||
+    (match as Record<string, unknown>).signature !== "()" ||
     (match as Record<string, unknown>).status !== "loaded"
   ) {
     throw new Error(

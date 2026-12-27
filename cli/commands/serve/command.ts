@@ -1,4 +1,5 @@
-import { cwd, getEnv } from "veryfront/platform";
+import { missingCloudProjectHint } from "../../shared/inference-setup.ts";
+import { cwd, getEnv } from "veryfront/internal/platform";
 import {
   gracefullyShutdownProductionServer,
   parseShutdownCleanupTimeoutMs,
@@ -244,6 +245,8 @@ export function printServeReady(options: { port: number; bindAddress: string }):
   console.log();
   console.log(`  ${success("✓")} Ready`);
   console.log(`  ${brand(serveReadyUrl(options.bindAddress, options.port))}`);
+  const projectHint = missingCloudProjectHint();
+  if (projectHint) console.log(`  ${projectHint}`);
   console.log();
 }
 
@@ -296,7 +299,7 @@ export async function runProductionServer(
             await clearProductionStartupCaches();
 
             const { initializeOTLPWithApis } = await import(
-              "veryfront/observability/otlp-setup"
+              "veryfront/internal/observability/otlp-setup"
             );
             const { initializeDistributedCaches } = await import(
               "veryfront/cache"

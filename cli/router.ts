@@ -8,7 +8,7 @@ import {
   isIntegrationErrorContext,
   readIntegrationErrorContext,
   readIntegrationThrowableContext,
-} from "veryfront/integrations/diagnostics";
+} from "veryfront/internal/integrations/diagnostics";
 
 import { cliErrorBoundary, type VeryfrontError } from "veryfront/errors";
 import { cliLogger, isVerbose, VERSION } from "#cli/utils";
@@ -32,7 +32,7 @@ import {
 } from "#cli/shared/json-output";
 import { detectCI, setAutoConfirm, setNonInteractive } from "./shared/interactive.ts";
 import type { ParsedArgs } from "./shared/types.ts";
-import { redactForSerialization } from "veryfront/utils";
+import { redactForSerialization } from "veryfront/internal/utils";
 
 type CommandHandler = (args: ParsedArgs) => Promise<void>;
 type CommandLoader = () => Promise<CommandHandler>;
@@ -115,6 +115,7 @@ const commands: Record<string, CommandLoader> = {
   "issues": async () => (await import("./commands/issues/index.ts")).handleIssuesCommand,
   "start": async () => (await import("./commands/start/handler.ts")).handleStartCommand,
   "task": async () => (await import("./commands/task/handler.ts")).handleTaskCommand,
+  "chat": async () => (await import("./commands/chat/handler.ts")).handleChatCommand,
   "eval": async () => (await import("./commands/eval/handler.ts")).handleEvalCommand,
   "workflow": async () => (await import("./commands/workflow/handler.ts")).handleWorkflowCommand,
   "worker": async () => (await import("./commands/worker/handler.ts")).handleWorkerCommand,
@@ -219,7 +220,15 @@ export function safeJsonErrorContext(
   if (integration) return integration;
   if (context === undefined) return undefined;
   if (isIntegrationErrorContext(context)) return readIntegrationErrorContext(context);
-  return boundedProtectedDeleteContext(context) ?? redactedProtectedDeleteContext(context);
+  const protectedContext = boundedProtectedDeleteContext(context) ??
+    redactedProtectedDeleteContext(context);
+  const tokenSource = isRecord(context)
+    ? Object.getOwnPropertyDescriptor(context, "tokenSource")?.value
+    : undefined;
+  if (["env", "env-file", "config-file", "token-store", "unknown"].includes(tokenSource)) {
+    return { ...protectedContext, tokenSource };
+  }
+  return protectedContext;
 }
 
 async function outputCliJsonError(

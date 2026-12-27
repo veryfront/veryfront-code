@@ -144,7 +144,6 @@ describe("repository hardening", () => {
         "External fork pull requests",
         "GitHub App release credentials",
         "VERYFRONT_RELEASE_APP_CLIENT_ID",
-        "VERYFRONT_DOCS_APP_CLIENT_ID",
         "HOMEBREW_TAP_APP_CLIENT_ID",
         "GH_PAT_VERYFRONT",
         "GH_PAT_HOMEBREW_TAP",
@@ -190,13 +189,15 @@ describe("repository hardening", () => {
       "npm-compatibility-artifact",
     );
     const prerelease = jobBlock(workflow, "prerelease");
+    const npmPublication = jobBlock(workflow, "npm-rc-publication");
     assert(
       compatibilityArtifact.indexOf(
         "deno run -A scripts/ci/prepare-rc-build.ts",
       ) <
         compatibilityArtifact.indexOf("deno task build:npm"),
     );
-    assert(prerelease.includes("npm-compatibility-artifact.ts materialize"));
+    assert(npmPublication.includes("npm-compatibility-artifact.ts materialize"));
+    assertEquals(npmPublication.includes("deno task build:npm"), false);
     assertEquals(prerelease.includes("deno task build:npm"), false);
 
     assertEquals(publishScript.includes("NPM_TOKEN"), false);
@@ -270,9 +271,7 @@ describe("repository hardening", () => {
   });
 
   it("uses scoped GitHub App tokens instead of release PATs", async () => {
-    const releaseWorkflow = await readText(".github/workflows/cicd.yml");
-    const docsWorkflow = await readText(".github/workflows/sync-docs.yml");
-    const workflows = `${releaseWorkflow}\n${docsWorkflow}`;
+    const workflows = await readText(".github/workflows/cicd.yml");
 
     assertEquals(workflows.includes("GH_PAT_"), false);
     assertEquals(workflows.includes("HOMEBREW_TAP_PAT"), false);
@@ -282,20 +281,16 @@ describe("repository hardening", () => {
         CREATE_APP_TOKEN_ACTION,
         "client-id: ${{ vars.VERYFRONT_RELEASE_APP_CLIENT_ID }}",
         "private-key: ${{ secrets.VERYFRONT_RELEASE_APP_PRIVATE_KEY }}",
-        "client-id: ${{ vars.VERYFRONT_DOCS_APP_CLIENT_ID }}",
-        "private-key: ${{ secrets.VERYFRONT_DOCS_APP_PRIVATE_KEY }}",
         "client-id: ${{ vars.HOMEBREW_TAP_APP_CLIENT_ID }}",
         "private-key: ${{ secrets.HOMEBREW_TAP_APP_PRIVATE_KEY }}",
         "repositories: |",
         "veryfront-server",
         "veryfront-job-runner",
         "veryfront-sandbox",
-        "veryfront-docs",
         "homebrew-tap",
         "permission-contents: write",
         "permission-pull-requests: write",
         "steps.release-app-token.outputs.token",
-        "steps.docs-app-token.outputs.token",
         "steps.homebrew-app-token.outputs.token",
       ]
     ) {
@@ -417,8 +412,30 @@ describe("repository hardening", () => {
           continue;
         }
 
+        if (path === ".github/workflows/cicd.yml" && jobName === "ci-fork-pull-request") {
+          // The one job that starts on a fork pull request. A skipped matrix
+          // reports under its unexpanded name, so this job posts the required
+          // `ci (<check>)` contexts there. It must never touch repository code.
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}",
+          );
+          assert(/\n {4}permissions: \{\}\n/.test(block), "expected no token permissions");
+          assertEquals(block.includes("uses:"), false, "expected no checkout and no action");
+          assertEquals(block.includes("secrets."), false, "expected no secret");
+          assertEquals(block.match(/^ {8}run:/gm)?.length, 1, "expected a single run step");
+          assert(
+            /\n {8}run: echo "::notice::\$CHECK [^"$`\\]*"\n/.test(`${block}\n`),
+            "expected the only step to print a fixed notice",
+          );
+          continue;
+        }
+
         if (path === ".github/workflows/cicd.yml" && jobName.startsWith("cancel-after-")) {
-          assertEquals(jobIf.trim(), "if: ${{ failure() && github.event_name == 'merge_group' }}");
+          assertEquals(
+            jobIf.trim(),
+            "if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+          );
           assertEquals(block.includes("actions/checkout@"), false);
           assertEquals(block.includes("run:"), false);
           assert(
@@ -433,7 +450,11 @@ describe("repository hardening", () => {
           assertEquals(cancellation.includes("pull_request:"), false);
           assertEquals(cancellation.includes("actions/checkout@"), false);
           assertEquals(cancellation.includes("uses:"), false);
-          assert(cancellation.includes("if: ${{ github.event_name == 'merge_group' }}"));
+          assertEquals(
+            jobBlock(cancellation, "cancel").split("\n").find((line) => /^ {4}if:/.test(line))
+              ?.trim(),
+            "if: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}",
+          );
           assert(
             cancellation.includes(
               'run: gh api --method POST "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/cancel"',

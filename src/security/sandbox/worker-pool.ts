@@ -10,8 +10,8 @@
  * slots (busy or warm), have at most `maxActiveRequestsPerProject` requests in
  * flight per kind of work, and queue at most `maxQueuedRequestsPerProject`
  * requests. Excess
- * requests are rejected at once with `WorkerPoolLimitError` (503 +
- * Retry-After). When capacity frees, waiters from the project with the fewest
+ * requests are rejected at once with `WorkerPoolLimitError`
+ * (`service-overloaded`, 503 + Retry-After). When capacity frees, waiters from the project with the fewest
  * requests in flight are served first (then the project holding the fewest
  * slots, then arrival order), so admissions rotate across projects and one
  * project's backlog cannot delay another project's first request. An idle
@@ -32,10 +32,28 @@
  * function may call the project's own API, and a request must never wait for
  * a thread or an in-flight slot its own caller holds.
  *
+ * Middleware keeps its worker while the handlers behind it run, and those may
+ * need workers of their own. Its workers therefore have their own slots:
+ * `maxWorkersPerProject`, `maxPoolSize` and the queue limits apply to
+ * middleware and, separately, to all other work, so neither side waits for a
+ * slot the other holds.
+ *
  * Runaway work: each request has a wall-time budget (`requestWallTimeMs`).
  * When it is exceeded the pool terminates that project's worker, rejects the
- * request with `WorkerPoolLimitError`, and the next admission starts a fresh
- * worker. Other workers are not touched.
+ * request with `WorkerPoolLimitError` (`project-execution-limit-exceeded`,
+ * 504), and the next admission starts a fresh worker. The project's other
+ * requests on that worker, and every request on a worker replaced for its
+ * memory or CPU budget, are rejected with `project-worker-restarted` (503 +
+ * Retry-After). Other workers are not touched.
+ *
+ * Streamed responses: an API route that streams its body answers its caller
+ * at the response head, which must arrive within the wall-time budget. The
+ * request then stays in flight, counted against every limit above, until the
+ * body ends. The body has its own limits (`streamIdleTimeoutMs`,
+ * `streamTotalTimeoutMs`, `maxStreamedResponseBytes`); passing one replaces
+ * the worker the same way. A cancelled route request is stopped inside its
+ * worker, which is replaced only if it has not stopped within
+ * `streamCancelGraceMs`.
  *
  * Memory: Deno web Workers (the only worker type that accepts scoped
  * `deno.permissions`) take no per-worker heap limit, and a worker that reaches
@@ -46,6 +64,22 @@
  * terminated. This is a heuristic guard, not a hard boundary: a worker that
  * allocates faster than one sampling interval can still exhaust the process.
  * Hard limits require a separate process or container with an enforced limit.
+ * A worker that runs in a runner process is measured directly instead: the
+ * runner reports its resident memory, and the same budget bounds how far that
+ * figure has grown since the runner connected. A runtime decides how it
+ * accounts resident memory, so the absolute figure is not comparable across
+ * runtimes, while the growth over the runner's own start is.
+ * `runnerMemoryTotalBudgetBytes` adds a total over all runners: past it, idle
+ * runners are retired, least recently used first. A runner counts for the
+ * figure it reports, of which the part from before it connected counts up to
+ * `RUNNER_START_MEMORY_LIMIT_BYTES`. `runnerCpuBudgetMs` bounds the CPU time
+ * one runner uses within a window.
+ *
+ * Start-up: a runner process takes longer to start than a worker.
+ * `runnerSpareCount` keeps that many runners started ahead of time, so a
+ * project's first request does not wait for one. A spare serves one project
+ * and ends with that project's worker. Spares hold no pool slot and report no
+ * memory, so they are outside `maxPoolSize` and the memory total.
  *
  * @module security/sandbox/worker-pool
  */
@@ -55,7 +89,13 @@ import { getHeapStats } from "#veryfront/utils/memory/index.ts";
 import { getHostEnv, memoryUsage, unrefTimer } from "#veryfront/platform/compat/process.ts";
 import { isNotFoundError } from "#veryfront/platform/compat/fs.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
-import { SECURITY_VIOLATION, SERVICE_OVERLOADED, VeryfrontError } from "#veryfront/errors";
+import {
+  PROJECT_EXECUTION_LIMIT_EXCEEDED,
+  PROJECT_WORKER_RESTARTED,
+  SECURITY_VIOLATION,
+  SERVICE_OVERLOADED,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { basename, dirname, resolve as resolvePath } from "#veryfront/compat/path";
 import { fromFileUrl, toFileUrl } from "#veryfront/compat/path";
 import { isWithinDirectory } from "#veryfront/security/path-validation.ts";
@@ -68,24 +108,34 @@ import {
 import { MAX_TIMER_DELAY_MS } from "#veryfront/utils/timer.ts";
 import { fnv1aHash } from "#veryfront/utils/hash-utils.ts";
 import { ProjectWorker, type ProjectWorkerOptions } from "./project-worker.ts";
+import { ProjectRunnerSpares } from "./project-runner-spares.ts";
+import { RUNNER_USAGE_REPORT_INTERVAL_MS } from "./runner-frame-codec.ts";
 import {
   isInternalEgressOverrideEnabled,
   WORKER_INTERNAL_EGRESS_OVERRIDE_ENV,
 } from "./worker-egress-guard.ts";
 import { isWorkerGenerationInScope } from "./worker-generation.ts";
-import { buildWorkerPermissions } from "./worker-permissions.ts";
+import { buildWorkerPermissions, getSourceRunnerReadPaths } from "./worker-permissions.ts";
 import { type CpuBudget, projectConcurrencyForCpuBudget, resolveCpuBudget } from "./cpu-budget.ts";
 import {
   isIsolatedApiPreparationSupported,
   ISOLATED_API_PREPARATION_UNSUPPORTED_REASON,
 } from "./isolation-capability.ts";
 import type {
+  ProjectWorkKind,
   RenderSSRRequest,
+  RouteStreamBreach,
+  RouteStreamLimits,
+  WorkerHostServices,
   WorkerPoolConfig,
   WorkerRequest,
   WorkerResponse,
 } from "./worker-types.ts";
-import { DEFAULT_WORKER_POOL_CONFIG } from "./worker-types.ts";
+import {
+  DEFAULT_ROUTE_STREAM_LIMITS,
+  DEFAULT_WORKER_POOL_CONFIG,
+  PROJECT_WORK_KINDS,
+} from "./worker-types.ts";
 
 const logger = serverLogger.component("worker-pool");
 const apply = Reflect.apply;
@@ -116,14 +166,52 @@ const WORKER_POOL_CONFIG_KEYS = new Set([
   "requestWallTimeMs",
   "workerMemoryBudgetBytes",
   "memorySampleIntervalMs",
+  "runnerMemoryTotalBudgetBytes",
+  "runnerCpuBudgetMs",
+  "runnerCpuWindowMs",
+  "runnerSpareCount",
+  "streamIdleTimeoutMs",
+  "streamTotalTimeoutMs",
+  "maxStreamedResponseBytes",
+  "streamCancelGraceMs",
 ]);
+const ROUTE_STREAM_LIMIT_KEYS = Object.keys(DEFAULT_ROUTE_STREAM_LIMITS) as Array<
+  keyof RouteStreamLimits
+>;
+/** What a request did to have its worker replaced, by stream breach. */
+const STREAM_BREACH_DETAIL: Readonly<Record<RouteStreamBreach, string>> = Object.freeze({
+  idle: "sent no response data within the stream idle limit",
+  total: "streamed its response for longer than the stream time limit",
+  bytes: "streamed a response larger than the stream size limit",
+  cancel: "did not stop in time after it was cancelled",
+});
+/** Most runner processes the pool keeps started ahead of time. */
+export const MAX_RUNNER_SPARE_COUNT = 16;
 const MIB = 1024 * 1024;
+
+/**
+ * How much of the figure a runner reported when it connected counts towards
+ * `runnerMemoryTotalBudgetBytes`. A runner's start costs the host about 49 MiB
+ * (its first report under runc), so under a runtime that accounts memory as
+ * the host does the whole figure counts. A sandboxed runtime can report far
+ * more than the host has handed out: under gVisor's runsc one fresh runner
+ * reports 675 MiB while the host counts 386 MiB for its whole container, the
+ * server included. What a runner takes on after it connected counts in full
+ * under every runtime.
+ */
+const RUNNER_START_MEMORY_LIMIT_BYTES = 128 * MIB;
+/**
+ * Shortest window a runner's CPU time is counted over. A runner reports once
+ * per interval, so the reading at a window's edge may hold up to one interval
+ * of the neighbouring window's work; five intervals keep that share small.
+ */
+export const MIN_RUNNER_CPU_WINDOW_MS = 5 * RUNNER_USAGE_REPORT_INTERVAL_MS;
 
 /**
  * Per-project fairness and runaway limits. Kept beside the pool because they
  * are pool policy; `WorkerPoolConfig` carries the worker lifecycle settings.
  */
-export interface WorkerPoolLimitConfig {
+export interface WorkerPoolLimitConfig extends RouteStreamLimits {
   /** Most worker slots one project may hold at once, busy or idle (default: 4). */
   maxWorkersPerProject: number;
   /**
@@ -153,10 +241,45 @@ export interface WorkerPoolLimitConfig {
    * is terminated and replaced (default: `requestTimeoutMs`).
    */
   requestWallTimeMs: number;
-  /** Attributed process memory growth after which a worker is terminated (default: 512 MiB). */
+  /**
+   * Attributed process memory growth after which a worker is terminated
+   * (default: 512 MiB). For a worker in a runner process of its own, the
+   * growth is measured over the runner's first report, so the runtime's own
+   * start-up cost is outside the budget and the runner's reported figure may
+   * pass it by that much.
+   */
   workerMemoryBudgetBytes: number;
   /** Interval between process memory samples (default: 250). */
   memorySampleIntervalMs: number;
+  /**
+   * Memory all runner processes together may hold before the pool retires
+   * idle runners, least recently used first; 0 sets no total (default: 0).
+   * This total is about the memory the host has handed out, so a runner
+   * counts for the figure it reports, not only for the growth
+   * `workerMemoryBudgetBytes` bounds. The part of that figure from before the
+   * runner connected counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`, because
+   * a sandboxed runtime can report more there than the host has handed out.
+   * `workerMemoryBudgetBytes` still bounds each runner on its own.
+   */
+  runnerMemoryTotalBudgetBytes: number;
+  /**
+   * CPU time one runner process may use within `runnerCpuWindowMs`, over all
+   * its threads; a runner that uses more is terminated and replaced. 0 sets
+   * no CPU budget (default: 0).
+   */
+  runnerCpuBudgetMs: number;
+  /**
+   * Length of the window `runnerCpuBudgetMs` is counted over (default:
+   * 10_000, at least 5_000). A runner reports once a second, so a reading may
+   * count up to a second of the window before.
+   */
+  runnerCpuWindowMs: number;
+  /**
+   * Runner processes kept started ahead of time, so a project's first request
+   * does not wait for one to start; 0 keeps none (default: 0, at most 16).
+   * Only a compiled host can start a runner before its project is known.
+   */
+  runnerSpareCount: number;
 }
 
 /** The per-project limits reported by {@link WorkerPool.getLimits}. */
@@ -180,6 +303,11 @@ export const DEFAULT_WORKER_POOL_LIMITS: Readonly<
   queueTimeoutMs: 10_000,
   workerMemoryBudgetBytes: 512 * MIB,
   memorySampleIntervalMs: 250,
+  runnerMemoryTotalBudgetBytes: 0,
+  runnerCpuBudgetMs: 0,
+  runnerCpuWindowMs: 10_000,
+  runnerSpareCount: 0,
+  ...DEFAULT_ROUTE_STREAM_LIMITS,
 });
 
 /** Why the pool refused or stopped a request. */
@@ -194,6 +322,8 @@ export type WorkerPoolLimitReason =
   | "queue_timeout"
   | "wall_time_budget"
   | "memory_budget"
+  | "cpu_budget"
+  | "response_stream_limit"
   | "shutting_down";
 
 /** Admission conditions that a queued request may wait out. */
@@ -216,29 +346,71 @@ const RETRY_AFTER_SECONDS: Readonly<Record<WorkerPoolLimitReason, number>> = Obj
   queue_timeout: 1,
   wall_time_budget: 5,
   memory_budget: 5,
+  cpu_budget: 5,
+  response_stream_limit: 5,
   shutting_down: 5,
 });
 
+/** Limits a worker is replaced for: the project's own code went past them. */
+const BUDGET_LIMIT_REASONS: ReadonlySet<WorkerPoolLimitReason> = new Set([
+  "wall_time_budget",
+  "memory_budget",
+  "cpu_budget",
+  "response_stream_limit",
+]);
+
 /**
- * A request refused or stopped by the pool's per-project limits. Maps to a
- * 503 with `Retry-After: retryAfterSeconds`, like `ProjectBuildLimitError`.
+ * How a budget breach reached the request: `overran` when the request itself
+ * ran past its wall-time budget, `worker-restarted` when its worker was
+ * replaced under it. Admission refusals have no outcome.
+ */
+export type WorkerPoolBudgetOutcome = "overran" | "worker-restarted";
+
+/** The registry definition a limit error answers with. */
+function limitErrorDefinition(outcome: WorkerPoolBudgetOutcome | undefined) {
+  if (outcome === undefined) return SERVICE_OVERLOADED;
+  if (outcome === "overran") return PROJECT_EXECUTION_LIMIT_EXCEEDED;
+  return PROJECT_WORKER_RESTARTED;
+}
+
+/**
+ * A request refused or stopped by the pool's per-project limits.
+ *
+ * An admission refusal is `service-overloaded`: a 503 with
+ * `Retry-After: retryAfterSeconds`, like `ProjectBuildLimitError`. A budget
+ * breach names the project's code instead. The request that ran past its own
+ * wall-time budget gets `project-execution-limit-exceeded` (504, no retry
+ * delay). Every other request on the replaced worker gets
+ * `project-worker-restarted` (503 with `Retry-After`).
  */
 export class WorkerPoolLimitError extends VeryfrontError {
   readonly reason: WorkerPoolLimitReason;
-  readonly retryAfterSeconds: number;
+  /** Seconds to send as `Retry-After`, or undefined when a retry is not advised. */
+  readonly retryAfterSeconds: number | undefined;
+  /** Set for budget breaches only. */
+  readonly budgetOutcome: WorkerPoolBudgetOutcome | undefined;
 
-  constructor(reason: WorkerPoolLimitReason, detail: string) {
+  constructor(
+    reason: WorkerPoolLimitReason,
+    detail: string,
+    budgetOutcome: WorkerPoolBudgetOutcome = "worker-restarted",
+  ) {
+    const outcome = BUDGET_LIMIT_REASONS.has(reason) ? budgetOutcome : undefined;
+    const definition = limitErrorDefinition(outcome);
     super(detail, {
-      slug: SERVICE_OVERLOADED.slug,
-      category: SERVICE_OVERLOADED.category,
-      status: SERVICE_OVERLOADED.status,
-      title: SERVICE_OVERLOADED.title,
-      suggestion: "Retry later; the project exceeded its share of the shared worker pool",
+      slug: definition.slug,
+      category: definition.category,
+      status: definition.status,
+      title: definition.title,
+      suggestion: outcome === undefined
+        ? "Retry later; the project exceeded its share of the shared worker pool"
+        : definition.suggestion,
       detail,
     });
     this.name = "WorkerPoolLimitError";
     this.reason = reason;
-    this.retryAfterSeconds = RETRY_AFTER_SECONDS[reason];
+    this.budgetOutcome = outcome;
+    this.retryAfterSeconds = outcome === "overran" ? undefined : RETRY_AFTER_SECONDS[reason];
   }
 }
 
@@ -254,22 +426,45 @@ const nativeRealPathSync = typeof Deno !== "undefined" &&
   ? Deno.realPathSync.bind(Deno)
   : undefined;
 
+/** Separates a worker key from the number of the worker that succeeds it. */
+const SUCCESSOR_KEY_SEPARATOR = "#successor=";
+
+/** The key callers use for a worker, whether it is the first or a successor. */
+function callerWorkerKey(workerKey: string): string {
+  const index = workerKey.lastIndexOf(SUCCESSOR_KEY_SEPARATOR);
+  return index === -1 ? workerKey : workerKey.slice(0, index);
+}
+
 /** The kind of work a worker does; thread limits are counted per kind. */
-type WorkerWorkKind = "api" | "data" | "render";
+type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
+
+/** Which slots a worker takes: middleware must not use up those of the code behind it. */
+function slotsOf(kind: WorkerWorkKind): "middleware" | "other" {
+  return kind === "middleware" ? "middleware" : "other";
+}
+
+function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
+  return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
+}
 
 function workKindOf(request: WorkerRequest): WorkerWorkKind {
   if (request.type === "render-ssr") return "render";
   if (request.type === "fetch-data") return "data";
+  if (request.type === "run-work") return request.kind;
   return "api";
 }
 
 interface PoolEntry {
+  /** The key this worker is pooled under; for work it may be a successor's. */
+  workerKey: string;
   worker: ProjectWorker;
   lastAccessedAt: number;
   createdAt: number;
   readPaths: string[];
   rendererModuleUrl: string | null;
   activeRequests: number;
+  /** Active requests that were cancelled and whose project code did not stop in time. */
+  overdueRequests: number;
   retirementRequested: boolean;
   retirementReason?: string;
   releaseIdleListener: () => void;
@@ -289,6 +484,10 @@ interface PoolEntry {
   busyMsInInterval: number;
   /** Process memory growth attributed to this worker so far. */
   attributedMemoryBytes: number;
+  /** When the current CPU window of this worker's runner began, or null before the first reading. */
+  cpuWindowStartedAt: number | null;
+  /** CPU milliseconds the runner had reported when that window began. */
+  cpuMsAtWindowStart: number;
   /** The limit this worker breached; set once, before termination. */
   limitBreach: WorkerPoolLimitError | null;
   /** Rejected on breach so in-flight callers observe the typed error. */
@@ -333,8 +532,10 @@ function abortReason(signal: AbortSignal): Error {
 export interface WorkerExecuteOptions {
   /**
    * Cancels the request. A queued request leaves the queue and is never
-   * admitted; an admitted one has its worker terminated. Either way the call
-   * rejects with the signal's reason.
+   * admitted. An admitted API route request is stopped inside its worker,
+   * also while its response body streams; any other admitted request has its
+   * worker terminated. The call rejects with the signal's reason unless it
+   * has already resolved.
    */
   signal?: AbortSignal;
   /**
@@ -345,7 +546,20 @@ export interface WorkerExecuteOptions {
    * one base directory); without it, the read roots identify the project.
    */
   projectKey?: string;
+  /**
+   * Host-owned services this request's project code may call while it runs.
+   * Each service must act only on what the request's project owns.
+   */
+  hostServices?: WorkerHostServices;
+  /**
+   * Rejects a cancelled request only once its project code has ended or its
+   * worker stopped, for a caller that reports the code as stopped.
+   */
+  waitForStop?: boolean;
 }
+
+/** The part of {@link ProjectRunnerSpares} the pool uses. */
+export type RunnerSpares = Pick<ProjectRunnerSpares, "take" | "dispose">;
 
 /** @internal Construction seam for deterministic lifecycle tests. */
 export interface WorkerPoolDependencies {
@@ -354,6 +568,8 @@ export interface WorkerPoolDependencies {
    * ProjectWorker directly.
    */
   createWorker?: (options: ProjectWorkerOptions) => ProjectWorker;
+  /** Test seam for the runners the pool keeps started ahead of time. */
+  createRunnerSpares?: (count: number) => RunnerSpares;
   /** Test seam for deterministic host-memory pressure behavior. */
   getHeapUsedPercent?: () => number;
   /** Test seam for the extension contract resolved only on SSR admission. */
@@ -462,7 +678,15 @@ function canonicalizePath(path: string): string {
   }
 }
 
-function getHostEnvBoolean(key: string, fallback = false): boolean {
+/**
+ * Host flag: run each project's worker script in a runner process of its own
+ * instead of a Worker in the host process. It changes where isolated code
+ * runs, not which surfaces are isolated.
+ */
+export const WORKER_ISOLATION_PROCESS_ENV = "WORKER_ISOLATION_PROCESS";
+
+/** @internal A host-owned switch. Read with captured intrinsics, so project code cannot change it. */
+export function getHostEnvBoolean(key: string, fallback = false): boolean {
   const value = getHostEnv(key);
   if (value === undefined) return fallback;
 
@@ -539,6 +763,16 @@ function requireNonNegativePoolInteger(
     );
   }
   return value;
+}
+
+function requireRunnerCpuWindow(value: unknown): number {
+  const window = requirePositivePoolInteger("runnerCpuWindowMs", value, MAX_TIMER_DELAY_MS);
+  if (window < MIN_RUNNER_CPU_WINDOW_MS) {
+    throw new TypeError(
+      `Worker pool runnerCpuWindowMs must be at least ${MIN_RUNNER_CPU_WINDOW_MS}`,
+    );
+  }
+  return window;
 }
 
 function valueOrDefault<T>(value: T | undefined, fallback: T): T {
@@ -671,10 +905,17 @@ function captureIsolatedSsrRendererAdmission(value: unknown): IsolatedSsrRendere
   });
 }
 
-function isPreparedApiRequest(request: WorkerRequest): boolean {
+/** Requests a worker can stop on their own, without being replaced. */
+function isCancellableRequest(request: WorkerRequest): boolean {
+  return request.type === "execute-app-route" || request.type === "execute-pages-route" ||
+    request.type === "run-work";
+}
+
+function hasPreparedModule(request: WorkerRequest): boolean {
   return request.type === "execute-app-route" ||
     request.type === "execute-pages-route" ||
     request.type === "inspect-api-route-methods" ||
+    request.type === "run-work" ||
     (request.type === "fetch-data" && request.module !== undefined);
 }
 
@@ -683,6 +924,9 @@ export class WorkerPool {
   private workerShutdowns = new Set<Promise<void>>();
   private readonly config: ResolvedWorkerPoolConfig;
   private readonly createWorker: (options: ProjectWorkerOptions) => ProjectWorker;
+  private readonly createRunnerSpares: (count: number) => RunnerSpares;
+  /** Started with the first runner process, so an unused pool starts none. */
+  private runnerSpares: RunnerSpares | null = null;
   private readonly getHeapUsedPercent: () => number;
   private readonly resolveIsolatedSsrRendererProvider: () => unknown;
   private readonly readMemoryUsage: () => WorkerPoolMemorySample;
@@ -725,7 +969,16 @@ export class WorkerPool {
     if (input.maxWorkerThreadsPerProject === undefined) {
       cpuBudget = (dependencies.resolveCpuBudget ?? resolveCpuBudget)();
     }
+    const streamLimits = {} as RouteStreamLimits;
+    for (const key of ROUTE_STREAM_LIMIT_KEYS) {
+      streamLimits[key] = requirePositivePoolInteger(
+        key,
+        valueOrDefault(input[key], DEFAULT_ROUTE_STREAM_LIMITS[key]),
+        key === "maxStreamedResponseBytes" ? undefined : MAX_TIMER_DELAY_MS,
+      );
+    }
     this.config = {
+      ...streamLimits,
       maxWorkersPerProject,
       maxActiveRequestsPerProject: requirePositivePoolInteger(
         "maxActiveRequestsPerProject",
@@ -785,6 +1038,25 @@ export class WorkerPool {
         ),
         MAX_TIMER_DELAY_MS,
       ),
+      runnerMemoryTotalBudgetBytes: requireNonNegativePoolInteger(
+        "runnerMemoryTotalBudgetBytes",
+        valueOrDefault(
+          input.runnerMemoryTotalBudgetBytes,
+          DEFAULT_WORKER_POOL_LIMITS.runnerMemoryTotalBudgetBytes,
+        ),
+      ),
+      runnerCpuBudgetMs: requireNonNegativePoolInteger(
+        "runnerCpuBudgetMs",
+        valueOrDefault(input.runnerCpuBudgetMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuBudgetMs),
+      ),
+      runnerCpuWindowMs: requireRunnerCpuWindow(
+        valueOrDefault(input.runnerCpuWindowMs, DEFAULT_WORKER_POOL_LIMITS.runnerCpuWindowMs),
+      ),
+      runnerSpareCount: requireNonNegativePoolInteger(
+        "runnerSpareCount",
+        valueOrDefault(input.runnerSpareCount, DEFAULT_WORKER_POOL_LIMITS.runnerSpareCount),
+        MAX_RUNNER_SPARE_COUNT,
+      ),
       maxPoolSize,
       idleTimeoutMs: requireNonNegativePoolInteger(
         "idleTimeoutMs",
@@ -827,6 +1099,8 @@ export class WorkerPool {
       ),
     };
     this.createWorker = dependencies.createWorker ?? ((options) => new ProjectWorker(options));
+    this.createRunnerSpares = dependencies.createRunnerSpares ??
+      ((count) => new ProjectRunnerSpares(count));
     this.getHeapUsedPercent = dependencies.getHeapUsedPercent ??
       (() => getHeapStats().heapUsedPercent);
     this.resolveIsolatedSsrRendererProvider = dependencies.resolveIsolatedSsrRendererProvider ??
@@ -908,15 +1182,26 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
-    this.ensureCapacityForAdmission(projectKey);
+    this.ensureCapacityForAdmission(projectKey, kind);
 
-    const permissions = buildWorkerPermissions(normalizedReadPaths);
+    const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
+    const permissions = buildWorkerPermissions(
+      runner === "process"
+        ? [...normalizedReadPaths, ...getSourceRunnerReadPaths()]
+        : normalizedReadPaths,
+    );
+    if (runner === "process" && this.config.runnerSpareCount > 0) {
+      this.runnerSpares ??= this.createRunnerSpares(this.config.runnerSpareCount);
+    }
     const worker = this.createWorker({
       projectId,
       permissions,
       requestTimeoutMs: this.config.requestTimeoutMs,
+      routeStreamLimits: this.routeStreamLimits(),
       allowInternalEgress: this.config.allowInternalEgress,
       isolatedSsrRendererModuleUrl: rendererModuleUrl ?? undefined,
+      runner,
+      ...(runner === "process" && this.runnerSpares ? { runnerSpares: this.runnerSpares } : {}),
     });
 
     worker.start();
@@ -927,12 +1212,14 @@ export class WorkerPool {
       resolveRetired = resolve;
     });
     const entry: PoolEntry = {
+      workerKey: projectId,
       worker,
       lastAccessedAt: now,
       createdAt: now,
       readPaths: normalizedReadPaths,
       rendererModuleUrl,
       activeRequests: 0,
+      overdueRequests: 0,
       retirementRequested: false,
       releaseIdleListener: () => {},
       shutdown: null,
@@ -946,6 +1233,8 @@ export class WorkerPool {
       busySince: null,
       busyMsInInterval: 0,
       attributedMemoryBytes: 0,
+      cpuWindowStartedAt: null,
+      cpuMsAtWindowStart: 0,
       limitBreach: null,
       breached: Promise.withResolvers<never>(),
     };
@@ -959,7 +1248,7 @@ export class WorkerPool {
     logger.debug("Worker created", {
       ...describeWorkerKey(projectId, projectKey),
       workKind: kind,
-      projectWorkers: this.countProjectWorkers(projectKey),
+      projectWorkers: this.countWorkers(slotsOf(kind), projectKey),
       poolSize: this.pool.size,
     });
 
@@ -998,11 +1287,13 @@ export class WorkerPool {
         const projectKey = callerProjectKey ??
           projectKeyOf(projectId, normalizeReadPaths(readPaths));
         const kind = workKindOf(request);
-        const canRetryCapacity = isPreparedApiRequest(request);
+        const canRetryCapacity = hasPreparedModule(request);
         let capacityRolloverConsumed = false;
 
+        const isWork = request.type === "run-work";
         while (true) {
-          const retiringEntry = this.pool.get(projectId);
+          // Work never waits for a worker to retire; admission picks a successor.
+          const retiringEntry = isWork ? undefined : this.pool.get(projectId);
           if (
             canRetryCapacity &&
             retiringEntry?.preparedModuleCapacityReached
@@ -1033,6 +1324,7 @@ export class WorkerPool {
             const current = this.pool.get(projectId);
             if (
               canRetryCapacity &&
+              !isWork &&
               !capacityRolloverConsumed &&
               current?.preparedModuleCapacityReached
             ) {
@@ -1043,7 +1335,14 @@ export class WorkerPool {
             throw error;
           }
 
-          const response = await this.runForCaller(projectId, entry, request, signal);
+          const response = await this.runForCaller(
+            entry.workerKey,
+            entry,
+            request,
+            signal,
+            options.hostServices,
+            options.waitForStop,
+          );
 
           if (response.type !== "prepared-module-capacity") return response;
 
@@ -1059,11 +1358,31 @@ export class WorkerPool {
           }
 
           capacityRolloverConsumed = true;
-          await entry.retired;
+          if (!isWork) await entry.retired;
         }
       },
       { "workerPool.requestType": request.type },
     );
+  }
+
+  /**
+   * The key of the worker that takes a new work request. A worker that has to
+   * be replaced first finishes what it runs, which can take minutes for work.
+   * New work then starts on a successor.
+   */
+  private workerKeyForWork(workerKey: string): string {
+    let free: string | undefined;
+    for (let number = 1; number <= this.config.maxWorkersPerProject; number++) {
+      const key = number === 1 ? workerKey : `${workerKey}${SUCCESSOR_KEY_SEPARATOR}${number}`;
+      const entry = this.pool.get(key);
+      if (entry && !entry.retirementRequested && !this.isTerminal(entry)) {
+        if (!this.shouldRecycle(entry)) return key;
+        if (this.isBusy(entry)) this.requestRetirement(key, entry, this.recycleReason(entry));
+      }
+      // Admission replaces a worker that is idle and due.
+      if (!entry || !this.isBusy(entry)) free ??= key;
+    }
+    return free ?? workerKey;
   }
 
   /**
@@ -1093,8 +1412,11 @@ export class WorkerPool {
 
     // Armed before the worker starts its own stream timeout, so with equal
     // durations the pool's budget fires first and the caller gets the typed
-    // error with retry metadata.
-    const wallTimeBudget = this.startWallTimeBudget(projectId, entry);
+    // error.
+    let overrun: WorkerPoolLimitError | undefined;
+    const wallTimeBudget = this.startWallTimeBudget(projectId, entry, (error) => {
+      overrun = error;
+    });
 
     let source: ReadableStream<Uint8Array>;
     let reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -1165,7 +1487,7 @@ export class WorkerPool {
           } catch (error) {
             releaseAdmission();
             releaseReader();
-            controller.error(entry.limitBreach ?? error);
+            controller.error(overrun ?? entry.limitBreach ?? error);
           }
         },
         cancel: async (reason) => {
@@ -1189,11 +1511,11 @@ export class WorkerPool {
    * Evict a specific project's worker.
    */
   evictWorker(projectId: string): void {
-    this.markQueuedForRetirement((workerKey) => workerKey === projectId);
-    const entry = this.pool.get(projectId);
-    if (!entry) return;
-
-    this.requestRetirement(projectId, entry, "explicit");
+    this.markQueuedForRetirement((workerKey) => callerWorkerKey(workerKey) === projectId);
+    for (const [workerKey, entry] of this.pool) {
+      if (callerWorkerKey(workerKey) !== projectId) continue;
+      if (this.pool.get(workerKey) === entry) this.requestRetirement(workerKey, entry, "explicit");
+    }
   }
 
   /**
@@ -1207,18 +1529,25 @@ export class WorkerPool {
     if (!scopeId) return;
 
     this.markQueuedForRetirement((workerKey) =>
-      workerKey === scopeId || isWorkerGenerationInScope(workerKey, scopeId)
+      callerWorkerKey(workerKey) === scopeId ||
+      isWorkerGenerationInScope(callerWorkerKey(workerKey), scopeId)
     );
     for (const [projectId, entry] of [...this.pool.entries()]) {
       if (
-        projectId !== scopeId &&
-        !isWorkerGenerationInScope(projectId, scopeId)
+        callerWorkerKey(projectId) !== scopeId &&
+        !isWorkerGenerationInScope(callerWorkerKey(projectId), scopeId)
       ) {
         continue;
       }
       if (this.pool.get(projectId) !== entry) continue;
       this.requestRetirement(projectId, entry, "scope_eviction");
     }
+  }
+
+  private routeStreamLimits(): RouteStreamLimits {
+    const limits = {} as RouteStreamLimits;
+    for (const key of ROUTE_STREAM_LIMIT_KEYS) limits[key] = this.config[key];
+    return limits;
   }
 
   /** Queued requests for evicted keys still run, on a worker retired afterwards. */
@@ -1286,9 +1615,9 @@ export class WorkerPool {
    * Get aggregate metrics suitable for Prometheus exposition.
    */
   getMetrics(): {
-    /** Current number of active workers */
+    /** Current number of active workers, of middleware and all other work together */
     workerPoolSize: number;
-    /** Configured maximum worker count */
+    /** Configured maximum worker count, for middleware and, separately, all other work */
     workerPoolCapacity: number;
     /** Total requests processed across all workers */
     totalRequestsProcessed: number;
@@ -1352,7 +1681,10 @@ export class WorkerPool {
       void shutdown.then(() => this.settleRetirement(entry));
     }
 
-    void this.drainWorkerShutdowns().then(() => {
+    const spares = this.runnerSpares;
+    this.runnerSpares = null;
+    const sparesStopped = spares ? spares.dispose() : Promise.resolve();
+    void Promise.all([this.drainWorkerShutdowns(), sparesStopped]).then(() => {
       for (const entry of entries) this.settleRetirement(entry);
       logger.debug("Worker pool shut down");
       completion.resolve();
@@ -1401,6 +1733,8 @@ export class WorkerPool {
       logger.debug("Process memory statistics unavailable for worker guard", { error });
       return;
     }
+    this.enforceRunnerMemoryBudgets();
+    this.enforceRunnerCpuBudgets();
     const now = Date.now();
     const previous = this.lastMemorySample;
     const intervalStart = this.lastMemorySampleAt;
@@ -1446,6 +1780,146 @@ export class WorkerPool {
     }
   }
 
+  /**
+   * A worker that runs in a process of its own keeps its allocations out of
+   * this process, so the budget is applied to the memory its runner reports.
+   * A runtime decides how it accounts a process's resident memory, and a
+   * sandboxed one charges the runner for its own start-up cost, so only the
+   * growth over the figure the runner started from is comparable across
+   * runtimes; that is what the budget bounds. A runner that has stopped
+   * reporting is replaced as well: an unmeasured runner would have no budget
+   * at all.
+   *
+   * The total over all runners is about the memory the host has handed out,
+   * not about one project's use, so it counts the reported figure. The part
+   * of it from before the runner connected is the part a sandboxed runtime
+   * inflates, so that part counts up to `RUNNER_START_MEMORY_LIMIT_BYTES`.
+   */
+  private enforceRunnerMemoryBudgets(): void {
+    const measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }> = [];
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      let bytes: number | undefined;
+      let growth: number | undefined;
+      try {
+        bytes = entry.worker.readRunnerMemoryBytes?.();
+        growth = entry.worker.readRunnerMemoryGrowthBytes?.();
+      } catch (error) {
+        logger.debug("Runner memory statistics unavailable for worker guard", { error });
+        bytes = Number.POSITIVE_INFINITY;
+        growth = Number.POSITIVE_INFINITY;
+      }
+      if (bytes === undefined || growth === undefined) continue;
+      if (growth <= this.config.workerMemoryBudgetBytes) {
+        measured.push({
+          projectId,
+          entry,
+          bytes: Math.min(bytes, growth + RUNNER_START_MEMORY_LIMIT_BYTES),
+        });
+        continue;
+      }
+      this.breachWorker(
+        projectId,
+        entry,
+        new WorkerPoolLimitError(
+          "memory_budget",
+          `Worker exceeded its ${
+            Math.round(this.config.workerMemoryBudgetBytes / MIB)
+          } MiB memory budget; the worker was replaced`,
+        ),
+      );
+    }
+    this.enforceRunnerMemoryTotal(measured);
+  }
+
+  /**
+   * A runner reports the CPU time of its whole process, so work on any of its
+   * threads counts, with or without a request in flight. The time is counted
+   * over consecutive windows, and a runner is stopped as soon as it has used
+   * more than the budget within one. A runner whose usage cannot be read is
+   * left to the memory guard, which replaces it.
+   */
+  private enforceRunnerCpuBudgets(): void {
+    const budget = this.config.runnerCpuBudgetMs;
+    if (budget === 0) return;
+    const window = this.config.runnerCpuWindowMs;
+    const now = Date.now();
+    // Map iteration tolerates the deletions a breach makes.
+    for (const [projectId, entry] of this.pool) {
+      let cpuMs: number | undefined;
+      try {
+        cpuMs = entry.worker.readRunnerCpuMs?.();
+      } catch {
+        continue;
+      }
+      if (cpuMs === undefined) continue;
+      if (entry.cpuWindowStartedAt === null) {
+        entry.cpuWindowStartedAt = now;
+        entry.cpuMsAtWindowStart = cpuMs;
+        continue;
+      }
+      // A sample can come later than the window ends: the pool samples on its
+      // own interval, and a busy host delays timers. The span then covers more
+      // than one window, so the allowance grows with it.
+      const windows = Math.max(1, (now - entry.cpuWindowStartedAt) / window);
+      if (cpuMs - entry.cpuMsAtWindowStart > budget * windows) {
+        this.breachWorker(
+          projectId,
+          entry,
+          new WorkerPoolLimitError(
+            "cpu_budget",
+            `Worker used more than ${budget} ms of CPU time within ${window} ms; the worker was replaced`,
+          ),
+        );
+        continue;
+      }
+      if (now - entry.cpuWindowStartedAt >= window) {
+        entry.cpuWindowStartedAt = now;
+        entry.cpuMsAtWindowStart = cpuMs;
+      }
+    }
+  }
+
+  /**
+   * Each runner may be within its own budget while all of them together are
+   * more than the host has. Past the configured total, idle runners are
+   * retired, least recently used first, until the rest fit. A busy runner is
+   * never stopped for the total: its own budget is the limit on it.
+   */
+  private enforceRunnerMemoryTotal(
+    measured: Array<{ projectId: string; entry: PoolEntry; bytes: number }>,
+  ): void {
+    const budget = this.config.runnerMemoryTotalBudgetBytes;
+    if (budget === 0) return;
+    let total = 0;
+    for (const { bytes } of measured) total += bytes;
+    if (total <= budget) return;
+
+    const idle = measured
+      .filter(({ projectId, entry }) =>
+        this.pool.get(projectId) === entry && !entry.retirementRequested && !this.isBusy(entry)
+      )
+      .sort((a, b) => a.entry.lastAccessedAt - b.entry.lastAccessedAt);
+    let retired = 0;
+    for (const { projectId, entry, bytes } of idle) {
+      if (total <= budget) break;
+      this.requestRetirement(projectId, entry, "runner_memory_total");
+      total -= bytes;
+      retired++;
+    }
+    const detail = {
+      retired,
+      runners: measured.length,
+      budgetMiB: Math.round(budget / MIB),
+      remainingMiB: Math.round(total / MIB),
+    };
+    if (total > budget) {
+      logger.warn("Runner processes exceed their total memory budget with none idle", detail);
+    } else {
+      logger.debug("Retired idle runners over the total memory budget", detail);
+    }
+  }
+
   private startHealthChecks(): void {
     this.healthCheckInterval = setInterval(() => {
       void this.checkHealth();
@@ -1473,12 +1947,33 @@ export class WorkerPool {
     }
   }
 
-  private ensureCapacityForAdmission(projectKey: string): void {
+  /** Work can take minutes, so it leaves one of the project's workers to its requests. */
+  private ensureWorkLeavesWorker(projectKey: string): void {
+    const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
+    const isWork = (entry: PoolEntry) =>
+      entry.projectKey === projectKey && isProjectWorkKind(entry.kind) &&
+      slotsOf(entry.kind) === "other";
+    const countWork = () => [...this.pool.values()].filter(isWork).length;
+    if (countWork() < limit) return;
+    const victim = this.findIdleVictim(isWork);
+    if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
+    if (countWork() < limit) return;
+    throw new WorkerPoolLimitError(
+      "project_worker_limit",
+      `Project worker limit for work reached (${limit}); all of these workers are busy`,
+    );
+  }
+
+  private ensureCapacityForAdmission(projectKey: string, kind: WorkerWorkKind): void {
+    const slots = slotsOf(kind);
+    if (isProjectWorkKind(kind) && slots === "other") this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
-    if (this.countProjectWorkers(projectKey) >= limit) {
-      const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);
+    if (this.countWorkers(slots, projectKey) >= limit) {
+      const victim = this.findIdleVictim((entry) =>
+        entry.projectKey === projectKey && slotsOf(entry.kind) === slots
+      );
       if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
-      if (this.countProjectWorkers(projectKey) >= limit) {
+      if (this.countWorkers(slots, projectKey) >= limit) {
         throw new WorkerPoolLimitError(
           "project_worker_limit",
           `Project worker limit reached (${limit}); all of the project's workers are busy`,
@@ -1486,15 +1981,16 @@ export class WorkerPool {
       }
     }
 
-    if (this.pool.size < this.config.maxPoolSize) return;
+    if (this.countWorkers(slots) < this.config.maxPoolSize) return;
 
-    const victim = this.findIdleVictim(() => true);
+    const victim = this.findIdleVictim((entry) => slotsOf(entry.kind) === slots);
     if (victim) this.requestRetirement(victim[0], victim[1], "capacity_lru");
 
-    if (this.pool.size >= this.config.maxPoolSize) {
+    const size = this.countWorkers(slots);
+    if (size >= this.config.maxPoolSize) {
       throw new WorkerPoolLimitError(
         "pool_capacity",
-        `Worker pool capacity reached (${this.pool.size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
+        `Worker pool capacity reached (${size}/${this.config.maxPoolSize}); all workers are busy or retiring`,
       );
     }
   }
@@ -1508,10 +2004,15 @@ export class WorkerPool {
     return count;
   }
 
-  /** Busy worker threads a project holds for one kind of work. */
+  /**
+   * Busy worker threads a project holds for one kind of work. A worker that
+   * only finishes work its successor no longer takes is left out, or the
+   * successor could not start.
+   */
   private countProjectBusyThreads(projectKey: string, kind: WorkerWorkKind): number {
     let count = 0;
     for (const entry of this.pool.values()) {
+      if (isProjectWorkKind(entry.kind) && entry.retirementRequested) continue;
       if (entry.projectKey === projectKey && entry.kind === kind && entry.activeRequests > 0) {
         count++;
       }
@@ -1539,10 +2040,12 @@ export class WorkerPool {
       : this.config.maxConcurrentRequestsPerWorker;
   }
 
-  private countProjectWorkers(projectKey: string): number {
+  /** Workers that hold these slots, of one project or of all. */
+  private countWorkers(slots: ReturnType<typeof slotsOf>, projectKey?: string): number {
     let count = 0;
     for (const entry of this.pool.values()) {
-      if (entry.projectKey === projectKey) count++;
+      if (slotsOf(entry.kind) !== slots) continue;
+      if (projectKey === undefined || entry.projectKey === projectKey) count++;
     }
     return count;
   }
@@ -1619,12 +2122,14 @@ export class WorkerPool {
   }
 
   private admitRequest(
-    projectId: string,
+    callerKey: string,
     readPaths: string[],
     renderer: IsolatedSsrRendererAdmission | undefined,
     projectKey: string,
     kind: WorkerWorkKind,
   ): PoolEntry {
+    // Chosen at admission, so queued work follows a worker that retires meanwhile.
+    const projectId = isProjectWorkKind(kind) ? this.workerKeyForWork(callerKey) : callerKey;
     const existing = this.pool.get(projectId);
     const reusable = existing !== undefined &&
       this.canReuseFor(existing, readPaths, renderer);
@@ -1707,8 +2212,13 @@ export class WorkerPool {
       waitReason = error as Error;
     }
 
+    // Queued middleware must not turn away the code behind other middleware.
+    const slots = slotsOf(kind);
+    let totalQueued = 0;
     let projectQueued = 0;
     for (const queued of this.queue) {
+      if (slotsOf(queued.kind) !== slots) continue;
+      totalQueued++;
       if (queued.projectKey === projectKey) projectQueued++;
     }
     if (projectQueued >= this.config.maxQueuedRequestsPerProject) {
@@ -1717,10 +2227,10 @@ export class WorkerPool {
         `Project request queue is full (${projectQueued}/${this.config.maxQueuedRequestsPerProject}): ${waitReason.message}`,
       );
     }
-    if (this.queue.length >= this.config.maxQueuedRequests) {
+    if (totalQueued >= this.config.maxQueuedRequests) {
       throw new WorkerPoolLimitError(
         "pool_queue_full",
-        `Worker pool request queue is full (${this.queue.length}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
+        `Worker pool request queue is full (${totalQueued}/${this.config.maxQueuedRequests}): ${waitReason.message}`,
       );
     }
 
@@ -1810,17 +2320,21 @@ export class WorkerPool {
    * goes to another waiting project before the same project gets a second.
    */
   private admitNextQueued(): boolean {
+    // A project's running middleware does not count against the code behind it.
+    const share = ({ kind, projectKey }: { kind: WorkerWorkKind; projectKey: string }) =>
+      `${slotsOf(kind)}:${projectKey}`;
     const slots = new Map<string, number>();
     const active = new Map<string, number>();
     for (const entry of this.pool.values()) {
-      slots.set(entry.projectKey, (slots.get(entry.projectKey) ?? 0) + 1);
+      const key = share(entry);
+      slots.set(key, (slots.get(key) ?? 0) + 1);
       if (entry.activeRequests > 0) {
-        active.set(entry.projectKey, (active.get(entry.projectKey) ?? 0) + entry.activeRequests);
+        active.set(key, (active.get(key) ?? 0) + entry.activeRequests);
       }
     }
     const ordered = [...this.queue].sort((left, right) =>
-      (active.get(left.projectKey) ?? 0) - (active.get(right.projectKey) ?? 0) ||
-      (slots.get(left.projectKey) ?? 0) - (slots.get(right.projectKey) ?? 0) ||
+      (active.get(share(left)) ?? 0) - (active.get(share(right)) ?? 0) ||
+      (slots.get(share(left)) ?? 0) - (slots.get(share(right)) ?? 0) ||
       left.sequence - right.sequence
     );
     const blockedKeys = new Set<string>();
@@ -1848,7 +2362,7 @@ export class WorkerPool {
       if (queued.retireAfterAdmission) {
         // Its scope was evicted while it waited: serve it, then retire the
         // worker so the obsolete generation does not stay resident.
-        this.requestRetirement(queued.workerKey, entry, "scope_eviction");
+        this.requestRetirement(entry.workerKey, entry, "scope_eviction");
       }
       queued.resolve(entry);
       return true;
@@ -1877,25 +2391,33 @@ export class WorkerPool {
   }
 
   /**
-   * Run an admitted request for its caller and complete it. A cancelled
+   * Run an admitted request for its caller and complete it. A cancelled API
+   * route request releases its caller and is stopped inside its worker; it
+   * stays counted until the worker has stopped it. Any other cancelled
    * request alone on its worker stops that worker. One sharing the worker
    * with other requests releases only its caller: stopping the worker would
    * fail the others, and the request stays counted until the worker finishes
-   * it.
+   * it. A request whose response body is streamed stays counted until that
+   * body ends.
    */
   private async runForCaller(
     projectId: string,
     entry: PoolEntry,
     request: WorkerRequest,
     signal: AbortSignal | undefined,
+    hostServices?: WorkerHostServices,
+    waitForStop = false,
   ): Promise<WorkerResponse> {
     const release = Promise.withResolvers<never>();
     release.promise.catch(ignoreSettlement);
+    const workerCancels = isCancellableRequest(request);
+    let bodyEnded: Promise<unknown> | undefined;
     let workerSettled: Promise<void> | undefined;
+    let lingers: Promise<void> | undefined;
     let released = false;
     const onAbort = () => {
       if (!signal) return;
-      if (entry.activeRequests > 1) {
+      if (workerCancels || entry.activeRequests > 1) {
         released = true;
         release.reject(abortReason(signal));
       } else {
@@ -1903,29 +2425,119 @@ export class WorkerPool {
       }
     };
     const run = () => {
-      const pending = entry.worker.execute(request);
+      const pending = entry.worker.execute(request, {
+        hostServices,
+        ...(workerCancels
+          ? {
+            signal,
+            onStreamBreach: (kind) => this.breachStream(projectId, entry, kind),
+            onWorkLingers: (settled) => {
+              lingers = settled;
+              this.watchLingeringWork(projectId, entry, settled);
+            },
+          }
+          : {}),
+      });
       workerSettled = settlementOf(pending);
       return pending;
     };
     try {
       signal?.throwIfAborted();
       signal?.addEventListener("abort", onAbort, { once: true });
-      const response = await this.runAdmitted(projectId, entry, run, release.promise);
+      const response = await this.runAdmitted(
+        projectId,
+        entry,
+        run,
+        release.promise,
+        this.workWallTimeMs(request),
+      );
       if (response.type === "prepared-module-capacity") {
         this.markPreparedModuleCapacityReached(projectId, entry);
       }
+      // The worker keeps the failure. Its other requests finish, and new ones get a successor.
+      if (response.type === "error" && response.moduleFailed) {
+        this.requestRetirement(projectId, entry, "module_failed");
+      }
+      if (response.type === "route-stream") bodyEnded = response.completion;
       return response;
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      this.completeAfter(projectId, entry, released ? workerSettled : undefined);
+      const settled = released ? workerSettled?.then(() => lingers) : lingers;
+      this.completeAfter(projectId, entry, bodyEnded ?? settled);
+      if (waitForStop) await settled;
     }
+  }
+
+  /**
+   * Bound cancelled work whose project code keeps running. After the grace
+   * period its worker takes no new work, and it stops as soon as only such
+   * code is left. Other requests on the worker finish first.
+   */
+  private watchLingeringWork(
+    projectId: string,
+    entry: PoolEntry,
+    settled: Promise<void>,
+  ): void {
+    let overdue = false;
+    const timer = setTimeout(() => {
+      overdue = true;
+      entry.overdueRequests++;
+      this.requestRetirement(projectId, entry, "cancelled_work_running");
+      this.stopOverdueWorker(entry);
+    }, this.config.streamCancelGraceMs);
+    void settled.then(() => {
+      clearTimeout(timer);
+      if (overdue) entry.overdueRequests--;
+    });
+  }
+
+  private stopOverdueWorker(entry: PoolEntry): void {
+    if (entry.overdueRequests === 0 || entry.activeRequests > entry.overdueRequests) return;
+    if (this.isTerminal(entry)) return;
+    logger.warn("Worker terminated because cancelled work did not stop");
+    void this.terminateEntry(entry);
+  }
+
+  /**
+   * The wall-time budget of a work request, which brings its own deadline. Its
+   * worker stops it at that deadline; the budget covers a worker that does not.
+   */
+  private workWallTimeMs(request: WorkerRequest): number | undefined {
+    if (request.type !== "run-work") return undefined;
+    return Math.min(
+      request.timeoutMs + 2 * this.config.streamCancelGraceMs,
+      MAX_TIMER_DELAY_MS,
+    );
+  }
+
+  /**
+   * Replace a worker whose streamed response passed a limit, or whose
+   * cancelled request did not stop. Returns the error for that request; the
+   * worker's other requests observe `entry.limitBreach`.
+   */
+  private breachStream(projectId: string, entry: PoolEntry, kind: RouteStreamBreach): Error {
+    if (entry.limitBreach) return entry.limitBreach;
+    const detail = STREAM_BREACH_DETAIL[kind];
+    this.breachWorker(
+      projectId,
+      entry,
+      new WorkerPoolLimitError(
+        "response_stream_limit",
+        `Another request of this project ${detail}; the worker was replaced`,
+      ),
+    );
+    return new WorkerPoolLimitError(
+      "response_stream_limit",
+      `The request ${detail}; the worker was replaced`,
+      "overran",
+    );
   }
 
   /** Complete a request now, or once its worker settles it. */
   private completeAfter(
     projectId: string,
     entry: PoolEntry,
-    workerSettled: Promise<void> | undefined,
+    workerSettled: Promise<unknown> | undefined,
   ): void {
     if (workerSettled === undefined) {
       this.completeRequest(projectId, entry);
@@ -1947,20 +2559,35 @@ export class WorkerPool {
     this.tryFinalizeRetirement(projectId, entry);
   }
 
+  /**
+   * Start one request's wall-time budget. `onOverrun` runs when this request
+   * is the one whose budget replaced the worker; the worker's other requests
+   * observe `entry.limitBreach`.
+   */
   private startWallTimeBudget(
     projectId: string,
     entry: PoolEntry,
+    onOverrun: (error: WorkerPoolLimitError) => void,
+    budgetMs: number = this.config.requestWallTimeMs,
   ): ReturnType<typeof setTimeout> {
     return setTimeout(() => {
+      if (entry.limitBreach) return;
+      onOverrun(
+        new WorkerPoolLimitError(
+          "wall_time_budget",
+          `Request exceeded its ${budgetMs}ms wall-time budget; the worker was replaced`,
+          "overran",
+        ),
+      );
       this.breachWorker(
         projectId,
         entry,
         new WorkerPoolLimitError(
           "wall_time_budget",
-          `Request exceeded its ${this.config.requestWallTimeMs}ms wall-time budget; the worker was replaced`,
+          `Another request of this project exceeded its ${budgetMs}ms wall-time budget; the worker was replaced`,
         ),
       );
-    }, this.config.requestWallTimeMs);
+    }, budgetMs);
   }
 
   /**
@@ -1972,8 +2599,12 @@ export class WorkerPool {
     entry: PoolEntry,
     work: () => Promise<T>,
     released?: Promise<never>,
+    budgetMs?: number,
   ): Promise<T> {
-    const timer = this.startWallTimeBudget(projectId, entry);
+    let overrun: WorkerPoolLimitError | undefined;
+    const timer = this.startWallTimeBudget(projectId, entry, (error) => {
+      overrun = error;
+    }, budgetMs);
     let pending: Promise<T> | undefined;
     let callerReleased = false;
     try {
@@ -1986,7 +2617,7 @@ export class WorkerPool {
       });
       return await Promise.race([pending, entry.breached.promise, release]);
     } catch (error) {
-      throw entry.limitBreach ?? error;
+      throw overrun ?? entry.limitBreach ?? error;
     } finally {
       // A released caller leaves its request running on the worker; the
       // wall-time budget keeps bounding it until the worker settles it.
@@ -2027,6 +2658,7 @@ export class WorkerPool {
       entry.busySince = null;
     }
     try {
+      this.stopOverdueWorker(entry);
       this.settleCompletedRequest(projectId, entry);
     } finally {
       this.pumpQueue();
@@ -2069,6 +2701,8 @@ export class WorkerPool {
         reason,
         pending: this.isBusy(entry),
       });
+      // Work that waited for this worker can start on a successor now.
+      if (this.queue.length > 0) queueMicrotask(() => this.pumpQueue());
     }
 
     this.tryFinalizeRetirement(projectId, entry);
@@ -2240,6 +2874,8 @@ let _flagsResolved = false;
 let _apiIsolation = false;
 let _dataIsolation = false;
 let _ssrIsolation = false;
+let _agentIsolation = false;
+let _middlewareIsolation = false;
 let _posture: IsolationPosture | null = null;
 
 /** What one isolation surface was asked for versus what it resolved to. */
@@ -2264,6 +2900,8 @@ export interface IsolationPosture {
   api: IsolationSurfacePosture;
   data: IsolationSurfacePosture;
   ssr: IsolationSurfacePosture;
+  agents: IsolationSurfacePosture;
+  middleware: IsolationSurfacePosture;
   /**
    * Whether this runtime can prepare isolated API route source at all
    * (security/sandbox/isolation-capability.ts). When false with
@@ -2290,22 +2928,33 @@ function resolveFlags(): void {
   const apiFlag = getHostEnvBoolean("WORKER_ISOLATION_API", false);
   const dataFlag = getHostEnvBoolean("WORKER_ISOLATION_DATA", false);
   const ssrFlag = getHostEnvBoolean("WORKER_ISOLATION_SSR", false);
+  const agentsFlag = getHostEnvBoolean("WORKER_ISOLATION_AGENTS", false);
+  const middlewareFlag = getHostEnvBoolean("WORKER_ISOLATION_MIDDLEWARE", false);
   const apiRequested = master && apiFlag;
   _dataIsolation = master && dataFlag;
   _ssrIsolation = master && ssrFlag;
+  _agentIsolation = master && agentsFlag;
+  _middlewareIsolation = master && middlewareFlag;
 
   const preparationSupported = isIsolatedApiPreparationSupported();
   const hostExecutionGranted = isHostProjectExecutionOverrideEnabled();
   _apiIsolation = apiRequested;
   _flagsResolved = true;
 
-  const effectiveSurfaces = [_apiIsolation, _dataIsolation, _ssrIsolation]
-    .filter(Boolean).length;
+  const effectiveSurfaces = [
+    _apiIsolation,
+    _dataIsolation,
+    _ssrIsolation,
+    _agentIsolation,
+    _middlewareIsolation,
+  ].filter(Boolean).length;
   _posture = {
     master,
     api: { requested: apiRequested, effective: _apiIsolation },
     data: { requested: _dataIsolation, effective: _dataIsolation },
     ssr: { requested: _ssrIsolation, effective: _ssrIsolation },
+    agents: { requested: _agentIsolation, effective: _agentIsolation },
+    middleware: { requested: _middlewareIsolation, effective: _middlewareIsolation },
     apiPreparationSupported: preparationSupported,
     hostExecutionGranted,
     inForce: effectiveSurfaces > 0,
@@ -2320,13 +2969,21 @@ function resolveFlags(): void {
       "WORKER_ISOLATION_ENABLED is set but no isolation surface is in force; the master switch enables nothing on its own",
       {
         effectiveSurfaces,
-        requiredFlags: ["WORKER_ISOLATION_API", "WORKER_ISOLATION_DATA", "WORKER_ISOLATION_SSR"],
+        requiredFlags: [
+          "WORKER_ISOLATION_API",
+          "WORKER_ISOLATION_DATA",
+          "WORKER_ISOLATION_SSR",
+          "WORKER_ISOLATION_AGENTS",
+          "WORKER_ISOLATION_MIDDLEWARE",
+        ],
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
+        workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
-  } else if (!master && (apiFlag || dataFlag || ssrFlag)) {
+  } else if (!master && (apiFlag || dataFlag || ssrFlag || agentsFlag || middlewareFlag)) {
     logger.warn(
       "Worker isolation surface flags are set but WORKER_ISOLATION_ENABLED is not; every surface resolves to off",
       {
@@ -2334,6 +2991,8 @@ function resolveFlags(): void {
         workerIsolationApi: apiFlag,
         workerIsolationData: dataFlag,
         workerIsolationSsr: ssrFlag,
+        workerIsolationAgents: agentsFlag,
+        workerIsolationMiddleware: middlewareFlag,
       },
     );
   } else {
@@ -2348,6 +3007,8 @@ function resolveFlags(): void {
       workerIsolationApi: _apiIsolation,
       workerIsolationData: _dataIsolation,
       workerIsolationSsr: _ssrIsolation,
+      workerIsolationAgents: _agentIsolation,
+      workerIsolationMiddleware: _middlewareIsolation,
       apiPreparationSupported: preparationSupported,
     });
   }
@@ -2392,6 +3053,8 @@ export function getIsolationPosture(): IsolationPosture {
     api: { requested: false, effective: false },
     data: { requested: false, effective: false },
     ssr: { requested: false, effective: false },
+    agents: { requested: false, effective: false },
+    middleware: { requested: false, effective: false },
     apiPreparationSupported: isIsolatedApiPreparationSupported(),
     hostExecutionGranted: false,
     inForce: false,
@@ -2438,6 +3101,25 @@ export function isSSRIsolationEnabled(): boolean {
   return _ssrIsolation;
 }
 
+/**
+ * Whether agent and tool modules are evaluated in the project worker only.
+ * Controlled by WORKER_ISOLATION_AGENTS=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isAgentIsolationEnabled(): boolean {
+  resolveFlags();
+  return _agentIsolation;
+}
+
+/**
+ * Whether a server that may not run project code sends root middleware to the
+ * project worker instead of refusing the request.
+ * Controlled by WORKER_ISOLATION_MIDDLEWARE=1 (requires WORKER_ISOLATION_ENABLED=1).
+ */
+export function isMiddlewareIsolationEnabled(): boolean {
+  resolveFlags();
+  return _middlewareIsolation;
+}
+
 function getHostNonNegativeInteger(key: string): number | undefined {
   const value = getHostEnv(key);
   if (value === undefined) return undefined;
@@ -2477,7 +3159,18 @@ function getHostPoolLimits(maxPoolSize: number): Partial<WorkerPoolLimitConfig> 
     ["requestWallTimeMs", "WORKER_REQUEST_WALL_TIME_MS", MAX_TIMER_DELAY_MS],
     ["workerMemoryBudgetBytes", "WORKER_MEMORY_BUDGET_BYTES"],
     ["memorySampleIntervalMs", "WORKER_MEMORY_SAMPLE_INTERVAL_MS", MAX_TIMER_DELAY_MS],
+    ["runnerCpuWindowMs", "WORKER_RUNNER_CPU_WINDOW_MS", MAX_TIMER_DELAY_MS],
+    ["streamIdleTimeoutMs", "WORKER_STREAM_IDLE_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
+    ["streamTotalTimeoutMs", "WORKER_STREAM_TOTAL_TIMEOUT_MS", MAX_TIMER_DELAY_MS],
+    ["maxStreamedResponseBytes", "WORKER_STREAM_MAX_BYTES"],
+    ["streamCancelGraceMs", "WORKER_STREAM_CANCEL_GRACE_MS", MAX_TIMER_DELAY_MS],
   ];
+  const spares = getHostNonNegativeInteger("WORKER_RUNNER_SPARE_COUNT");
+  if (spares !== undefined) limits.runnerSpareCount = spares;
+  const runnerCpu = getHostNonNegativeInteger("WORKER_RUNNER_CPU_BUDGET_MS");
+  if (runnerCpu !== undefined) limits.runnerCpuBudgetMs = runnerCpu;
+  const runnerTotal = getHostNonNegativeInteger("WORKER_RUNNER_MEMORY_TOTAL_BYTES");
+  if (runnerTotal !== undefined) limits.runnerMemoryTotalBudgetBytes = runnerTotal;
   for (const [option, key, maximum] of positive) {
     if (getHostEnv(key) === undefined) continue;
     limits[option] = getHostEnvInteger(key, 0, maximum);
@@ -2566,6 +3259,7 @@ export function __resetPoolForTests(): Promise<void> {
   _flagsResolved = false;
   _apiIsolation = false;
   _dataIsolation = false;
+  _agentIsolation = false;
   _ssrIsolation = false;
   _posture = null;
   return pool?.shutdown() ?? Promise.resolve();

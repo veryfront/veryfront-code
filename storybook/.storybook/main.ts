@@ -12,6 +12,11 @@ const asyncHooksShim = fileURLToPath(
   new URL("./shims/async-hooks.ts", import.meta.url),
 );
 
+/** A package from storybook/node_modules, for files outside storybook/ that import it. */
+function storybookPackage(name: string): string {
+  return fileURLToPath(new URL(`../node_modules/${name}/index.js`, import.meta.url));
+}
+
 function withStorybookBrowserAliases(aliases: AliasOptions): AliasOptions {
   const browserAliases = [
     {
@@ -19,6 +24,11 @@ function withStorybookBrowserAliases(aliases: AliasOptions): AliasOptions {
       replacement: asyncHooksShim,
     },
     { find: /^node:async_hooks$/, replacement: asyncHooksShim },
+    // The scaffolded Markdown renderer (templates/.../markdown-renderer.tsx)
+    // pins its packages the way Veryfront projects resolve them; Vite takes
+    // Storybook's own copies (storybook/package.json).
+    { find: /^react-markdown@[\d.]+$/, replacement: storybookPackage("react-markdown") },
+    { find: /^remark-gfm@[\d.]+$/, replacement: storybookPackage("remark-gfm") },
   ];
 
   if (Array.isArray(aliases)) return [...browserAliases, ...aliases];

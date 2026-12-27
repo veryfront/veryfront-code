@@ -77,7 +77,7 @@ GOOGLE_CLIENT_SECRET=your-client-secret
 | Gmail    | `gmail.modify` (read, drafts, send, labels, and reversible Trash) |
 | Calendar | `calendar.readonly`, `calendar.events`                                                                                           |
 | Drive    | `drive.readonly`, `drive.file`                                                                                                   |
-| Docs     | `documents`, `drive.readonly`                                                                                                    |
+| Docs     | `documents`, `drive.readonly`, `drive.file`                                                                                      |
 | Sheets   | `spreadsheets`, `drive.readonly`, `drive.file` |
 
 ---
@@ -103,17 +103,19 @@ GOOGLE_CLIENT_SECRET=your-client-secret
 ```env
 MICROSOFT_CLIENT_ID=your-application-client-id
 MICROSOFT_CLIENT_SECRET=your-client-secret
-MICROSOFT_TENANT_ID=common
 ```
 
 ### Required Scopes by Service
 
-| Service    | Scopes                                                        |
-| ---------- | ------------------------------------------------------------- |
-| Outlook    | `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`               |
-| Teams      | `Team.ReadBasic.All`, `Chat.ReadWrite`, `ChannelMessage.Send` |
-| SharePoint | `Sites.Read.All`, `Files.ReadWrite.All`                       |
-| OneDrive   | `Files.Read`, `Files.ReadWrite`                               |
+| Service    | Scopes                                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Outlook    | `Mail.Read`, `Mail.Send`, `Calendars.ReadWrite`                                                                                                |
+| Teams      | `Chat.Read`, `Chat.ReadWrite`, `ChannelMessage.Send`, `ChannelMessage.Read.All`, `Channel.ReadBasic.All`, `Team.ReadBasic.All`, `User.ReadBasic.All` |
+| SharePoint | `Sites.Read.All`, `Files.ReadWrite.All`                                                                                                        |
+| OneDrive   | `Files.Read`, `Files.ReadWrite`                                                                                                                |
+
+Microsoft Teams needs an administrator to grant `ChannelMessage.Read.All` for the
+organization; without it the channel read tools fail even though chat still works.
 
 ---
 

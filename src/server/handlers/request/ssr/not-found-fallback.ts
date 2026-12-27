@@ -12,6 +12,9 @@ import {
 import { createHandlerDependencyPinningSource } from "#veryfront/server/handlers/utils/dependency-pinning-source.ts";
 import { getRuntimeModuleLoader } from "#veryfront/platform/adapters/module-loader.ts";
 import { runWithHeadCollector } from "#veryfront/react/head-collector.ts";
+import { isHostPageRenderingRefused } from "#veryfront/rendering/ssr-isolation-gate.ts";
+import { isNotFoundError } from "#veryfront/compat/fs.ts";
+import { createIsolatedFallbackRender } from "./isolated-fallback-render.ts";
 
 type AppReservedModule = typeof import("../../../../rendering/app-reserved.ts");
 type ReservedComponentLoader = AppReservedModule["tryLoadReservedInDirs"];
@@ -22,6 +25,39 @@ export function __setReservedComponentLoaderForTests(
   loader: ReservedComponentLoader | null,
 ): void {
   injectedReservedComponentLoader = loader;
+}
+
+const NOT_FOUND_FILES = ["not-found.tsx", "not-found.jsx"] as const;
+
+/** The nearest not-found file, looked up without loading it. */
+async function findNotFoundFile(ctx: HandlerContext, dirs: string[]): Promise<string | null> {
+  for (const dir of dirs) {
+    for (const name of NOT_FOUND_FILES) {
+      const file = joinPath(dir, name);
+      try {
+        if ((await ctx.adapter.fs.stat(file)).isFile) return file;
+      } catch (error) {
+        if (!isNotFoundError(error)) throw error;
+      }
+    }
+  }
+  return null;
+}
+
+function notFoundResponse(
+  req: Request,
+  ctx: HandlerContext,
+  builder: ResponseBuilder,
+  inner: string,
+): Response {
+  const html =
+    `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>404 Not Found</title></head><body>${inner}</body></html>`;
+
+  return builder
+    .withCORS(req, ctx.securityConfig?.cors)
+    .withSecurity(ctx.securityConfig ?? undefined, req)
+    .withCache("no-cache")
+    .html(html, 404);
 }
 
 export async function tryNotFoundFallback(
@@ -64,6 +100,15 @@ export async function tryNotFoundFallback(
       tryLoadReservedInDirs;
 
     const dirs = await collectAncestorDirs(searchBase, appRoot);
+    if (isHostPageRenderingRefused()) {
+      const file = await findNotFoundFile(ctx, dirs);
+      if (!file) return null;
+      const markup = await createIsolatedFallbackRender(req, ctx, {
+        dependencySnapshot,
+        nonce: builder.nonce,
+      })(file, {});
+      return markup === null ? null : notFoundResponse(req, ctx, builder, markup);
+    }
     const reactVersion = await resolveProjectReactVersion({
       adapter: ctx.adapter,
       reactPeers,
@@ -144,14 +189,7 @@ export async function tryNotFoundFallback(
       inner = "<p>Not Found</p>";
     }
 
-    const html =
-      `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>404 Not Found</title></head><body>${inner}</body></html>`;
-
-    return builder
-      .withCORS(req, ctx.securityConfig?.cors)
-      .withSecurity(ctx.securityConfig ?? undefined, req)
-      .withCache("no-cache")
-      .html(html, 404);
+    return notFoundResponse(req, ctx, builder, inner);
   } catch (_) {
     /* expected: entire not-found fallback may fail gracefully */
     return null;

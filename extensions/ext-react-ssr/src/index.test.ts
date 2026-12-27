@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { IsolatedSsrRendererProviderName } from "veryfront/extensions/rendering";
+import { IsolatedSsrRendererProviderName } from "veryfront/internal/extensions/rendering";
 import extensionPackage from "../deno.json" with { type: "json" };
 import { extReactSsr, ReactIsolatedSsrRendererProvider } from "./index.ts";
 import {

@@ -96,7 +96,7 @@ const FILE_SIZE_CEILINGS: Record<string, number> = {
   // only for the explicit conversation-persistence contracts exported here.
   "src/react/components/chat/chat/index.tsx": 279,
   // Message.Sources extracted to composition/message-sources.tsx.
-  "src/react/components/chat/chat/composition/message.tsx": 793,
+  "src/react/components/chat/chat/composition/message.tsx": 783,
   // Includes the ChatSidebar.Item compound (Item.Title/.Menu/.Rename/.Delete).
   // Split responsibilities before adding more behavior to this file.
   "src/react/components/chat/chat/components/sidebar.tsx": 685,
@@ -106,7 +106,9 @@ const FILE_SIZE_CEILINGS: Record<string, number> = {
   "src/react/components/chat/agent-picker.tsx": 429,
   "src/react/components/chat/chat-actions.tsx": 203,
   "src/react/components/chat/chat/controlled-chat.tsx": 242,
-  "src/react/components/chat/chat/app-mode-chat.tsx": 177,
+  // Agent resolution and agent-driven presentation live in focused hooks
+  // (hooks/use-app-mode-agent.ts, hooks/use-chat-presentation.tsx).
+  "src/react/components/chat/chat/app-mode-chat.tsx": 147,
   // Chat core: message construction and provider-conversion, split along its
   // real seams (part-field-access, message-part-parsing, tool-replay
   // reconciliation). Not React components, so this map does not subject them

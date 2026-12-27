@@ -6,14 +6,14 @@
  *
  * @example Inspect the current runtime
  * ```ts
- * import { getOsType, getRuntimeVersion } from "veryfront/platform";
+ * import { getOsType, getRuntimeVersion } from "veryfront/internal/platform";
  *
  * console.log(`${getOsType()} ${getRuntimeVersion()}`);
  * ```
  *
  * @example Pin project dependencies
  * ```ts
- * import { VeryfrontApiClient } from "veryfront/platform";
+ * import { VeryfrontApiClient } from "veryfront/internal/platform";
  *
  * const client = new VeryfrontApiClient({
  *   apiBaseUrl: "https://api.veryfront.com",
@@ -34,7 +34,7 @@
  *
  * @example Read the files an environment serves
  * ```ts
- * import { VeryfrontApiClient } from "veryfront/platform";
+ * import { VeryfrontApiClient } from "veryfront/internal/platform";
  *
  * const client = new VeryfrontApiClient({
  *   apiBaseUrl: "https://api.veryfront.com",
@@ -130,6 +130,16 @@ export { isDeno } from "./compat/runtime.ts";
 
 // Adapters: filesystem
 export { createFSAdapter, VeryfrontFSAdapter } from "./adapters/fs/index.ts";
+// The served-revision contract `veryfront up` checks against Preview.
+export {
+  computeSourceSnapshotHeaderValue,
+  type SourceSnapshotFile,
+} from "./adapters/fs/veryfront/adapter.ts";
+export {
+  formatSourceSnapshotHeaderValue,
+  SOURCE_SNAPSHOT_ALGORITHM,
+  SOURCE_SNAPSHOT_HEADER,
+} from "./adapters/fs/veryfront/source-snapshot-header.ts";
 export { enhanceAdapterWithFS, isExtendedFSAdapter } from "./adapters/fs/index.ts";
 
 // Adapters: API client

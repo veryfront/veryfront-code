@@ -77,7 +77,7 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
         }
 
         const projectReference = normalizedToolInput.project_reference;
-        const branchId = normalizedToolInput.branch_id;
+        const branch = normalizedToolInput.branch ?? normalizedToolInput.branch_id;
         const path = normalizedToolInput.path;
         const content = normalizedToolInput.content;
 
@@ -99,8 +99,8 @@ export function withHostedChildRerunnableFileWriteFallbacks(input: {
         return apply(updateFileExecute, { id: updateToolName }, [
           {
             project_reference: projectReference,
-            ...(typeof branchId === "string" ? { branch_id: branchId } : {}),
-            path,
+            ...(typeof branch === "string" ? { branch } : {}),
+            file_path: path,
             content,
           },
           // The create's own call: the approval gate keys a gated update by its tool name too, so it
@@ -140,7 +140,7 @@ export function getHostedChildWrittenArtifactPath(
     return null;
   }
 
-  const path = input.toolInput.path;
+  const path = input.toolInput.file_path ?? input.toolInput.path;
   return typeof path === "string" ? normalizeHostedChildArtifactPath(path) : null;
 }
 
@@ -173,7 +173,8 @@ export function normalizeHostedChildArtifactPath(path: string): string | null {
   return normalizedPath;
 }
 
-function isApprovalRefusal(result: unknown): boolean {
+/** Whether a tool call was refused, so it did nothing. */
+export function isApprovalRefusal(result: unknown): boolean {
   return isRecord(result) && result.status === "not_approved";
 }
 
@@ -183,6 +184,13 @@ function isHostedChildCreateFileAlreadyExistsResultAtDepth(
 ): boolean {
   if (depth > MAX_NESTED_TOOL_RESULT_DEPTH || !isRecord(result)) {
     return false;
+  }
+
+  // A structured condition decides on its own: a refusal with any other slug
+  // (a `concurrency-error`, say) is never retried as an update, whatever its text says.
+  const conditionSlug = readConditionSlug(result);
+  if (conditionSlug !== undefined) {
+    return conditionSlug === "resource-already-exists";
   }
 
   if (
@@ -200,6 +208,12 @@ function isHostedChildCreateFileAlreadyExistsResultAtDepth(
   }
 
   return hasAlreadyExistsContentPart(result.content);
+}
+
+function readConditionSlug(result: Record<string, unknown>): string | undefined {
+  const meta = isRecord(result._meta) ? result._meta : undefined;
+  const condition = isRecord(meta?.condition) ? meta.condition : result.condition;
+  return isRecord(condition) && typeof condition.slug === "string" ? condition.slug : undefined;
 }
 
 function hasAlreadyExistsContentPart(content: unknown): boolean {

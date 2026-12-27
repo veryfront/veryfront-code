@@ -37,7 +37,7 @@ const buttonVariants = cva(
         outline:
           "border border-[var(--outline-border)] dark:border-[var(--faint)] bg-transparent text-[var(--foreground)] hover:bg-[var(--accent)] hover:border-transparent",
         destructive:
-          "bg-[var(--destructive)] text-white hover:bg-[color-mix(in_oklch,var(--destructive),black_18%)]",
+          "bg-[var(--destructive-solid,var(--destructive))] text-white hover:bg-[color-mix(in_oklch,var(--destructive-solid,var(--destructive)),black_18%)]",
         link:
           "text-[var(--foreground)] underline underline-offset-4 hover:no-underline !px-0 !gap-2",
         ghost: "bg-transparent text-[var(--foreground)]",

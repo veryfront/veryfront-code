@@ -203,6 +203,22 @@ export default function Page({ greeting }: { greeting: string }) {
     });
   });
 
+  it("exposes the request path as the page context's path, as the host's provider does", async () => {
+    await withTestContext("isolated-render-page-context", async (context) => {
+      await enableSsrIsolation();
+      await writePagesProject(context.projectDir, {
+        "pages/about.tsx": `import { usePageContext } from "veryfront/context";
+export default function About() {
+  return <p id="context">{usePageContext().path}</p>;
+}
+`,
+      });
+      const renderer = await createRenderer({ projectDir: context.projectDir, mode: "production" });
+      const result = await render(renderer, "about");
+      assertStringIncludes(result.html, '<p id="context">/about</p>');
+    });
+  });
+
   it("renders a page and layout that export their component by name", async () => {
     await withTestContext("isolated-render-named", async (context) => {
       await enableSsrIsolation();
@@ -416,6 +432,7 @@ export default function Plain() {
           }
           return Promise.resolve({ logicalPath: path, readPath: path, contents: ".a {}" });
         },
+        readTextFile: () => Promise.reject(new Error("no package is read")),
       },
     };
     let load: ((args: OnLoadArgs) => Promise<unknown>) | undefined;

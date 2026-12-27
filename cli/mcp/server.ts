@@ -6,11 +6,10 @@
  * browser integrations during `veryfront dev`.
  */
 
-import { cwd, readTextFile } from "veryfront/platform";
+import { cwd, readTextFile, type StdinReader } from "veryfront/internal/platform";
 import { createHttpServer, type HttpServer } from "veryfront/platform/http";
-import type { StdinReader } from "veryfront/platform";
 import { cliLogger } from "#cli/utils";
-import { withSpan } from "veryfront/observability/otlp-setup";
+import { withSpan } from "veryfront/internal/observability/otlp-setup";
 import { createIssuesManager } from "veryfront/issues";
 import type { ToolListEntry } from "veryfront/mcp";
 import { getErrorCollector } from "#cli/observability/error-collector";
@@ -555,22 +554,13 @@ export class MCPDevServer {
       prompts: [
         {
           name: "veryfront",
-          description: "Build Veryfront apps - conventions, patterns, workflows, scaffolding",
+          description:
+            "Work with Veryfront - which docs page to read and the rules that always hold",
           arguments: [],
         },
         {
-          name: "veryfront-routing",
-          description: "Veryfront routing conventions and file-based routing patterns",
-          arguments: [],
-        },
-        {
-          name: "veryfront-ai-tools",
-          description: "AI tool patterns for Veryfront agents",
-          arguments: [],
-        },
-        {
-          name: "veryfront-components",
-          description: "Component patterns and best practices for Veryfront",
+          name: "veryfront-integrations",
+          description: "Call a provider tool through a connected account, and recover a broken one",
           arguments: [],
         },
         {
@@ -591,9 +581,7 @@ export class MCPDevServer {
       async () => {
         const promptDocuments: Record<string, [skill: string, path: string]> = {
           veryfront: ["veryfront", "SKILL.md"],
-          "veryfront-routing": ["veryfront", "references/ROUTES.md"],
-          "veryfront-ai-tools": ["veryfront", "references/AI-TOOLS.md"],
-          "veryfront-components": ["veryfront", "references/COMPONENTS.md"],
+          "veryfront-integrations": ["veryfront", "references/INTEGRATIONS.md"],
           flywheel: ["flywheel", "SKILL.md"],
         };
 

@@ -12,7 +12,7 @@ import { withEnv } from "#veryfront/testing";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { createVeryfrontHandler } from "#veryfront/server/runtime-handler/index.ts";
-import { createHostedHttpBroker } from "veryfront/server/http-broker";
+import { createHostedHttpBroker } from "veryfront/internal/server/http-broker";
 import { createHostedHttpFixture } from "../../fixtures/hosted-http-broker.ts";
 
 const identity = {

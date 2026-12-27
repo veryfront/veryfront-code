@@ -233,6 +233,7 @@ Deno.test("project agent runtime keeps framework knowledge out of hosted tool pr
     id: "knowledge-projection",
     system: "Answer with scoped knowledge.",
     knowledge: { "knowledge/public/**": true },
+    knowledgeSearchFirst: false,
     tools: { inspect },
   });
 
@@ -248,6 +249,7 @@ Deno.test("project agent runtime keeps framework knowledge out of hosted tool pr
   }, support.id);
 
   assertEquals(definition.knowledge, { "knowledge/public/**": true });
+  assertEquals(definition.knowledgeSearchFirst, false);
   assertEquals(definition.tools, ["inspect"]);
   assertEquals([...inlineTools.keys()], ["inspect"]);
 });
@@ -470,6 +472,34 @@ Deno.test("discoverProjectAgentRuntime clears stale runtime registries before re
     assertEquals(getMCPRegistry().resources.has("stale-resource"), false);
     assertEquals(getMCPRegistry().prompts.has("stale-prompt"), false);
     assertEquals(workflowRegistry.has("stale-workflow"), false);
+  });
+});
+
+Deno.test("project agent runtime imports evals only for a caller that reads them", async () => {
+  await withTempDir(async (rootDir) => {
+    const evalsDir = resolve(rootDir, "evals");
+    Deno.mkdirSync(evalsDir, { recursive: true });
+    const evalFile = resolve(evalsDir, "imported.eval.ts");
+    Deno.writeTextFileSync(
+      evalFile,
+      'throw new Error("agent runtime discovery imported an eval");\n',
+    );
+
+    const withEvals = await discoverProjectAgentRuntime({
+      projectDir: rootDir,
+      adapter: nodeAdapter,
+    });
+    assertEquals(withEvals.errors.map(({ file }) => file.endsWith("/evals/imported.eval.ts")), [
+      true,
+    ]);
+
+    const withoutEvals = await discoverProjectAgentRuntime({
+      projectDir: rootDir,
+      adapter: nodeAdapter,
+      discoverEvals: false,
+    });
+    assertEquals(withoutEvals.evals.size, 0);
+    assertEquals(withoutEvals.errors, []);
   });
 });
 

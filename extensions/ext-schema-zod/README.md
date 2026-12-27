@@ -78,6 +78,10 @@ register("SchemaValidator", createZodAdapter());
 
 `toJsonSchema(schema)` converts any `Schema<T>` to a JSON Schema object for OpenAPI or tool-call definitions.
 
+`toInputJsonSchema(schema)` converts it to a JSON Schema of what parsing accepts, never stricter than the schema: a
+coercing value accepts any value and is marked with `x-veryfront-coerce`, and formats and checks that run after a
+trim or case change are left out.
+
 `compileJsonSchema(schema)` compiles raw JSON Schema with strict validation,
 standard formats, and no coercion, default insertion, or removal of additional
 properties.
@@ -107,3 +111,13 @@ cache limit is exceeded.
 ```sh
 deno task test
 ```
+
+When the runtime prohibits string code generation, raw schemas use an
+interpreter. It supports primitives, union type arrays, `const`, `enum`, object
+properties and required keys, additional properties, homogeneous array items,
+string lengths and patterns, numeric bounds, `anyOf`, `oneOf`, `allOf`, and
+acyclic local JSON Pointer references. String lengths count Unicode code points.
+Draft 7 references ignore sibling assertions; newer drafts enforce them.
+Unsupported keywords, recursive references, and nested schema resources fail
+at compilation. Assertions are never silently dropped. The same schema and
+input budgets, snapshots, and cache apply to both execution modes.

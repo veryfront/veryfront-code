@@ -8,8 +8,8 @@ import {
 } from "veryfront/errors";
 import { isNotFoundError } from "veryfront/fs";
 import { cliLogger as logger } from "#cli/utils";
-import { createFileSystem, type FileSystem } from "veryfront/platform";
-import { join } from "veryfront/platform/path";
+import { createFileSystem, type FileSystem } from "veryfront/internal/platform";
+import { join } from "veryfront/internal/platform/path";
 import { LOCKFILE_CLIENTS, NPM_FAMILY_CLIENTS } from "veryfront/utils/package-client";
 import { buildDenoConfig, createDenoConfig } from "../commands/init/deno-config-generator.ts";
 import {
@@ -48,11 +48,13 @@ import type {
   TemplateFile,
 } from "../../templates/types.ts";
 import { validateProjectName } from "./project-name.ts";
+import type { RemoteTemplate, RemoteTemplateFile } from "./remote-template.ts";
 
 export interface CreateProjectRequest {
   name?: string;
   parentDir: string;
-  template: InitTemplate;
+  /** A bundled starter, or a template already downloaded by `loadRemoteTemplate`. */
+  template: InitTemplate | RemoteTemplate;
   runtime: InitRuntime;
   integrations: IntegrationName[];
   environmentValues: Record<string, string>;
@@ -398,20 +400,26 @@ async function assembleIntegrationFiles(
 
 async function writeScaffoldFiles(
   projectDir: string,
-  templateFiles: TemplateFile[],
+  assembly: ScaffoldAssembly<ScaffoldFile>,
   fs: FileSystem,
 ): Promise<string[]> {
   const createdPaths: string[] = [];
 
-  for (const file of templateFiles) {
-    if (file.path === ".env" || file.path === ".env.example") continue;
-
+  for (const file of scaffoldFiles(assembly)) {
     const filePath = join(projectDir, file.path);
     const fileDir = join(projectDir, ...file.path.split("/").slice(0, -1));
 
     if (fileDir !== projectDir) await fs.mkdir(fileDir, { recursive: true });
 
-    await fs.writeTextFile(filePath, file.content);
+    if (typeof file.content === "string") {
+      await fs.writeTextFile(filePath, file.content);
+    } else {
+      await fs.writeFile(filePath, file.content);
+      // Best effort: Windows has no executable bit to set.
+      if ("executable" in file && file.executable) {
+        await fs.chmod(filePath, 0o755).catch(() => {});
+      }
+    }
     createdPaths.push(file.path);
     logger.debug(`Created file: ${file.path}`);
   }
@@ -450,6 +458,7 @@ async function writeEnvFiles(
 async function writeGitignore(
   projectDir: string,
   fs: ProjectCreationFileSystem,
+  templateGitignore?: string,
 ): Promise<void> {
   const gitignorePath = join(projectDir, ".gitignore");
   const temporaryPath = join(projectDir, `.gitignore.veryfront-${crypto.randomUUID()}.tmp`);
@@ -462,7 +471,8 @@ async function writeGitignore(
   }
 
   try {
-    await fs.writeTextFile(temporaryPath, generateGitignoreContent(existingGitignore));
+    const base = [existingGitignore, templateGitignore].filter(Boolean).join("\n");
+    await fs.writeTextFile(temporaryPath, generateGitignoreContent(base || undefined));
     await fs.rename(temporaryPath, gitignorePath);
   } catch (error) {
     await fs.remove(temporaryPath).catch(() => {});
@@ -517,12 +527,51 @@ async function installProjectDependencies(
   return status;
 }
 
-interface ScaffoldAssembly {
+type ScaffoldFile = TemplateFile | RemoteTemplateFile;
+
+interface ScaffoldAssembly<F extends ScaffoldFile = TemplateFile> {
   /** Template and integration files, in write order. */
-  files: TemplateFile[];
+  files: F[];
   envVars: EnvVarConfig[];
   tips: string[];
   packageJsonOptions: CreatePackageJsonOptions;
+  /**
+   * A downloaded template is written as it is: its own `package.json`,
+   * `.env.example` and `.gitignore` are kept, and nothing is generated over them.
+   */
+  remote: boolean;
+}
+
+/** Files written outright, in order. `.gitignore` is merged, not written. */
+function scaffoldFiles<F extends ScaffoldFile>(assembly: ScaffoldAssembly<F>): F[] {
+  return assembly.files.filter((file) =>
+    assembly.remote
+      ? file.path !== ".gitignore"
+      : file.path !== ".env" && file.path !== ".env.example"
+  );
+}
+
+function remoteGitignore(assembly: ScaffoldAssembly<ScaffoldFile>): string | undefined {
+  if (!assembly.remote) return undefined;
+  const file = assembly.files.find((candidate) => candidate.path === ".gitignore");
+  if (!file) return undefined;
+  return typeof file.content === "string" ? file.content : new TextDecoder().decode(file.content);
+}
+
+function assembleRemoteScaffold(
+  template: RemoteTemplate,
+  integrations: IntegrationName[],
+): ScaffoldAssembly<RemoteTemplateFile> {
+  if (integrations.length) {
+    throw INVALID_ARGUMENT.create({
+      detail: "--integrations applies to bundled starters only. " +
+        `Template "${template.spec}" declares its own integrations.`,
+    });
+  }
+  const tips = template.skippedLinks.length
+    ? [`Links not copied from ${template.repository}: ${template.skippedLinks.join(", ")}`]
+    : [];
+  return { files: template.files, envVars: [], tips, packageJsonOptions: {}, remote: true };
 }
 
 /**
@@ -549,7 +598,11 @@ async function assembleScaffold(request: {
     files: integrationAssembly.files,
     envVars,
     tips: integrationAssembly.tips,
+    remote: false,
     packageJsonOptions: {
+      // Resolving React during the first chat preview writes a lockfile and
+      // invalidates the source snapshot while the page is still rendering.
+      pinReact: request.template === "ai-agent",
       dependencies: template.dependencies,
       firstPartyExtensions: withMdxExtension(
         template.firstPartyExtensions,
@@ -569,11 +622,12 @@ async function assembleScaffold(request: {
  * `.gitignore` is absent on purpose: it is merged with whatever is already
  * there rather than replaced, so an existing one is never a conflict.
  */
-function scaffoldWritePaths(assembly: ScaffoldAssembly, request: CreateProjectRequest): string[] {
-  const paths = assembly.files
-    .map((file) => file.path)
-    .filter((path) => path !== ".env" && path !== ".env.example");
-  if (request.includePackageMetadata) {
+function scaffoldWritePaths(
+  assembly: ScaffoldAssembly<ScaffoldFile>,
+  request: CreateProjectRequest,
+): string[] {
+  const paths = scaffoldFiles(assembly).map((file) => file.path);
+  if (writesPackageMetadata(assembly, request)) {
     paths.push("package.json");
     if (request.runtime === "deno") paths.push("deno.json");
   }
@@ -605,8 +659,15 @@ function installerConflictPaths(request: CreateProjectRequest): string[] {
   return paths;
 }
 
+function writesPackageMetadata(
+  assembly: ScaffoldAssembly<ScaffoldFile>,
+  request: CreateProjectRequest,
+): boolean {
+  return request.includePackageMetadata && !assembly.remote;
+}
+
 function conflictWritePaths(
-  assembly: ScaffoldAssembly,
+  assembly: ScaffoldAssembly<ScaffoldFile>,
   request: CreateProjectRequest,
 ): string[] {
   return [...scaffoldWritePaths(assembly, request), ...installerConflictPaths(request)];
@@ -727,9 +788,14 @@ export async function createProject(
     ? request.parentDir
     : join(request.parentDir, projectName);
 
-  validateIntegrationsOrThrow(request.integrations);
-
-  const assembly = await assembleScaffold(request);
+  const { template } = request;
+  let assembly: ScaffoldAssembly<ScaffoldFile>;
+  if (typeof template === "string") {
+    validateIntegrationsOrThrow(request.integrations);
+    assembly = await assembleScaffold({ template, integrations: request.integrations });
+  } else {
+    assembly = assembleRemoteScaffold(template, request.integrations);
+  }
   assertProjectCreationFileSystemCapabilities(fs);
   const writePaths = conflictWritePaths(assembly, request);
   const where = projectName === undefined ? "Directory" : `Directory "${projectName}"`;
@@ -780,14 +846,14 @@ export async function createProject(
 
   if (projectName !== undefined) await fs.mkdir(projectDir, { recursive: true });
 
-  await writeGitignore(projectDir, fs);
+  await writeGitignore(projectDir, fs, remoteGitignore(assembly));
   const createdPaths = [".gitignore"];
 
-  createdPaths.push(...await writeScaffoldFiles(projectDir, assembly.files, fs));
+  createdPaths.push(...await writeScaffoldFiles(projectDir, assembly, fs));
   const setupTips = assembly.tips;
   const allEnvVars = assembly.envVars;
 
-  if (request.includePackageMetadata) {
+  if (writesPackageMetadata(assembly, request)) {
     await createPackageJson(projectDir, projectName, assembly.packageJsonOptions, fs);
     createdPaths.push("package.json");
 
@@ -834,14 +900,18 @@ export async function createProject(
 /**
  * Slugs other product surfaces use for a template this CLI names differently.
  *
- * Studio's "blank" project is the CLI's `minimal` starter. Mapping the two
- * vocabularies here is what lets a hosted caller materialize the same bytes
- * `veryfront init` writes instead of copying a separately maintained project.
+ * Studio's "blank" project is the CLI's `minimal` starter, and the template
+ * catalog's "chat-with-your-docs" is the CLI's `docs-agent` starter. Mapping
+ * the vocabularies here is what lets a hosted caller materialize the same
+ * bytes `veryfront init` writes instead of copying a separately maintained
+ * project, and what lets `veryfront init --template <catalog slug>` scaffold
+ * the bundled starter without asking the catalog for a repository.
  */
 export const SCAFFOLD_TEMPLATE_ALIASES: Readonly<Record<string, InitTemplate>> = Object.freeze({
   blank: "minimal",
   "pages-router": "ai-agent",
   "app-router": "ai-agent",
+  "chat-with-your-docs": "docs-agent",
 });
 
 /** Canonical starter template for a slug, or `null` when nothing matches. */

@@ -16,6 +16,7 @@ import {
 import { Alert, AlertContent, AlertIcon } from "../../../ui/alert.tsx";
 import { Avatar } from "../../../ui/avatar.tsx";
 import { Status } from "../../../ui/status.tsx";
+import { Button } from "../../../ui/button.tsx";
 import { createStrictContext } from "../../../create-strict-context.ts";
 import type {
   ChatDynamicToolPart,
@@ -25,8 +26,16 @@ import type {
 } from "#veryfront/agent/react";
 import { type ChatJsonValue, toChatJsonValue } from "#veryfront/chat/json-value.ts";
 import { escapeHtml } from "#veryfront/utils/html-escape.ts";
+import { getToolApproval } from "../utils/tool-approval.ts";
 import { isSkillToolPart } from "../utils/message-parts.ts";
 import { CHILD_TOOL_STOPPED_STATE, getSkillToolProps, SkillTool } from "./skill-tool.tsx";
+import { ToolStep } from "./tool-step.tsx";
+import {
+  getToolStepLabel,
+  getToolStepPhase,
+  type ToolStepPhase,
+} from "../utils/tool-step-label.ts";
+import { isProduction } from "#veryfront/platform/environment.ts";
 import { Reasoning } from "./reasoning.tsx";
 import { useMessageContextOptional } from "../contexts/message-context.tsx";
 import { useChatContextOptional } from "../contexts/chat-context.tsx";
@@ -40,7 +49,11 @@ import {
   isIntegrationAuthenticationActionResult,
   readToolResultOwnDataProperty,
 } from "#veryfront/tool/result.ts";
-import { IntegrationConnectCard, isConnectableIntegrationId } from "./integration-connect-card.tsx";
+import {
+  IntegrationConnectCard,
+  type IntegrationConnectCardProps,
+  isConnectableIntegrationId,
+} from "./integration-connect-card.tsx";
 
 const TOOL_VALUE_LIMITS = Object.freeze({
   maxContainerEntries: 500,
@@ -72,15 +85,15 @@ const TOOL_STATUS_CONFIG: Record<
   },
   "output-available": {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   "output-error": {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   "output-denied": {
     label: "Denied",
-    icon: <XCircleIcon className="size-3.5 text-orange-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
   // Synthetic: a still-running child tool frozen once the turn was stopped.
   [CHILD_TOOL_STOPPED_STATE]: {
@@ -98,11 +111,11 @@ const TOOL_STATUS_CONFIG: Record<
   },
   result: {
     label: "Completed",
-    icon: <CheckCircleIcon className="size-3.5 text-green-600" />,
+    icon: <CheckCircleIcon className="size-3.5" />,
   },
   error: {
     label: "Error",
-    icon: <XCircleIcon className="size-3.5 text-red-600" />,
+    icon: <XCircleIcon className="size-3.5" />,
   },
 };
 
@@ -238,8 +251,9 @@ function hasVisibleToolOutput(output: unknown): boolean {
 // ---------------------------------------------------------------------------
 // ToolCall — compound, render-or-compose (mirrors `Message`).
 //
-// `<ToolCall tool={part} />` renders the default card (trigger + collapsible
-// params / result / error). Pass children to recompose from `ToolCall.Trigger`,
+// `<ToolCall tool={part} />` renders one plain line by default (in development
+// it opens to the params / result / error); `variant="card"` renders the full
+// card (trigger + collapsible body). Pass children to recompose from `ToolCall.Trigger`,
 // `ToolCall.Body`, `ToolCall.Input`, `ToolCall.Output`, `ToolCall.Error` — each
 // reads `useToolCall()`. `Input`/`Output` take children to swap the rendered
 // value; every part takes `className`. Skill tools (or `variant="compact"`)
@@ -292,6 +306,16 @@ function jsonRecord(value: unknown): JsonRecord | undefined {
 function stringValue(record: JsonRecord | undefined, key: string): string | undefined {
   const value = record?.[key];
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Whether a tool call can fold into a combined row with its neighbours: an
+ * ordinary call, not a child-agent card or an app's Connect card, which carry
+ * their own UI.
+ */
+export function isCombinableToolCall(tool: ChatToolPart | ChatDynamicToolPart): boolean {
+  return !getToolApproval(tool) && !isInvokeAgentTool(tool) &&
+    !readIntegrationConnectAction(tool.output);
 }
 
 function isInvokeAgentTool(tool: ChatToolPart | ChatDynamicToolPart): boolean {
@@ -616,7 +640,7 @@ function InvokeAgentToolCall(
         <div className="mt-3 space-y-3 border-t border-[var(--edge)] pt-3">
           {instructions && (
             // Reuse the main chat's reasoning disclosure so the child card's
-            // "Instructions" reads identically to a "Thought process" toggle.
+            // "Instructions" reads identically to a "Thought for …" toggle.
             <Reasoning.Root
               text={instructions}
               open={instructionsOpen}
@@ -735,6 +759,68 @@ function isInLatestMessage(
   return messageHasToolCall(latest, toolCallId);
 }
 
+/** Mounted only for the current idle turn. Leaving it cancels any pending resume. */
+function LocalConnectCard({ onRetry, ...props }: IntegrationConnectCardProps): React.ReactElement {
+  const [state, setState] = React.useState<"command" | "ready" | "pending" | "failed">("command");
+  const pending = React.useRef<AbortController | null>(null);
+  const latestRetry = React.useRef(onRetry);
+  React.useLayoutEffect(() => {
+    latestRetry.current = onRetry;
+  });
+  React.useLayoutEffect(() => {
+    if (
+      !isReaderView() && ["localhost", "127.0.0.1", "[::1]"].includes(document.location.hostname)
+    ) {
+      setState("ready");
+    }
+    return () => pending.current?.abort();
+  }, []);
+
+  async function connect() {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState("pending");
+    // Only the dev host can confirm a new connection. Never navigate to tool output.
+    let response: Response | undefined;
+    try {
+      response = await fetch("/_veryfront/integration-connect", {
+        method: "POST",
+        headers: {
+          "X-Veryfront-Integration": props.integration,
+          "X-Veryfront-Scope": props.scope ?? "user",
+        },
+        redirect: "error",
+        signal: controller.signal,
+      });
+    } catch {
+      // The local host may not support interactive connections.
+    }
+    if (controller.signal.aborted) return;
+    pending.current = null;
+    if (response?.status !== 204) {
+      setState("failed");
+      return;
+    }
+    setState("ready");
+    latestRetry.current?.();
+  }
+
+  return (
+    <>
+      <IntegrationConnectCard
+        {...props}
+        onConnect={state === "ready" || state === "pending" ? () => void connect() : undefined}
+        onRetry={state === "pending" ? undefined : onRetry}
+      />
+      {state === "pending" && <p role="status">Waiting for approval in your browser…</p>}
+      {state === "failed" && (
+        <p role="status">Connection not confirmed. Use the command above to connect.</p>
+      )}
+    </>
+  );
+}
+
 /** Props accepted by `ToolCall` / `ToolCall.Root`. */
 export interface ToolCallProps {
   /** The tool part to render (invocation name, state, input, output, error). */
@@ -743,8 +829,9 @@ export interface ToolCallProps {
   /** Override the leading tool icon (card variant). */
   icon?: React.ReactNode;
   /**
-   * `card` (full params/result) or `compact` (single-line row). Defaults to
-   * `compact` for skill tools, `card` otherwise. This is a presentation axis —
+   * `card` (full params/result) or `compact` (single-line row). Skill tools
+   * default to `compact`; any other tool defaults to one plain line, which in
+   * development opens to the params and result. This is a presentation axis —
    * NOT a severity/type.
    */
   variant?: "card" | "compact";
@@ -756,6 +843,33 @@ export interface ToolCallProps {
   children?: React.ReactNode;
   /** React 19: ref is a regular prop. */
   ref?: React.Ref<HTMLDivElement>;
+}
+
+interface VeryfrontChatRuntimeGlobal {
+  __RSC_DEV__?: boolean;
+  __VERYFRONT_DEV__?: boolean;
+  __VERYFRONT_SSR__?: boolean;
+}
+
+/**
+ * Whether this chat is in front of the people an app is for, not its builder.
+ * Every tool call is one plain line; in development it opens to the parameters
+ * and result, in production it doesn't. The server reads
+ * the environment; the browser reads the dev flag the page handler writes.
+ */
+function isReaderView(): boolean {
+  const runtime = globalThis as VeryfrontChatRuntimeGlobal;
+  const isServer = runtime.__VERYFRONT_SSR__ === true || typeof window === "undefined";
+  if (isServer) return isProduction();
+  return runtime.__VERYFRONT_DEV__ !== true && runtime.__RSC_DEV__ !== true;
+}
+
+/** The plain line a reader sees for a tool call on a deployed page. */
+function getToolStepProps(
+  tool: ChatToolPart | ChatDynamicToolPart,
+): { label: string; phase: ToolStepPhase } {
+  const phase = getToolStepPhase(tool);
+  return { label: getToolStepLabel(tool.toolName, phase, tool.display), phase };
 }
 
 /**
@@ -785,6 +899,7 @@ function ToolCallRoot(
   const [isExpanded, setIsExpanded] = React.useState(
     defaultExpanded ?? shouldExpandByDefault,
   );
+  const detailsId = React.useId();
   const previousAutoExpandRef = React.useRef(shouldExpandByDefault);
   if (
     defaultExpanded === undefined &&
@@ -812,9 +927,16 @@ function ToolCallRoot(
     ? readIntegrationConnectAction(tool.output)
     : undefined;
   if (connectAction && isConnectableIntegrationId(connectAction.integration)) {
+    const Card = retry && !chat?.isLoading ? LocalConnectCard : IntegrationConnectCard;
     return (
       <ToolCallContext.Provider value={context}>
-        <IntegrationConnectCard
+        <Card
+          key={JSON.stringify([
+            messageContext?.message.id ?? chat?.messages?.at(-1)?.id,
+            tool.toolCallId,
+            connectAction.integration,
+            connectAction.scope,
+          ])}
           ref={ref}
           className={className}
           integration={connectAction.integration}
@@ -828,6 +950,58 @@ function ToolCallRoot(
     );
   }
 
+  const approval = getToolApproval(tool, messageContext?.message.parts);
+  if (approval && children === undefined) {
+    const label = approval.status === "open"
+      ? "Waiting for approval"
+      : approval.status === "cancelled"
+      ? "Cancelled"
+      : approval.status === "expired"
+      ? "Expired"
+      : approval.decision === "approved"
+      ? "Approved"
+      : approval.decision === "denied"
+      ? "Denied"
+      : "Responded";
+    return (
+      <ToolCallContext.Provider value={context}>
+        <section
+          ref={ref}
+          className={cn(
+            "not-prose min-w-0 rounded-[var(--radius-md)] border border-[var(--outline-border)] p-4",
+            className,
+          )}
+          aria-label="Tool approval"
+        >
+          <p className="text-sm font-medium" role="status">{label}</p>
+          <p className="text-sm">{approval.title}</p>
+          {approval.expiresAt && (
+            <p className="text-xs">
+              Expires: <time dateTime={approval.expiresAt}>{approval.expiresAt}</time>
+            </p>
+          )}
+          {approval.devDecisionUrl && (
+            // One set of buttons per approval: a later approval for the same call starts fresh.
+            <DevApprovalButtons key={approval.devDecisionUrl} url={approval.devDecisionUrl} />
+          )}
+          {
+            /* The arguments say what is being approved, so a reader sees them
+              even on a deployed page. The result and error stay behind the
+              reader-view guard the default line already applies: deciding the
+              call never turns a tool's internals into transcript. */
+          }
+          <ToolCallInput />
+          {!isReaderView() && (
+            <>
+              <ToolCallOutput />
+              <ToolCallError />
+            </>
+          )}
+        </section>
+      </ToolCallContext.Provider>
+    );
+  }
+
   if (usesDefaultInvokeRenderer) {
     return (
       <ToolCallContext.Provider value={context}>
@@ -837,12 +1011,58 @@ function ToolCallRoot(
   }
 
   // Compact row for skill tools (or when forced), a presentation variant.
-  const isCompact = variant === "compact" ||
-    (variant !== "card" && isSkillToolPart(tool));
+  const isSkill = isSkillToolPart(tool);
+  const isCompact = variant === "compact" || (variant !== "card" && isSkill);
   if (isCompact) {
     return (
       <ToolCallContext.Provider value={context}>
-        {children ?? <SkillTool {...getSkillToolProps(tool)} />}
+        {children ??
+          (isSkill
+            ? <SkillTool {...getSkillToolProps(tool)} />
+            : <ToolStep {...getToolStepProps(tool)} />)}
+      </ToolCallContext.Provider>
+    );
+  }
+
+  // The default: one plain line, everywhere. In development the line opens to
+  // the parameters, result and error; on a deployed page it doesn't, so the
+  // people an app is for never see tool internals.
+  if (variant !== "card" && children === undefined) {
+    if (isReaderView()) {
+      return (
+        <ToolCallContext.Provider value={context}>
+          <div ref={ref} className={cn("not-prose min-w-0", className)}>
+            <ToolStep {...getToolStepProps(tool)} />
+          </div>
+        </ToolCallContext.Provider>
+      );
+    }
+    return (
+      <ToolCallContext.Provider value={context}>
+        <div ref={ref} className={cn("not-prose flex min-w-0 flex-col gap-2", className)}>
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            aria-controls={isExpanded ? detailsId : undefined}
+            onClick={toggle}
+            className="group flex min-w-0 items-center gap-1.5 text-left"
+          >
+            <ToolStep as="span" {...getToolStepProps(tool)} />
+            <ChevronDownIcon
+              className={cn(
+                "size-3.5 shrink-0 text-[var(--faint)] transition-transform",
+                isExpanded && "rotate-180",
+              )}
+            />
+          </button>
+          {isExpanded && (
+            <div id={detailsId} className="ml-5.5 min-w-0">
+              <ToolCallInput />
+              <ToolCallOutput />
+              <ToolCallError />
+            </div>
+          )}
+        </div>
       </ToolCallContext.Provider>
     );
   }
@@ -998,7 +1218,8 @@ function ToolCallError(
   if (!tool.errorText) return null;
   return (
     <div {...props} ref={ref} className={cn("mt-3 border-t border-[var(--edge)] pt-3", className)}>
-      <Alert variant="error">
+      {/* A failed tool inside a transcript is a status, not an interruption. */}
+      <Alert variant="error" role="status">
         <AlertIcon>
           <XCircleIcon className="size-4" />
         </AlertIcon>
@@ -1010,8 +1231,9 @@ function ToolCallError(
 ToolCallError.displayName = "ToolCall.Error";
 
 /**
- * ToolCall — render `<ToolCall tool={part} />` for the default card. `invoke_agent`
- * calls use a child-agent card by default. Pass children to replace the default,
+ * ToolCall — render `<ToolCall tool={part} />` for the default plain line
+ * (`variant="card"` for the full card). `invoke_agent` calls use a child-agent
+ * card by default. Pass children to replace the default,
  * or compose `ToolCall.Trigger` / `Body` / `Input` / `Output` / `Error` for a
  * custom layout. Mirrors the `Message` compound: render it, or compose it.
  */
@@ -1023,3 +1245,49 @@ export const ToolCall = Object.assign(ToolCallRoot, {
   Output: ToolCallOutput,
   Error: ToolCallError,
 });
+
+/**
+ * Approve and Deny for a call waiting under `veryfront dev`, where the developer decides their own
+ * calls. The card updates when the stream announces the decision; until then the buttons stay off once
+ * the decision is saved, because the call can be decided only once.
+ */
+function DevApprovalButtons({ url }: { url: string }) {
+  const [state, setState] = React.useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const decide = async (decision: "approve" | "deny") => {
+    setState("sending");
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ decision }),
+        credentials: "same-origin",
+      });
+      setState(response.ok ? "sent" : "failed");
+    } catch {
+      setState("failed");
+    }
+  };
+  const busy = state === "sending" || state === "sent";
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={busy} onClick={() => void decide("approve")}>
+        Approve
+      </Button>
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={() => void decide("deny")}
+      >
+        Deny
+      </Button>
+      <span className="text-xs">
+        {state === "failed"
+          ? "The decision was not saved. Try again."
+          : state === "sent"
+          ? "Decision saved."
+          : "Local development: you approve your own calls."}
+      </span>
+    </div>
+  );
+}

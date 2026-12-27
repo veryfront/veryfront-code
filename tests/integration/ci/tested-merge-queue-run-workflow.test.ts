@@ -60,6 +60,8 @@ const KEPT = [
   "merged-coverage-gate",
   // Runs only on pull requests and merge-group runs, never on main.
   "qlty-check",
+  // Runs only on fork pull requests, never on main.
+  "ci-fork-pull-request",
   "quality-gate-merge",
   "quality-gate-artifact",
   "quality-gate-release",
@@ -67,10 +69,12 @@ const KEPT = [
   "tests-proxy-binary",
   "build-binaries",
   "prerelease",
+  "npm-rc-publication",
   "github-prerelease",
   "release",
   "publish-public-release",
   "registry-validation-rc",
+  "npm-registry-validation-rc",
   "quality-gate-registry",
   "publish-current-release",
   "dispatch-framework-pins",
@@ -506,7 +510,10 @@ describe("tested merge-queue run workflow", () => {
     ];
     const jobs = await readJobs();
     for (const name of observers) {
-      assertEquals(job(jobs, name).if, "${{ failure() && github.event_name == 'merge_group' }}");
+      assertEquals(
+        job(jobs, name).if,
+        "${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}",
+      );
     }
     const classified = [
       ...observers,

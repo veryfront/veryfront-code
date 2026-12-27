@@ -1,7 +1,12 @@
+import { prepareAgentRuntimeMessagesFromUiMessages } from "#veryfront/agent/runtime/message-preparation.ts";
+import { convertToTextGenerationRuntimeMessages } from "#veryfront/agent/runtime/text-generation-runtime-message-converter.ts";
 import { buildModelCallContextRequest } from "#veryfront/runtime/model-call-context-request.ts";
 import { assertEquals, assertThrows } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { RuntimeAssistantContentPart, RuntimePromptMessage } from "veryfront/provider/shared";
+import type {
+  RuntimeAssistantContentPart,
+  RuntimePromptMessage,
+} from "veryfront/internal/provider/shared";
 import {
   buildGoogleGenerateContentRequest,
   type RuntimeToolDefinition,
@@ -101,6 +106,26 @@ async function runNoBrandEval(script: string): Promise<unknown> {
 }
 
 describe("ext-llm-google/google-request-builder", () => {
+  it("maps the neutral named tool choice to an allowlisted ANY mode", () => {
+    const body = buildGoogleGenerateContentRequest(
+      "google",
+      {
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+        tools: [{
+          type: "function" as const,
+          name: "veryfront__search_knowledge",
+          description: "Search knowledge",
+          inputSchema: { jsonSchema: { type: "object", properties: {} } },
+        }],
+        toolChoice: { type: "tool", toolName: "veryfront__search_knowledge" },
+      },
+      createWarningCollector(),
+    );
+    assertEquals(body.toolConfig, {
+      functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["veryfront__search_knowledge"] },
+    });
+  });
+
   it("sends canonical and zero-argument JSON schemas through parametersJsonSchema", () => {
     const schema = {
       type: "object",
@@ -2383,5 +2408,31 @@ for (const providerName of ["google", "google-vertex"]) {
       assertEquals(captured?.maxOutputTokens, actual?.generationConfig?.maxOutputTokens);
       assertEquals(captured?.responseFormat, { type: "json" });
     }
+  });
+}
+
+for (const mediaType of ["audio/mpeg", "video/mp4"]) {
+  it(`preserves ${mediaType} Files API URIs through agent preparation and Google serialization`, async () => {
+    const url = "https://generativelanguage.googleapis.com/v1beta/files/synthetic-file";
+    const messages = await prepareAgentRuntimeMessagesFromUiMessages({
+      messages: [{ id: "u", role: "user", parts: [{ type: "file", mediaType, url }] }],
+      fileInputProvider: "google",
+      fetchFileContent: () => {
+        throw new Error("Provider file URIs must not be fetched locally");
+      },
+    });
+    const body = buildGoogleGenerateContentRequest("google", {
+      prompt: convertToTextGenerationRuntimeMessages(messages),
+    }, createWarningCollector());
+    assertEquals(body.contents, [{
+      role: "user",
+      parts: [
+        {
+          text:
+            `Attached files from earlier conversation context:\n\n<uploaded_files>\n<file name="file" url="${url}" type="${mediaType}" />\n</uploaded_files>`,
+        },
+        { fileData: { mimeType: mediaType, fileUri: url } },
+      ],
+    }]);
   });
 }

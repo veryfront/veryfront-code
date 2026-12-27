@@ -45,7 +45,7 @@ jobs:
   # ============================================
   tested-run:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     # On main it waits up to 30 minutes for a queue run that is still finishing
     # and up to 10 more for an earlier main run to choose its release number.
     timeout-minutes: 50
@@ -133,7 +133,7 @@ jobs:
   # observer visible without failing the run that main publishing reuses.
   queue-tree-observation:
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     continue-on-error: true
     name: queue tree observation (dry run)
@@ -184,18 +184,18 @@ jobs:
   ci:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
-        check: [test-layout, format, lint, typecheck, test-typecheck]
+        check: [test-layout, format, lint, typecheck, test-typecheck, scripts]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Configure test migration baselines
-        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' }}
+        if: ${{ matrix.check == 'test-layout' || matrix.check == 'lint' || matrix.check == 'scripts' }}
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -232,11 +232,21 @@ jobs:
         timeout-minutes: 5
       # docs:snippets:check runs the integrations guide's TypeScript first call
       # under Node, which needs Node 22.18+ to run .ts files without flags.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: ${{ matrix.check == 'lint' }}
+      # test:scripts also runs Node-based script tests.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ matrix.check == 'lint' || matrix.check == 'scripts' }}
         with:
           node-version: "24"
           package-manager-cache: false
+      - name: Check the changelog on stable version bumps
+        if: ${{ matrix.check == 'scripts' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: |
+          version=$(jq -r '.version' deno.json)
+          base="$TEST_LAYOUT_MIGRATION_BASE_REF"
+          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$version" != "$(git show "$base:deno.json" | jq -r '.version')" ]]; then
+            git fetch --tags origin
+            deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check
+          fi
       - name: Run ${{ matrix.check }}
         run: |
           case "${{ matrix.check }}" in
@@ -262,21 +272,50 @@ jobs:
               ;;
             typecheck) deno task typecheck ;;
             test-typecheck) deno task lint:test-typecheck ;;
+            # Tests for scripts/ and CI tooling. deno.json excludes scripts/
+            # from the unit planner, so no other lane runs them.
+            scripts) deno task test:scripts ;;
           esac
-      # test:scripts is a local task; CI needs this focused generator lane.
-      - name: Run Runs fixture generator regression tests
+      - name: Check generated API SDK coverage and drift
         if: ${{ matrix.check == 'typecheck' }}
-        run: deno task test:file scripts/generate-runs-fixtures.test.ts
+        run: |
+          deno task contracts:api:check
+          deno check scripts/generate-api-sdk.ts scripts/generate-api-sdk.test.ts tests/integration/api-sdk/generation.test.ts tests/integration/api-sdk/transport.test.ts src/api/*.generated.ts src/api/client.test.ts
+          deno task test:file scripts/generate-api-sdk.test.ts src/api/client.test.ts tests/integration/api-sdk/
 
   # Static-analysis gate: oxlint, radarlint-js, actionlint, zizmor, shellcheck
   # and gitleaks through the pinned .qlty/qlty.toml. It fails only on issues in
   # lines this change adds or edits, so findings already on main never block a
   # merge. It is read-only and needs no secrets. The merge queue checks the
   # queued commit against the main it lands on.
+  # The required contexts `ci (format)`, `ci (lint)` and `ci (typecheck)` on a
+  # fork pull request. The `ci` matrix above is skipped there before its matrix
+  # expands, so GitHub reports a single check named `ci` and the three required
+  # contexts never appear: the pull request stays blocked and a maintainer
+  # cannot add it to the merge queue. This job reports those three names
+  # instead. It checks out and runs no code, so it tests nothing; the merge-group
+  # run of an enqueued fork pull request runs the real `ci` matrix and is the
+  # gate. On every other event this job is skipped and the `ci` matrix owns the
+  # names.
+  ci-fork-pull-request:
+    name: "ci (${{ matrix.check }})"
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions: {}
+    strategy:
+      matrix:
+        check: [format, lint, typecheck]
+    steps:
+      - name: Defer to the merge queue
+        env:
+          CHECK: ${{ matrix.check }}
+        run: echo "::notice::$CHECK did not run on this fork pull request. The merge queue runs it before the change can land."
+
   qlty-check:
     name: qlty check
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -294,7 +333,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$UPSTREAM" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::No base commit to compare against"; exit 1; }
-          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check --summary
+          # Keep file and rule diagnostics in CI logs so a failing gate is actionable.
+          qlty check --upstream "$UPSTREAM" --no-progress --no-upgrade-check
 
   # ============================================
   # CI: Tests
@@ -303,11 +343,11 @@ jobs:
   tests-integration:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 35
     name: "tests (integration shard ${{ matrix.shard }}/3)"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3]
     steps:
@@ -319,7 +359,7 @@ jobs:
         with:
           warm-cache: "true"
           warm-redis-cache: ${{ matrix.shard == 1 }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -390,7 +430,7 @@ jobs:
     # A skipped required check reports as not run there; the merge-group run of
     # an enqueued fork pull request runs every shard and this check fails closed.
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     steps:
       - name: Require all integration shards
@@ -412,7 +452,7 @@ jobs:
     needs: [npm-compatibility-artifact]
     name: "tests (node shard ${{ matrix.shard }}/4)"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -446,7 +486,7 @@ jobs:
   npm-compatibility-artifact:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     name: npm compatibility artifact
     steps:
@@ -457,7 +497,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -477,6 +517,9 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
           deno run --config=scripts/test.deno.json --frozen --allow-read --allow-write --allow-run=npm,tar \
             scripts/ci/npm-compatibility-artifact.ts pack npm dist/npm-compatibility "${GITHUB_SHA}"
+      - name: Refuse unapproved breaks to stable public exports
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+        run: deno task public-api:check
       - name: Install runtime resolver fixture
         run: |
           npm ci --ignore-scripts --prefix tests/node/resolver-dependencies
@@ -505,7 +548,7 @@ jobs:
     needs: [npm-compatibility-artifact]
     name: "tests (runtime critical flow: ${{ matrix.runtime }})"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         runtime: [deno, node, bun]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -528,7 +571,7 @@ jobs:
         timeout-minutes: 5
         with:
           warm-cache: "true"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           package-manager-cache: false
@@ -558,7 +601,7 @@ jobs:
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: coverage shard ${{ matrix.shard }}/16
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -586,11 +629,11 @@ jobs:
       ubuntu26: ${{ inputs.ubuntu26 == true }}
 
   coverage:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: coverage gate
     needs: [coverage-shards, tested-run]
-    if: ${{ always() && (github.event_name != 'merge_group' || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    if: ${{ always() && ((github.event_name != 'merge_group' && github.event_name != 'pull_request') || !cancelled()) && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     steps:
       - name: Require coverage shards
         env:
@@ -606,10 +649,24 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
       - name: Download unit coverage lcov files
+        id: transfer
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          NODE_OPTIONS: --import=./scripts/ci/coverage-connection.mjs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
+        with: &shard-download
           path: coverage-profiles
           pattern: coverage-shard-*
+      - name: Retry coverage download after a connection timeout
+        id: retry
+        if: ${{ success() && steps.transfer.outcome == 'failure' && steps.transfer.outputs.connect_timeout == 'true' }}
+        timeout-minutes: 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: *shard-download
+      - name: Require coverage download
+        if: ${{ !cancelled() && steps.transfer.outcome != 'success' && steps.retry.outcome != 'success' }}
+        run: exit 1
       - name: Run coverage gate
         id: coverage
         run: |
@@ -625,7 +682,7 @@ jobs:
   # repository OIDC token. This job runs no repository code: it downloads the
   # shard artifacts, rewrites paths with sed, and calls the upload action.
   codecov-upload:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: codecov upload
     needs: [coverage-shards]
@@ -681,7 +738,7 @@ jobs:
   # These producers run checked-out source, not the public pool's main definition.
   source-coverage-context-ownership:
     name: Source coverage (context-ownership)
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     timeout-minutes: 10
@@ -770,7 +827,7 @@ jobs:
   # These producers run checked-out source, not the public pool's main definition.
   source-coverage-connected-local:
     name: Source coverage (connected-local)
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     timeout-minutes: 10
@@ -847,7 +904,7 @@ jobs:
   # client and the current-source producers) into one LCOV file, after checking
   # that each current-source receipt belongs to this run and attempt.
   merged-coverage:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: merged coverage report
     needs: [
@@ -911,10 +968,15 @@ jobs:
             coverage-profiles/coverage-connected-local
 
   merged-coverage-main:
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: Reused main merged coverage report
-    needs: [tested-run, version-check, source-coverage-context-ownership, source-coverage-connected-local]
+    needs: [
+      tested-run,
+      version-check,
+      source-coverage-context-ownership,
+      source-coverage-connected-local,
+    ]
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.tested-run.outputs.reuse == 'true' && needs.version-check.outputs.is_stable == 'false' && needs.source-coverage-context-ownership.result == 'success' && needs.source-coverage-connected-local.result == 'success' && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]')) }}
     permissions:
       actions: read
@@ -923,7 +985,7 @@ jobs:
 
   merged-coverage-gate:
     name: merged coverage gate
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     needs: [merged-coverage, merged-coverage-main, tested-run, version-check]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || github.event.pull_request.user.login != 'dependabot[bot]') }}
@@ -940,7 +1002,7 @@ jobs:
   tests-e2e-rsc-browser:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 25
     name: tests (rsc browser e2e)
     steps:
@@ -966,7 +1028,7 @@ jobs:
   tests-binary-e2e:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     name: tests (binary e2e)
     steps:
@@ -985,9 +1047,9 @@ jobs:
         with:
           target: x86_64-unknown-linux-gnu
       # The JS retry action can hold a cancelled run until the runner's forced
-      # termination. Own the process group in a native step for the queue only.
+      # termination. Own the process group in a native step for PRs and the queue.
       - name: Run cancellable binary e2e
-        if: ${{ github.event_name == 'merge_group' }}
+        if: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
         timeout-minutes: 30
         shell: bash
         run: |
@@ -1018,7 +1080,7 @@ jobs:
           sys.exit(128 + cancelled if cancelled is not None else code if code >= 0 else 128 - code)
           PY
       - uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
-        if: ${{ github.event_name != 'merge_group' }}
+        if: ${{ github.event_name != 'merge_group' && github.event_name != 'pull_request' }}
         with:
           timeout_minutes: 30
           max_attempts: 2
@@ -1032,177 +1094,177 @@ jobs:
   # revision; jobs executing repository code keep their read permissions.
   cancel-after-ci:
     needs: [ci]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage:
     needs: [coverage]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests:
     needs: [tests]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-node:
     needs: [tests-node]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-node-sandbox:
     needs: [tests-node-sandbox]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-bun:
     needs: [tests-bun]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-binary-e2e:
     needs: [tests-binary-e2e]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-e2e-rsc-browser:
     needs: [tests-e2e-rsc-browser]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-merged-coverage-gate:
     needs: [merged-coverage-gate]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tested-run:
     needs: [tested-run]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-shards:
     needs: [coverage-shards]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-integration:
     needs: [tests-integration]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-npm-compatibility-artifact:
     needs: [npm-compatibility-artifact]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-npm-smoke-node-versions:
     needs: [npm-smoke-node-versions]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-npm-install-smoke:
     needs: [tests-npm-install-smoke]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-tests-runtime-critical-flow:
     needs: [tests-runtime-critical-flow]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-qlty-check:
     needs: [qlty-check]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-source-coverage-context-ownership:
     needs: [source-coverage-context-ownership]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-source-coverage-connected-local:
     needs: [source-coverage-connected-local]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-merged-coverage:
     needs: [merged-coverage]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-node-executor:
     needs: [coverage-node-executor]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-coverage-integration-client:
     needs: [coverage-integration-client]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   # The aggregate gates can fail on their own (runner, timeout or shell failure) after
   # every prerequisite passed; observe them directly so the other lane stops too.
   cancel-after-quality-gate-merge:
     needs: [quality-gate-merge]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   cancel-after-quality-gate-artifact:
     needs: [quality-gate-artifact]
-    if: ${{ failure() && github.event_name == 'merge_group' }}
+    if: ${{ failure() && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     permissions:
       actions: write
-    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@03903775fbf92852f23cccc1ba6243192042ff64
+    uses: veryfront/veryfront-code/.github/workflows/cancel-failed-merge-group.yml@db96c16f856d51967392250f378d60369b6f7cac
 
   quality-gate-merge:
     name: quality gate (merge)
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     needs:
       - ci
@@ -1283,7 +1345,7 @@ jobs:
   npm-smoke-node-versions:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: npm smoke Node version contract
     outputs:
@@ -1307,7 +1369,7 @@ jobs:
     needs: [npm-smoke-node-versions, npm-compatibility-artifact]
     name: "tests (npm install smoke: Node ${{ matrix.node-version }})"
     strategy:
-      fail-fast: ${{ github.event_name == 'merge_group' }}
+      fail-fast: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
       matrix:
         node-version: ${{ fromJSON(needs.npm-smoke-node-versions.outputs.node_versions) }}
     uses: veryfront/veryfront-code/.github/workflows/ci-public-pool.yml@main
@@ -1318,7 +1380,7 @@ jobs:
 
   quality-gate-artifact:
     name: quality gate (artifact)
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     needs:
       - npm-compatibility-artifact
@@ -1358,7 +1420,7 @@ jobs:
   # run that reuses its merge-queue run inherits them from that run.
   quality-gate-release:
     name: quality gate (release)
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 2
     needs:
       - tested-run
@@ -1413,7 +1475,7 @@ jobs:
   tests-split-mode:
     needs: [tested-run]
     if: ${{ !cancelled() && needs.tested-run.outputs.reuse != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.RUN_SPLIT_MODE_TEST == 'true' }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     name: tests (split mode)
     continue-on-error: true
@@ -1479,7 +1541,7 @@ jobs:
   version-check:
     timeout-minutes: 5
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((github.ref == 'refs/heads/main' && inputs.maintenance_release_number == '') || (github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' && startsWith(github.ref, 'refs/heads/maintenance/rc.'))) }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     outputs:
       version: ${{ steps.check.outputs.version }}
       is_stable: ${{ steps.check.outputs.is_stable }}
@@ -1489,6 +1551,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Every publishing job needs this job. Lint makes the same check on pull
+      # requests, but a manual or maintenance run can reach publishing without it.
+      - name: Refuse a version that is not approved for release
+        run: node scripts/release-policy.mjs
       - name: Detect release type
         id: check
         env:
@@ -1512,6 +1578,21 @@ jobs:
           echo "stable_release_requested=${STABLE_RELEASE_REQUESTED}" >> $GITHUB_OUTPUT
 
           if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # An unchanged stable version skips both publishers. Once npm has
+            # that version, the next main push needs an RC line to reach staging.
+            if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+              metadata=$(curl --fail --silent --show-error --max-time 20 \
+                https://registry.npmjs.org/veryfront/latest)
+              if ! latest=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' <<< "$metadata"); then
+                echo "::error::Cannot determine the stable version of veryfront on npm" >&2
+                exit 1
+              fi
+              if [[ "$VERSION" == "$latest" ]]; then
+                next="${VERSION%.*}.$((${VERSION##*.} + 1))-rc"
+                echo "::error::stable $VERSION already published; open the $next line" >&2
+                exit 1
+              fi
+            fi
             echo "is_stable=true" >> $GITHUB_OUTPUT
             if [[ "$STABLE_RELEASE_REQUESTED" == "true" ]]; then
               echo "::notice::Stable release requested: $VERSION → will publish as latest"
@@ -1530,7 +1611,7 @@ jobs:
 
   tests-proxy-binary:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name == 'pull_request' }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1585,22 +1666,22 @@ jobs:
             name: veryfront-macos-x64
             entrypoint: cli/main.ts
             profile: full
-          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
             target: x86_64-unknown-linux-gnu
             name: veryfront-linux-x64
             entrypoint: cli/main.ts
             profile: full
-          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
             target: aarch64-unknown-linux-gnu
             name: veryfront-linux-arm64
             entrypoint: cli/main.ts
             profile: full
-          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
             target: x86_64-unknown-linux-gnu
             name: veryfront-proxy-linux-x64
             entrypoint: cli/proxy-main.ts
             profile: proxy
-          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+          - os: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
             target: aarch64-unknown-linux-gnu
             name: veryfront-proxy-linux-arm64
             entrypoint: cli/proxy-main.ts
@@ -1685,10 +1766,9 @@ jobs:
   # merge-queue run skips the test jobs upstream of the gates, and a job
   # without a status function would skip with them.
   prerelease:
-    # Serialize npm publication and RC tag writes independently of dispatch.
-    concurrency:
-      group: veryfront-rc-publication
-      queue: max
+    # Admits a tested commit as an RC and fixes its version and npm core mode.
+    # It never touches npm: the GitHub release, its assets and framework pins
+    # follow from this job, while npm publication runs beside them.
     # Admission rejects a failed, cancelled or unjustifiably skipped correctness job here, before
     # the production environment is requested; the first step repeats the check fail-closed.
     if: ${{ !cancelled() && needs.tested-run.result == 'success' && needs.version-check.result == 'success' && needs.quality-gate-artifact.result == 'success' && needs.quality-gate-release.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.outputs.is_stable == 'false' && (needs.ci.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.ci.result == 'skipped')) && (needs.coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.coverage.result == 'skipped')) && (needs.tests.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests.result == 'skipped')) && (needs.tests-node.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node.result == 'skipped')) && (needs.tests-node-sandbox.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-node-sandbox.result == 'skipped')) && (needs.tests-bun.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-bun.result == 'skipped')) && (needs.tests-binary-e2e.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-binary-e2e.result == 'skipped')) && (needs.tests-e2e-rsc-browser.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.tests-e2e-rsc-browser.result == 'skipped')) && (needs.merged-coverage.result == 'success' || (needs.tested-run.outputs.reuse == 'true' && needs.merged-coverage.result == 'skipped') || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')) }}
@@ -1707,7 +1787,7 @@ jobs:
       tested-run,
       version-check,
     ]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -1715,9 +1795,7 @@ jobs:
       # release cannot mix suspended and normal steps.
       npm_core_suspended: ${{ steps.core-mode.outputs.suspended }}
     permissions:
-      actions: read
       contents: read
-      id-token: write
     steps:
       - name: Require merge correctness dependencies
         env:
@@ -1764,24 +1842,6 @@ jobs:
           done
           exit "$failed"
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/setup-deno
-        timeout-minutes: 5
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          registry-url: "https://registry.npmjs.org"
-          package-manager-cache: false
-
-      - name: Pin npm CLI for publication
-        env:
-          NPM_CLI_VERSION: "11.12.1"
-        run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}"
-
       - name: Resolve npm core publication mode
         id: core-mode
         env:
@@ -1808,7 +1868,82 @@ jobs:
           echo "version=${RC_VERSION}" >> "$GITHUB_OUTPUT"
           echo "Publishing RC: ${RC_VERSION}"
 
+  npm-rc-publication:
+    name: npm RC publication
+    # npm stays the public channel, with fail-closed rc ordering. Nothing on
+    # the release path waits for this job: when npm holds a version, the
+    # GitHub release and framework pins go ahead from the release assets, this
+    # job ends with a warning, and the npm hold watch alerts a person.
+    # Serialize npm publication and RC tag writes independently of dispatch.
+    # A run that gets the lock while a newer admitted RC waits for it gives way,
+    # so only the newest waiting RC publishes (scripts/ci/npm-hold.md).
+    concurrency:
+      group: veryfront-rc-publication
+      queue: max
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prerelease.result == 'success' }}
+    needs: [prerelease, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    environment: production
+    outputs:
+      # published: npm shows this RC and its rc tags; pending: npm acknowledged
+      # it but does not show it yet; deferred: an earlier RC npm has not shown
+      # kept this one off npm; superseded: a newer waiting RC publishes instead.
+      npm_state: ${{ steps.superseded.outputs.by != '' && 'superseded' || steps.rc-check.outputs.deferred == 'true' && 'deferred' || (steps.publish.outputs.settled == 'true' && 'published' || 'pending') }}
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-deno
+        timeout-minutes: 5
+
+      # Nothing has been written to npm yet, so giving way here cancels nothing.
+      # Any doubt (an API error included) publishes this RC. The watchdog publishes
+      # again when the newer one fails, so without it no RC gives way.
+      - name: Check for a newer waiting RC
+        id: superseded
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.REGISTRY_WATCHDOG_DISABLED != 'true' }}
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          # Lists runs and jobs (actions: read) and compares commits.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          deno run --no-config --allow-net=api.github.com \
+            --allow-env=GITHUB_REPOSITORY,GITHUB_RUN_ID,GITHUB_OUTPUT,GH_TOKEN \
+            --allow-write="$GITHUB_OUTPUT" \
+            scripts/ci/rc-publication-queue.ts superseded
+
+      # The registry gate watchdog reads this step's result: do not rename it.
+      - name: Record superseded RC publication
+        if: ${{ steps.superseded.outputs.by != '' }}
+        env:
+          SUPERSEDED_BY: ${{ steps.superseded.outputs.by }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
+        run: |
+          message="npm does not get ${VERSION}: superseded by ${SUPERSEDED_BY}. Its GitHub release and framework pins use the release assets and are not affected."
+          echo "::notice::${message}"
+          echo "${message}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ steps.superseded.outputs.by == '' }}
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
+
+      - name: Pin npm CLI for publication
+        if: ${{ steps.superseded.outputs.by == '' }}
+        env:
+          NPM_CLI_VERSION: "11.12.1"
+        run: npm install --global --ignore-scripts "npm@${NPM_CLI_VERSION}" # zizmor: ignore[adhoc-packages] pinned exact npm CLI, as in the stable release job
+
       - name: Download tested npm compatibility artifact
+        if: ${{ steps.superseded.outputs.by == '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1820,13 +1955,14 @@ jobs:
       # record this run's version and packages (issue-inbox#4564).
       - name: Check earlier RC publications
         id: rc-check
+        if: ${{ steps.superseded.outputs.by == '' }}
         # prior 6m + unsettled 8m, plus materialize
         timeout-minutes: 20
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
           # Lists and reads rc-publication artifacts (actions: read).
           GH_TOKEN: ${{ github.token }}
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
@@ -1835,30 +1971,64 @@ jobs:
             scripts/ci/npm-compatibility-artifact.ts materialize dist/npm-compatibility npm
           deno run --allow-read --allow-run=npm scripts/build/report-artifact-sizes.ts --npm-package npm \
             | tee -a "$GITHUB_STEP_SUMMARY"
+          # 75 (npm has not shown it within the rounds) and a timeout mean an
+          # earlier write may still land: keep this RC off npm, fail-closed, and
+          # warn. The release and pins do not wait for npm.
+          defer_rc() {
+            echo "::warning::$1 npm does not get ${VERSION}; its GitHub release and framework pins go ahead from the release assets. The npm hold watch alerts a person once npm has not shown an acknowledged version for two hours."
+            echo "deferred=true" >> "$GITHUB_OUTPUT"
+          }
           # A publisher whose own settle wait timed out has released the lock.
           prior_status=0
           NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 6m \
             scripts/ci/publish-npm-packages.sh rc-tag-settle prior || prior_status=$?
-          if [[ "$prior_status" != 0 ]]; then
-            echo "::error::An earlier RC's rc tag did not settle; refusing to publish this RC." >&2
-            exit "$prior_status"
-          fi
+          case "$prior_status" in
+            0) ;;
+            75 | 124 | 137)
+              defer_rc "An earlier RC's rc tag has not settled."
+              exit 0
+              ;;
+            *)
+              echo "::error::An earlier RC's rc tag could not be checked; refusing to publish this RC." >&2
+              exit "$prior_status"
+              ;;
+          esac
           # A run that recorded an intent and never confirmed its version may
           # still land it, even if it was cancelled or its runner was lost.
           unsettled_status=0
           NPM_RC_TAG_SETTLE_ROUNDS=30 timeout --signal=TERM --kill-after=10s 8m \
             scripts/ci/publish-npm-packages.sh rc-unsettled-check || unsettled_status=$?
-          if [[ "$unsettled_status" != 0 ]]; then
-            exit "$unsettled_status"
-          fi
+          case "$unsettled_status" in
+            0) ;;
+            75 | 124 | 137)
+              defer_rc "npm has not shown an earlier RC it acknowledged."
+              if [[ -s "$RC_PUBLICATION_MARKER.deferred" ]] &&
+                read -r intent_id < "$RC_PUBLICATION_MARKER.deferred" &&
+                [[ "$intent_id" =~ ^[0-9]+$ ]]; then
+                echo "deferred-intent=$intent_id" >> "$GITHUB_OUTPUT"
+              fi
+              exit 0
+              ;;
+            *) exit "$unsettled_status" ;;
+          esac
           scripts/ci/publish-npm-packages.sh rc-publication-marker "$RC_PUBLICATION_MARKER"
+
+      # Only the first deferral needs a marker. Later runs still check npm.
+      - name: Record deferred RC publication
+        if: ${{ steps.rc-check.outputs.deferred-intent != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rc-publication-deferred-${{ steps.rc-check.outputs.deferred-intent }}
+          path: ${{ runner.temp }}/rc-publication.deferred
+          if-no-files-found: error
+          retention-days: 7
 
       # Uploaded before the first npm write, so no failure, cancellation or
       # lost runner can hide a write that may still land.
       # A re-run keeps its earlier attempt's identical intent instead of
       # replacing it, because a replacement deletes it before uploading.
       - name: Record RC publication intent
-        if: ${{ steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' && steps.rc-check.outputs.record-intent != 'false' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-intent
@@ -1867,16 +2037,18 @@ jobs:
           retention-days: 7
 
       - name: Publish tested RC npm artifact
+        id: publish
+        if: ${{ steps.superseded.outputs.by == '' && steps.rc-check.outputs.deferred != 'true' }}
         # publish 8m + own 62m
         timeout-minutes: 72
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
           NPM_GIT_HEAD_WAIT_TOTAL_SECONDS: "180"
           NPM_MAINTENANCE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.maintenance_release_number != '' }}
           # While npm refuses the core package, publish extensions only and
           # ship the core as release assets.
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ steps.core-mode.outputs.suspended }}
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
           RC_PUBLICATION_MARKER: ${{ runner.temp }}/rc-publication
         run: |
           # "Check earlier RC publications" materialized the tarballs into npm/.
@@ -1897,14 +2069,19 @@ jobs:
           RC_SETTLE_PACKAGES="$(cat "$RC_PUBLICATION_MARKER/packages")" \
             NPM_RC_TAG_SETTLE_ROUNDS=360 timeout --signal=TERM --kill-after=10s 62m \
             scripts/ci/publish-npm-packages.sh rc-tag-settle own || settle_status=$?
-          if [[ "$settle_status" == 124 || "$settle_status" == 137 ]]; then
-            echo "::error::npm did not show this run's RC versions and rc tags within an hour." >&2
-          fi
-          exit "$settle_status"
+          case "$settle_status" in
+            0) echo "settled=true" >> "$GITHUB_OUTPUT" ;;
+            75 | 124 | 137)
+              # npm acknowledged the publish and may still land it: the intent
+              # stays unsettled, so later RCs keep off npm until it does.
+              echo "::warning::npm acknowledged ${VERSION} but did not show every package and rc tag within an hour. Its GitHub release and framework pins go ahead from the release assets. The npm hold watch alerts a person if npm still does not show it two hours after the publish."
+              ;;
+            *) exit "$settle_status" ;;
+          esac
 
       # Clears this run's intent for later publishers.
       - name: Record settled RC publication
-        if: ${{ success() && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
+        if: ${{ success() && steps.publish.outputs.settled == 'true' && (github.event_name != 'workflow_dispatch' || inputs.maintenance_release_number == '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rc-publication-settled
@@ -1917,11 +2094,14 @@ jobs:
     name: GitHub prerelease
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.prerelease.result == 'success' && needs.build-binaries.result == 'success' }}
     needs: [prerelease, build-binaries, tested-run]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     permissions:
       actions: read
       contents: read
+      # Build provenance attestations of the release assets.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1942,9 +2122,12 @@ jobs:
       - name: Generate SBOM
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
+        # The commit time stamps the SBOMs, so a rerun reproduces the bytes of
+        # the release this commit already published.
         run: |
-          deno task sbom:all --output-dir "dist/sbom-${VERSION}"
-          deno task sbom --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
+          source_date_epoch="$(git log -1 --format=%ct)"
+          deno task sbom:all --source-date-epoch "$source_date_epoch" --output-dir "dist/sbom-${VERSION}"
+          deno task sbom --source-date-epoch "$source_date_epoch" --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
 
       - name: Prepare public release assets
         env:
@@ -1957,10 +2140,10 @@ jobs:
           done
           cp scripts/install.sh dist/public-release/
 
-      # Every RC release carries the core tarball and its provenance record,
-      # whether or not npm also has the core: downstream framework pins install
-      # the core from these release assets.
-      - name: Download tested npm compatibility artifact for core release assets
+      # Every RC release carries the tarball and provenance record of the core
+      # and of every npm package, whatever npm does: downstream framework pins
+      # install first-party packages from these release assets.
+      - name: Download tested npm compatibility artifact for release assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-compatibility-${{ github.sha }}
@@ -1968,11 +2151,19 @@ jobs:
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Prepare core release assets
+      - name: Prepare package release assets
         env:
           VERSION: ${{ needs.prerelease.outputs.version }}
           NPM_PACK_DIR: ${{ github.workspace }}/dist/npm-compatibility
-        run: scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
+          # Recorded in the index: production promotion exempts a suspended core from npm.
+          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended }}
+        run: scripts/ci/publish-npm-packages.sh release-assets dist/public-release
+
+      # Signed build provenance for every asset; framework pins verify it.
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/public-release/*
 
       - name: Upload public release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2008,7 +2199,7 @@ jobs:
       tested-run,
       version-check,
     ]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -2016,6 +2207,7 @@ jobs:
       actions: read
       contents: write
       id-token: write
+      attestations: write
     steps:
       - name: Require merge correctness dependencies
         env:
@@ -2065,6 +2257,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Read version
         id: version
@@ -2087,6 +2280,8 @@ jobs:
             exit 1
           fi
           public_release_status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/veryfront/veryfront/releases/tags/${TAG}")
           case "$public_release_status" in
             200)
@@ -2107,7 +2302,7 @@ jobs:
       - uses: ./.github/actions/setup-deno
         timeout-minutes: 5
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -2125,6 +2320,13 @@ jobs:
           path: dist/npm-compatibility
           run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
+
+      - name: Check stable changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deno run --no-config --allow-read --allow-run=git scripts/release-changelog.ts check \
+            > "veryfront-${VERSION}.md"
 
       - name: Publish tested stable npm artifact
         env:
@@ -2147,9 +2349,12 @@ jobs:
       - name: Generate SBOM
         env:
           VERSION: ${{ steps.version.outputs.version }}
+        # The commit time stamps the SBOMs, so a rerun reproduces the bytes of
+        # the release this commit already published.
         run: |
-          deno task sbom:all --output-dir "dist/sbom-${VERSION}"
-          deno task sbom --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
+          source_date_epoch="$(git log -1 --format=%ct)"
+          deno task sbom:all --source-date-epoch "$source_date_epoch" --output-dir "dist/sbom-${VERSION}"
+          deno task sbom --source-date-epoch "$source_date_epoch" --lock scripts/build/proxy-deno.lock --output "dist/sbom-${VERSION}/proxy.json"
 
       - name: Create git tag
         env:
@@ -2167,17 +2372,23 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist/public-release
+          cp "veryfront-${VERSION}.md" dist/public-release/
           for file in binaries/veryfront-*/veryfront-* dist/sbom-${VERSION}/*.json; do
             [ -f "$file" ] || continue
             cp -- "$file" dist/public-release/
           done
           cp scripts/install.sh dist/public-release/
           cp scripts/install.ps1 dist/public-release/
-          # The stable release carries the core tarball and its provenance
-          # record as well as npm: framework pins install the core from them.
+          # The stable release carries every package tarball and its provenance
+          # record as well as npm: framework pins install from them.
           NPM_PACK_DIR="${GITHUB_WORKSPACE}/dist/npm-compatibility" \
-            scripts/ci/publish-npm-packages.sh core-release-assets dist/public-release
+            scripts/ci/publish-npm-packages.sh release-assets dist/public-release
           (cd dist/public-release && sha256sum veryfront-* install.sh install.ps1 > SHA256SUMS)
+
+      - name: Attest release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/public-release/*
 
       - name: Upload public release assets
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2191,10 +2402,13 @@ jobs:
   # Downloaded publication assets are data and must never be executed.
   publish-public-release:
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && ((needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.github-prerelease.result == 'success') || (needs.version-check.outputs.is_stable == 'true' && needs.release.result == 'success')) }}
-    needs: [prerelease, github-prerelease, release, version-check]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    needs: [prerelease, github-prerelease, release, version-check, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     permissions:
+      # Reads the tested npm artifact and the release asset attestations.
+      actions: read
+      attestations: read
       contents: write
     steps:
       - name: Resolve published version
@@ -2218,32 +2432,117 @@ jobs:
           name: public-release-${{ github.sha }}
           path: public-release-assets
 
-      # Every release, RC or stable, must carry the core tarball and its
-      # provenance record whatever the npm core mode: framework pins install
-      # the core from them. Refuse to publish a release without both.
-      - name: Require core release assets
+      # The bytes every package asset must carry.
+      - name: Download tested npm compatibility artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-compatibility-${{ github.sha }}
+          path: tested-npm-artifact
+          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      # Every release, RC or stable, must carry the tarball and provenance
+      # record of the core and of every package it lists, whatever npm does:
+      # framework pins install first-party packages from them. Refuse to
+      # publish a release with any asset missing or differing from the tested
+      # artifact.
+      - name: Require release assets
         env:
           VERSION: ${{ steps.version.outputs.version }}
           GIT_HEAD: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tarball="public-release-assets/veryfront-${VERSION}.tgz"
-          provenance="public-release-assets/veryfront-${VERSION}.npm-provenance.json"
-          for asset in "$tarball" "$provenance"; do
-            if [ ! -s "$asset" ]; then
-              echo "::error::Release asset ${asset##*/} is missing; refusing to publish v${VERSION}."
+          assets="public-release-assets"
+          tested="tested-npm-artifact/manifest.json"
+          index="${assets}/veryfront-${VERSION}.release-packages.json"
+          refuse() {
+            echo "::error::$1; refusing to publish v${VERSION}."
+            exit 1
+          }
+          [ -s "$index" ] || refuse "Release asset ${index##*/} is missing"
+          [ -s "$tested" ] || refuse "The tested npm artifact manifest is missing"
+          # The index lists the core and every extension the core depends on.
+          jq -e --arg version "$VERSION" --arg git_head "$GIT_HEAD" --slurpfile tested "$tested" '
+            type == "object" and (keys == ["git_head", "npm_core_suspended", "packages", "repository", "schema_version", "version"])
+            and (.npm_core_suspended | type == "boolean")
+            and .schema_version == 1 and .version == $version and .git_head == $git_head
+            and .repository == "https://github.com/veryfront/veryfront-code"
+            and (.packages | type == "array" and all(type == "string") and (unique | length) == length)
+            and (.packages | index("veryfront")) != null
+            and ($tested[0].rootExtensionNames | type == "array")
+            and ($tested[0].rootExtensionNames - .packages) == []
+          ' "$index" > /dev/null || refuse "Release asset ${index##*/} does not list this release's packages"
+          while IFS= read -r name; do
+            case "$name" in
+              veryfront) base="veryfront-${VERSION}" ;;
+              @veryfront/ext-*)
+                [[ "${name#@veryfront/}" =~ ^ext-[a-z0-9][a-z0-9-]*$ ]] || refuse "Package ${name} cannot name a release asset"
+                base="veryfront-${name#@veryfront/}-${VERSION}"
+                ;;
+              *) refuse "Package ${name} cannot name a release asset" ;;
+            esac
+            tarball="${assets}/${base}.tgz"
+            provenance="${assets}/${base}.npm-provenance.json"
+            for asset in "$tarball" "$provenance"; do
+              [ -s "$asset" ] || refuse "Release asset ${asset##*/} is missing"
+            done
+            expected="$(jq -er --arg name "$name" --arg version "$VERSION" '
+              [.packages[] | select(.name == $name and .version == $version) | .sha256]
+              | if length == 1 then .[0] else error("not unique") end
+            ' "$tested")" || refuse "The tested npm artifact has no single ${name}@${VERSION}"
+            actual="$(sha256sum "$tarball" | cut -d ' ' -f 1)"
+            [ "$actual" = "$expected" ] || refuse "Release asset ${tarball##*/} differs from the tested artifact"
+            integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+            if ! jq -e --arg name "$name" --arg version "$VERSION" --arg integrity "$integrity" --arg git_head "$GIT_HEAD" '
+              type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+              and .schema_version == 1
+              and .package == {name: $name, version: $version, integrity: $integrity}
+              and .git_head == $git_head
+              and .repository == "https://github.com/veryfront/veryfront-code"
+            ' "$provenance" > /dev/null; then
+              refuse "Release asset ${provenance##*/} does not describe ${tarball##*/}"
+            fi
+          done < <(jq -r '.packages[]' "$index")
+
+      # Every asset must carry the build provenance this run signed for it.
+      # Eight verifications run at once: one at a time held the framework pins
+      # for 400-600 s over ~100 assets. Every asset is still verified, and each
+      # failing one is named.
+      - name: Verify release asset attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_DIGEST: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(public-release-assets/*)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No release assets to verify" >&2
+            exit 1
+          fi
+          # Concurrent verifies on a cold runner race to initialise the
+          # Sigstore TUF cache and fail with "no valid Sigstore verifiers could
+          # be initialized". Fetch the trusted root once and hand it to each.
+          export TRUSTED_ROOT="${RUNNER_TEMP}/attestation-trusted-root.jsonl"
+          gh attestation trusted-root > "$TRUSTED_ROOT"
+          if [ ! -s "$TRUSTED_ROOT" ]; then
+            echo "::error::Empty Sigstore trusted root" >&2
+            exit 1
+          fi
+          verify_status=0
+          printf '%s\0' "${assets[@]}" | xargs -0 -n 1 -P 8 bash -c '
+            if ! log="$(gh attestation verify "$1" \
+              --custom-trusted-root "$TRUSTED_ROOT" \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/cicd.yml" \
+              --source-digest "$SOURCE_DIGEST" \
+              --deny-self-hosted-runners 2>&1 > /dev/null)"; then
+              printf "::error::Release asset %s failed attestation verification\n%s\n" "${1##*/}" "$log" >&2
               exit 1
             fi
-          done
-          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
-          if ! jq -e --arg version "$VERSION" --arg integrity "$integrity" --arg git_head "$GIT_HEAD" '
-            type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
-            and .schema_version == 1
-            and .package == {name: "veryfront", version: $version, integrity: $integrity}
-            and .git_head == $git_head
-            and .repository == "https://github.com/veryfront/veryfront-code"
-          ' "$provenance" > /dev/null; then
-            echo "::error::Release asset ${provenance##*/} does not describe ${tarball##*/}; refusing to publish v${VERSION}."
+          ' verify-attestation || verify_status=$?
+          if [ "$verify_status" -ne 0 ]; then
+            echo "::error::Release asset attestation verification failed (xargs status ${verify_status})" >&2
             exit 1
           fi
 
@@ -2371,15 +2670,14 @@ jobs:
             fi
 
             run_with_retry() {
-              local description="$1"
-              shift
-              local fatal_status=""
-              if [[ "${1:-}" == "--fatal-status" ]]; then
-                fatal_status="$2"
-                shift 2
+              local description="$1" phase="$2"
+              shift 2
+              local attempt=1 status delay deadline
+              local attempts="$retry_attempts"
+              if [[ "$phase" == draft ]]; then
+                attempts="${GH_RELEASE_RETRY_ATTEMPTS:-5}"
+                if (( attempts > 5 )); then attempts=5; fi
               fi
-              local attempt=1
-              local status
 
               while true; do
                 if "$@"; then
@@ -2387,20 +2685,60 @@ jobs:
                 else
                   status="$?"
                 fi
-                if [[ -n "$fatal_status" && "$status" -eq "$fatal_status" ]]; then
+                if [[ "$phase" == draft && "$status" -eq "$retry_fatal_status" ]]; then
                   return 1
                 fi
-                if [[ "$attempt" -ge "$retry_attempts" ]]; then
-                  echo "::error::${description} failed after ${retry_attempts} attempts." >&2
+                if (( attempt >= attempts )); then
+                  echo "::error::${description} failed after ${attempts} attempts." >&2
                   return 1
                 fi
 
-                echo "::warning::${description} failed on attempt ${attempt}/${retry_attempts}. Retrying." >&2
-                if [[ "$retry_delay_seconds" -gt 0 ]]; then
-                  sleep "$((retry_delay_seconds * attempt))"
+                if [[ "$phase" == draft ]]; then
+                  # Bound retries from the first 5xx without timing out a healthy transfer.
+                  if (( attempt == 1 )); then deadline=$((SECONDS + 180)); fi
+                  delay=$((retry_delay_seconds * 2 ** (attempt - 1)))
+                  if (( SECONDS + delay >= deadline )); then
+                    echo "::error::${description} would exceed the retry deadline." >&2
+                    return 1
+                  fi
+                else
+                  delay=$((retry_delay_seconds * attempt))
+                fi
+                echo "::warning::${description} failed on attempt ${attempt}/${attempts}. Retrying in ${delay}s." >&2
+                if (( delay > 0 )); then sleep "$delay"; fi
+                if [[ "$phase" == draft ]] && (( SECONDS >= deadline )); then
+                  echo "::error::${description} reached the retry deadline." >&2
+                  return 1
                 fi
                 attempt=$((attempt + 1))
               done
+            }
+
+            # gh uses the same exit code for client and server errors. Only a reported
+            # HTTP 5xx can send a draft write back through the retry loop.
+            write_draft() {
+              local output
+              if output="$(gh "$@" 2>&1)"; then
+                if [[ -n "$output" ]]; then printf '%s\n' "$output"; fi
+                return 0
+              fi
+              printf '%s\n' "$output" >&2
+              local http_status='(^|[[:space:](])HTTP[[:space:]]+'
+              # A batch may report several errors. A refusal always wins.
+              if [[ "$output" =~ ${http_status}[0-46-9][0-9]{2}([^0-9]|$) ]]; then
+                return "$retry_fatal_status"
+              elif [[ "$output" =~ ${http_status}5[0-9]{2}([^0-9]|$) ]]; then
+                return 1
+              elif [[ "$2" == create ]]; then
+                # A lost response can hide a completed create. Confirm it without another POST.
+                local is_draft
+                if is_draft="$(gh release view "$tag" --repo "$repo" --json isDraft --jq '.isDraft' 2>/dev/null)" &&
+                  [[ "$is_draft" == true ]]; then
+                  echo "::warning::Reusing existing GitHub release draft ${tag}." >&2
+                  return 0
+                fi
+              fi
+              return "$retry_fatal_status"
             }
 
             delete_release() {
@@ -2474,7 +2812,7 @@ jobs:
                 create_args+=(--prerelease)
               fi
 
-              gh "${create_args[@]}"
+              write_draft "${create_args[@]}"
             }
 
             incomplete_draft_created=false
@@ -2491,7 +2829,7 @@ jobs:
 
             run_with_retry \
               "GitHub release draft creation" \
-              --fatal-status "$retry_fatal_status" \
+              draft \
               create_draft_release
             if [[ "$existing_public_release_verified" == true ]]; then
               trap - EXIT
@@ -2521,7 +2859,8 @@ jobs:
             # GitHub CLI uploads the complete asset batch with five concurrent workers.
             run_with_retry \
               "GitHub release assets upload" \
-              gh release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
+              draft \
+              write_draft release upload "$tag" "${assets[@]}" --repo "$repo" --clobber
             incomplete_draft_created=false
 
             publish_args=(release edit "$tag" --repo "$repo" --draft=false)
@@ -2530,7 +2869,7 @@ jobs:
             elif [[ "$latest" == true ]]; then
               publish_args+=(--prerelease=false --latest)
             fi
-            run_with_retry "GitHub release publication" gh "${publish_args[@]}"
+            run_with_retry "GitHub release publication" publish gh "${publish_args[@]}"
 
             trap - EXIT
           }
@@ -2569,20 +2908,55 @@ jobs:
           set -euo pipefail
           probe_dir="$(mktemp -d)"
           trap 'rm -rf "$probe_dir"' EXIT
-          for asset in veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64 \
-            "veryfront-${VERSION}.tgz" "veryfront-${VERSION}.npm-provenance.json"; do
+          package_assets=()
+          for asset in public-release-assets/veryfront-*.tgz public-release-assets/veryfront-*.npm-provenance.json \
+            "public-release-assets/veryfront-${VERSION}.release-packages.json"; do
+            package_assets+=("${asset##*/}")
+          done
+          assets=(veryfront-linux-x64 veryfront-linux-arm64 veryfront-proxy-linux-x64 veryfront-proxy-linux-arm64
+            "${package_assets[@]}")
+          for asset in "${assets[@]}"; do
             test -s "public-release-assets/$asset"
-            curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
+          done
+          verify_asset() {
+            local asset="$1" expected actual
+            if ! curl --fail --silent --show-error --location --max-time 1800 --retry 0 \
               --proto '=https' --proto-redir '=https' \
               --output "$probe_dir/$asset" \
-              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"
+              "https://github.com/veryfront/veryfront/releases/download/v${VERSION}/$asset"; then
+              echo "::error::Canonical public release download failed for $asset"
+              return 1
+            fi
             expected="$(sha256sum "public-release-assets/$asset" | cut -d ' ' -f 1)"
             actual="$(sha256sum "$probe_dir/$asset" | cut -d ' ' -f 1)"
             if [ "$actual" != "$expected" ]; then
               echo "::error::Canonical public release bytes differ for $asset"
-              exit 1
+              return 1
+            fi
+          }
+          # Download and compare up to 8 assets at once; every asset's own exit
+          # status is collected, so any failed download or byte mismatch fails.
+          max_parallel=8
+          pids=()
+          failed=0
+          collect() {
+            if ! wait "${pids[$1]}"; then
+              failed=1
+            fi
+          }
+          for index in "${!assets[@]}"; do
+            if ((index >= max_parallel)); then
+              collect "$((index - max_parallel))"
+            fi
+            verify_asset "${assets[$index]}" &
+            pids[index]=$!
+          done
+          for ((index = ${#assets[@]} - max_parallel; index < ${#assets[@]}; index++)); do
+            if ((index >= 0)); then
+              collect "$index"
             fi
           done
+          exit "$failed"
 
       - name: Create source repo release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
@@ -2591,88 +2965,37 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |
+          notes="public-release-assets/veryfront-${VERSION}.md"
+          test -s "$notes"
+          cat "$notes" > source-notes.md
+          printf '\nBinaries available at: https://github.com/veryfront/veryfront/releases/tag/v%s\n' "$VERSION" >> source-notes.md
           gh release create "v${VERSION}" \
             --title "v${VERSION}" \
             --generate-notes \
-            --notes "Binaries available at: https://github.com/veryfront/veryfront/releases/tag/v${VERSION}"
+            --notes-file source-notes.md
 
   registry-validation-rc:
-    name: registry validation (RC)
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' }}
-    needs: [prerelease, version-check, tested-run]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    name: release asset validation (RC)
+    # Installs every first-party package of this RC from its release assets,
+    # as framework pins do, with npm closed to them. Release dispatch waits for
+    # this job, never for npm.
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' && needs.prerelease.result == 'success' && needs.publish-public-release.result == 'success' }}
+    needs: [prerelease, publish-public-release, version-check, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     permissions:
-      # actions: read downloads the tested npm artifact while the core is suspended.
-      actions: read
       contents: read
     timeout-minutes: 65
     steps:
-      - name: Report selected release result
-        env:
-          IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
-          PRERELEASE_RESULT: ${{ needs.prerelease.result }}
-          STABLE_RELEASE_RESULT: skipped
-        run: |
-          if [ "$IS_STABLE" = "true" ]; then
-            selected_result_name="STABLE_RELEASE_RESULT"
-          else
-            selected_result_name="PRERELEASE_RESULT"
-          fi
-          selected_result="${!selected_result_name}"
-          if [ "$selected_result" != "success" ]; then
-            echo "::warning::REGISTRY RELEASE NON-SUCCESS [configuration]: $selected_result_name finished with $selected_result. Registry validation will continue, but downstream release dispatch remains blocked." >&2
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Diagnose failed RC publish
-        if: ${{ needs.prerelease.result != 'success' }}
-        env:
-          RC_VERSION: ${{ needs.prerelease.outputs.version }}
-          GITHUB_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          container_name="veryfront-registry-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker rm -f "$container_name" >/dev/null 2>&1 || true' EXIT INT TERM
-          docker run --rm --init \
-            --name "$container_name" \
-            --user 1000:1000 --read-only --cap-drop ALL \
-            --security-opt no-new-privileges=true --network=bridge \
-            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
-            --workdir /source --env RC_VERSION --env GITHUB_SHA \
-            node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7 \
-            node --experimental-transform-types --input-type=module -e '
-          import { readFileSync } from "node:fs";
-          import { diagnoseRegistryPackages, formatRegistryReleaseFailure, REQUEST_TIMEOUT_MS } from "./scripts/ci/registry-release-integrity.ts";
-          try {
-            const version = process.env.RC_VERSION;
-            if (!version) throw new Error("Exact RC version is required for diagnostics.");
-            const names = ["veryfront"];
-            for (const member of JSON.parse(readFileSync("deno.json", "utf8")).workspace) {
-              if (!member.startsWith("./extensions/")) continue;
-              const manifest = JSON.parse(readFileSync(`${member}/deno.json`, "utf8"));
-              if (manifest.veryfront?.npm?.publish === false) continue;
-              names.push(manifest.name, ...(manifest.veryfront?.npm?.runtimePackages ?? []).map(pkg => pkg.name));
-            }
-            await diagnoseRegistryPackages(names.map(packageName => ({
-              packageName, version, expectedGitHead: process.env.GITHUB_SHA,
-              maxAttempts: 2, retryDelayMs: 120000, requestTimeoutMs: REQUEST_TIMEOUT_MS,
-            })));
-          } catch (error) {
-            console.error(formatRegistryReleaseFailure(error));
-            process.exit(1);
-          }
-          '
-      - name: Download tested npm compatibility artifact for the suspended core
-        if: ${{ needs.prerelease.result == 'success' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
         with:
-          name: npm-compatibility-${{ github.sha }}
-          path: dist/npm-compatibility
-          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
-          github-token: ${{ github.token }}
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
-        if: ${{ needs.prerelease.result == 'success' }}
         timeout-minutes: 5
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
@@ -2702,11 +3025,239 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
+        id: registry-npm-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
       - name: Validate exact registry release
-        if: ${{ needs.prerelease.result == 'success' }}
         env:
           REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+          RC_VERSION: ${{ needs.prerelease.outputs.version }}
+          STABLE_VERSION: ""
+          GITHUB_SHA: ${{ github.sha }}
+          IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
+          RELEASE_ASSET_URL: https://github.com/veryfront/veryfront/releases/download/v${{ needs.prerelease.outputs.version }}
+        run: |
+          set -euo pipefail
+          container_name="veryfront-registry-validation-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f "$container_name" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --name "$container_name" \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=bridge \
+            --volume /registry \
+            "${npm_cache_args[@]}" \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --env RC_VERSION \
+            --env STABLE_VERSION \
+            --env GITHUB_SHA \
+            --env IS_STABLE \
+            --env NPM_CORE_PUBLISH_SUSPENDED \
+            --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
+            --env HOME=/registry/home \
+            --env DENO_DIR=/registry/deno-cache \
+            --env TMPDIR=/registry/tmp \
+            --env npm_config_cache=/registry/npm-cache \
+            --env GITHUB_ACTIONS \
+            --env RUNNER_OS \
+            --env CI=true \
+            "$REGISTRY_IMAGE" \
+            bash -euo pipefail -c 'mkdir -p /registry/home /registry/deno-cache /registry/tmp /registry/npm-cache /registry/workspace
+          tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
+          cd /registry/workspace
+          bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
+      - name: Save third-party npm cache
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
+
+  npm-registry-validation-rc:
+    name: registry validation (npm RC)
+    # Validates what npm users install. Release dispatch does not wait for it:
+    # framework pins install from the release assets, validated above.
+    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && needs.version-check.result == 'success' && needs.version-check.outputs.is_stable == 'false' }}
+    needs: [prerelease, npm-rc-publication, version-check, tested-run]
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
+    permissions:
+      # actions: read downloads the tested npm artifact while the core is suspended.
+      actions: read
+      contents: read
+    timeout-minutes: 65
+    steps:
+      - name: Report npm publication state
+        env:
+          NPM_RESULT: ${{ needs.npm-rc-publication.result }}
+          NPM_STATE: ${{ needs.npm-rc-publication.outputs.npm_state }}
+        run: |
+          if [ "$NPM_RESULT" != "success" ]; then
+            echo "::warning::npm RC publication finished with $NPM_RESULT; npm registry validation is skipped. The release and its pins use the release assets." >&2
+          elif [ "$NPM_STATE" = "superseded" ]; then
+            echo "::notice::A newer RC publishes to npm instead of this one; npm registry validation is skipped."
+          elif [ "$NPM_STATE" != "published" ]; then
+            echo "::warning::npm does not show this RC yet ($NPM_STATE); npm registry validation is skipped. The release and its pins use the release assets." >&2
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Diagnose failed RC publish
+        if: ${{ needs.npm-rc-publication.result == 'failure' }}
+        env:
+          RC_VERSION: ${{ needs.prerelease.outputs.version }}
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          container_name="veryfront-registry-diagnostic-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$container_name" >/dev/null 2>&1 || true' EXIT INT TERM
+          # This failure-only path runs before Buildx. Match its mirror-first
+          # behavior without rerunning the diagnostic or ignoring pull refusals.
+          image=mirror.gcr.io/library/node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7
+          if ! pull_log="$(docker pull "$image" 2>&1)"; then
+            case "$pull_log" in
+              *"manifest unknown"*|*": not found")
+                echo "::warning::Node manifest missing from mirror.gcr.io. Using the original pinned image."
+                image="${image#mirror.gcr.io/library/}" ;;
+              *) echo "$pull_log" >&2; exit 1 ;;
+            esac
+          fi
+          docker run --rm --init \
+            --name "$container_name" \
+            --user 1000:1000 --read-only --cap-drop ALL \
+            --security-opt no-new-privileges=true --network=bridge \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --workdir /source --env RC_VERSION --env GITHUB_SHA \
+            "$image" \
+            node --experimental-transform-types --input-type=module -e '
+          import { readFileSync } from "node:fs";
+          import { diagnoseRegistryPackages, formatRegistryReleaseFailure, REQUEST_TIMEOUT_MS } from "./scripts/ci/registry-release-integrity.ts";
+          try {
+            const version = process.env.RC_VERSION;
+            if (!version) throw new Error("Exact RC version is required for diagnostics.");
+            const names = ["veryfront"];
+            for (const member of JSON.parse(readFileSync("deno.json", "utf8")).workspace) {
+              if (!member.startsWith("./extensions/")) continue;
+              const manifest = JSON.parse(readFileSync(`${member}/deno.json`, "utf8"));
+              if (manifest.veryfront?.npm?.publish === false) continue;
+              names.push(manifest.name, ...(manifest.veryfront?.npm?.runtimePackages ?? []).map(pkg => pkg.name));
+            }
+            await diagnoseRegistryPackages(names.map(packageName => ({
+              packageName, version, expectedGitHead: process.env.GITHUB_SHA,
+              maxAttempts: 2, retryDelayMs: 120000, requestTimeoutMs: REQUEST_TIMEOUT_MS,
+            })));
+          } catch (error) {
+            console.error(formatRegistryReleaseFailure(error));
+            process.exit(1);
+          }
+          '
+      - name: Download tested npm compatibility artifact for the suspended core
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && needs.prerelease.outputs.npm_core_suspended == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-compatibility-${{ github.sha }}
+          path: dist/npm-compatibility
+          run-id: ${{ needs.tested-run.outputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Build registry validation image
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        timeout-minutes: 5
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          build_context="$(mktemp -d)"
+          cleanup() {
+            rm -rf "$build_context"
+          }
+          trap cleanup EXIT INT TERM
+          awk '/^    - name: Install pinned Deno$/ { found=1; next }
+               found && /^      run: \|$/ { body=1; next }
+               body && /^        / { sub(/^        /, ""); print; next }
+               body && /^$/ { print; next }
+               body { exit }' .github/actions/setup-deno/action.yml > "$build_context/install-deno.sh"
+          test -s "$build_context/install-deno.sh"
+          cat > "$build_context/Dockerfile" <<'DOCKERFILE'
+          FROM node:24-bookworm-slim@sha256:5cbc7caba8c2c0f0bca675d1b61b9f2857e1cf1853c6164ee9dd409501a936e7
+          RUN apt-get update \
+            && apt-get install -y --no-install-recommends ca-certificates curl jq unzip \
+            && rm -rf /var/lib/apt/lists/*
+          COPY install-deno.sh /tmp/install-deno.sh
+          RUN RUNNER_TEMP=/tmp GITHUB_PATH=/tmp/deno-path bash /tmp/install-deno.sh \
+            && cp /tmp/deno-2.9.7-x86_64-unknown-linux-gnu/deno /usr/local/bin/deno \
+            && /usr/local/bin/deno --version \
+            && rm -rf /tmp/deno-2.9.7-x86_64-unknown-linux-gnu /tmp/install-deno.sh /tmp/deno-path
+          RUN mkdir /registry && chown 1000:1000 /registry
+          WORKDIR /registry
+          DOCKERFILE
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+      - name: Restore third-party npm cache
+        # Third-party registry tarballs only: main prunes the cache before
+        # saving it, and npm checks every tarball against a packument it
+        # fetches fresh. Both RC validators share the key; the first to
+        # save wins. An exact key, so each deno.lock starts from one run.
+        id: registry-npm-cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: registry-npm-v1-${{ runner.os }}-${{ hashFiles('deno.lock') }}
+      - name: Validate exact registry release
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
           RC_VERSION: ${{ needs.prerelease.outputs.version }}
           STABLE_VERSION: ""
           GITHUB_SHA: ${{ github.sha }}
@@ -2720,6 +3271,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -2729,6 +3287,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -2737,6 +3296,7 @@ jobs:
             --env IS_STABLE \
             --env NPM_CORE_PUBLISH_SUSPENDED \
             --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -2749,6 +3309,33 @@ jobs:
           tar -C /source --exclude=.git --exclude=node_modules --no-same-owner -cf - . | tar -C /registry/workspace --no-same-owner -xf -
           cd /registry/workspace
           bash scripts/ci/registry-release-smoke.sh'
+      - name: Prune npm cache to third-party tarballs
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        env:
+          REGISTRY_IMAGE: veryfront-registry-validation:${{ github.run_id }}-${{ github.run_attempt }}
+          REGISTRY_NPM_CACHE: ${{ runner.temp }}/registry-npm-cache
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            --platform linux/amd64 \
+            --user 1000:1000 \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges=true \
+            --network=none \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
+            --mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/npm-cache" \
+            --env DENO_DIR=/tmp/deno \
+            "$REGISTRY_IMAGE" \
+            deno run --no-config --no-lock --allow-read=/npm-cache --allow-write=/npm-cache \
+            /source/scripts/ci/prune-npm-cache.ts /npm-cache
+      - name: Save third-party npm cache
+        if: ${{ needs.npm-rc-publication.outputs.npm_state == 'published' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.registry-npm-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/registry-npm-cache
+          key: ${{ steps.registry-npm-cache.outputs.cache-primary-key }}
 
   quality-gate-registry:
     # Serialize dispatches; the current RC tag check rejects superseded releases.
@@ -2766,7 +3353,7 @@ jobs:
       publish-public-release,
       version-check,
     ]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     # Request release approval only when the selected publication succeeded and dispatch can
     # follow; a failed, skipped or cancelled publisher reaches its warning and registry
     # validation without waiting for approval. The dispatch steps require the same results.
@@ -2821,6 +3408,13 @@ jobs:
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         with:
           persist-credentials: false
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+        if: ${{ needs.version-check.outputs.is_stable == 'true' }}
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - name: Build registry validation image
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         timeout-minutes: 5
@@ -2852,7 +3446,7 @@ jobs:
           RUN mkdir /registry && chown 1000:1000 /registry
           WORKDIR /registry
           DOCKERFILE
-          docker build --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
+          docker buildx build --load --platform linux/amd64 --tag "$REGISTRY_IMAGE" "$build_context"
       - name: Validate exact registry release
         if: ${{ needs.version-check.outputs.is_stable == 'true' }}
         env:
@@ -2872,6 +3466,13 @@ jobs:
             docker rm -f "$container_name" >/dev/null 2>&1 || true
           }
           trap cleanup EXIT INT TERM
+          npm_cache_args=()
+          if [ -n "${REGISTRY_NPM_CACHE:-}" ]; then
+            # The container user (1000) is not the runner user.
+            mkdir -p "$REGISTRY_NPM_CACHE"
+            chmod -R a+rwX "$REGISTRY_NPM_CACHE"
+            npm_cache_args=(--mount "type=bind,source=${REGISTRY_NPM_CACHE},target=/registry/npm-cache")
+          fi
           docker run --rm --init \
             --platform linux/amd64 \
             --name "$container_name" \
@@ -2881,6 +3482,7 @@ jobs:
             --security-opt no-new-privileges=true \
             --network=bridge \
             --volume /registry \
+            "${npm_cache_args[@]}" \
             --tmpfs /tmp:rw,nosuid,nodev,size=64m \
             --mount "type=bind,source=${GITHUB_WORKSPACE},target=/source,readonly" \
             --env RC_VERSION \
@@ -2889,6 +3491,7 @@ jobs:
             --env IS_STABLE \
             --env NPM_CORE_PUBLISH_SUSPENDED \
             --env NPM_PACK_DIR \
+            --env RELEASE_ASSET_URL \
             --env HOME=/registry/home \
             --env DENO_DIR=/registry/deno-cache \
             --env TMPDIR=/registry/tmp \
@@ -2932,22 +3535,31 @@ jobs:
         env:
           IS_STABLE: ${{ needs.version-check.outputs.is_stable }}
           VERSION: ${{ steps.version.outputs.version }}
-          # While npm refuses the core, the auth extension's rc tag moves under
-          # the same serialized publication and identifies superseded releases.
-          RC_TAG_PACKAGE: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' && '@veryfront%2Fext-auth-jwt' || 'veryfront' }}
+          # Reads the public releases only.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$IS_STABLE" = true ]; then
             dispatch=true
           else
+            # The newest published RC release identifies superseded releases.
+            # It moves with the release assets, so npm never holds dispatch.
             # This App-key runner executes only fixed workflow logic. Keep the
             # comparator in parity with the publisher through the workflow test.
-            tags="$(curl --fail --silent --show-error --max-time 60 --retry 0 \
-              --header 'Cache-Control: no-cache' \
-              "https://registry.npmjs.org/-/package/${RC_TAG_PACKAGE}/dist-tags")"
-            current_rc="$(printf '%s\n' "$tags" | jq -er '
-              if type == "object" and (.rc | type == "string" and length > 0)
-              then .rc else error("Published RC tag is missing or invalid") end
+            releases="$(gh api 'repos/veryfront/veryfront/releases?per_page=100')"
+            current_rc="$(printf '%s\n' "$releases" | jq -er '
+              def rc_key:
+                capture("^(?<major>0|[1-9][0-9]*)\\.(?<minor>0|[1-9][0-9]*)\\.(?<patch>0|[1-9][0-9]*)-(?<pre>[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)$") as $version
+                | ([$version.major, $version.minor, $version.patch] | map([length, .]))
+                  + [($version.pre | split(".") | map(
+                      if test("^[0-9]+$") then
+                        if test("^(0|[1-9][0-9]*)$") then [0, length, .]
+                        else error("Numeric prerelease identifiers cannot have leading zeroes") end
+                      else [1, .] end
+                    ))];
+              [.[] | select(.draft == false and .prerelease == true) | .tag_name | ltrimstr("v")]
+              | map(. as $tag | if ([rc_key] | length) == 1 then $tag else error("Invalid RC release tag \($tag)") end)
+              | if length > 0 then max_by(rc_key) else error("No published RC release") end
             ')"
             dispatch="$(jq -ner --arg candidate "$VERSION" --arg current "${current_rc}" --arg mode dispatch '
               # Compare integer components by digit count then digits, without losing
@@ -2984,14 +3596,11 @@ jobs:
         id: payload
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: |
-          # Receivers take the core from the GitHub release when npm lacks it.
-          if [ "$NPM_CORE_PUBLISH_SUSPENDED" = true ]; then
-            payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
-          else
-            payload=$(jq -cn --arg version "$VERSION" '{version: $version}')
-          fi
+          # Receivers always take the core from the GitHub release: dispatch
+          # waits for the release assets to validate, but npm may still be
+          # holding the version.
+          payload=$(jq -cn --arg version "$VERSION" '{version: $version, npm_core_available: false}')
           echo "payload=$payload" >> "$GITHUB_OUTPUT"
 
       - name: Create release GitHub App token
@@ -3049,7 +3658,7 @@ jobs:
     name: Publish current release record
     needs: [quality-gate-registry, prerelease]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -3065,10 +3674,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.quality-gate-registry.outputs.current_release }}
           RELEASE_BASE: https://github.com/veryfront/veryfront/releases/download
-          NPM_REGISTRY: https://registry.npmjs.org/veryfront
           RECORD_TAG: current-release
-          # While npm refuses the core, the release carries its tarball and provenance.
-          NPM_CORE_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: |
           set -euo pipefail
           semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
@@ -3086,36 +3692,23 @@ jobs:
           sha512() {
             echo "sha512-$(openssl dgst -sha512 -binary "$1" | openssl base64 -A)"
           }
-          if [ "$NPM_CORE_SUSPENDED" = true ]; then
-            tarball_url="${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.tgz"
-            fetch "${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.npm-provenance.json" "$work/provenance.json"
-            fetch "$tarball_url" "$work/package.tgz"
-            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
-              if type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
-                and .schema_version == 1
-                and (.package | type == "object" and keys == ["integrity", "name", "version"])
-                and .package.name == "veryfront" and .package.version == $version
-                and .package.integrity == $integrity
-                and .repository == "https://github.com/veryfront/veryfront-code"
-                and (.git_head | type == "string" and test("^[0-9a-f]{40}$"))
-              then {schema_version: 1, version: $version, tarball_url: $url,
-                    integrity: $integrity, source_sha: .git_head}
-              else error("Release provenance does not match its published tarball") end
-            ' "$work/provenance.json" > "$work/record.json"
-          else
-            tarball_url="${NPM_REGISTRY}/-/veryfront-${VERSION}.tgz"
-            fetch "${NPM_REGISTRY}/${VERSION}" "$work/metadata.json"
-            fetch "$tarball_url" "$work/package.tgz"
-            jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
-              if type == "object" and .name == "veryfront" and .version == $version
-                and .repository.url == "git+https://github.com/veryfront/veryfront-code.git"
-                and .dist.integrity == $integrity and .dist.tarball == $url
-                and (.gitHead | type == "string" and test("^[0-9a-f]{40}$"))
-              then {schema_version: 1, version: $version, tarball_url: $url,
-                    integrity: $integrity, source_sha: .gitHead}
-              else error("npm metadata does not match its published tarball") end
-            ' "$work/metadata.json" > "$work/record.json"
-          fi
+          # Every release carries the core tarball and its provenance: the record
+          # never waits for npm.
+          tarball_url="${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.tgz"
+          fetch "${RELEASE_BASE}/v${VERSION}/veryfront-${VERSION}.npm-provenance.json" "$work/provenance.json"
+          fetch "$tarball_url" "$work/package.tgz"
+          jq -ce --arg version "$VERSION" --arg integrity "$(sha512 "$work/package.tgz")" --arg url "$tarball_url" '
+            if type == "object" and (keys == ["git_head", "package", "repository", "schema_version"])
+              and .schema_version == 1
+              and (.package | type == "object" and keys == ["integrity", "name", "version"])
+              and .package.name == "veryfront" and .package.version == $version
+              and .package.integrity == $integrity
+              and .repository == "https://github.com/veryfront/veryfront-code"
+              and (.git_head | type == "string" and test("^[0-9a-f]{40}$"))
+            then {schema_version: 1, version: $version, tarball_url: $url,
+                  integrity: $integrity, source_sha: .git_head}
+            else error("Release provenance does not match its published tarball") end
+          ' "$work/provenance.json" > "$work/record.json"
 
           if gh release view "$RECORD_TAG" --json body --jq .body > "$work/current.json" 2> "$work/view.err"; then
             exists=true
@@ -3196,7 +3789,7 @@ jobs:
     name: Dispatch framework pin (${{ matrix.repository }})
     needs: [quality-gate-registry, publish-current-release]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quality-gate-registry.result == 'success' && needs.quality-gate-registry.outputs.current_release != '' && needs.publish-current-release.result == 'success' && needs.publish-current-release.outputs.stored_version != '' && needs.publish-current-release.outputs.stored_version == needs.quality-gate-registry.outputs.current_release }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     timeout-minutes: 10
     # Reads the record only; the dispatch itself uses the release App token.
@@ -3261,7 +3854,7 @@ jobs:
   component-contracts:
     if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     name: Component publication contracts
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -3274,17 +3867,27 @@ jobs:
 
   publish-platform-component:
     name: Publish platform component
-    needs: [component-contracts, quality-gate-release, merged-coverage-gate, quality-gate-registry, version-check, prerelease, release]
+    # The witness reads the core from the release assets, never from npm, so
+    # it does not wait for npm publication.
+    needs: [
+      component-contracts,
+      quality-gate-release,
+      merged-coverage-gate,
+      quality-gate-registry,
+      version-check,
+      prerelease,
+      release,
+    ]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.ref == 'refs/heads/main' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          inputs.maintenance_release_number == '' &&
-          needs.component-contracts.result == 'success' &&
-          needs.quality-gate-release.result == 'success' && needs.merged-coverage-gate.result == 'success' &&
-          needs.version-check.result == 'success' &&
-          ((needs.version-check.outputs.is_stable == 'true' &&
-            needs.version-check.outputs.stable_release_requested == 'false') ||
-           needs.quality-gate-registry.result == 'success') }}
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      inputs.maintenance_release_number == '' &&
+      needs.component-contracts.result == 'success' &&
+      needs.quality-gate-release.result == 'success' && needs.merged-coverage-gate.result == 'success' &&
+      needs.version-check.result == 'success' &&
+      ((needs.version-check.outputs.is_stable == 'true' &&
+      needs.version-check.outputs.stable_release_requested == 'false') ||
+      needs.quality-gate-registry.result == 'success') }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -3306,12 +3909,10 @@ jobs:
           esac
           test -n "$version"
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
-      - name: Witness immutable npm and compiled release materials
+      - name: Witness immutable package and compiled release materials
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
-          # While npm refuses the core package, it is witnessed from the release.
-          NPM_CORE_PUBLISH_SUSPENDED: ${{ needs.prerelease.outputs.npm_core_suspended == 'true' }}
         run: python3 -I scripts/ci/publish-component.py "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -3323,7 +3924,7 @@ jobs:
   update-homebrew:
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.publish-public-release.result == 'success' && needs.version-check.result == 'success' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     needs: [release, publish-public-release, version-check]
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.ubuntu26 == true && 'ubuntu-26.04' || 'ubuntu-24.04' }}
     environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

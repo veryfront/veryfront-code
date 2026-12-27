@@ -6,7 +6,11 @@ import { snapshotOwnDataRecords } from "#veryfront/security/own-data-record.ts";
 import type { InferSchema, Schema } from "#veryfront/extensions/schema/index.ts";
 import { defineSchema, type JsonValue } from "#veryfront/schemas/index.ts";
 import { defineError, snapshotVeryfrontError, VeryfrontError } from "#veryfront/errors/types.ts";
-import { getRuntimeAgentMarkdownDefinitionSchema } from "#veryfront/agent/runtime/agent-definition.ts";
+import {
+  getRuntimeAgentMarkdownDefinitionSchema,
+  getRuntimeAgentMcpToolApprovalPolicySchema,
+  getRuntimeAgentMcpToolApprovalSchema,
+} from "#veryfront/agent/runtime/agent-definition.ts";
 import { executorAgentJson } from "./executor-agent-schema.ts";
 import { hasControlCharacters, isWellFormedUtf16 } from "#veryfront/skill/string-safety.ts";
 
@@ -108,7 +112,8 @@ export const getExecutorAgentDefinitionSchema = defineSchema((v) => {
           toolPolicy: v.object({
             allow: ids().optional(),
             deny: ids().optional(),
-            approval: v.literal("never").optional(),
+            approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+            approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
           }).strict().optional(),
         }).strict(),
         v.object({
@@ -118,7 +123,8 @@ export const getExecutorAgentDefinitionSchema = defineSchema((v) => {
           toolPolicy: v.object({
             allow: ids().optional(),
             deny: ids().optional(),
-            approval: v.literal("never").optional(),
+            approval: getRuntimeAgentMcpToolApprovalSchema().optional(),
+            approvalPolicy: getRuntimeAgentMcpToolApprovalPolicySchema().optional(),
           }).strict().optional(),
         }).strict(),
       ]),

@@ -22,6 +22,7 @@ import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./t
 
 function toolDefinition(input: {
   name: string;
+  properties?: ToolDefinition["parameters"]["properties"];
   required?: string[];
   title?: string;
   annotations?: ToolAnnotations;
@@ -33,7 +34,7 @@ function toolDefinition(input: {
     description: input.name,
     parameters: {
       type: "object",
-      properties: {},
+      properties: input.properties ?? {},
       ...(input.required ? { required: input.required } : {}),
     },
     ...(input.title !== undefined ? { title: input.title } : {}),
@@ -61,11 +62,18 @@ describe("private remote source listing", () => {
   });
 });
 
+// MCP discovery leaves project_reference optional for project-scoped connections.
+const getProject = toolDefinition({
+  name: "get_project",
+  properties: { project_reference: { type: "string" } },
+});
+
 it("filterProjectScopedRemoteToolDefinitions hides project-bound tools when no active project exists", () => {
   const tools = [
     toolDefinition({ name: "list_projects" }),
     toolDefinition({ name: "list_files", required: ["project_reference"] }),
-    toolDefinition({ name: "get_project", required: ["project_id"] }),
+    getProject,
+    toolDefinition({ name: "legacy_tool", required: ["project_id"] }),
   ];
 
   assertEquals(
@@ -78,11 +86,23 @@ it("filterProjectScopedRemoteToolDefinitions preserves project-bound tools when 
   const tools = [
     toolDefinition({ name: "list_projects" }),
     toolDefinition({ name: "list_files", required: ["project_reference"] }),
+    getProject,
   ];
 
   assertEquals(
     filterProjectScopedRemoteToolDefinitions(tools, "project-1").map((tool) => tool.name),
-    ["list_projects", "list_files"],
+    ["list_projects", "list_files", "get_project"],
+  );
+});
+
+it("hydrateProjectScopedRemoteToolInput fills the active project for get_project", () => {
+  assertEquals(
+    hydrateProjectScopedRemoteToolInput({
+      toolDefinition: getProject,
+      activeProjectId: "project-1",
+      toolInput: {},
+    }),
+    { project_reference: "project-1" },
   );
 });
 
@@ -120,8 +140,12 @@ it("filterProjectScopedRemoteToolDefinitions hides optional project_reference to
 
 it("filterProjectScopedRemoteToolDefinitions allows configured navigation tools without an active project", () => {
   const tools = [
-    toolDefinition({ name: "open_project", required: ["project_id"] }),
-    toolDefinition({ name: "delete_project", required: ["project_id"] }),
+    toolDefinition({ name: "open_project", required: ["project_reference"] }),
+    toolDefinition({
+      name: "delete_project",
+      properties: { project_reference: { type: "string" }, confirm: { type: "boolean" } },
+      required: ["confirm"],
+    }),
   ];
 
   assertEquals(
@@ -323,6 +347,11 @@ it("createProjectScopedRemoteToolCatalog filters, revalidates, and hydrates proj
   });
 
   assertEquals(prepared.activeProjectId, "project-1");
+  assertEquals(prepared.toolDefinitions.map(({ name }) => name), [
+    "list_projects",
+    "list_files",
+    "delete_file",
+  ]);
   assertEquals(prepared.toolInput, {
     pattern: "src",
     project_reference: "project-1",
@@ -393,6 +422,7 @@ it("createProjectScopedRemoteToolCatalog detaches and validates advertised MCP m
     }),
   );
   const first = await catalog.listTools();
+  assertEquals(Object.hasOwn(first[0]!, "registeredMcpServer"), false);
   (first[0]?.annotations as Record<string, unknown>).readOnlyHint = false;
   const second = await catalog.listTools();
   assertEquals(
@@ -400,6 +430,19 @@ it("createProjectScopedRemoteToolCatalog detaches and validates advertised MCP m
     { readOnlyHint: true },
     "mutating returned annotations does not affect a later listing",
   );
+
+  const registration = { id: "44444444-4444-4444-8444-444444444444", approvalRequired: true };
+  const registered = createCatalog({
+    ...toolDefinition({ name: "tracker__close_issue" }),
+    registeredMcpServer: registration,
+  });
+  const [listed] = await registered.listTools();
+  assertEquals(listed?.registeredMcpServer, registration);
+  listed!.registeredMcpServer!.approvalRequired = false;
+  assertEquals((await registered.listTools())[0]?.registeredMcpServer?.approvalRequired, true);
+
+  registration.id = "";
+  await assertRejects(() => registered.listTools(), TypeError, "Invalid registered MCP server");
 
   await assertRejects(
     () => createCatalog(toolDefinition({ name: "list_agents", title: "" })).listTools(),
@@ -563,6 +606,47 @@ it("createProjectScopedRemoteToolCatalog rejects missing required remote tool in
       }),
     'Tool "outlook__search_emails" requires input: $search',
   );
+});
+
+it("rejects a missing definition in a project catalog", async () => {
+  const definitions = [toolDefinition({ name: "search" })];
+  definitions.length = 2;
+  const catalog = createProjectScopedRemoteToolCatalog({
+    source: {
+      id: "synthetic",
+      listTools: async () => definitions,
+      executeTool: async () => ({}),
+    },
+    defaultProjectId: "project-one",
+  });
+  await assertRejects(() => catalog.listTools(), TypeError, "malformed tool definition");
+});
+
+it("normalizes the advertised entries once without calling a source-provided map", async () => {
+  let nameReads = 0;
+  const definition = toolDefinition({ name: "search" });
+  Object.defineProperty(definition, "name", {
+    get() {
+      nameReads++;
+      return "search";
+    },
+  });
+  const definitions = [definition];
+  Object.defineProperty(definitions, "map", {
+    value: () => {
+      throw new Error("source array method invoked");
+    },
+  });
+  const catalog = createProjectScopedRemoteToolCatalog({
+    source: {
+      id: "synthetic",
+      listTools: async () => definitions,
+      executeTool: async () => ({}),
+    },
+    defaultProjectId: "project-one",
+  });
+  assertEquals(await catalog.listTools(), [toolDefinition({ name: "search" })]);
+  assertEquals(nameReads, 1);
 });
 
 it("createProjectScopedRemoteToolCatalog rejects duplicate advertised names", async () => {

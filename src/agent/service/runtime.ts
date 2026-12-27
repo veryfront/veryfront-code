@@ -319,6 +319,10 @@ export function createAgentServiceRuntime<
       bootstrapSkill: agentConfig.bootstrapSkill,
       toolResultContext: agentConfig.toolResultContext,
       knowledge: agentConfig.knowledge,
+      knowledgeSearchFirst: agentConfig.knowledgeSearchFirst,
+      ...(agentConfig.actsForPeople === undefined
+        ? {}
+        : { actsForPeople: agentConfig.actsForPeople as AgentConfig["actsForPeople"] }),
     }),
     server: {
       port: config.PORT,

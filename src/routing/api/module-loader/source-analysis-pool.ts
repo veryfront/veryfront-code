@@ -24,6 +24,9 @@ import { unrefTimer } from "#veryfront/platform/compat/process/lifecycle.ts";
 import type { SourceAnalyzer } from "./http-validator.ts";
 import {
   analyzeSourceCapabilities,
+  type ImportMetaLocator,
+  type ImportMetaSites,
+  locateImportMetaSites,
   type SourceCapabilityAnalysis,
   type SourceParseOptions,
 } from "./source-capability-analyzer.ts";
@@ -34,15 +37,20 @@ export interface SourceAnalysisWorkerRequest {
   readonly id: number;
   readonly source: string;
   readonly commonJS?: boolean;
+  /** Absent runs the capability analysis. */
+  readonly task?: "import-meta";
 }
 
 export type SourceAnalysisWorkerResponse =
   | { readonly id: number; readonly ok: true; readonly analysis: SourceCapabilityAnalysis | null }
+  | { readonly id: number; readonly ok: true; readonly importMeta: ImportMetaSites | null }
   | { readonly id: number; readonly ok: false; readonly error: string };
 
 /** One analysis worker. It serves one request at a time. */
 export interface AnalysisWorker {
   analyze(source: string, options: SourceParseOptions): Promise<SourceCapabilityAnalysis | null>;
+  /** Parse a module and list its `import.meta` reads. */
+  locateImportMeta(source: string): Promise<ImportMetaSites | null>;
   terminate(): void;
 }
 
@@ -69,8 +77,20 @@ export const DEFAULT_PROJECT_BUILD_LIMITS: ProjectBuildLimits = Object.freeze({
 
 /** What a build receives: its analyzer and its budget signal. */
 export interface ProjectBuild {
+  /** Carries the build's `import.meta` locator as `locateImportMeta`. */
   readonly analyze: SourceAnalyzer;
   readonly signal: AbortSignal;
+}
+
+let projectBuildLimitRefusals = 0;
+
+/**
+ * How many builds this process has refused or stopped for lack of capacity.
+ * Two readings that differ mean one happened in between, which a caller can
+ * tell even when a bundler rewrapped the error on its way out.
+ */
+export function projectBuildLimitRefusalCount(): number {
+  return projectBuildLimitRefusals;
 }
 
 /** A build refused or stopped by its project's limits. Maps to a 503. */
@@ -85,6 +105,7 @@ export class ProjectBuildLimitError extends VeryfrontError {
       detail,
     });
     this.name = "ProjectBuildLimitError";
+    projectBuildLimitRefusals += 1;
   }
 }
 
@@ -113,7 +134,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
   let pending:
     | {
       id: number;
-      resolve: (value: SourceCapabilityAnalysis | null) => void;
+      resolve: (response: SourceAnalysisWorkerResponse & { ok: true }) => void;
       reject: (error: Error) => void;
     }
     | undefined;
@@ -127,7 +148,7 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
     if (pending?.id === undefined || response?.id !== pending.id) return;
     const current = pending;
     pending = undefined;
-    if (response.ok) current.resolve(response.analysis);
+    if (response.ok) current.resolve(response);
     else current.reject(new SourceAnalysisWorkerError(response.error));
   });
   worker.addEventListener("error", (event) => {
@@ -136,17 +157,30 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
   });
   worker.addEventListener("messageerror", () => fail("unreadable worker response"));
 
+  const send = (
+    request: Omit<SourceAnalysisWorkerRequest, "id">,
+  ): Promise<SourceAnalysisWorkerResponse & { ok: true }> => {
+    if (pending) return Promise.reject(new SourceAnalysisWorkerError("worker busy"));
+    return new Promise((resolve, reject) => {
+      const id = ++nextId;
+      pending = { id, resolve, reject };
+      worker.postMessage({ ...request, id });
+    });
+  };
+
   return {
-    analyze(source, options) {
-      if (pending) return Promise.reject(new SourceAnalysisWorkerError("worker busy"));
-      return new Promise((resolve, reject) => {
-        const id = ++nextId;
-        pending = { id, resolve, reject };
-        const request: SourceAnalysisWorkerRequest = options.commonJS === undefined
-          ? { id, source }
-          : { id, source, commonJS: options.commonJS };
-        worker.postMessage(request);
-      });
+    async analyze(source, options) {
+      const response = await send(
+        options.commonJS === undefined ? { source } : { source, commonJS: options.commonJS },
+      );
+      // A reply to the other task is not an analysis: refuse it.
+      if (!("analysis" in response)) throw new SourceAnalysisWorkerError("unexpected reply");
+      return response.analysis;
+    },
+    async locateImportMeta(source) {
+      const response = await send({ source, task: "import-meta" });
+      if (!("importMeta" in response)) throw new SourceAnalysisWorkerError("unexpected reply");
+      return response.importMeta;
     },
     terminate() {
       fail("worker terminated");
@@ -157,10 +191,12 @@ export function createDenoAnalysisWorker(): AnalysisWorker {
 
 interface AnalysisJob {
   readonly projectKey: string;
-  readonly source: string;
-  readonly options: SourceParseOptions;
+  /** The work, on a pool worker. */
+  readonly onWorker: (worker: AnalysisWorker) => Promise<unknown>;
+  /** The same work on the calling thread, for a runtime without workers. */
+  readonly inProcess: () => Promise<unknown>;
   readonly signal: AbortSignal;
-  readonly resolve: (value: SourceCapabilityAnalysis | null) => void;
+  readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
   readonly cancelQueued: () => void;
 }
@@ -233,8 +269,7 @@ export class ProjectBuildLimiter {
       // rejection, so every failure path releases the slot below.
       const work = Promise.resolve().then(() =>
         build({
-          analyze: (source, options) =>
-            this.analyze(projectKey, source, options, controller.signal),
+          analyze: this.analyzerFor(projectKey, controller.signal),
           signal: controller.signal,
         })
       );
@@ -301,24 +336,69 @@ export class ProjectBuildLimiter {
     if (state.active === 0) this.projects.delete(projectKey);
   }
 
-  private analyze(
+  /**
+   * An `import.meta` locator for work that is not one project's build, such
+   * as building a dependency every project shares. `key` takes a project's
+   * place in the worker share, and `budgetMs` bounds each parse.
+   */
+  sharedImportMetaLocator(key: string, budgetMs = this.limits.buildBudgetMs): ImportMetaLocator {
+    return async (source) => {
+      const controller = new AbortController();
+      const budget = setTimeout(() => {
+        controller.abort(
+          new ProjectBuildLimitError(`Source analysis exceeded its ${budgetMs} ms budget`),
+        );
+      }, budgetMs);
+      try {
+        return await this.locateImportMeta(key, controller.signal, source);
+      } finally {
+        clearTimeout(budget);
+      }
+    };
+  }
+
+  private locateImportMeta(
     projectKey: string,
-    source: string,
-    options: SourceParseOptions,
     signal: AbortSignal,
-  ): Promise<SourceCapabilityAnalysis | null> {
+    source: string,
+  ): Promise<ImportMetaSites | null> {
+    return this.submit(
+      projectKey,
+      signal,
+      (worker) => worker.locateImportMeta(source),
+      () => locateImportMetaSites(source),
+    );
+  }
+
+  private analyzerFor(projectKey: string, signal: AbortSignal): SourceAnalyzer {
+    const locateImportMeta: ImportMetaLocator = (source) =>
+      this.locateImportMeta(projectKey, signal, source);
+    const analyze: SourceAnalyzer = (source, options) =>
+      this.submit(
+        projectKey,
+        signal,
+        (worker) => worker.analyze(source, options),
+        () => analyzeSourceCapabilities(source, options),
+      );
+    return Object.assign(analyze, { locateImportMeta });
+  }
+
+  private submit<T>(
+    projectKey: string,
+    signal: AbortSignal,
+    onWorker: (worker: AnalysisWorker) => Promise<T>,
+    inProcess: () => Promise<T>,
+  ): Promise<T> {
     if (signal.aborted) return Promise.reject(signal.reason);
-    if (!this.createWorker || this.workerUnavailable) {
-      return analyzeSourceCapabilities(source, options);
-    }
+    if (!this.createWorker || this.workerUnavailable) return inProcess();
     if (this.closed) return Promise.reject(new SourceAnalysisWorkerError("pool closed"));
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const job: AnalysisJob = {
         projectKey,
-        source,
-        options,
+        onWorker,
+        inProcess,
         signal,
-        resolve,
+        resolve: resolve as (value: unknown) => void,
         reject,
         cancelQueued: () => {
           const queue = this.jobs.get(projectKey);
@@ -385,7 +465,7 @@ export class ProjectBuildLimiter {
           reason: error instanceof Error ? error.name : typeof error,
         });
       }
-      analyzeSourceCapabilities(job.source, job.options).then(job.resolve, job.reject);
+      job.inProcess().then(job.resolve, job.reject);
       return;
     }
     const { projectKey } = job;
@@ -413,11 +493,11 @@ export class ProjectBuildLimiter {
     };
     job.signal.addEventListener("abort", onAbort, { once: true });
 
-    worker.analyze(job.source, job.options).then(
-      (analysis) => {
+    job.onWorker(worker).then(
+      (result) => {
         if (settled) return;
         finish(true);
-        job.resolve(analysis);
+        job.resolve(result);
       },
       (error: unknown) => {
         if (settled) return;

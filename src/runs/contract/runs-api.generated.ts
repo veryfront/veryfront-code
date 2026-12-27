@@ -214,7 +214,7 @@ export interface paths {
         put?: never;
         /**
          * Create run
-         * @description Creates a run of type agent, workflow or task.
+         * @description Creates a run of type agent, workflow, task or tool.
          */
         post: operations["createRun"];
         delete?: never;
@@ -869,6 +869,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -994,6 +999,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -1110,6 +1120,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -1227,6 +1242,11 @@ export interface components {
                 stopSequences?: string[];
                 /** Format: double */
                 temperature?: number;
+                toolChoice?: "none" | {
+                    toolName: string;
+                    /** @enum {string} */
+                    type: "tool";
+                };
                 /** Format: double */
                 topK?: number;
                 /** Format: double */
@@ -1530,6 +1550,8 @@ export interface components {
         } & unknown;
         /** @description A newly created run with resolved target and recorded trigger. */
         CreateInputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /**
@@ -2108,9 +2130,11 @@ export interface components {
              * @description Execution definition type.
              * @enum {string}
              */
-            type: "agent" | "task" | "workflow" | "eval";
+            type: "agent" | "task" | "workflow" | "eval" | "tool";
         };
         InputRequest: {
+            /** @description On an approval whose approvers were named in code (`responder_rules.approvers_from` is `code`): who decides it, fixed when it opened. Shown to whoever may read the request, the run's starter included, so a chat can say whom it waits for. */
+            approvers?: components["schemas"]["InputRequestNamedApprover"][];
             /**
              * Format: uuid
              * @description Conversation inherited from the run.
@@ -2185,6 +2209,37 @@ export interface components {
             /** @description Tool invocation waiting for the response. */
             tool_call_id?: string;
         } & (unknown & unknown);
+        InputRequestApprover: {
+            /**
+             * @description A person.
+             * @enum {string}
+             */
+            type: "user";
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        } | {
+            /**
+             * @description The account role.
+             * @enum {string}
+             */
+            role: "owner" | "admin" | "developer" | "member";
+            /**
+             * @description Everyone holding an account role in the run's account.
+             * @enum {string}
+             */
+            type: "role";
+        } | {
+            /** @description The list name, such as `finance`. */
+            name: string;
+            /**
+             * @description A named approver list (a group) of the account.
+             * @enum {string}
+             */
+            type: "list";
+        };
         InputRequestCreatedPayload: {
             inputRequest: {
                 id: string;
@@ -2297,7 +2352,23 @@ export interface components {
             /** @enum {string} */
             type: "select" | "radio";
         };
+        InputRequestNamedApprover: {
+            /** @description Their name, or null when they have none. */
+            name: string | null;
+            /**
+             * Format: uuid
+             * @description Their user ID.
+             */
+            user_id: string;
+        };
         InputRequestResponderRules: {
+            /** @description Who approves, as the gated tool's code names them: a person (`user`), everyone holding an account role (`role`), or an approver list (`list`). Only these people decide the request; the account's Owners and Admins and the project's readers may read it but not decide it. A named person who is not a member of the run's account is left out and recorded in `metadata.dropped_approvers`, and everyone who started the run is left out. If nobody is left, the request is not opened (403 `approval-no-eligible-approvers`), nor if more than 50 are (422 `approval-too-many-approvers`). A `list` entry answers 422 `approval-groups-unsupported` until approver lists are available. */
+            approvers?: components["schemas"]["InputRequestApprover"][];
+            /**
+             * @description `code` when the request's approvers were named in code: only `approvers` decide it, never the project's approvers or the account's Owners and Admins, who may still read it.
+             * @enum {string}
+             */
+            approvers_from?: "code";
             /** @description Nobody who started the run may answer. The run starters may withdraw the request instead. */
             exclude_run_starters?: boolean;
             /** @description Users the server excluded from answering. */
@@ -2371,7 +2442,6 @@ export interface components {
                 event_class: "fact" | "delta";
                 fields: string[];
                 group: string | null;
-                legacy_types?: string[];
                 name: string;
                 /** @enum {string} */
                 scope: "ag-ui" | "control-plane" | "extension";
@@ -6908,7 +6978,7 @@ export interface components {
              * @description Kind of execution definition.
              * @enum {string}
              */
-            type: "agent" | "task" | "workflow";
+            type: "agent" | "task" | "workflow" | "tool";
         };
         RuntimeEventRecordedPayload: {
             kind: string;
@@ -7307,7 +7377,6 @@ export interface components {
             isError: boolean | null;
             messageId?: string;
             parentMessageId?: string;
-            result?: unknown;
             /** @enum {string} */
             role?: "tool";
             toolCallId: string;

@@ -159,4 +159,32 @@ describe("agent/streaming/executor-data-schema", () => {
 
     assertEquals(parseExecutorDataEvent(event), event);
   });
+
+  it("carries declared tool display labels through the hosted reader", () => {
+    const event = {
+      type: "tool-input-start",
+      toolCallId: "call-1",
+      toolName: "search",
+      display: { running: "Searching the book", done: "Searched the book" },
+    };
+
+    assertEquals(parseExecutorDataEvent(event), event);
+  });
+
+  it("drops malformed display labels instead of failing the hosted run", () => {
+    const displayOf = (display: unknown) =>
+      (parseExecutorDataEvent({
+        type: "tool-input-start",
+        toolCallId: "call-1",
+        toolName: "search",
+        display,
+      }) as { display?: unknown }).display;
+
+    assertEquals(displayOf({ running: 7, done: "   ", failed: "Search failed" }), {
+      failed: "Search failed",
+    });
+    assertEquals(displayOf("Searching"), undefined);
+    assertEquals(displayOf({ running: "x".repeat(513) }), undefined);
+    assertEquals(displayOf({ sneaky: "no such state" }), undefined);
+  });
 });

@@ -19,6 +19,13 @@ forEachPrivateArray(connectors, (connector) => {
   });
 });
 
+// The hosted Persona label is an API catalog addition. It always needs an exact-call
+// approval, independent of the payment setting published by discovery.
+export function catalogApprovalPolicy(toolName: string): "always" | "payment" | undefined {
+  if (toolName === "persona__label_transaction") return "always";
+  return catalog.get(toolName)?.kind === "payment" ? "payment" : undefined;
+}
+
 /**
  * Return credential-free catalog inputs for a declared integration tool.
  * The API owns execution and connection checks, including adapter-backed tools without endpoints.

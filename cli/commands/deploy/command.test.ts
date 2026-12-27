@@ -231,6 +231,40 @@ describe("deploy command adapters", () => {
     assertEquals(failingOutput, []);
   });
 
+  it("asks for a source push unless the caller already pushed", async () => {
+    const sourceFor = async (extra: { skipSourcePush?: boolean }) => {
+      const requests: DeployProjectRequest[] = [];
+      await assertRejects(
+        () =>
+          deployCommand({
+            projectDir: UNRELATED_PROJECT_DIR,
+            branch: "main",
+            env: "production",
+            dryRun: false,
+            force: false,
+            quiet: true,
+            ...extra,
+            deployProject: {
+              execute(request) {
+                requests.push(request);
+                return Promise.reject(new Error("sentinel deploy stop"));
+              },
+            },
+          }),
+        Error,
+        "sentinel deploy stop",
+      );
+      return requests[0]?.source;
+    };
+
+    assertEquals(await sourceFor({}), { kind: "ensure-pushed" });
+    // A promote-only deploy never pushes, so it only verifies the local source.
+    assertEquals(await sourceFor({ skipSourcePush: true }), {
+      kind: "already-pushed",
+      verifyLocalSource: true,
+    });
+  });
+
   it("suppresses nested JSON output for dry-run outcomes without dropping the plan", async () => {
     const dryRunDeployment: DeployProject = {
       execute(request) {

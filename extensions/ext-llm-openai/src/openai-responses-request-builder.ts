@@ -2,6 +2,8 @@ import {
   fileInputBaseName,
   isImageFileInput,
   jsonValuesEqual,
+  type ModelRuntimePromptMessage,
+  type ModelRuntimeToolDefinition,
   readInlineFileData,
   readRemoteFileUrl,
   type RemoteFileUrlPolicy,
@@ -9,11 +11,7 @@ import {
   stringifyToolResultValue,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type {
-  ModelRuntimePromptMessage,
-  ModelRuntimeToolDefinition,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import type { OpenAICompatibleLanguageOptions } from "./openai-chat-request-builder.ts";
 import {
   rejectsOpenAISamplingParams,
@@ -36,6 +34,7 @@ import {
   resolveOpenAIWebSearchDescriptor,
 } from "./openai-web-search.ts";
 import type { OpenAIWebSearchDescriptor } from "./openai-web-search.ts";
+import { toOpenAIResponsesToolChoice } from "./openai-tool-choice.ts";
 
 const ObjectHasOwn = Object.hasOwn;
 
@@ -666,7 +665,9 @@ export function buildOpenAIResponsesRequest(
       : {}),
     ...(!dropSamplingParams && options.topP !== undefined ? { top_p: options.topP } : {}),
     ...(responsesTools ? { tools: responsesTools } : {}),
-    ...(options.toolChoice !== undefined ? { tool_choice: options.toolChoice } : {}),
+    ...(options.toolChoice !== undefined
+      ? { tool_choice: toOpenAIResponsesToolChoice(options.toolChoice) }
+      : {}),
     ...(reasoning !== undefined
       ? {
         reasoning: {

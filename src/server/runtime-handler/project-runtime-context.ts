@@ -1,3 +1,7 @@
+import { requestRecord } from "../utils/request-record.ts";
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
+import { decodeIdentityHeaderValue } from "#veryfront/utils/header-identity.ts";
+import { parseProjectDomain } from "../utils/domain-parser.ts";
 import { getBaseLogger } from "#veryfront/utils";
 import {
   isConfigOptionalControlPlaneRunRequest,
@@ -7,8 +11,10 @@ import {
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
 import {
   INGRESS_API_TOKEN_HEADER,
+  INGRESS_PROJECT_TOKEN_HEADER,
   readIngressCredential,
 } from "#veryfront/security/http/ingress-credentials.ts";
+import { createHostedConfigRequestCancellation } from "#veryfront/config/request-cancellation.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
 import { prepareDeclarativeConfigContext } from "#veryfront/config/declarative-evaluator.ts";
 import type { VirtualConfigSourceContext } from "#veryfront/cache/keys.ts";
@@ -68,6 +74,7 @@ type ProjectEnvVarCacheLike = {
   get(scope: {
     environmentId: string;
     token: string;
+    projectToken?: string;
     projectSlug: string;
     projectId?: string;
   }): Promise<Record<string, string>>;
@@ -182,7 +189,7 @@ export async function prepareProjectRequest(
   if (input.installedProject) {
     if (isProxyMode) throw new TypeError("Installed project identity cannot be used in proxy mode");
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       url,
       headers: {
         projectId: binding.projectId,
@@ -223,7 +230,7 @@ export async function prepareProjectRequest(
         environment: "production",
         releaseId: binding.releaseId,
       },
-    };
+    });
   }
   const proxyTrusted = isProxyMode ? await (input.trustProxy ?? isProxyTrusted)(req) : undefined;
   // In shared mode, only the same operator-owned proxy decision that admits
@@ -239,9 +246,19 @@ export async function prepareProjectRequest(
   });
 
   const hostHeader = getEffectiveRequestHost(req, url, forwardedHeadersTrusted);
+  const previewIds = requestContext.mode === "preview"
+    ? previewBranchIds(
+      parseProjectDomain(getClassificationRequestHost(req, url, forwardedHeadersTrusted)),
+    )
+    : undefined;
+  if (previewIds && proxyTrusted && headers.projectId === previewIds.projectId) {
+    const binding = decodeIdentityHeaderValue(req.headers.get("x-branch-preview"));
+    const prefix = previewIds.branchId + ":";
+    requestContext.branch = binding?.startsWith(prefix) ? binding.slice(prefix.length) : null;
+  }
   const domain = hostHeader.replace(/:\d+$/, "");
 
-  return {
+  return requestRecord({
     url,
     headers,
     requestContext,
@@ -273,8 +290,9 @@ export async function prepareProjectRequest(
       headers,
       proxyTrusted,
       identityHeadersTrusted,
+      !!previewIds && (headers.projectId !== previewIds.projectId || !requestContext.branch),
     ),
-  };
+  });
 }
 
 export async function resolveProjectIdentity(
@@ -286,14 +304,14 @@ export async function resolveProjectIdentity(
 
   if (input.installedProject) {
     const binding = input.installedProject;
-    return {
+    return requestRecord({
       projectId: binding.projectId,
       projectSlug: binding.projectSlug,
       releaseId: binding.releaseId,
       environmentName: binding.environmentName,
       proxyEnv: "production",
       parsedDomain: installedProjectDomain(binding),
-    };
+    });
   }
 
   return await resolveProject(input.req, input.url, input.headers, {
@@ -314,6 +332,9 @@ export async function resolveProjectRuntimeContext(
   const reqCtx = input.requestContext;
   const profileAdapter = input.profileAdapter ?? ((operation) => operation());
   const profileEnvVars = input.profileEnvVars ?? ((operation) => operation());
+
+  // Only the environment read needs this token, so the request context leaves it out.
+  const projectToken = readIngressCredential(input.req, INGRESS_PROJECT_TOKEN_HEADER);
 
   type HostedConfigLoad = {
     readonly sourceContext: VirtualConfigSourceContext;
@@ -345,20 +366,21 @@ export async function resolveProjectRuntimeContext(
           input.envVarCache.get({
             environmentId,
             token: reqCtx.token!,
+            ...(projectToken && { projectToken }),
             projectSlug: projectRes.projectSlug!,
             projectId: projectRes.projectId,
           })
         )
         : {};
 
-      return {
+      return requestRecord({
         sourceContext,
         preparedContext: await prepareDeclarativeConfigContext({
           environmentName,
           environment,
         }),
         environment,
-      };
+      });
     })();
     return hostedConfigLoadPromise;
   };
@@ -418,14 +440,14 @@ export async function resolveProjectRuntimeContext(
   input.onEnvironmentResolved?.(envRes);
 
   if (envRes.errorResponse) {
-    return {
+    return requestRecord({
       adapter: adapterRes,
       environment: envRes,
       handlerContext: undefined,
       rawEnvVars: {},
       projectTraceConfig: { status: "disabled" },
       sourceIntegrationPolicy: normalizeSourceIntegrationPolicy(undefined),
-    };
+    });
   }
 
   // The process-wide SecurityConfigLoader is valid only for a standalone
@@ -457,6 +479,7 @@ export async function resolveProjectRuntimeContext(
   const derivedCsp = input.isProxyMode && projectRes.projectSlug && reqCtx.token &&
       adapterRes.configOutcome !== "deferred"
     ? await deriveProjectCspOrigins({
+      signal: input.req.signal,
       adapter: adapterRes.adapter,
       projectSlug: projectRes.projectSlug,
       projectId: projectRes.projectId,
@@ -582,6 +605,7 @@ export async function resolveProjectRuntimeContext(
       input.envVarCache.get({
         environmentId,
         token: reqCtx.token,
+        ...(projectToken && { projectToken }),
         projectSlug,
         projectId: projectRes.projectId,
       })
@@ -608,14 +632,14 @@ export async function resolveProjectRuntimeContext(
     );
   }
 
-  return {
+  return requestRecord({
     adapter: adapterRes,
     environment: envRes,
     handlerContext,
     rawEnvVars,
     projectTraceConfig,
     sourceIntegrationPolicy,
-  };
+  });
 }
 
 function createProxyGuard(
@@ -624,6 +648,7 @@ function createProxyGuard(
   headers: ProjectRequestHeaders,
   proxyTrusted: boolean | undefined,
   identityHeadersTrusted: boolean,
+  invalidPreview: boolean,
 ): ProxyGuardResult | undefined {
   if (!isProxyMode) return undefined;
 
@@ -672,6 +697,11 @@ function createProxyGuard(
       error: "Incomplete environment identity",
       detail: "x-environment-id and x-environment-name must be supplied together",
     };
+  } else if (invalidPreview) {
+    body = {
+      error: "Invalid preview identity",
+      detail: "Preview host and branch binding must match",
+    };
   } else if (hasIncompleteBranchIdentity || hasConflictingBranchIdentity) {
     body = {
       error: "Invalid branch identity",
@@ -713,6 +743,7 @@ function createProxyGuard(
  * hosted project while both neighbours stayed green.
  */
 export async function deriveProjectCspOrigins(args: {
+  signal?: AbortSignal;
   adapter: RuntimeAdapter;
   projectSlug: string;
   projectId: string | undefined;
@@ -803,6 +834,7 @@ export async function deriveProjectCspOrigins(args: {
       run as () => Promise<unknown>,
       args.projectId,
       {
+        initializationSignal: args.signal,
         productionMode: Boolean(args.releaseId),
         releaseId: args.releaseId ?? null,
         branch: args.branch ?? null,
@@ -810,6 +842,17 @@ export async function deriveProjectCspOrigins(args: {
       },
     ) as SecurityConfig["derivedCsp"];
   } catch (error) {
+    // A disconnected request has no next phase. Falling through would start
+    // a second metadata lookup after the manager discarded the failed adapter.
+    if (args.signal?.aborted) {
+      logger.debug("CSP derivation stopped after disconnect", {
+        projectSlug: args.projectSlug,
+        releaseId: args.releaseId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw createHostedConfigRequestCancellation();
+    }
+
     // Never fail a response over a CSP nicety, but do not swallow it either.
     logger.warn("CSP derivation failed", {
       projectSlug: args.projectSlug,

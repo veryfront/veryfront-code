@@ -57,7 +57,7 @@ function hostedProject(
   const calls: PlatformCall[] = [];
   const executePlatformTool = (name: string, input: Record<string, unknown>) => {
     calls.push({ name, input: { ...input } });
-    const path = input.path as string | undefined;
+    const path = input.file_path as string | undefined;
     switch (name) {
       case "veryfront__list_files": {
         // `*` matches one path segment, as on the platform.
@@ -209,7 +209,7 @@ describe("templates/coding-agent file tools", () => {
         onBranch.context,
       );
       assertEquals(
-        onBranch.calls.map((call) => call.input.branch_id),
+        onBranch.calls.map((call) => call.input.branch),
         ["<BRANCH_ID>", "<BRANCH_ID>", "<BRANCH_ID>"],
       );
 
@@ -218,7 +218,7 @@ describe("templates/coding-agent file tools", () => {
         await readFile.execute({ path: "README.md" }, onMain.context);
         assertEquals(onMain.calls[0]!.input, {
           project_reference: "<PROJECT_SLUG>",
-          path: "README.md",
+          file_path: "README.md",
         }, String(branch));
       }
     });
@@ -228,11 +228,14 @@ describe("templates/coding-agent file tools", () => {
         context: { projectSlug: undefined, projectId: "<PROJECT_ID>" },
       });
       await readFile.execute({ path: "README.md" }, byId.context);
-      assertEquals(byId.calls[0]!.input, { project_reference: "<PROJECT_ID>", path: "README.md" });
+      assertEquals(byId.calls[0]!.input, {
+        project_reference: "<PROJECT_ID>",
+        file_path: "README.md",
+      });
 
       const current = hostedProject(sampleProject(), { context: { projectSlug: undefined } });
       await readFile.execute({ path: "README.md" }, current.context);
-      assertEquals(current.calls[0]!.input, { path: "README.md" });
+      assertEquals(current.calls[0]!.input, { file_path: "README.md" });
     });
 
     it("answers not found for a directory or file the project does not have", async () => {
@@ -283,7 +286,11 @@ describe("templates/coding-agent file tools", () => {
         path: "./app/page.tsx",
         content: PAGE,
       });
-      assertEquals(calls[0]!.input.path, "app/page.tsx", "the platform gets a normalized path");
+      assertEquals(
+        calls[0]!.input.file_path,
+        "app/page.tsx",
+        "the platform gets a normalized path",
+      );
     });
 
     it("edits a project file through the platform", async () => {
@@ -305,7 +312,7 @@ describe("templates/coding-agent file tools", () => {
       ]);
       assertEquals(project.calls[1]!.input, {
         project_reference: "<PROJECT_SLUG>",
-        path: "app/page.tsx",
+        file_path: "app/page.tsx",
         content: "export default function Page() { return <main>hello</main>; }\n",
       });
     });

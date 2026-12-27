@@ -1,0 +1,257 @@
+[
+  {
+    "reason": "A conversation no longer has a category or a single responding agent. The API removed both fields.",
+    "migration": "Remove type from Conversation.create and Conversation.list, and stop importing ConversationType. Use participants, and the senderType and senderId of a message.",
+    "breaks": [
+      "./conversations#ConversationDetails changed",
+      "./conversations#ConversationType export-removed",
+      "./conversations#CreateConversationInput changed",
+      "./conversations#ListConversationsParams changed"
+    ],
+    "digests": {
+      "./conversations#ConversationDetails changed": "e05dac6a22df",
+      "./conversations#ConversationType export-removed": "removed",
+      "./conversations#CreateConversationInput changed": "935d9fa65733",
+      "./conversations#ListConversationsParams changed": "59cd82eda424"
+    }
+  },
+  {
+    "reason": "requested_by_user_id in an agent run summary can be null: runs started by a schedule or another agent have no requesting user.",
+    "migration": "Handle null when you read requested_by_user_id from an agent run summary.",
+    "breaks": [
+      "src/api/contract/api.generated#components changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#components changed": "122c6a38da3f"
+    }
+  },
+  {
+    "reason": "A file part can carry an optional estimatedTokens.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/agent/schemas/agent.schema#getAgentContextSchema changed",
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed",
+      "src/agent/schemas/agent.schema#getMessagePartSchema changed",
+      "src/agent/schemas/agent.schema#getMessageSchema changed"
+    ],
+    "digests": {
+      "src/agent/schemas/agent.schema#getAgentContextSchema changed": "0c8d6a8c5102",
+      "src/agent/schemas/agent.schema#getAgentResponseSchema changed": "49cb238ddbe0",
+      "src/agent/schemas/agent.schema#getMessagePartSchema changed": "e0d3f11493f5",
+      "src/agent/schemas/agent.schema#getMessageSchema changed": "5f34b5594936"
+    }
+  },
+  {
+    "reason": "ActivatedSourceSchedule adds an optional created flag based on the stored schedule ID in the source list.",
+    "migration": "No change is required. Treat an absent created flag as unknown.",
+    "compatible": true,
+    "breaks": [
+      "./runs#ActivatedSourceSchedule changed"
+    ],
+    "digests": {
+      "./runs#ActivatedSourceSchedule changed": "3ff526b61e50"
+    }
+  },
+  {
+    "reason": "ListFilesOptions adds an optional sourceRevision field for conditional branch listings. Omitting it preserves the existing request and response behavior.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed"
+    ],
+    "digests": {
+      "src/platform/adapters/veryfront-api-client/operations#ListFilesOptions changed": "dc5eb9ae098d"
+    }
+  },
+  {
+    "reason": "A command result can say that its output was cut short, in two optional fields.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./sandbox#CommandResult changed"
+    ],
+    "digests": {
+      "./sandbox#CommandResult changed": "460f31b7e64d"
+    }
+  },
+  {
+    "reason": "An integration tool parameter can carry an optional fixed flag.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./integrations#IntegrationConfigSchema changed",
+      "./integrations#IntegrationToolSchema changed",
+      "src/integrations/schema#getIntegrationConfigSchema changed",
+      "src/integrations/schema#getIntegrationToolSchema changed"
+    ],
+    "digests": {
+      "./integrations#IntegrationConfigSchema changed": "1b3ad484552c",
+      "./integrations#IntegrationToolSchema changed": "1c996f8f483e",
+      "src/integrations/schema#getIntegrationConfigSchema changed": "c97b41c633a6",
+      "src/integrations/schema#getIntegrationToolSchema changed": "d8d38b09c310"
+    }
+  },
+  {
+    "reason": "The API no longer returns type or responding_agent_id on conversation records.",
+    "migration": "Remove both fields from generated conversation response reads. Use agent?.id for display and the message sender for authorship.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "6958abecf579"
+    }
+  },
+  {
+    "reason": "Tools can name sensitive arguments, whose values only approvers may read, with an optional sensitiveArguments field.",
+    "migration": "None.",
+    "compatible": true,
+    "breaks": [
+      "./tool#DynamicToolConfig changed",
+      "./tool#HostToolDefinition changed",
+      "./tool#Tool changed",
+      "./tool#ToolApprovalRequest changed",
+      "./tool#ToolConfig changed",
+      "./tool#ToolDefinition changed",
+      "./workflow#WorkflowToolApprovalCall changed",
+      "src/tool/approval#ToolApprovalOrigin changed"
+    ],
+    "digests": {
+      "./tool#DynamicToolConfig changed": "69fec47282c4",
+      "./tool#HostToolDefinition changed": "1ebe413893be",
+      "./tool#Tool changed": "2b85c727c6ce",
+      "./tool#ToolApprovalRequest changed": "9d9fffffd7f9",
+      "./tool#ToolConfig changed": "470f6e81ac87",
+      "./tool#ToolDefinition changed": "a3d6eadf3a43",
+      "./workflow#WorkflowToolApprovalCall changed": "1a44a3dea4fe",
+      "src/tool/approval#ToolApprovalOrigin changed": "418969efbb6a"
+    }
+  },
+  {
+    "reason": "Worker claim and lease responses now expose the required typed outcome returned by the API.",
+    "migration": "Include outcome when constructing typed claimAgentWorkerRun and renewAgentWorkerRunLease response fixtures: idle or claimed for claims; renewed, lease_lost or run_terminal for renewals. External worker client method return types are unchanged, and responses without outcome retain their previous behavior.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "b2f0c9e78c38"
+    }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      ".#sanitizeData export-removed"
+    ],
+    "digests": {
+      ".#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      "./index.client#sanitizeData export-removed"
+    ],
+    "digests": {
+      "./index.client#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "sanitizeData was deprecated: it rewrote input instead of encoding output.",
+    "migration": "Validate input with a schema and encode output where you render it.",
+    "breaks": [
+      "./security#sanitizeData export-removed"
+    ],
+    "digests": {
+      "./security#sanitizeData export-removed": "removed"
+    }
+  },
+  {
+    "reason": "These helpers were deprecated and have safer replacements.",
+    "migration": "Use SecurityConfigLoader for loadSecurityConfig and isValidSecurityConfig, and validateLexicalPath for validatePathSync.",
+    "breaks": [
+      "./security#isValidSecurityConfig export-removed",
+      "./security#loadSecurityConfig export-removed",
+      "./security#validatePathSync export-removed"
+    ],
+    "digests": {
+      "./security#isValidSecurityConfig export-removed": "removed",
+      "./security#loadSecurityConfig export-removed": "removed",
+      "./security#validatePathSync export-removed": "removed"
+    }
+  },
+  {
+    "reason": "executeRemoteIntegrationTool was deprecated.",
+    "migration": "Use runRemoteIntegrationTool.",
+    "breaks": [
+      "./integrations#executeRemoteIntegrationTool export-removed"
+    ],
+    "digests": {
+      "./integrations#executeRemoteIntegrationTool export-removed": "removed"
+    }
+  },
+  {
+    "reason": "The older task discovery helpers were deprecated.",
+    "migration": "Use discoverProjectTaskRuntime, and findProjectRuntimeTask with its result.",
+    "breaks": [
+      "./task#deriveTaskId export-removed",
+      "./task#DiscoveredTask export-removed",
+      "./task#discoverTasks export-removed",
+      "./task#findTaskById export-removed",
+      "./task#TaskDiscoveryOptions export-removed",
+      "./task#TaskDiscoveryResult export-removed"
+    ],
+    "digests": {
+      "./task#deriveTaskId export-removed": "removed",
+      "./task#DiscoveredTask export-removed": "removed",
+      "./task#discoverTasks export-removed": "removed",
+      "./task#findTaskById export-removed": "removed",
+      "./task#TaskDiscoveryOptions export-removed": "removed",
+      "./task#TaskDiscoveryResult export-removed": "removed"
+    }
+  },
+  {
+    "reason": "listEnvironments accepts an optional name query for exact, case-sensitive matches. Existing requests and response types are unchanged.",
+    "migration": "No change is required. To filter by name, pass query.name on each page and handle all matches.",
+    "compatible": true,
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "5639c1835c52"
+    }
+  },
+  {
+    "reason": "Worker claim and lease renewal runs expose the stored timestamps returned by the API.",
+    "migration": "Include created_at, claimed_at, last_heartbeat_at and finished_at when constructing typed worker claim or lease renewal responses. Only created_at cannot be null.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "83526e2e214e"
+    }
+  },
+  {
+    "reason": "listSourceSchedules exposes cron, optional materialized_schedule_id and optional health.max_staleness_seconds. createSchedule also returns the schedule on HTTP 200 reuse.",
+    "migration": "Set cron to the schedule expression when constructing typed source schedule response fixtures. Handle both 200 and 201 when mapping createSchedule responses by status.",
+    "breaks": [
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "src/api/contract/api.generated#operations changed": "e605b61ca9ee"
+    }
+  },
+  {
+    "reason": "API key creation models metadata-only idempotent replay and self metadata lookup from the reviewed API contract.",
+    "migration": "Narrow createApiKey results with \"key\" in result before reading the first-issuance secret. Construct typed replay fixtures without key; send idempotency-key to retry creation safely.",
+    "breaks": [
+      "./api/identity-access#createIdentityAccessApi changed",
+      "src/api/contract/api.generated#operations changed"
+    ],
+    "digests": {
+      "./api/identity-access#createIdentityAccessApi changed": "c6fe9bb62366",
+      "src/api/contract/api.generated#operations changed": "1f03e4097e9f"
+    }
+  }
+]

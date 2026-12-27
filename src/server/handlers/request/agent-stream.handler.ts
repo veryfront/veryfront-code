@@ -1,5 +1,8 @@
 import { runWithVerifiedHostedKnowledge } from "#veryfront/knowledge/verified-hosted-knowledge-context.ts";
+import { runWithVerifiedIntegrationHelper } from "#veryfront/integrations/verified-integration-helper-context.ts";
 import { INITIALIZATION_ERROR } from "#veryfront/errors";
+import { assertWorkerAgentSupported } from "#veryfront/agent/hosted/worker-agent-stand-ins.ts";
+import { isAgentIsolationEnabled } from "#veryfront/security/sandbox/worker-pool.ts";
 import {
   type CachedSourceObservation,
   observeCachedSource,
@@ -31,7 +34,10 @@ import {
   RUNTIME_MODE_HEADER,
   RUNTIME_NAME_HEADER,
 } from "#veryfront/agent/service/runtime-identity.ts";
-import { isTerminalRunToolName } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import {
+  inheritTerminalRunControl,
+  isTerminalRunToolName,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   requireHostPrivateApiHttps,
   resolveHostOwnedSourceApiBaseUrl,
@@ -52,16 +58,19 @@ import {
 import { clearRegistryScope } from "#veryfront/registry/project-scoped-registry-manager.ts";
 import { clearTranspileCacheForNamespace } from "#veryfront/discovery/transpiler.ts";
 import { withResponseCleanup } from "./response-cleanup.ts";
+import { markProjectToolSelection } from "#veryfront/agent/runtime/runtime-tool-config.ts";
 import { createRemoteToolSourceOwner } from "#veryfront/tool/remote-tool-source-owner.ts";
 import { clearProjectDiscoveryCacheForScope } from "./api/project-discovery.ts";
 import { resolveVisibleRegistryTool } from "#veryfront/agent/runtime/tool-helpers.ts";
 import type { Agent } from "#veryfront/agent";
 import type { AgentMcpServerConfig } from "#veryfront/agent/types.ts";
+import type { RemoteToolSource, ToolDefinition } from "#veryfront/tool";
+import { createPlatformRemoteMCPToolSource } from "#veryfront/tool/remote-mcp.ts";
 import {
-  createRemoteMCPToolSource,
-  type RemoteToolSource,
-  type ToolDefinition,
-} from "#veryfront/tool";
+  renamedPlatformToolNameCounterpart,
+  resolveRenamedPlatformToolName,
+  withRenamedPlatformToolNames,
+} from "#veryfront/tool/platform-tool-renames.ts";
 import { getRemoteToolProvenance } from "#veryfront/tool/remote-tool-provenance.ts";
 import { defaultChannelInvokeDeps } from "#veryfront/channels/invoke.ts";
 import { type RuntimeAgentDiscoveryDeps } from "#veryfront/channels/control-plane.ts";
@@ -366,7 +375,7 @@ function mergeAllowedRemoteTools(
   for (const toolName of requestedToolNames) {
     allowed.add(toolName);
   }
-  return [...allowed].sort(compareStrings);
+  return markProjectToolSelection([...allowed].sort(compareStrings), current);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -543,7 +552,13 @@ function getVeryfrontApiMcpPolicy(agent: Agent): {
     }
   }
 
-  return { allowAll, requestedToolNames: [...requestedToolNames], deniedToolNames };
+  // A policy entry for either name of a renamed platform tool covers that tool
+  // under both names, for denials as well as selections.
+  return {
+    allowAll,
+    requestedToolNames: withRenamedPlatformToolNames([...requestedToolNames]),
+    deniedToolNames: new Set(withRenamedPlatformToolNames([...deniedToolNames])),
+  };
 }
 
 function hasVeryfrontPlatformRemoteToolSource(
@@ -687,7 +702,15 @@ function isPlatformToolDeniedByAgent(
   const canonicalName = legacyName.includes("__") ? legacyName : `veryfront__${legacyName}`;
   if (configuredTools[canonicalName] === false) return true;
   const projectTool = resolveVisibleRegistryTool(legacyName, agent.id);
-  return !projectTool && configuredTools[legacyName] === false;
+  if (!projectTool && configuredTools[legacyName] === false) return true;
+  // A `false` entry for either name of a renamed platform tool denies the
+  // platform tool under both names. A project tool that carries the written
+  // name is denied by that entry as well, so the entry never leaves the
+  // platform tool enabled.
+  const renamedName = renamedPlatformToolNameCounterpart(legacyName);
+  return renamedName !== undefined &&
+    (configuredTools[legacyName] === false || configuredTools[renamedName] === false ||
+      configuredTools[`veryfront__${renamedName}`] === false);
 }
 
 /** The control plane's finalize credential, validated like the other signed run credentials. */
@@ -795,7 +818,7 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       availableToolNames: input.availableToolNames,
     })
     : [];
-  const requestedToolNames = implicitlyRequestedToolNames.concat(
+  const requestedToolNames = withRenamedPlatformToolNames(implicitlyRequestedToolNames).concat(
     veryfrontApiMcpPolicy.requestedToolNames,
   );
   const programmaticNames = requestedProgrammaticPlatformNames(input);
@@ -870,7 +893,17 @@ export async function withVeryfrontPlatformRemoteTools(input: {
       !veryfrontApiMcpPolicy.deniedToolNames.has(platformMcpLegacyName(toolName)) &&
       !veryfrontApiMcpPolicy.deniedToolNames.has(`veryfront__${platformMcpLegacyName(toolName)}`)
     );
-  const admittedProgrammaticNames = programmaticNames.filter((toolName) =>
+  // A verified dependency on either name of a renamed platform tool reaches the
+  // tool under the name the trusted catalog lists. The declaration and the
+  // grant were checked on the declared name before it arrived here.
+  const listedProgrammaticNames = [
+    ...new Set(
+      programmaticNames.map((toolName) =>
+        resolveRenamedPlatformToolName(toolName, (name) => platformToolNames.has(name))
+      ),
+    ),
+  ];
+  const admittedProgrammaticNames = listedProgrammaticNames.filter((toolName) =>
     platformToolNames.has(toolName) &&
     !isPlatformToolDeniedByAgent(input.agent, toolName) &&
     !veryfrontApiMcpPolicy.deniedToolNames.has(toolName) &&
@@ -910,14 +943,18 @@ export async function withVeryfrontPlatformRemoteTools(input: {
             detail: "Terminal tool context does not match the source run",
           });
         }
-        return await source.executeTool(name, args, {
-          ...context,
-          projectId,
-          runId,
-          authToken,
-          agentId,
-          runIdBindsToolAuthorization: true,
-        });
+        return await source.executeTool(
+          name,
+          args,
+          inheritTerminalRunControl(context, {
+            ...context,
+            projectId,
+            runId,
+            authToken,
+            agentId,
+            runIdBindsToolAuthorization: true,
+          }),
+        );
       },
     }));
   }
@@ -956,6 +993,29 @@ export async function withVeryfrontPlatformRemoteTools(input: {
     ...input.agent,
     config: runtimeConfig,
   };
+}
+
+/**
+ * Apply the project's inline MCP servers policy the API forwards as `runtimeOverrides.inlineMcpServers`. Anything but
+ * `allowed` blocks: the run connects to none of the agent's own HTTP `mcpServers`, and neither does any agent it
+ * invokes. Absent keeps the agent as is, for an API that does not send the policy yet.
+ */
+export function withForwardedInlineMcpServersPolicy(
+  agent: Agent,
+  forwardedProps: Record<string, unknown> | undefined,
+): Agent {
+  const runtimeOverrides = forwardedProps?.runtimeOverrides;
+  if (
+    !isRecord(runtimeOverrides) || !Object.hasOwn(runtimeOverrides, "inlineMcpServers") ||
+    runtimeOverrides.inlineMcpServers === "allowed"
+  ) {
+    return agent;
+  }
+  const config: Agent["config"] & RuntimeRemoteToolConfig = {
+    ...agent.config,
+    __vfInlineMcpServersBlocked: true,
+  };
+  return { ...agent, config };
 }
 
 function isExplicitStudioMcpServer(
@@ -1111,7 +1171,7 @@ async function withExplicitVeryfrontStudioRemoteTools(input: {
       policy: createMcpToolPolicyGate(withPlatformMcpPolicyAliases(server.toolPolicy)),
       remoteConfig,
       source: createLivePlatformMcpSource(
-        ownStudioSource(createRemoteMCPToolSource(remoteConfig)),
+        ownStudioSource(createPlatformRemoteMCPToolSource(remoteConfig)),
         {
           runId: input.currentRunId,
           runIdBindsToolAuthorization: true,
@@ -2132,6 +2192,7 @@ export class AgentStreamHandler extends BaseHandler {
           ? await observeCachedSource(projectScopedContext.adapter.fs)
           : undefined;
         const runtimeBaseAgent = resolveRuntimeBaseAgent(payload, agent);
+        if (isAgentIsolationEnabled()) assertWorkerAgentSupported(runtimeBaseAgent as Agent);
         const runtimeInput = sanitizeRuntimeRunAgentInput(
           toRuntimeRunAgentInput(payload),
           runtimeBaseAgent as Agent,
@@ -2164,7 +2225,10 @@ export class AgentStreamHandler extends BaseHandler {
         const localTools = this.deps.getLocalTools?.(runtimeBaseAgent.id);
         const platformRuntimeAgent = await withVeryfrontPlatformRemoteTools({
           currentRunId: projectEventPersistence?.canonicalRunId ?? currentRunId,
-          agent: runtimeBaseAgent as Agent,
+          agent: withForwardedInlineMcpServersPolicy(
+            runtimeBaseAgent as Agent,
+            payload.forwardedProps,
+          ),
           token: apiAuthToken || null,
           projectId: executionProject?.projectId ??
             projectScopedContext.projectId ?? null,
@@ -2236,6 +2300,7 @@ export class AgentStreamHandler extends BaseHandler {
             ...this.deps,
             runIdBindsToolAuthorization,
             verifiedRunId: runIdBindsToolAuthorization ? currentRunId : undefined,
+            ...(currentRunId ? { canonicalRunId: currentRunId } : {}),
             localTools,
             providerReplayCheckpoints,
             persistProviderReplayCheckpoint,
@@ -2277,9 +2342,18 @@ export class AgentStreamHandler extends BaseHandler {
           return await runWithProjectEnv(agentEnv, runAgentStream);
         };
         await assertRecoveryActive();
-        const started = !payload.sourceProject && runtimeBaseAgent.config.knowledge === true
-          ? await runWithVerifiedHostedKnowledge(verifiedClaims, executeStream)
-          : await executeStream();
+        const executeWithKnowledge = () =>
+          runtimeBaseAgent.config.knowledge !== undefined
+            ? runWithVerifiedHostedKnowledge(
+              verifiedClaims,
+              executeStream,
+              runtimeBaseAgent.config.knowledge,
+            )
+            : executeStream();
+        const started = await runWithVerifiedIntegrationHelper(
+          verifiedClaims,
+          executeWithKnowledge,
+        );
         let response = started;
         try {
           // A deadline cancellation that landed before the run was registered

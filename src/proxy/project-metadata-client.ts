@@ -23,7 +23,7 @@ const MAX_USERS = 10_000;
 const MAX_ENVIRONMENT_NAME_CODE_UNITS = 256;
 const MAX_DOMAIN_CODE_UNITS = 253;
 
-export type ProxyLookupType = "domain" | "routing" | "access";
+export type ProxyLookupType = "domain" | "routing" | "access" | "branch";
 
 export interface ProjectLookupEnvironment {
   id: string;
@@ -69,6 +69,12 @@ export interface ProjectMetadataLookupOptions {
 }
 
 export interface ProjectMetadataClient {
+  lookupPreviewBranch(
+    projectId: string,
+    branchId: string,
+    token: string,
+    options?: ProjectMetadataLookupOptions,
+  ): Promise<string | null>;
   lookupDomain(
     lookupKey: string,
     token: string,
@@ -459,7 +465,7 @@ export function createProjectMetadataClient(
   const logger = options.logger;
   let activeLookups = 0;
 
-  async function lookup<T extends ProjectRoutingLookupResult | ProjectAccessLookupResult>(
+  async function lookup<T>(
     lookupType: ProxyLookupType,
     path: string,
     token: string,
@@ -596,6 +602,28 @@ export function createProjectMetadataClient(
   }
 
   return Object.freeze({
+    async lookupPreviewBranch(
+      projectId: string,
+      branchId: string,
+      token: string,
+      lookupOptions: ProjectMetadataLookupOptions = {},
+    ): Promise<string | null> {
+      return await lookup(
+        "branch",
+        `projects/${encodeURIComponent(projectId)}/branches/${encodeURIComponent(branchId)}`,
+        token,
+        (value) => {
+          const branch = value as Record<string, unknown> | null;
+          if (
+            branch?.id !== branchId || branch.project_id !== projectId || branch.status !== "active"
+          ) {
+            return null;
+          }
+          return requireBoundedString(branch.name, "branch name", 255);
+        },
+        validateSignal(lookupOptions.signal),
+      );
+    },
     async lookupDomain(
       lookupKey: string,
       token: string,

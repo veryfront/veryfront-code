@@ -1,6 +1,7 @@
 import { assertEquals, assertExists } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { getDeferredExtensionState } from "#veryfront/extensions/deferred-extension.ts";
+import { RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT } from "#veryfront/release-assets/constants.ts";
 import { createServerBuiltinExtensions } from "./runtime-extensions.ts";
 
 const logger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -39,5 +40,22 @@ describe("server Redis extension selection", () => {
     };
     assertEquals(selectRedis(env), undefined);
     assertExists(selectRedis(env, false));
+  });
+});
+
+describe("server release dependency vendor selection", () => {
+  function selectsVendor(env: Record<string, string>) {
+    return createServerBuiltinExtensions(
+      (key) => env[key],
+      () => ({ source: "process" }),
+    ).some(({ extension }) =>
+      extension.contracts?.provides?.includes(RELEASE_ASSET_DEPENDENCY_VENDOR_CONTRACT)
+    );
+  }
+
+  it("provides the vendor only on hosted servers, independently of Redis", () => {
+    assertEquals(selectsVendor({ PROXY_MODE: "1" }), true);
+    assertEquals(selectsVendor({}), false);
+    assertEquals(selectsVendor({ PROXY_MODE: "1", VERYFRONT_CLI_LOCAL_PROXY_MODE: "1" }), false);
   });
 });

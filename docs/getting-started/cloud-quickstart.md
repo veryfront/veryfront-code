@@ -25,21 +25,28 @@ npm create veryfront@latest support-agent -- --template ai-agent
 cd support-agent
 ```
 
+For non-interactive setup, see [Run the starter without a browser on the CLI machine](../guides/coding-agents.md#run-the-starter-without-a-browser-on-the-cli-machine).
+Use `veryfront login --no-browser` for device approval and choose `--cloud`
+or `--no-cloud` on both `init` and `dev`.
+
 ## Select a cloud project
 
-During scaffolding, answer **Yes** to **Use Veryfront Cloud?** Then choose a
+During scaffolding, select **Veryfront Cloud** at **How should your agent get a model?** Then choose a
 new or existing cloud project by selecting **Create a new cloud project** or
 **Use an existing cloud project**. Follow the browser sign-in prompt when needed.
-Answer **No** to continue with the local project. You can link a cloud project
-when you run `npm run dev`.
+Select **Later** to continue without inference. The model setup prompt appears
+again when you run `npm run dev` without a provider key. **My own key** configures
+direct inference and stops that prompt from appearing again.
 
-The cloud project link is saved in `veryfront.json`; linking adds no credentials
-and preserves existing configuration. Never commit credentials: before committing
-that file, remove any existing `apiToken` or other secrets. The CLI warns if a saved
-association still contains a legacy `apiToken`; it preserves existing configuration. Use `veryfront login`
-(the private login store) or environment variables for authentication instead.
-Commit the credential-free file so teammates can reuse the cloud project after
-cloning. Each teammate signs in with their own account.
+Linking writes two files. `veryfront.json` holds `projectSlug` and `apiUrl`.
+Commit it so teammates reuse the cloud project after cloning. The ignored
+`.veryfront/project.json` is this machine's link. Keep it out of Git.
+
+Neither file holds a credential. Never commit credentials. Each teammate signs
+in with `veryfront login`, which keeps the token in the private login store
+outside the project, or sets `VERYFRONT_API_KEY` in the environment. If an older
+`veryfront.json` still has a token, the CLI warns: remove any existing `apiToken`
+before you commit.
 
 A local project pulled from Studio is already linked to its cloud project:
 

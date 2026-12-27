@@ -8,7 +8,12 @@ import {
   ProjectBuildLimiter,
   ProjectBuildLimitError,
 } from "./source-analysis-pool.ts";
-import type { SourceCapabilityAnalysis } from "./source-capability-analyzer.ts";
+import {
+  type ImportMetaSites,
+  locateImportMetaSites,
+  rewriteImportMetaLocations,
+  type SourceCapabilityAnalysis,
+} from "./source-capability-analyzer.ts";
 
 const EMPTY_ANALYSIS: SourceCapabilityAnalysis = {
   hasDynamicCodeGeneration: false,
@@ -20,9 +25,12 @@ const EMPTY_ANALYSIS: SourceCapabilityAnalysis = {
   usesJsx: false,
 };
 
+const NO_IMPORT_META: ImportMetaSites = { sites: [], unsupported: false };
+
 /** A fake worker whose analyses finish only when the test says so. */
 class ControlledWorkers {
   readonly started: string[] = [];
+  readonly located: string[] = [];
   terminated = 0;
   private readonly pending = new Map<string, () => void>();
 
@@ -31,6 +39,12 @@ class ControlledWorkers {
       this.started.push(source);
       return new Promise((resolve) => {
         this.pending.set(source, () => resolve(EMPTY_ANALYSIS));
+      });
+    },
+    locateImportMeta: (source) => {
+      this.located.push(source);
+      return new Promise((resolve) => {
+        this.pending.set(source, () => resolve(NO_IMPORT_META));
       });
     },
     terminate: () => {
@@ -235,6 +249,112 @@ describe("ProjectBuildLimiter", () => {
       limiter.close();
     }
   });
+
+  it("locates import.meta reads on a worker, within the project's worker share", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter({ maxWorkers: 2 }, workers.factory);
+    try {
+      const build = limiter.run("project:a", async ({ analyze }) => {
+        const locate = analyze.locateImportMeta;
+        assert(locate, "a server build carries its import.meta locator");
+        return await Promise.all([locate("first"), locate("second")]);
+      });
+      await tick();
+      // One project holds one worker: the second parse waits for the first.
+      assertEquals(workers.located, ["first"]);
+      workers.finish("first");
+      await tick();
+      assertEquals(workers.located, ["first", "second"]);
+      workers.finish("second");
+      assertEquals(await build, [NO_IMPORT_META, NO_IMPORT_META]);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("stops a worker locating import.meta reads when the build's budget runs out", async () => {
+    const workers = new ControlledWorkers();
+    const limiter = new ProjectBuildLimiter({ buildBudgetMs: 30 }, workers.factory);
+    try {
+      await assertRejects(
+        () =>
+          limiter.run(
+            "project:a",
+            ({ analyze }) => analyze.locateImportMeta?.("never-finishes") ?? Promise.resolve(null),
+          ),
+        ProjectBuildLimitError,
+      );
+      assertEquals(workers.located, ["never-finishes"]);
+      assertEquals(workers.terminated, 1);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it("locates import.meta reads in-process when the runtime cannot start a worker", async () => {
+    const limiter = new ProjectBuildLimiter({}, () => {
+      throw new Error("workers are unavailable");
+    });
+    try {
+      const source = `export const here = import.meta.url;`;
+      const located = await limiter.run(
+        "project:a",
+        ({ analyze }) => analyze.locateImportMeta?.(source) ?? Promise.resolve(null),
+      );
+      assertEquals(located, await locateImportMetaSites(source));
+      assertEquals(located?.sites.length, 1);
+    } finally {
+      limiter.close();
+    }
+  });
+
+  it(
+    "rewrites import.meta through a real worker exactly as it does in-process",
+    { ignore: !isDeno },
+    async () => {
+      const limiter = new ProjectBuildLimiter();
+      try {
+        const moduleUrl = "file:///project/lib/helper.ts";
+        const source = [
+          `export const url = import.meta.url;`,
+          `export const dir = import.meta.dirname;`,
+          `export const file = import.meta.filename;`,
+          `export const asset = import.meta.resolve("./asset.txt");`,
+          `export const text = "import.meta.url";`,
+        ].join("\n");
+        let locatedOnWorker = 0;
+        const viaWorker = await limiter.run("project:a", ({ analyze }) => {
+          const locate = analyze.locateImportMeta;
+          assert(locate);
+          return rewriteImportMetaLocations(
+            source,
+            moduleUrl,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            (text) => {
+              locatedOnWorker++;
+              return locate(text);
+            },
+          );
+        });
+        assertEquals(locatedOnWorker, 1);
+        assertEquals(viaWorker, await rewriteImportMetaLocations(source, moduleUrl));
+        assert(viaWorker?.includes(JSON.stringify("file:///project/lib/asset.txt")));
+        // An unparseable module is refused on a worker as it is in-process.
+        const unparseable = await limiter.run(
+          "project:a",
+          ({ analyze }) =>
+            analyze.locateImportMeta?.(`const broken = import.meta.url +;`) ??
+              Promise.resolve(undefined),
+        );
+        assertEquals(unparseable, null);
+      } finally {
+        limiter.close();
+      }
+    },
+  );
 
   it(
     "keeps the event loop responsive for another project while one project's analysis is heavy",

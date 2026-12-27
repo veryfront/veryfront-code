@@ -91,6 +91,7 @@ export class TailwindCSSProcessor implements CSSProcessor {
       ENGINE_SEMANTICS_VERSION,
       `ext-css-tailwind@${extensionPackage.version}`,
       `tailwindcss@${tailwindVersion}`,
+      extensionPackage.imports["postcss-selector-parser"],
       `base=${sha256(tailwindBaseStylesheet)}`,
       `tw-animate-css@1.4.0=${sha256(TW_ANIMATE_CSS)}`,
       `vendor=${sha256(JSON.stringify(vendorSources))}`,

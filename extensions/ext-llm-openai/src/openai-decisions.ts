@@ -4,7 +4,7 @@ import type {
   DecisionQuestion,
   DecisionResult,
   DecisionRuntime,
-} from "veryfront/provider/types";
+} from "veryfront/internal/provider/types";
 import {
   assertProviderFetchableFileUrl,
   createOpenAIRequestInit,
@@ -16,7 +16,7 @@ import {
   type RemoteFileUrlPolicy,
   requestJson,
   snapshotProviderJsonValue,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 
 const DECISION_QUESTION_MAX_NODES = 1_000_000;
 const DECISION_INPUT_MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024;

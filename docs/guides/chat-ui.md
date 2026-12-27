@@ -4,8 +4,11 @@ description: "Add a preset or custom chat interface with the Veryfront chat comp
 order: 270
 ---
 
-Use this guide to add a chat interface to an AG-UI route. Start with the preset
-`Chat` component. Move to composition only when you need layout control.
+Use this guide to add a chat interface to an AG-UI route. Use the `Chat`
+component and the `useChat` hook, both from `veryfront/chat`: `useChat()` holds
+the chat's state and talks to `/api/ag-ui` by default, and
+`<Chat chat={chat} />` renders it. Start with the preset `Chat` component. Move
+to composition only when you need layout control.
 
 For headless state, see [Chat hooks](./chat-hooks.md).
 
@@ -38,8 +41,11 @@ export default function ChatPage() {
 }
 ```
 
-`useChat()` connects to `/api/ag-ui` by default. `Chat` renders the composer,
-message list, loading state, and scroll behavior.
+`useChat()` holds the chat's state: the messages, the composer input, and
+whether a reply is streaming. It connects to `/api/ag-ui` by default. `Chat`
+renders that state as the composer, message list, loading state, and scroll
+behavior. A custom layout reads the same state from the `useChat()` result (see
+[Compose a custom layout](#compose-a-custom-layout)).
 
 The `MarkdownRendererProvider` wrapper is required for readable answers.
 Assistants reply in Markdown, and `veryfront/markdown` presents plain escaped
@@ -55,7 +61,7 @@ All three forms use the same message renderer and streaming contracts:
 
 | Need            | Interface                                                    |
 | --------------- | ------------------------------------------------------------ |
-| Default layout  | `<Chat agentId="assistant" />`                               |
+| Default layout  | `<Chat />`, or `<Chat agentId="assistant" />`                |
 | Own the session | `<Chat chat={chat} />` with `useChat({ api: "/api/ag-ui" })` |
 | Own the layout  | `<Chat.Root chat={chat}>` with the composed parts below      |
 
@@ -70,10 +76,71 @@ Conversation persistence is optional: use an ephemeral session, a memory or loca
 store, or your own `ConversationStore` adapter. Connecting Cloud must not require
 a different message renderer or a second child-stream implementation.
 
+## Let the app resolve its agent
+
+An app that names its agent id in the page, the AG-UI route and the tab title
+must keep all three in step with `agents/`: rename the agent, and the published
+chat answers 404. Name no agent instead. `<Chat>` without an `agentId` and
+`createAgUiHandler()` without an id both resolve the agent the project exposes:
+
+```ts
+// app/api/ag-ui/route.ts
+import { createAgUiHandler } from "veryfront/agent";
+
+export const POST = createAgUiHandler();
+```
+
+```tsx
+// app/page.tsx
+"use client";
+
+import { Chat, useAppAgent } from "veryfront/chat";
+import { Head } from "veryfront/head";
+
+export default function ChatPage() {
+  const { agent } = useAppAgent();
+  return (
+    <>
+      <Head>
+        <title>{agent?.name ?? "Chat"}</title>
+      </Head>
+      <Chat className="h-screen" />
+    </>
+  );
+}
+```
+
+How the agent resolves:
+
+- One agent in `agents/`: the app chats with it, whatever its id. `<Chat>` shows
+  its name, avatar and prompt suggestions when the chat route confirms the same
+  agent. `useAppAgent()` returns the listed agent.
+- Several: the route answers with the first in `agents/` order unless the
+  request names one. There is no single agent the app is "about", so `<Chat>`
+  claims no identity and `useAppAgent()` returns `agent: null` with the whole
+  list in `agents`. Render `<AgentPicker>` over it and pass the chosen id as
+  `<Chat agentId>` to offer a switcher.
+- A sub-agent (`listed: false`) is never resolved and never reachable through a
+  route that names no agent. It stays callable as a delegate.
+- An id the app no longer defines resolves as if the request named none, so a
+  conversation stored before a rename keeps answering.
+- An explicit `agentId` or `createAgUiHandler("assistant")` keeps working, and
+  wins over resolution.
+
+`<Chat>` never sends a resolved id with its requests. Before showing implicit
+metadata, it sends a bodiless agent check to its configured route. The route
+identifies its agent without running it. If that identity differs from the
+listed agent, or a legacy route cannot confirm an identity, the chat leaves
+implicit metadata unset and keeps the composer usable. A confirmed missing
+agent disables the composer.
+
 ## Add request preprocessing
 
-Use `beforeStream` when the route needs to add context, enforce authorization,
-or stop a request before the agent runs:
+Use [`authorize`](./api-routes.md#require-authorization-for-an-agent) for credential
+or session checks. It also works in isolated routes that reference an agent by id.
+
+Use `beforeStream` when the route needs to add context or stop a request before
+the agent runs:
 
 ```ts
 // app/api/ag-ui/route.ts
@@ -197,8 +264,12 @@ export default function CustomLayout() {
           onSuggestionSelect={(suggestion) => chat.setInput(suggestion.prompt)}
         />
       </Chat.If>
-      <Chat.MessageList messages={chat.messages} isLoading={chat.isLoading} />
-      {chat.error && <Chat.ErrorBanner error={chat.error} onRetry={chat.reload} />}
+      <Chat.MessageList
+        messages={chat.messages}
+        isLoading={chat.isLoading}
+        error={chat.error}
+        onRetry={chat.reload}
+      />
       <Chat.Input.Root>
         <Chat.Input.Field placeholder="Ask me anything..." />
         <Chat.Input.Toolbar>
@@ -217,6 +288,12 @@ and Stop. Pass messages and loading state to `Chat.MessageList`; keep the same
 session on the root so message parts receive the current streaming status and
 message ID. Explicit props override the inherited state when needed.
 
+Pass `error` and `onRetry` to `Chat.MessageList` to end the transcript with the
+failed turn's notice; the list scrolls a new failure into view. A
+`<Chat.ErrorBanner>` placed outside the list keeps its own centred, padded
+column. Pass `layout="inline"` when the surrounding column already provides the
+width and padding.
+
 Child transcripts render through the same message parts as parent transcripts.
 The renderer consumes child-stream events and snapshots; it does not fetch
 transcripts from Studio or Cloud. Keep the default `Message.Content` in custom
@@ -229,13 +306,18 @@ reads the nearest `<Chat.Root>`, where `ctx.isEmpty` is true only while
 `messages` is empty. Without the gate, the empty state stays mounted below the
 conversation once the first message is sent.
 
-Use `Message` when individual message rendering needs custom structure:
+The default assistant header shows the agent's avatar and name. To show the
+message creation time too, compose `Message.Header` with `Message.Header.Timestamp`:
 
 ```tsx
 import { Message } from "veryfront/chat";
 
 <Message.Root message={message}>
-  <Message.Avatar />
+  <Message.Header>
+    <Message.Avatar />
+    <Message.Header.Name />
+    <Message.Header.Timestamp />
+  </Message.Header>
   <Message.Content />
   <Message.Sources />
   <Message.Actions />
@@ -577,6 +659,12 @@ Run `veryfront dev` and open the page that renders the chat UI:
 
 If the assistant response is empty, check the dev-server log for provider or
 agent errors and confirm the AG-UI route is mounted.
+
+If the page shows "This chat isn't available right now." with a disabled
+composer, no agent can answer the chat: `GET /api/agents/<id>` and the AG-UI
+route both answer `404` with `Agent not found`. The browser console names the
+id. Use the id of an agent the project defines, in both the page and the AG-UI
+route, then reload the page.
 
 ## Next
 

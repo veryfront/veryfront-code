@@ -204,6 +204,7 @@
       "name": "Review Timesheet",
       "description": "Review timesheet (approval schedules payment)",
       "requiresWrite": true,
+      "kind": "payment",
       "endpoint": {
         "method": "POST",
         "url": "https://api.letsdeel.com/rest/v2/timesheets/{timesheetId}/reviews",

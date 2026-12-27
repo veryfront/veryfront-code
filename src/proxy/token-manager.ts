@@ -90,6 +90,7 @@ export class TokenManager {
   private maxConcurrentResolutions: number;
   private activeResolutions = 0;
   private invalidations = new Map<string, Promise<void>>();
+  private readonly replacements = new Map<string, Promise<string>>();
   private keyGenerations = new Map<string, number>();
   private nextKeyGeneration = 1;
   private globalGeneration = 0;
@@ -266,6 +267,45 @@ export class TokenManager {
     } finally {
       this.activeResolutions--;
     }
+  }
+
+  /**
+   * Return a token other than `rejectedToken` for the identity.
+   *
+   * The cached entry is dropped only while it still holds the rejected token,
+   * and concurrent callers for one identity share a single replacement, so a
+   * burst of requests that all reject the same token fetches one new token.
+   */
+  async replaceToken(
+    scope: TokenScope,
+    projectSlug: string | undefined,
+    customDomain: string | undefined,
+    rejectedToken: string,
+    options: TokenRequestOptions = {},
+  ): Promise<string> {
+    this.assertOpen();
+    const signal = this.validateSignal(options.signal);
+    throwIfAborted(signal);
+    const cacheKey = this.getCacheKey(scope, projectSlug, customDomain);
+
+    let replacement = this.replacements.get(cacheKey);
+    if (!replacement) {
+      const created = (async (): Promise<string> => {
+        const cached = await this.cache.get(cacheKey);
+        const current = cached ? this.readValidCachedToken(cached, scope) : undefined;
+        if (current === rejectedToken) {
+          await this.invalidateToken(scope, projectSlug, customDomain);
+        }
+        return await this.getToken(scope, projectSlug, customDomain);
+      })();
+      replacement = created;
+      this.replacements.set(cacheKey, created);
+      const removeSettledReplacement = (): void => {
+        if (this.replacements.get(cacheKey) === created) this.replacements.delete(cacheKey);
+      };
+      created.then(removeSettledReplacement, removeSettledReplacement);
+    }
+    return await awaitAbortable(replacement, signal);
   }
 
   private validateSignal(signal: AbortSignal | undefined): AbortSignal | undefined {

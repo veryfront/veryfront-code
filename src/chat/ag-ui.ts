@@ -1,3 +1,10 @@
+/**
+ * AG-UI event schemas, decoding and message conversion for chat.
+ *
+ * @module chat/ag-ui
+ * @beta
+ */
+import { toolApprovalStreamEvent } from "./tool-approval.ts";
 import {
   mergeToolInputDelta,
   parseToolInputObject,
@@ -10,6 +17,9 @@ import {
   toRenderableCustomChunk,
 } from "./ag-ui-helpers.ts";
 import type { ChatStreamEvent } from "./protocol.ts";
+// From the leaf, not `provider-errors.ts`: this module is a client bundle entry.
+import { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 import {
   isCommentOnlySseFrame,
   MAX_SSE_FRAME_CHARS,
@@ -18,7 +28,7 @@ import {
 } from "#veryfront/utils/sse-frames.ts";
 import type { ChatUiMessage, ChatUiMessagePart } from "./types.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
-import { defineSchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 
 type JsonPatchOperation = {
@@ -460,7 +470,13 @@ export const getAgUiWireEventSchema = defineSchema((v) =>
     }),
     v.object({
       eventName: v.literal("ToolCallStart"),
-      payload: v.object({ toolCallId: v.string().min(1), toolCallName: v.string().min(1) }),
+      payload: v.object({
+        toolCallId: v.string().min(1),
+        toolCallName: v.string().min(1),
+        // Declared state labels travel with the call; the browser has no other
+        // source for them. Validated loosely here and normalized on the way out.
+        display: v.unknown().optional(),
+      }).passthrough(),
     }),
     v.object({
       eventName: v.literal("ToolCallArgs"),
@@ -622,7 +638,13 @@ export const getAgUiWireEventSchema = defineSchema((v) =>
     }),
     v.object({
       eventName: v.literal("RunError"),
-      payload: v.object({ code: v.string().optional(), message: v.string().optional() }),
+      payload: v.object({
+        code: v.string().optional(),
+        message: v.string().optional(),
+        // Keep the credit limit kind when decoding a durable RunError.
+        // The emitter (`ag-ui-sse.ts`) declares the same closed set.
+        limit: v.object({ kind: v.enum(CREDIT_LIMIT_KINDS) }).optional(),
+      }),
     }),
   ])
 );
@@ -773,6 +795,13 @@ function hasOptionalNonEmptyStringField(payload: Record<string, unknown>, key: s
   return payload[key] === undefined || hasStringField(payload, key);
 }
 
+/** Accept an absent credit limit, or one naming a registered kind. */
+function hasOptionalCreditLimitField(payload: Record<string, unknown>, key: string): boolean {
+  const limit = payload[key];
+  return limit === undefined ||
+    (isRecord(limit) && isCreditLimitKind((limit as { kind?: unknown }).kind));
+}
+
 function isValidAgUiPayload(
   eventName: AgUiWireEventNameLiteral,
   payload: Record<string, unknown>,
@@ -878,7 +907,8 @@ function isValidAgUiPayload(
 
     case "RunError":
       return hasOptionalStringField(payload, "message") &&
-        hasOptionalStringField(payload, "code");
+        hasOptionalStringField(payload, "code") &&
+        hasOptionalCreditLimitField(payload, "limit");
   }
 }
 
@@ -957,6 +987,15 @@ function stripAgUiTimingStamps(payload: Record<string, unknown>): Record<string,
   return rest;
 }
 
+/** The lifecycle data, then the typed approval event it stands for, whichever frame carried it. */
+function inputRequestLifecycleEvents(data: unknown): ChatStreamEvent[] {
+  const approval = toolApprovalStreamEvent(data);
+  return [
+    { type: "data-veryfront.input_request.lifecycle", data },
+    ...(approval ? [approval] : []),
+  ];
+}
+
 function mapWireEventToChatEvents(
   state: AgUiChatEventDecoderState,
   wireEvent: AgUiWireEvent,
@@ -1013,7 +1052,8 @@ function mapWireEventToChatEvents(
       return id === null ? [] : [{ type: "reasoning-end", id }];
     }
 
-    case "ToolCallStart":
+    case "ToolCallStart": {
+      const display = normalizeToolDisplay(wireEvent.payload.display);
       state.toolCalls.set(wireEvent.payload.toolCallId, {
         toolName: wireEvent.payload.toolCallName,
         argsText: "",
@@ -1022,8 +1062,10 @@ function mapWireEventToChatEvents(
         type: "tool-input-start",
         toolCallId: wireEvent.payload.toolCallId,
         toolName: wireEvent.payload.toolCallName,
+        ...(display ? { display } : {}),
         providerExecuted: true,
       }];
+    }
 
     case "ToolCallArgs":
     case "ToolCallChunk": {
@@ -1114,6 +1156,10 @@ function mapWireEventToChatEvents(
         return [renderableChunk];
       }
 
+      if (wireEvent.payload.name === "veryfront.input_request.lifecycle") {
+        return inputRequestLifecycleEvents(wireEvent.payload.value);
+      }
+
       return [{
         type: `data-${wireEvent.payload.name}`,
         data: wireEvent.payload.value,
@@ -1128,13 +1174,10 @@ function mapWireEventToChatEvents(
 
     case "InputRequestCreated":
     case "InputRequestUpdated":
-      return [{
-        type: "data-veryfront.input_request.lifecycle",
-        data: {
-          action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
-          inputRequest: wireEvent.payload.inputRequest,
-        },
-      }];
+      return inputRequestLifecycleEvents({
+        action: wireEvent.eventName === "InputRequestCreated" ? "created" : "updated",
+        inputRequest: wireEvent.payload.inputRequest,
+      });
 
     case "ChildRunStatusChanged":
       return [{
@@ -1178,13 +1221,15 @@ function mapWireEventToChatEvents(
       // citation unrenderable: sourceId and mediaType are already validated
       // strings by the time a payload reaches this arm (isValidAgUiPayload's
       // DocumentCited case requires both), so this citation always renders.
-      const { sourceId, mediaType, title, filename } = wireEvent.payload;
+      const { sourceId, mediaType, title, filename, page, passage } = wireEvent.payload;
       return [{
         type: "source-document",
         sourceId,
         mediaType,
         title: typeof title === "string" ? title : sourceId,
         ...(typeof filename === "string" ? { filename } : {}),
+        ...(typeof page === "number" && Number.isInteger(page) && page >= 1 ? { page } : {}),
+        ...(typeof passage === "string" ? { passage } : {}),
       }];
     }
 

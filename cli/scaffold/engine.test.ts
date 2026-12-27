@@ -12,6 +12,7 @@ import {
   scaffoldAuthFiles,
   scaffoldProjectFile,
   testBuildSecureScaffoldWriterCommand,
+  testRunWriterProcessWithoutDenoCommand,
 } from "./engine.ts";
 
 async function withTempProject(fn: (projectDir: string) => Promise<void>): Promise<void> {
@@ -73,6 +74,32 @@ describe("scaffold engine", () => {
       "/workspace/npm/esm/cli/main.js",
       "__veryfront_internal_scaffold_writer",
     ]);
+  });
+
+  it("spawns the secure writer without Deno.Command, as the npm build must", async () => {
+    await withTempProject(async (projectDir) => {
+      const echo = {
+        command: Deno.execPath(),
+        args: [
+          "eval",
+          "const text = await new Response(Deno.stdin.readable).text(); console.log(text.toUpperCase());",
+        ],
+      };
+      const output = await testRunWriterProcessWithoutDenoCommand(
+        echo,
+        projectDir,
+        new TextEncoder().encode("scaffold request"),
+      );
+      assertEquals(output.success, true);
+      assertEquals(new TextDecoder().decode(output.stdout).trim(), "SCAFFOLD REQUEST");
+
+      const failed = await testRunWriterProcessWithoutDenoCommand(
+        { command: Deno.execPath(), args: ["eval", "Deno.exit(3)"] },
+        projectDir,
+        new Uint8Array(),
+      );
+      assertEquals(failed.success, false);
+    });
   });
 
   it("plans app-router route files", () => {
@@ -180,18 +207,20 @@ describe("scaffold engine", () => {
     });
   });
 
-  it("gives a scaffolded tool the same id discovery derives from its filename", () => {
+  it("gives a scaffolded tool or prompt the same id discovery derives from its filename", () => {
     const projectDir = "/project";
 
-    for (const name of ["get-weather", "get weather", "search_docs", "searchDocs"]) {
-      const file = planScaffold({ projectDir, type: "tool", name }).files[0]!;
-      const discoveredId = filenameToId(file.path);
+    for (const type of ["tool", "prompt"] as const) {
+      for (const name of ["get-weather", "get weather", "search_docs", "searchDocs"]) {
+        const file = planScaffold({ projectDir, type, name }).files[0]!;
+        const discoveredId = filenameToId(file.path);
 
-      assertStringIncludes(
-        file.content,
-        `id: "${discoveredId}",`,
-        `scaffolded tool "${name}" must declare the id discovery derives from ${file.path}`,
-      );
+        assertStringIncludes(
+          file.content,
+          `id: "${discoveredId}",`,
+          `scaffolded ${type} "${name}" must declare the id discovery derives from ${file.path}`,
+        );
+      }
     }
   });
 

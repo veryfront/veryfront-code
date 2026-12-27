@@ -320,6 +320,8 @@ describe("agent/agent-service-runtime", () => {
         tools: ["search_knowledge", "get_file"],
         providerTools: ["web_search", "web_fetch"],
         deniedTools: ["load_skill", "web_search"],
+        knowledge: true,
+        knowledgeSearchFirst: false,
       }),
       logger: createLogger(),
       prepareExecution: async () => ({ ok: true }),
@@ -340,6 +342,7 @@ describe("agent/agent-service-runtime", () => {
     assertEquals(typeof tools?.veryfront__load_skill_reference, "object");
     assertEquals(typeof tools?.veryfront__execute_skill_script, "object");
     assertEquals(serviceAgent?.config.providerTools, ["web_fetch"]);
+    assertEquals(serviceAgent?.config.knowledgeSearchFirst, false);
   });
 
   it("preserves no-tools through service agent construction", () => {

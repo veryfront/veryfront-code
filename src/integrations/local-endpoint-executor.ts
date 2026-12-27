@@ -12,6 +12,7 @@ import {
 import { guardedEgressFetch } from "#veryfront/security/sandbox/worker-egress-guard.ts";
 import { readResponseBytesPrefix, readResponseTextPrefix } from "#veryfront/utils/response-body.ts";
 import {
+  LOCAL_INTEGRATION_REQUEST_FAILED,
   LOCAL_INTEGRATION_REQUEST_INVALID,
   localIntegrationConfigurationError,
   type LocalIntegrationDiagnosticIdentity,
@@ -71,6 +72,9 @@ const removeEventListener = EventTarget.prototype.removeEventListener;
 const readableStreamCancel = ReadableStream.prototype.cancel;
 const RegExpConstructor = RegExp;
 const regexpTest = RegExp.prototype.test;
+const regexpExec = RegExp.prototype.exec;
+const stringSplit = String.prototype.split;
+const urlSearchParamsGetAll = URLSearchParams.prototype.getAll;
 const responseBody = Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
 const responseHeaders = Object.getOwnPropertyDescriptor(Response.prototype, "headers")?.get;
 const responseStatus = Object.getOwnPropertyDescriptor(Response.prototype, "status")?.get;
@@ -89,8 +93,12 @@ const textEncoderEncode = TextEncoder.prototype.encode;
 const URLConstructor = URL;
 const URLSearchParamsConstructor = URLSearchParams;
 const urlOrigin = Object.getOwnPropertyDescriptor(URL.prototype, "origin")?.get;
+const urlUsername = Object.getOwnPropertyDescriptor(URL.prototype, "username")?.get;
+const urlPassword = Object.getOwnPropertyDescriptor(URL.prototype, "password")?.get;
+const urlPathname = Object.getOwnPropertyDescriptor(URL.prototype, "pathname")?.get;
 const urlSearchParams = Object.getOwnPropertyDescriptor(URL.prototype, "searchParams")?.get;
 const urlSearchParamsAppend = URLSearchParams.prototype.append;
+const urlSearchParamsToString = URLSearchParams.prototype.toString;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
 const typedArrayByteLength = Object.getOwnPropertyDescriptor(
   typedArrayPrototype,
@@ -107,6 +115,9 @@ if (
   typeof responseStatus !== "function" ||
   typeof typedArrayByteLength !== "function" ||
   typeof urlOrigin !== "function" ||
+  typeof urlUsername !== "function" ||
+  typeof urlPassword !== "function" ||
+  typeof urlPathname !== "function" ||
   typeof urlSearchParams !== "function"
 ) {
   throw INITIALIZATION_ERROR.create({
@@ -387,7 +398,7 @@ function fieldValue(
   return { present: true, value };
 }
 
-/** A fixed body field always sends its catalog default; only an own `fixed: true` counts. */
+/** A fixed field always sends its catalog default; only an own `fixed: true` counts. */
 function fieldIsFixed(field: IntegrationEndpointParam | IntegrationEndpointBodyField): boolean {
   const descriptor = getOwnPropertyDescriptor(field, "fixed");
   return descriptor !== undefined && "value" in descriptor && descriptor.value === true;
@@ -568,7 +579,7 @@ export function snapshotLocalIntegrationEndpointInput(
   // the ordinary nested objects a snapshot contains, so a second assembly can
   // produce a body that was never bounded -- or throw outright.
   const body = assembleBody(endpoint, snapshot);
-  return { args: snapshot, body };
+  return { args: snapshot.args, body };
 }
 
 /** @internal Resolve the admitted origin after host templates have been pinned. */
@@ -585,6 +596,12 @@ export function resolveLocalIntegrationEndpointOrigin(
     : urlValue(urlOrigin, resolveEndpointUrl(endpoint, args));
 }
 
+interface ValidatedArguments {
+  args: Record<string, unknown>;
+  headers: Headers;
+  contentType: string;
+}
+
 /**
  * Validates arguments without touching the body.
  *
@@ -595,11 +612,12 @@ export function resolveLocalIntegrationEndpointOrigin(
 function snapshotAndValidateArguments(
   endpoint: IntegrationEndpoint,
   args: Record<string, unknown>,
-): Record<string, unknown> {
+): ValidatedArguments {
   assertSupportedResponseEncoding(endpoint);
   const snapshot = snapshotArguments(args);
   assertKnownArguments(snapshot, endpoint);
 
+  const headers = new HeadersConstructor();
   const paramNames = objectKeys(endpoint.params ?? {});
   for (let index = 0; index < paramNames.length; index++) {
     const name = paramNames[index]!;
@@ -615,31 +633,38 @@ function snapshotAndValidateArguments(
     else if (field.in === "query") {
       appendQueryValue(new URLSearchParamsConstructor(), name, resolved.value, field);
     } else if (field.in === "header") {
-      setHeader(
-        new HeadersConstructor(),
-        field.headerName ?? name,
-        scalarString(resolved.value),
-      );
+      setHeader(headers, field.headerName ?? name, scalarString(resolved.value));
     }
   }
 
-  return snapshot;
+  // Resolve the header before serialization, including catalog parameter defaults.
+  const contentType = apply(headersGet, headers, ["content-type"]) ?? endpoint.contentType ??
+    "application/json";
+  return { args: snapshot, headers, contentType };
 }
 
 function isBinaryResponse(endpoint: IntegrationEndpoint): boolean {
   return endpoint.response?.encoding === "base64";
 }
 
-/** Encoded content is GET-only and never reshaped by a JSON transform. */
+/** Binary content is GET-only; encoded responses never use a JSON transform. */
 function assertSupportedResponseEncoding(endpoint: IntegrationEndpoint): void {
   if (endpoint.response?.encoding === undefined) return;
-  if (endpoint.method !== "GET") {
-    requestInvalid("Local integration encoded responses require a GET endpoint");
+  if (endpoint.response.encoding === "base64" && endpoint.method !== "GET") {
+    requestInvalid("Local integration binary responses require a GET endpoint");
   }
   const transform = endpoint.response?.transform;
   if (transform !== undefined && transform !== "") {
     requestInvalid("Local integration encoded responses cannot declare a transform");
   }
+}
+
+function normalizedMediaType(rawContentType: string): string {
+  const parameterStart = apply(stringIndexOf, rawContentType, [";"]) as number;
+  const bareContentType = parameterStart < 0
+    ? rawContentType
+    : slice(rawContentType, 0, parameterStart);
+  return apply(stringToLowerCase, apply(stringTrim, bareContentType, []), []) as string;
 }
 
 function serializeJson(value: unknown): string {
@@ -663,7 +688,7 @@ function serializeJson(value: unknown): string {
  */
 function assembleBody(
   endpoint: IntegrationEndpoint,
-  args: Record<string, unknown>,
+  { args, contentType }: ValidatedArguments,
 ): string | undefined {
   const bodyFields = objectKeys(endpoint.body ?? {});
   if (endpoint.bodyMode === "passthrough") {
@@ -673,9 +698,19 @@ function assembleBody(
     const name = bodyFields[0]!;
     const field = endpoint.body?.[name]!;
     const resolved = fieldValue(args, name, field);
-    return resolved.present ? serializeJson(resolved.value) : undefined;
+    if (!resolved.present) return undefined;
+    if (typeof resolved.value !== "string") return serializeJson(resolved.value);
+    const mediaType = normalizedMediaType(contentType);
+    if (mediaType === "application/json" || slice(mediaType, -5) === "+json") {
+      return serializeJson(resolved.value);
+    }
+    if (decodedByteLength(resolved.value) > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+      requestInvalid("Local integration request body must be bounded");
+    }
+    return resolved.value;
   }
   if (bodyFields.length === 0) return undefined;
+  if (contentType === FORM_URLENCODED) return assembleFormBody(endpoint, bodyFields, args);
 
   const record = objectCreate(null) as Record<string, unknown>;
   for (let index = 0; index < bodyFields.length; index++) {
@@ -694,16 +729,42 @@ function assembleBody(
   return serializeJson(record);
 }
 
+const FORM_URLENCODED = "application/x-www-form-urlencoded";
+
+/** Serializes the declared body fields as a bounded URL-encoded form; each value must be a scalar. */
+function assembleFormBody(
+  endpoint: IntegrationEndpoint,
+  bodyFields: readonly string[],
+  args: Record<string, unknown>,
+): string {
+  const form = new URLSearchParamsConstructor();
+  let index = 0;
+  while (index < bodyFields.length) {
+    const name = bodyFields[index];
+    index++;
+    const field = name === undefined ? undefined : endpoint.body?.[name];
+    if (name === undefined || !field) continue;
+    const resolved = fieldValue(args, name, field);
+    if (resolved.present) apply(urlSearchParamsAppend, form, [name, scalarString(resolved.value)]);
+  }
+  // Percent-encoding can triple the supplied text, and catalog defaults add to
+  // it, so bound the encoded body itself. The encoding is ASCII, so its length
+  // is its byte length.
+  const encoded = apply(urlSearchParamsToString, form, []);
+  if (encoded.length > MAX_INTEGRATION_CALL_REQUEST_BYTES) {
+    requestInvalid("Local integration request body must be bounded");
+  }
+  return encoded;
+}
+
 function buildRequest(
   endpoint: IntegrationEndpoint,
-  args: Record<string, unknown>,
+  { args, headers, contentType }: ValidatedArguments,
   authHeaders: Readonly<Record<string, string>>,
   allowedOrigin: string,
   signal: AbortSignal,
-  preSerializedBody?: string | undefined,
+  body: string | undefined,
 ): LocalIntegrationEndpointTransportRequest {
-  assertKnownArguments(args, endpoint);
-  const headers = new HeadersConstructor();
   const parameterNames = objectKeys(endpoint.params ?? {});
   const url = resolveEndpointUrl(endpoint, args);
   if (urlValue(urlOrigin, url) !== allowedOrigin) {
@@ -715,13 +776,9 @@ function buildRequest(
   for (let index = 0; index < parameterNames.length; index++) {
     const name = parameterNames[index]!;
     const field = endpoint.params?.[name];
-    if (!field) continue;
+    if (field?.in !== "query") continue;
     const resolved = fieldValue(args, name, field);
-    if (!resolved.present) continue;
-    if (field.in === "query") appendQueryValue(searchParams, name, resolved.value, field);
-    else if (field.in === "header") {
-      setHeader(headers, field.headerName ?? name, scalarString(resolved.value));
-    }
+    if (resolved.present) appendQueryValue(searchParams, name, resolved.value, field);
   }
 
   const authHeaderNames = objectKeys(authHeaders);
@@ -734,12 +791,8 @@ function buildRequest(
     setHeader(headers, name, value.value);
   }
 
-  // Only assemble here when no pre-auth body was threaded in; see
-  // `ExecuteLocalIntegrationEndpointOptions.body`.
-  const body = preSerializedBody ?? assembleBody(endpoint, args);
-
   if (body !== undefined) {
-    setHeader(headers, "Content-Type", endpoint.contentType ?? "application/json");
+    setHeader(headers, "Content-Type", contentType);
   }
 
   return freeze({
@@ -767,7 +820,11 @@ function resolveEndpointUrl(
     if (!field || field.in !== "path") continue;
     const resolved = fieldValue(args, name, field);
     if (resolved.present) {
-      endpointUrl = replaceAll(endpointUrl, `{${name}}`, pathSegment(resolved.value));
+      // Single-quoted placeholders are OData string literals, as in range(address='{address}').
+      const value = callStringBoolean(stringIncludes, endpointUrl, `'{${name}}'`)
+        ? replaceAll(scalarString(resolved.value), "'", "''")
+        : resolved.value;
+      endpointUrl = replaceAll(endpointUrl, `{${name}}`, pathSegment(value));
     }
   }
   if (callStringBoolean(stringIncludes, endpointUrl, "{")) {
@@ -826,6 +883,22 @@ export const guardedTransport: LocalIntegrationEndpointTransport = async (reques
 
 function responseHeaderValue(response: Response, name: string): string | null {
   return apply(headersGet, responseHeadersValue(response), [name]) as string | null;
+}
+
+/**
+ * Reads the result ID, the final path segment of an `Operation-Location` URL.
+ * The URL itself is not returned, so no provider URL is exposed or followed.
+ */
+function acceptedOperation(response: Response): { status: "accepted"; result_id: string } | null {
+  const location = responseHeaderValue(response, "operation-location");
+  if (location === null || location.length > 8192) return null;
+  const match = apply(regexpExec, /^https:\/\/[^?#\s]*\/([A-Za-z0-9._~-]{1,128})(?:[?#]\S*)?$/, [
+    location,
+  ]) as RegExpExecArray | null;
+  const resultId = match?.[1];
+  // A dot segment could never be sent back as the poll call's path parameter.
+  if (!resultId || resultId === "." || resultId === "..") return null;
+  return freeze({ status: "accepted", result_id: resultId });
 }
 
 /**
@@ -897,12 +970,7 @@ async function readResponseJson(
     if (!write) responseInvalid(identity, status);
     return new ResponseOmitted(reason);
   };
-  const rawContentType = responseHeaderValue(response, "content-type") ?? "";
-  const parameterStart = apply(stringIndexOf, rawContentType, [";"]) as number;
-  const bareContentType = parameterStart < 0
-    ? rawContentType
-    : slice(rawContentType, 0, parameterStart);
-  const mediaType = apply(stringToLowerCase, apply(stringTrim, bareContentType, []), []) as string;
+  const mediaType = normalizedMediaType(responseHeaderValue(response, "content-type") ?? "");
   if (
     textResponse &&
     (status !== 200 || slice(mediaType, 0, 5) !== "text/" ||
@@ -939,7 +1007,9 @@ async function readResponseJson(
     return result.value;
   }
   // Accepted actions, such as Microsoft Graph sendMail, return 202 with no body.
-  if (status === 202 && text === "") return null;
+  // A long-running operation (Azure Document Intelligence analyze) names its
+  // result only in Operation-Location, so its ID is returned for the poll call.
+  if (status === 202 && text === "") return acceptedOperation(response);
   let parsed: unknown;
   try {
     parsed = jsonParse(text);
@@ -1076,7 +1146,8 @@ async function executeTransportRequest(
   write = false,
   rawBinaryMaxBytes?: number,
   textResponse = false,
-): Promise<{ readonly status: number; readonly value: unknown }> {
+  includeLink = false,
+): Promise<{ readonly status: number; readonly value: unknown; readonly link?: string | null }> {
   let response: Response;
   try {
     response = await transport(request);
@@ -1104,6 +1175,7 @@ async function executeTransportRequest(
   return freeze({
     status,
     value: await readResponseJson(response, signal, identity, status, write, textResponse),
+    ...(includeLink ? { link: responseHeaderValue(response, "link") } : {}),
   });
 }
 
@@ -1149,17 +1221,132 @@ function transformResponse(
   return freeze(result);
 }
 
+/**
+ * Parse the `; name=value` parameters after a Link target. Returns undefined
+ * for malformed or repeated parameters so an ambiguous header is ignored.
+ */
+function linkParameters(rest: string): Record<string, string> | undefined {
+  const parameters = objectCreate(null) as Record<string, string>;
+  let remaining = rest;
+  while (remaining !== "") {
+    const match = apply(
+      regexpExec,
+      /^\s*;\s*([a-z]+)\s*=\s*(?:"([^"]*)"|([^;\s",]+))\s*/i,
+      [remaining],
+    ) as RegExpExecArray | null;
+    if (!match) return undefined;
+    const key = apply(stringToLowerCase, match[1], []) as string;
+    if (ownValue(parameters, key).present) return undefined;
+    parameters[key] = match[2] ?? match[3]!;
+    remaining = slice(remaining, match[0].length);
+  }
+  return parameters;
+}
+
+// Persona puts the continuation in a JSON:API link, usually a relative path.
+// Accept only the inquiry list itself and never follow a provider-supplied link.
+function preserveInquiryCursor(value: unknown, endpoint: string): unknown {
+  if (!isRecord(value) || ownValue(value, "nextCursor").present) return value;
+  const links = ownValue(value, "links").value;
+  if (!isRecord(links)) return value;
+  const next = ownValue(links, "next").value;
+  if (
+    typeof next !== "string" || next.length > 8192 || callStringBoolean(stringIncludes, next, "#")
+  ) return value;
+  let url: URL;
+  try {
+    url = new URLConstructor(next, endpoint);
+  } catch {
+    return value;
+  }
+  if (
+    urlValue(urlOrigin, url) + urlValue(urlPathname, url) !== endpoint ||
+    urlValue(urlUsername, url) || urlValue(urlPassword, url)
+  ) {
+    return value;
+  }
+  const params = apply(urlSearchParams!, url, []) as URLSearchParams;
+  const cursors = apply(urlSearchParamsGetAll, params, ["page[after]"]) as string[];
+  if (cursors.length !== 1 || !apply(stringTrim, cursors[0], [])) return value;
+  return freeze({ ...value, nextCursor: cursors[0] });
+}
+
+/** Extract a continuation token without following a provider URL. */
+function preserveLinkCursor(
+  value: unknown,
+  endpoint: IntegrationEndpoint,
+  requestUrl: URL,
+  link?: string | null,
+): unknown {
+  if (
+    endpoint.method === "GET" && endpoint.url === "https://api.withpersona.com/api/v1/inquiries"
+  ) {
+    return preserveInquiryCursor(value, endpoint.url);
+  }
+  const name = endpoint.response?.linkCursor;
+  if (!name || !link || link.length > 8192) return value;
+  // Arrays become { data, cursor }; objects (Sentry event search returns
+  // { data, meta }) keep their fields and gain the cursor unless it is taken.
+  const isArray = arrayIsArray(value);
+  if (isArray ? name === "data" : !isPlainResponseObject(value, name)) return value;
+  const parts = apply(stringSplit, link, [/,\s*(?=<)/]) as string[];
+  let target: string | undefined;
+  for (let index = 0; index < parts.length; index++) {
+    const part = apply(stringTrim, parts[index], []) as string;
+    const match = apply(regexpExec, /^<([^<>\s]+)>(.*)$/, [part]) as RegExpExecArray | null;
+    if (!match) continue;
+    const parameters = linkParameters(match[2]!);
+    if (!parameters || apply(stringToLowerCase, parameters.rel ?? "", []) !== "next") continue;
+    if (target !== undefined) return value;
+    // Sentry always sends a next link and marks the last page with results="false".
+    if (parameters.results === "false") return value;
+    target = match[1];
+  }
+  // Compare against the resolved request path, so templated endpoint URLs match.
+  const base = urlValue(urlOrigin, requestUrl) + urlValue(urlPathname, requestUrl) + "?";
+  if (
+    !target || slice(target, 0, base.length) !== base ||
+    callStringBoolean(stringIncludes, target, "#")
+  ) return value;
+  let url: URL;
+  try {
+    url = new URLConstructor(target);
+  } catch {
+    return value;
+  }
+  const params = apply(urlSearchParams!, url, []) as URLSearchParams;
+  const cursors = apply(urlSearchParamsGetAll, params, [name]) as string[];
+  if (cursors.length !== 1 || !cursors[0]) return value;
+  const result = objectCreate(null) as Record<string, unknown>;
+  if (isArray) objectDefineProperty(result, "data", { enumerable: true, value });
+  else {
+    const keys = objectKeys(value as object);
+    for (let index = 0; index < keys.length; index++) {
+      const descriptor = getOwnPropertyDescriptor(value as object, keys[index]!);
+      if (!descriptor || !("value" in descriptor)) return value;
+      objectDefineProperty(result, keys[index]!, { enumerable: true, value: descriptor.value });
+    }
+  }
+  objectDefineProperty(result, name, { enumerable: true, value: cursors[0] });
+  return freeze(result);
+}
+
+function isPlainResponseObject(value: unknown, name: string): boolean {
+  return value !== null && typeof value === "object" &&
+    getOwnPropertyDescriptor(value as object, name) === undefined;
+}
+
 /** Execute one admitted catalog REST endpoint through a bounded guarded transport. */
 export async function executeLocalIntegrationEndpoint(
   options: ExecuteLocalIntegrationEndpointOptions,
 ): Promise<unknown> {
   throwIfCallerAborted(options.signal);
-  const args = snapshotAndValidateArguments(options.endpoint, options.args);
-  validateLocalIntegrationEndpointInputSchemas(options.endpoint, args);
+  const snapshot = snapshotAndValidateArguments(options.endpoint, options.args);
+  validateLocalIntegrationEndpointInputSchemas(options.endpoint, snapshot.args);
   // Assemble only when the caller did not already do it before resolving a
   // credential. Re-assembling here would run after that credential step, where
   // a poisoned `toJSON` can throw even though the threaded body is sound.
-  const body = options.body ?? assembleBody(options.endpoint, args);
+  const body = options.body ?? assembleBody(options.endpoint, snapshot);
   const signalLease = createRequestSignal(
     options.signal,
     options.timeoutMs ?? INTEGRATION_REQUEST_TIMEOUT_MS,
@@ -1168,7 +1355,7 @@ export async function executeLocalIntegrationEndpoint(
     throwIfCallerAborted(options.signal);
     const request = buildRequest(
       options.endpoint,
-      args,
+      snapshot,
       options.authHeaders,
       options.allowedOrigin,
       signalLease.signal,
@@ -1185,14 +1372,37 @@ export async function executeLocalIntegrationEndpoint(
       write,
       options.rawBinaryMaxBytes,
       options.endpoint.response?.encoding === "text",
+      options.endpoint.response?.linkCursor !== undefined,
     );
     throwIfCallerAborted(options.signal);
+    // ActiveCampaign reports refused campaign transitions as HTTP 200.
+    // Check before the write-response fallback so a refusal cannot become success.
+    if (
+      options.connectorName === "activecampaign" &&
+      [
+        "activecampaign__schedule_campaign",
+        "activecampaign__pause_campaign",
+        "activecampaign__resume_campaign",
+        "activecampaign__stop_campaign",
+      ].includes(options.toolId) &&
+      isRecord(result.value) &&
+      [0, "0"].includes(ownValue(result.value, "succeeded").value as number | string)
+    ) {
+      throw LOCAL_INTEGRATION_REQUEST_FAILED.create({
+        detail: "the provider refused this operation",
+      });
+    }
     if (binary) return result.value;
     let omitted: OmittedResponse;
     if (result.value instanceof ResponseOmitted) omitted = result.value.reason;
     else {
       try {
-        return transformResponse(result.value, options.endpoint.response, options, result.status);
+        return preserveLinkCursor(
+          transformResponse(result.value, options.endpoint.response, options, result.status),
+          options.endpoint,
+          request.url,
+          result.link,
+        );
       } catch (cause) {
         // A completed write must not fail on its response shape either.
         if (!write) throw cause;

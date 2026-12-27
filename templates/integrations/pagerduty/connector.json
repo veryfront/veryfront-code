@@ -213,6 +213,87 @@
       }
     },
     {
+      "id": "pagerduty__acknowledge_incident",
+      "name": "Acknowledge Incident",
+      "description": "Acknowledge incident",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "PUT",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "headerName": "From",
+            "description": "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the one who acknowledged the incident",
+            "required": true
+          }
+        },
+        "body": {
+          "incident": {
+            "type": "object",
+            "description": "Incident update, pinned to the acknowledged status so this tool cannot resolve, reassign, or reprioritize the incident.",
+            "default": {
+              "type": "incident_reference",
+              "status": "acknowledged"
+            },
+            "fixed": true
+          }
+        }
+      }
+    },
+    {
+      "id": "pagerduty__add_incident_note",
+      "name": "Add Incident Note",
+      "description": "Add incident note",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://api.pagerduty.com/incidents/{incidentId}/notes",
+        "params": {
+          "incidentId": {
+            "type": "string",
+            "in": "path",
+            "description": "Incident ID (e.g. PT4KHLK)",
+            "required": true
+          },
+          "from": {
+            "type": "string",
+            "in": "header",
+            "headerName": "From",
+            "description": "Email address of a valid PagerDuty user on the account, required by PagerDuty for incident writes. PagerDuty records this user as the note's author",
+            "required": true
+          }
+        },
+        "body": {
+          "note": {
+            "type": "object",
+            "description": "Note payload, e.g. { \"content\": \"Restarted the worker pool, error rate is back to normal\" }",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "content"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "content": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "id": "pagerduty__list_services",
       "name": "List Services",
       "description": "List services",
@@ -368,7 +449,7 @@
     ],
     "notes": [
       "OAuth endpoints live on identity.pagerduty.com; the REST API lives on api.pagerduty.com",
-      "Creating or updating incidents requires a From header containing the email of a valid PagerDuty user — the tools expose it as a required parameter",
+      "Creating, acknowledging, or updating incidents and adding notes requires a From header containing the email of a valid PagerDuty user. The tools expose it as a required parameter",
       "Scoped OAuth tokens expire and are renewed with the refresh token"
     ],
     "documentation": "https://developer.pagerduty.com/api-reference/"

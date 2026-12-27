@@ -196,7 +196,7 @@ it("missing publication receipt, oversized complete sets and provider failures n
       Error,
       "credentials unavailable",
     );
-    await Deno.writeTextFile(localPath, "a".repeat(1_100_000));
+    await Deno.writeTextFile(localPath, "a".repeat(2_200_000));
     const oversizedPublished = await publishedForLocalPath(localPath);
     await assertRejects(
       () =>
@@ -209,6 +209,69 @@ it("missing publication receipt, oversized complete sets and provider failures n
         }),
       Error,
       "atomic index limit",
+    );
+    assertEquals(commits, 0);
+  } finally {
+    await Deno.remove(root, { recursive: true });
+  }
+});
+
+it("indexes a document of exactly 750 chunks atomically and rejects 751 before embedding", async () => {
+  const root = await makeTempDir();
+  // Each 1,500-character paragraph becomes exactly one chunk.
+  const paragraphs = (count: number) =>
+    Array.from({ length: count }, (_, index) => `${index}`.padEnd(1_500, "x")).join("\n\n");
+  try {
+    const localPath = `${root}/topic.md`;
+    await Deno.writeTextFile(localPath, paragraphs(750));
+    const atCap = await publishedForLocalPath(localPath);
+    let committedChunks = 0;
+    let embedded = 0;
+    const receipt = await indexKnowledgeDocument({
+      client: createMockClient({
+        post: async (_path, body) => {
+          committedChunks = (body as { chunks: unknown[] }).chunks.length;
+          return {
+            ...atCap,
+            indexed_chunk_count: committedChunks,
+            model: { name: "text-embedding-3-small", provider: "openai", dimension: 1536 },
+          };
+        },
+      }),
+      projectSlug: "project",
+      branch: "preview",
+      published: atCap,
+      localPath,
+      embedder: embedder((texts) => {
+        embedded = texts.length;
+      }),
+    });
+    assertEquals(embedded, 750);
+    assertEquals(committedChunks, 750);
+    assertEquals(receipt.indexed_chunk_count, 750);
+
+    await Deno.writeTextFile(localPath, paragraphs(751));
+    const overCap = await publishedForLocalPath(localPath);
+    let commits = 0;
+    await assertRejects(
+      () =>
+        indexKnowledgeDocument({
+          client: createMockClient({
+            post: async () => {
+              commits++;
+              return {};
+            },
+          }),
+          projectSlug: "project",
+          branch: "preview",
+          published: overCap,
+          localPath,
+          embedder: embedder(() => {
+            throw new Error("must not embed a source over the chunk limit");
+          }),
+        }),
+      Error,
+      "requires 751 chunks; the atomic index limit is 750.",
     );
     assertEquals(commits, 0);
   } finally {

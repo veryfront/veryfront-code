@@ -198,6 +198,13 @@ Compilation failed.
 - **HTTP status:** 500
 - **What to do:** Review compiler output for specific errors
 
+### release-dependency-vendor-missing
+
+Immutable release dependencies have no vendor.
+
+- **HTTP status:** 503
+- **What to do:** Register a ReleaseAssetHttpDependencyVendor extension or turn off hosted dependency vendoring
+
 ## Runtime
 
 Raised while executing project code.
@@ -458,6 +465,20 @@ Service overloaded.
 
 - **HTTP status:** 503
 - **What to do:** Reduce load or scale up resources
+
+### project-execution-limit-exceeded
+
+Project code exceeded its execution limit.
+
+- **HTTP status:** 504
+- **What to do:** Reduce the time, memory, or CPU that the project code uses for this request, then retry
+
+### project-worker-restarted
+
+Project worker restarted after project code exceeded its execution limit.
+
+- **HTTP status:** 503
+- **What to do:** Retry the request. If it recurs, reduce the time, memory, or CPU that the project code uses
 
 ### project-execution-unavailable
 
@@ -889,7 +910,7 @@ Provider replay checkpoint is invalid.
 No model access for eval run.
 
 - **HTTP status:** 402
-- **What to do:** Veryfront Cloud refused the model request for billing or entitlement reasons, not authentication. Add AI credits or upgrade the plan at https://veryfront.com/settings/billing for the account that owns the linked project, or for your credential's account when no project is set, then run the eval again. See https://veryfront.com/docs/api/errors/insufficient-credits
+- **What to do:** Veryfront Cloud refused the model request for billing or entitlement reasons, not authentication. Add AI credits or upgrade the plan at https://veryfront.com/settings/billing for the account that owns the linked project, or for your credential's account when no project is set, then run the eval again. See https://veryfront.com/docs/cloud/billing
 
 ### eval-project-required
 

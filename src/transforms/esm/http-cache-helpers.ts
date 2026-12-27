@@ -279,6 +279,8 @@ export type CacheOptions = {
   abortSignal?: AbortSignal;
   /** Reports completed remote-module fetches as idle-deadline heartbeats. */
   onProgress?: TransformProgressListener;
+  /** Set to false when the caller does not use the returned bundle manifest ID. */
+  recordManifest?: boolean;
 };
 
 export type HttpCacheIdentityOptions = Pick<

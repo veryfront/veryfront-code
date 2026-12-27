@@ -1,6 +1,6 @@
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import type { MinimalMessage } from "veryfront/extensions/distributed/agent-memory-support";
+import type { MinimalMessage } from "veryfront/internal/extensions/distributed/agent-memory-support";
 import { type RedisClient, RedisMemory } from "./agent-memory.ts";
 
 /** Minimal in-memory RedisClient honoring the get/set/del/expire contract. */

@@ -14,15 +14,8 @@
 
 import * as React from "react";
 import type { ChatDynamicToolPart, ChatToolPart } from "#veryfront/agent/react";
-import { cn } from "../../theme.ts";
-import { cva } from "../../../ui/cva.ts";
-import { Shimmer } from "../../../ui/shimmer.tsx";
-import { CheckIcon, SparklesIcon } from "../../../ui/icons/index.ts";
-
-/** Row chrome — mirrors `ChatTool`: 14px text, soft, single-line. */
-const skillToolRow = cva(
-  "flex min-w-0 items-center gap-2 truncate text-sm text-[var(--foreground)]",
-);
+import { SparklesIcon } from "../../../ui/icons/index.ts";
+import { ToolStep } from "./tool-step.tsx";
 
 /**
  * Synthetic tool-call state a parent card assigns to a still-running child tool
@@ -60,25 +53,13 @@ export function SkillTool({
   state = "loaded",
   className,
 }: SkillToolProps): React.JSX.Element {
-  const isLoading = state === "loading";
-  const isLoaded = state === "loaded";
-  const label = SKILL_TOOL_LABELS[state](skill);
-
   return (
-    <p className={cn(skillToolRow(), className)}>
-      {isLoaded ? <CheckIcon className="size-3.5! shrink-0" /> : (
-        <SparklesIcon
-          className={cn("size-3.5! shrink-0", isLoading && "animate-pulse")}
-        />
-      )}
-      {isLoading
-        ? (
-          <Shimmer as="span" duration={1} className="min-w-0 truncate">
-            {label}
-          </Shimmer>
-        )
-        : <span className="min-w-0 truncate">{label}</span>}
-    </p>
+    <ToolStep
+      label={SKILL_TOOL_LABELS[state](skill)}
+      phase={state === "loading" ? "running" : state === "loaded" ? "done" : "stopped"}
+      icon={<SparklesIcon />}
+      className={className}
+    />
   );
 }
 

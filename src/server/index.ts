@@ -1,6 +1,7 @@
 /**
  * Create and run Veryfront servers.
  *
+ * @beta
  * @module server
  *
  * @example Composable service server
@@ -21,6 +22,13 @@
  * @see docs/security.md
  */
 
+import {
+  createIncomingRequest,
+  createUpgradeId,
+  incomingRequestUrl,
+  NativeAbortController,
+} from "#veryfront/platform/adapters/runtime/node/incoming-request.ts";
+import { sealPlatformRemoteMCPToolSourceFactory } from "#veryfront/tool/platform-source-claim.ts";
 import {
   getWebSocketUpgradeIdleTimeout,
   isDenoWebSocketResponse,
@@ -47,6 +55,7 @@ import { runtime } from "#veryfront/platform/adapters/detect.ts";
 import { isWebSocketUpgradeResponse } from "#veryfront/platform/adapters/base.ts";
 import { recordHandlerRequestPeer } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
 import { cwd } from "#veryfront/platform/compat/process.ts";
+import { readHostProjectAssignment } from "#veryfront/security/host-execution-policy.ts";
 import { bootstrapProd } from "./bootstrap.ts";
 import { createVeryfrontHandler } from "./runtime-handler/index.ts";
 import { addClient, getClient, removeClient } from "./handlers/preview/hmr-client-manager.ts";
@@ -59,6 +68,7 @@ import {
   type NodeWebSocketConnection,
   type NodeWebSocketServer,
 } from "#veryfront/extensions/websocket";
+import { resolveNativeGlobal } from "./native-global.ts";
 import { type NodeUpgradeEventSource, NodeUpgradeLifecycle } from "./node-upgrade-lifecycle.ts";
 
 export type { MemoryRecycleEvent } from "#veryfront/utils/memory/index.ts";
@@ -221,8 +231,7 @@ export type VeryfrontHandler = ((req: Request, nativeContext?: unknown) => Promi
 // The DNT (Deno-to-Node) build replaces all `Response` and `globalThis` references
 // with an undici polyfill, which breaks `instanceof Response` checks in frameworks
 // like h3. We use Function constructor to access the real global scope directly.
-// eslint-disable-next-line no-new-func
-const _nativeGlobal = new Function("return this")() as typeof globalThis;
+const _nativeGlobal = resolveNativeGlobal();
 const _NativeResponse: typeof Response = _nativeGlobal.Response;
 
 function toNativeResponse(res: Response): Response {
@@ -270,6 +279,9 @@ export async function createHandler(
   const projectDir = options.projectDir ?? cwd();
 
   if (options.mode === "production") {
+    // This handler has no trusted proxy that states a request's project, so it
+    // refuses to start when the operator limits the server to some projects.
+    readHostProjectAssignment(false);
     const adapter = await runtime.get();
     const bootstrap = await bootstrapProd(projectDir, adapter);
     const internalHandler = createVeryfrontHandler(projectDir, bootstrap.adapter, { projectDir });
@@ -333,7 +345,7 @@ export async function createHandler(
       head: Uint8Array,
     ): void => {
       let releaseSocket: (() => void) | undefined;
-      const requestAbort = new AbortController();
+      const requestAbort = new NativeAbortController();
       let requestId = "";
       let rejectWebSocketUpgrade:
         | ((requestId: string, error: Error) => boolean)
@@ -368,36 +380,21 @@ export async function createHandler(
             return;
           }
 
-          const key = request.headers["sec-websocket-key"];
-          const webSocketKey = typeof key === "string"
-            ? key
-            : Array.isArray(key)
-            ? key[0] ?? ""
-            : "";
           const upgradeRegistry = await import(
             "#veryfront/platform/adapters/runtime/node/http-server.ts"
           );
-          requestId = crypto.randomUUID();
+          requestId = createUpgradeId();
           rejectWebSocketUpgrade = upgradeRegistry.rejectWebSocketUpgrade;
           handshakeController ??= new upgradeRegistry.NodeWebSocketHandshakeController();
 
           // The application request pipeline is the authorization boundary.
-          const url = new URL(
-            request.url ?? "/",
-            `http://${request.headers.host ?? "localhost"}`,
+          const webRequest = createIncomingRequest(
+            request,
+            incomingRequestUrl(request, "localhost"),
+            "GET",
+            requestAbort.signal,
+            requestId,
           );
-          const headersRecord: Record<string, string> = {};
-          for (const [headerName, value] of Object.entries(request.headers)) {
-            if (typeof value === "string") headersRecord[headerName] = value;
-            else if (Array.isArray(value)) headersRecord[headerName] = value[0] ?? "";
-          }
-          if (webSocketKey) headersRecord["sec-websocket-key"] = webSocketKey;
-          headersRecord[upgradeRegistry.NODE_WEBSOCKET_UPGRADE_ID_HEADER] = requestId;
-          const webRequest = new Request(url.toString(), {
-            method: "GET",
-            headers: headersRecord,
-            signal: requestAbort.signal,
-          });
           recordNodeWebSocketUpgradeRequest(webRequest, requestId);
           const upgradeResponse = await (async () => {
             try {
@@ -577,6 +574,8 @@ export { toNodeHandler } from "./node-handler.ts";
 export async function startServer(
   options: StartServerOptions = {},
 ): Promise<VeryfrontServer> {
+  // Close the platform MCP source claim before any project code can load.
+  sealPlatformRemoteMCPToolSourceFactory();
   const projectDir = options.projectDir ?? cwd();
   const port = options.port ?? DEFAULT_SERVER_PORT;
   const bindAddress = options.bindAddress ?? "localhost";

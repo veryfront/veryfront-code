@@ -14,9 +14,14 @@ export { StepExecutor } from "./step-executor.ts";
 export type {
   AgentRegistry,
   StepExecutorConfig,
+  StepLifecycleInfo,
   StepResult,
   ToolRegistry,
 } from "./step-executor.ts";
 
 export { WorkflowExecutor } from "./workflow-executor.ts";
-export type { WorkflowExecutorConfig, WorkflowHandle } from "./workflow-executor.ts";
+export type {
+  WorkflowExecutorConfig,
+  WorkflowHandle,
+  WorkflowStartOptions,
+} from "./workflow-executor.ts";

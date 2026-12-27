@@ -352,6 +352,89 @@ Read project evidence.
   }]);
 });
 
+it("parseRuntimeAgentMarkdownDefinition parses MCP tool approval settings", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "project-editor",
+    content: `---
+name: Project editor
+mcp-servers:
+  - kind: veryfront-api
+    toolPolicy:
+      approval:
+        tools: [delete_file]
+      approvalPolicy:
+        approvers:
+          - kind: role
+            role: admin
+        stepUpSeconds: 300
+        quorum: 2
+        expiresInSeconds: 3600
+        escalation:
+          afterSeconds: 1800
+          approvers:
+            - kind: list
+              name: on-call
+  - kind: veryfront-studio
+    toolPolicy:
+      approval: always
+---
+Edit project files.
+`,
+  });
+
+  assertEquals(result.mcpServers, [{
+    kind: "veryfront-api",
+    toolPolicy: {
+      approval: { tools: ["delete_file"] },
+      approvalPolicy: {
+        approvers: [{ kind: "role", role: "admin" }],
+        stepUpSeconds: 300,
+        quorum: 2,
+        expiresInSeconds: 3600,
+        escalation: { afterSeconds: 1800, approvers: [{ kind: "list", name: "on-call" }] },
+      },
+    },
+  }, { kind: "veryfront-studio", toolPolicy: { approval: "always" } }]);
+});
+
+it("runtime agent definitions reject invalid MCP tool approval settings", () => {
+  for (
+    const toolPolicy of [
+      { approval: "sometimes" },
+      { approval: { tools: "delete_file" } },
+      { approval: { tools: [""] } },
+      { approval: { tools: ["a"], extra: true } },
+      { approval: "always", approvalPolicy: { stepUpSeconds: 0 } },
+      { approval: "always", approvalPolicy: { approvers: [] } },
+      { approval: "always", approvalPolicy: { approvers: [{ kind: "team", name: "x" }] } },
+      { approval: "always", approvalPolicy: { summary: "Delete {path}" } },
+      { approval: "always", approvalPolicy: { quorum: 11 } },
+      {
+        approval: "always",
+        approvalPolicy: {
+          escalation: { afterSeconds: 30, approvers: [{ kind: "role", name: "admin" }] },
+        },
+      },
+      {
+        approval: "always",
+        approvalPolicy: { escalation: { afterSeconds: 60, approvers: [] } },
+      },
+    ]
+  ) {
+    assertEquals(
+      getRuntimeAgentMarkdownDefinitionSchema().safeParse({
+        id: "editor",
+        name: "Editor",
+        description: "",
+        instructions: "Edit.",
+        mcpServers: [{ kind: "veryfront-api", toolPolicy }],
+      }).success,
+      false,
+      JSON.stringify(toolPolicy),
+    );
+  }
+});
+
 it("parseRuntimeAgentMarkdownDefinition preserves an explicit empty delegate selector", () => {
   const result = parseRuntimeAgentMarkdownDefinition({
     id: "writer",
@@ -450,6 +533,7 @@ it("runtime definitions retain structured discovery and access settings", () => 
   const settings = {
     skills: { "support-*": true, "support-internal": false },
     knowledge: { "support/**": true, "support/private/**": false },
+    knowledgeSearchFirst: false,
     toolLoading: "deferred" as const,
     bootstrapTools: ["get_run"],
     optionalBootstrapTools: ["create_file"],
@@ -478,6 +562,7 @@ skills:
 knowledge:
   support/**: true
   support/private/**: false
+knowledge-search-first: false
 tool-loading: deferred
 bootstrap-tools:
   - get_run
@@ -491,11 +576,52 @@ Help users.`,
   });
   assertEquals(result.skills, { "support-*": true, "support-internal": false });
   assertEquals(result.knowledge, { "support/**": true, "support/private/**": false });
+  assertEquals(result.knowledgeSearchFirst, false);
   assertEquals(result.toolLoading, "deferred");
   assertEquals(result.bootstrapTools, ["get_run"]);
   assertEquals(result.optionalBootstrapTools, ["create_file"]);
   assertEquals(result.bootstrapSkill, "support");
   assertEquals(result.toolResultContext, { maxInlineBytes: 8192 });
+});
+
+it("markdown eager keys resolve to the startup fields of the definition", () => {
+  const result = parseRuntimeAgentMarkdownDefinition({
+    id: "support",
+    content: `---
+tool-loading: deferred
+eager-tools:
+  - get_run
+optionalEagerTools:
+  - create_file
+eager-skills:
+  - support
+---
+Help users.`,
+  });
+  assertEquals(result.bootstrapTools, ["get_run"]);
+  assertEquals(result.optionalBootstrapTools, ["create_file"]);
+  assertEquals(result.bootstrapSkill, "support");
+  assertEquals(Object.hasOwn(result, "eagerSkills"), false);
+});
+
+it("markdown rejects an eager key that disagrees with its deprecated key", () => {
+  for (
+    const frontmatter of [
+      "eager-skills:\n  - support\nbootstrap-skill: billing",
+      "eager-tools:\n  - get_run\nbootstrap-tools:\n  - create_file",
+      "eager-skills:\n  - support\n  - billing",
+      "eager-skills:\n  - support\neagerSkills:\n  - support",
+    ]
+  ) {
+    assertThrows(
+      () =>
+        parseRuntimeAgentMarkdownDefinition({
+          id: "support",
+          content: `---\n${frontmatter}\n---\nHelp users.`,
+        }),
+      Error,
+    );
+  }
 });
 
 it("legacy markdown boolean tool maps retain positive bindings and explicit denials", () => {

@@ -1,25 +1,57 @@
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { deriveKnowledgeSourceDocumentChunk } from "./knowledge-source-document.ts";
+import {
+  deriveKnowledgeSourceDocumentChunk,
+  knowledgeDocumentSourceId,
+} from "./knowledge-source-document.ts";
 
 const KNOWLEDGE_PATH =
   "knowledge/knowledge-ingest-20260723131451088-6d16440c-veryfront-equity-story-13july26.md";
 
 describe("chat/knowledge-source-document", () => {
-  it("preserves a canonical get_file knowledge path character-for-character", () => {
+  it("cites a get_file knowledge read by title and an opaque id, never by its path", () => {
+    const source = deriveKnowledgeSourceDocumentChunk({
+      toolName: "get_file",
+      output: { path: KNOWLEDGE_PATH, content: "# Equity story" },
+    });
+    assertEquals(source, {
+      type: "source-document",
+      sourceId: knowledgeDocumentSourceId(KNOWLEDGE_PATH),
+      mediaType: "text/markdown",
+      title: "Equity story",
+    });
+    assertEquals(JSON.stringify(source).includes("knowledge/"), false);
+    assertEquals(knowledgeDocumentSourceId(KNOWLEDGE_PATH).startsWith("kd_"), true);
+  });
+
+  it("cites the hosted veryfront__get_file read with the frontmatter title", () => {
+    const path = "knowledge/source-01JF8Q2M7Z4K9X3V5N6B8C0D1E.md";
     assertEquals(
       deriveKnowledgeSourceDocumentChunk({
-        toolName: "get_file",
-        output: { path: KNOWLEDGE_PATH, content: "# Equity story" },
+        toolName: "veryfront__get_file",
+        output: {
+          path,
+          content:
+            '---\ntitle: "Moby-Dick"\nsource_upload_id: 01JF8Q2M7Z4K9X3V5N6B8C0D1E\n---\n# Chapter 1',
+        },
       }),
       {
         type: "source-document",
-        sourceId: KNOWLEDGE_PATH,
+        sourceId: knowledgeDocumentSourceId(path),
         mediaType: "text/markdown",
-        title: KNOWLEDGE_PATH,
-        filename: KNOWLEDGE_PATH,
+        title: "Moby-Dick",
       },
+    );
+  });
+
+  it("does not cite a document without a title", () => {
+    assertEquals(
+      deriveKnowledgeSourceDocumentChunk({
+        toolName: "get_file",
+        output: { path: KNOWLEDGE_PATH, content: "plain text" },
+      }),
+      null,
     );
   });
 
@@ -29,7 +61,7 @@ describe("chat/knowledge-source-document", () => {
         toolName: "get_file",
         output: { structuredContent: { path: KNOWLEDGE_PATH, content: "# Equity story" } },
       })?.sourceId,
-      KNOWLEDGE_PATH,
+      knowledgeDocumentSourceId(KNOWLEDGE_PATH),
     );
   });
 

@@ -1,3 +1,8 @@
+import type {
+  RunEventAppend,
+  RunStepKind,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
 import { UUID_PATTERN } from "#veryfront/chat/conversation.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { MAX_ROOT_RUN_EVENT_WRITER_TOKEN_BYTES } from "#veryfront/agent/conversation/run-event-limits.ts";
@@ -46,4 +51,33 @@ export function readProjectExecutionParent(
       detail: "Project child execution requires current run authority",
     });
   }
+}
+
+/** Child starts and finishes belong to the parent attempt, including on replay. */
+export async function appendParentStep(
+  binding: { hostAppend?: RunEventAppend; apiUrl: string; eventToken?: string },
+  send: typeof fetch,
+  parentId: string,
+  kind: RunStepKind,
+  digest: string,
+  body: string,
+  signal: AbortSignal,
+) {
+  if (binding.hostAppend) {
+    const reply = await binding.hostAppend("events", body, signal, digest, kind);
+    if (reply.body) await cancelPrivateStream(reply.body);
+    return { ok: reply.status >= 200 && reply.status < 300, status: reply.status };
+  }
+  const response = await send(`${binding.apiUrl}/runs/${parentId}/events`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${binding.eventToken}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": `${kind}:${digest}`,
+    },
+    body,
+    signal,
+  });
+  await response.body?.cancel();
+  return { ok: response.ok, status: response.status };
 }

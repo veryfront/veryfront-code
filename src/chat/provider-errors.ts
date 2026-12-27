@@ -6,6 +6,7 @@ import {
   ProviderOverloadedError,
   ProviderQuotaError,
   ProviderRateLimitError,
+  ProviderRequestTooLargeError,
   ProviderStreamProtocolError,
 } from "#veryfront/provider/runtime-loader/provider-http.ts";
 import {
@@ -31,7 +32,9 @@ import {
   PROVIDER_OUTPUT_TRUNCATED_ERROR,
   PROVIDER_STREAM_PROTOCOL_ERROR,
   registeredProviderFailure,
+  REQUEST_TOO_LARGE_ERROR,
 } from "./provider-error-registry.ts";
+import { type CreditLimit, isCreditLimitKind } from "./credit-limit.ts";
 export { safeJsonParse };
 export type { SafeJsonParseResult } from "#veryfront/utils/json.ts";
 
@@ -40,6 +43,25 @@ export interface ParsedProviderError {
   code: string;
   message: string;
   status?: number;
+  /** Which credit limit refused the request, when the gateway named one. */
+  limit?: CreditLimit;
+}
+
+// Re-exported from the dependency-free leaf so this module stays the one place
+// provider error consumers import from, while a client-bundled module can take
+// the kind set without pulling the provider HTTP loader in behind it.
+export { CREDIT_LIMIT_KINDS, isCreditLimitKind } from "./credit-limit.ts";
+export type { CreditLimit, CreditLimitKind } from "./credit-limit.ts";
+
+/**
+ * Reads `limit.kind` from a gateway problem body. Only a known kind is kept,
+ * as a fresh object, so no other provider-controlled field crosses over.
+ */
+function readCreditLimit(body: Record<string, unknown>): CreditLimit | undefined {
+  const limit = getOwnDataProperty(body, "limit");
+  if (!isErrorRecord(limit)) return undefined;
+  const kind = getOwnDataProperty(limit, "kind");
+  return isCreditLimitKind(kind) ? { kind } : undefined;
 }
 
 const DEFAULT_EXTERNAL_SERVICE_ERROR = {
@@ -256,10 +278,12 @@ function parseKnownProblemBodyInternal(
   const normalizedProblemText = `${error ?? ""} ${suggestion ?? ""}`.toLowerCase();
 
   if (normalizedProblemText.includes("ai provider spend limit")) {
-    return AI_PROVIDER_SPEND_LIMIT_ERROR;
+    const limit = readCreditLimit(body);
+    return limit ? { ...AI_PROVIDER_SPEND_LIMIT_ERROR, limit } : AI_PROVIDER_SPEND_LIMIT_ERROR;
   }
 
   if (slug === "insufficient-credits" || error === "AI credit limit exceeded") {
+    const limit = readCreditLimit(body);
     return {
       code: "INSUFFICIENT_CREDITS",
       message: formatCreditProblemMessage(
@@ -269,6 +293,7 @@ function parseKnownProblemBodyInternal(
         Boolean(suggestion),
       ),
       status: 402,
+      ...(limit ? { limit } : {}),
     };
   }
 
@@ -442,6 +467,9 @@ function classifyInvalidRequestBody(
   return null;
 }
 
+/** The code the Veryfront Cloud gateway gives a request too large for the per-minute token limit. */
+const REQUEST_TOO_LARGE_TOKENS_CODE = "request_too_large_tokens";
+
 function parseKnownProviderBody(
   body: unknown,
   seen: WeakSet<object> = new WeakSet(),
@@ -478,6 +506,12 @@ function parseKnownProviderBody(
       code: "OVERLOADED_ERROR",
       message: "The LLM provider is currently overloaded",
     };
+  }
+
+  // Before the rate-limit type: the gateway keeps a refusal of one request too
+  // large for the per-minute token limit inside a rate-limit envelope.
+  if (body.code === REQUEST_TOO_LARGE_TOKENS_CODE) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
   }
 
   if (body.type === "rate_limit_error") {
@@ -539,6 +573,9 @@ export function parseProviderError(error: unknown): ParsedProviderError {
 }
 
 function classifyTypedProviderFailure(error: unknown): ParsedProviderError | null {
+  if (error instanceof ProviderRequestTooLargeError) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
+  }
   if (error instanceof ProviderRateLimitError) {
     return {
       code: "RATE_LIMITED",
@@ -588,6 +625,15 @@ function classifyProviderMessage(message: string): ParsedProviderError | null {
   }
   if (normalizedMessage.includes("overload") || normalizedMessage.includes("capacity")) {
     return { code: "OVERLOADED_ERROR", message: "The LLM provider is currently overloaded" };
+  }
+  // Before the rate-limit wording: a refusal of one request too large for the
+  // per-minute token limit mentions that limit too, yet waiting never clears it.
+  if (
+    normalizedMessage.includes(REQUEST_TOO_LARGE_TOKENS_CODE) ||
+    (normalizedMessage.includes("request too large") &&
+      normalizedMessage.includes("tokens per min"))
+  ) {
+    return { ...REQUEST_TOO_LARGE_ERROR };
   }
   if (
     normalizedMessage.includes("rate limit") ||

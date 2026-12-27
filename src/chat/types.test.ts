@@ -75,6 +75,21 @@ describe("chat/types", () => {
     );
   });
 
+  it("keeps a cited document's page and passage on a stored message", () => {
+    const citation = {
+      type: "source-document" as const,
+      sourceId: "cite-1",
+      mediaType: "application/pdf",
+      title: "moby-dick-100.pdf",
+      page: 52,
+      passage: "finished the pulpit without a stairs, substituting a perpendicular side ladder",
+    };
+    assertEquals(
+      chatUiMessageSchema.parse({ id: "message-1", role: "assistant", parts: [citation] }).parts,
+      [citation],
+    );
+  });
+
   it("keeps message metadata and attachment helpers available outside agent runtime", () => {
     assertEquals(
       messageMetadataSchema.parse({

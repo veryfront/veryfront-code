@@ -3,7 +3,7 @@
  */
 
 import { defineSchema, lazySchema } from "veryfront/schemas";
-import { cwd } from "veryfront/platform";
+import { cwd } from "veryfront/internal/platform";
 import { doctorCommand } from "./index.ts";
 import { showHeader } from "#cli/utils";
 import { createArgParser, parseArgsOrThrow } from "#cli/shared/args";

@@ -9,14 +9,16 @@ import {
 } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { exists, makeTempDir, remove } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { formatCLIError, VeryfrontError } from "veryfront/errors";
 import { STARTER_TEMPLATE_NAMES } from "../../templates/types.ts";
 import {
   createProject,
   type CreateProjectRequest,
+  listScaffoldTemplates,
   materializeScaffold,
   type ProjectCreationEvent,
+  resolveScaffoldTemplate,
 } from "./project-creation.ts";
 
 async function withGitIdentity(action: () => Promise<void>): Promise<void> {
@@ -611,6 +613,28 @@ describe("createProject", () => {
   });
 });
 
+describe("cli/project-creation React versions", () => {
+  it("ships ai-agent with an exact React pair before the first preview", async () => {
+    for (const template of ["ai-agent", "pages-router", "app-router"]) {
+      const { files } = await materializeScaffold({ template });
+      const manifest = files.find((file) => file.path === "package.json");
+      assert(manifest);
+      const { dependencies } = JSON.parse(manifest.content);
+      assertEquals(dependencies.react, "19.2.4", template);
+      assertEquals(dependencies["react-dom"], dependencies.react, template);
+    }
+  });
+
+  it("keeps the existing React ranges on minimal", async () => {
+    const { files } = await materializeScaffold({ template: "minimal" });
+    const manifest = files.find((file) => file.path === "package.json");
+    assert(manifest);
+    const { dependencies } = JSON.parse(manifest.content);
+    assertEquals(dependencies.react, "^19.2.4");
+    assertEquals(dependencies["react-dom"], "^19.2.4");
+  });
+});
+
 describe("cli/project-creation MDX extension declaration", () => {
   // Raised in review on #3783: `firstPartyExtensions` came only from the
   // template config, so any path that put an `.mdx` file into a project the
@@ -1088,4 +1112,30 @@ Deno.test("cloud association is included in the first commit", async () => {
   } finally {
     await remove(parentDir, { recursive: true });
   }
+});
+
+describe("cli/project-creation catalog slug alias", () => {
+  // The template catalog and the website call the docs starter
+  // `chat-with-your-docs`; the bundled starter is `docs-agent`. The alias is
+  // what makes the name people copy from the catalog work.
+  it("resolves chat-with-your-docs to the bundled docs-agent starter", () => {
+    assertEquals(resolveScaffoldTemplate("chat-with-your-docs"), "docs-agent");
+    assertEquals(resolveScaffoldTemplate("docs-agent"), "docs-agent");
+  });
+
+  it("lists chat-with-your-docs among the accepted template names", () => {
+    const names = listScaffoldTemplates();
+    assertEquals(names.includes("chat-with-your-docs"), true);
+    assertEquals(names.includes("docs-agent"), true);
+  });
+
+  it("materializes the same project for the alias as for docs-agent", async () => {
+    const [aliased, canonical] = await Promise.all([
+      materializeScaffold({ template: "chat-with-your-docs", projectName: "docs-probe" }),
+      materializeScaffold({ template: "docs-agent", projectName: "docs-probe" }),
+    ]);
+
+    assertEquals(aliased.template, "docs-agent");
+    assertEquals(aliased.files, canonical.files);
+  });
 });

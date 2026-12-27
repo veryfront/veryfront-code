@@ -1,4 +1,4 @@
-import { readRecord } from "veryfront/provider/shared";
+import { readRecord } from "veryfront/internal/provider/shared";
 
 export type AnthropicCitation = {
   type:

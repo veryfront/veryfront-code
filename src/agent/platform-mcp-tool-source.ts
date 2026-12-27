@@ -1,3 +1,8 @@
+import { inheritConfirmingSource } from "#veryfront/tool/approval-start-gate.ts";
+import {
+  prepareInnerRemoteToolCall,
+  registerRemoteCallPreparation,
+} from "#veryfront/tool/prepared-remote-call.ts";
 import { PERMISSION_DENIED } from "#veryfront/errors/index.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { createPrivateSet } from "#veryfront/security/private-set.ts";
@@ -18,6 +23,11 @@ import {
   hasAdaptedPlatformSource,
   markAdaptedPlatformSource,
 } from "#veryfront/tool/platform-source-provenance.ts";
+import {
+  currentPlatformToolName,
+  renamedPlatformToolNameCounterpart,
+} from "#veryfront/tool/platform-tool-renames.ts";
+import { listedPlatformToolInput } from "#veryfront/tool/platform-tool-input-renames.ts";
 import type { AgentMcpToolPolicy } from "./types.ts";
 
 /** Adapt an authenticated, access-filtered platform catalog. */
@@ -34,6 +44,7 @@ export function createPlatformMcpCatalogSource(
   const aliases = createPrivateMap<string, string>();
   const catalog: ToolDefinition[] = [];
   const names = createPrivateSet<string>();
+  const parameters = createPrivateMap<string, unknown>();
   // Prefer an explicitly published canonical definition over a bare wire name.
   // Tool names decide aliases and dispatch, so they are read with captured
   // string and array operations that project code cannot replace.
@@ -41,33 +52,55 @@ export function createPlatformMcpCatalogSource(
   forEachPrivateArray(definitions, (definition) => {
     const qualified = privateTextIncludes(definition.name, "__");
     if (!qualified && canonicalNames.has(`veryfront__${definition.name}`)) return;
+    // A renamed tool listed under both names is published once, under its current name.
+    const currentName = currentPlatformToolName(definition.name);
+    if (
+      currentName !== definition.name &&
+      (canonicalNames.has(currentName) ||
+        canonicalNames.has(platformMcpLegacyName(currentName)) ||
+        canonicalNames.has(`veryfront__${currentName}`))
+    ) return;
     const name = qualified ? definition.name : `veryfront__${definition.name}`;
     if (names.has(name)) return;
     names.add(name);
+    parameters.set(name, definition.parameters);
     if (name !== definition.name) aliases.set(name, definition.name);
     pushPrivateArray(catalog, buildPlatformCatalogDefinition(definition, name, currentRunId));
+  });
+  const wireCall = (calledName: string, args: Record<string, unknown>) => {
+    // A call under the previous name of a renamed tool reaches the listed current one.
+    const name = names.has(calledName) ? calledName : currentPlatformToolName(calledName);
+    if (!names.has(name)) {
+      throw PERMISSION_DENIED.create({
+        detail: `Tool "${calledName}" is not in the platform catalog`,
+      });
+    }
+    return {
+      name: aliases.get(name) ?? name,
+      args: bindCurrentRun(
+        name,
+        listedPlatformToolInput(name, args, parameters.get(name)),
+        currentRunId,
+      ),
+    };
+  };
+  const catalogSource: RemoteToolSource = markAdaptedPlatformSource({
+    id: source.id,
+    // The catalog wrapper is what callers retain, so it must release the raw
+    // source's negotiated sessions.
+    ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
+    listTools: async () => slicePrivateArray(catalog),
+    executeTool: (calledName, args, context) => {
+      const call = wireCall(calledName, args);
+      return source.executeTool(call.name, call.args, context);
+    },
   });
   return {
     definitions: catalog,
     aliases,
-    source: markAdaptedPlatformSource({
-      id: source.id,
-      // The catalog wrapper is what callers retain, so it must release the raw
-      // source's negotiated sessions.
-      ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
-      listTools: async () => slicePrivateArray(catalog),
-      executeTool: (name, args, context) => {
-        if (!names.has(name)) {
-          throw PERMISSION_DENIED.create({
-            detail: `Tool "${name}" is not in the platform catalog`,
-          });
-        }
-        return source.executeTool(
-          aliases.get(name) ?? name,
-          bindCurrentRun(name, args, currentRunId),
-          context,
-        );
-      },
+    source: registerRemoteCallPreparation(catalogSource, (calledName, args, context) => {
+      const call = wireCall(calledName, args);
+      return prepareInnerRemoteToolCall(source, call.name, call.args, context);
     }),
   };
 }
@@ -127,23 +160,46 @@ export function withPlatformMcpPolicyAliases(
   return {
     ...policy,
     get allow() {
-      return policy.allow === undefined ? undefined : withPlatformMcpToolNameAliases(policy.allow);
+      const names = policy.allow;
+      return names === undefined ? undefined : withPlatformMcpToolNameAliases(names);
     },
     get deny() {
-      return policy.deny === undefined ? undefined : withPlatformMcpToolNameAliases(policy.deny);
+      const names = policy.deny;
+      return names === undefined ? undefined : withPlatformMcpToolNameAliases(names);
+    },
+    get approval() {
+      const approval = policy.approval;
+      // Only a well-formed tool list is expanded; any other value passes through to validation.
+      if (
+        approval === null || typeof approval !== "object" || isArrayValue(approval) ||
+        !isArrayValue((approval as { tools?: unknown }).tools)
+      ) {
+        return approval;
+      }
+      return { ...approval, tools: withPlatformMcpToolNameAliases(approval.tools) };
     },
   };
 }
 
-/** Expand platform tool selectors to their accepted bare and canonical spellings. */
+const isArrayValue = Array.isArray;
+
+/**
+ * Expand platform tool selectors to their accepted bare and canonical spellings.
+ * A selector for either name of a renamed tool covers both names of that tool.
+ */
 export function withPlatformMcpToolNameAliases(names: readonly string[]): string[] {
   const expanded = createPrivateSet<string>();
-  forEachPrivateArray(names, (name) => {
+  const addSpellings = (name: string): void => {
     expanded.add(name);
     const legacyName = platformMcpLegacyName(name);
     if (!legacyName || privateTextIncludes(legacyName, "__")) return;
     expanded.add(legacyName);
     expanded.add(`veryfront__${legacyName}`);
+  };
+  forEachPrivateArray(names, (name) => {
+    addSpellings(name);
+    const renamed = renamedPlatformToolNameCounterpart(name);
+    if (renamed !== undefined) addSpellings(renamed);
   });
   return [...expanded];
 }
@@ -166,6 +222,7 @@ export function createLivePlatformMcpSource(
   // Keep only wire-name translations. The wrapped source still checks the
   // current project, credentials, access profile, and policy during execution.
   let wireNames = createPrivateMap<string, string>();
+  let parameters = createPrivateMap<string, unknown>();
   const listTools = async (context?: ToolExecutionContext): Promise<ToolDefinition[]> => {
     const catalog = createPlatformMcpCatalogSource(
       source,
@@ -173,26 +230,46 @@ export function createLivePlatformMcpSource(
       currentRun ?? context,
     );
     wireNames = createPrivateMap<string, string>();
-    forEachPrivateArray(catalog.definitions, ({ name }) => {
+    parameters = createPrivateMap<string, unknown>();
+    forEachPrivateArray(catalog.definitions, ({ name, parameters: listed }) => {
+      parameters.set(name, listed);
       wireNames.set(name, catalog.aliases.get(name) ?? name);
     });
     return catalog.definitions;
   };
-  return markAdaptedPlatformSource({
+  const wireCall = async (
+    name: string,
+    args: Record<string, unknown>,
+    context: ToolExecutionContext | undefined,
+  ) => {
+    if (!wireNames.has(name)) await listTools(context);
+    // A call under the previous name of a renamed tool reaches the listed current one.
+    const listedName = wireNames.has(name) ? name : currentPlatformToolName(name);
+    const wireName = wireNames.get(listedName);
+    if (!wireName) {
+      throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not in the platform catalog` });
+    }
+    return {
+      name: wireName,
+      args: bindCurrentRun(
+        name,
+        listedPlatformToolInput(listedName, args, parameters.get(listedName)),
+        trustedCurrentRunId(currentRun ?? context),
+      ),
+    };
+  };
+  const live: RemoteToolSource = markAdaptedPlatformSource({
     id: source.id,
     ...(source.dispose ? { dispose: (context) => source.dispose!(context) } : {}),
     listTools,
     executeTool: async (name, args, context) => {
-      if (!wireNames.has(name)) await listTools(context);
-      const wireName = wireNames.get(name);
-      if (!wireName) {
-        throw PERMISSION_DENIED.create({ detail: `Tool "${name}" is not in the platform catalog` });
-      }
-      return source.executeTool(
-        wireName,
-        bindCurrentRun(name, args, trustedCurrentRunId(currentRun ?? context)),
-        context,
-      );
+      const call = await wireCall(name, args, context);
+      return source.executeTool(call.name, call.args, context);
     },
   });
+  registerRemoteCallPreparation(live, async (name, args, context) => {
+    const call = await wireCall(name, args, context);
+    return await prepareInnerRemoteToolCall(source, call.name, call.args, context);
+  });
+  return inheritConfirmingSource(source, live);
 }

@@ -860,7 +860,8 @@ it("continuation bookkeeping supports sealed history and native skill reference 
     assertEquals(getTrustedSkillLoadResultRefs(parsed.messages), []);
     assertEquals(hydrateActiveSkillStateFromMessages(parsed.messages).activeSkillId, undefined);
     const model = scriptedModel([{ text: "Complete" }], { only: "stream" });
-    let observed = false;
+    // A thrown persistence callback can become a stream error. Assert in the test after draining it.
+    const observations: unknown[] = [];
     const runtime = new AgentRuntime("public-snapshot-untrusted", {
       model: "veryfront-cloud/openai/gpt-5.4",
       system: "Synthetic",
@@ -868,18 +869,21 @@ it("continuation bookkeeping supports sealed history and native skill reference 
       maxSteps: 1,
     }, {
       resolveModelRuntime: () => model,
-      persistRecoveryBoundary: async (boundary) => {
-        observed = true;
-        assertEquals(getTrustedSkillLoadResultRefs(boundary.messages), []);
-        assertEquals(
-          hydrateActiveSkillStateFromMessages(boundary.messages).activeSkillId,
-          undefined,
-        );
-        assertEquals(boundary.continuation.activeSkillDelegationOverrides, undefined);
+      persistRecoveryBoundary: (boundary) => {
+        observations.push({
+          refs: getTrustedSkillLoadResultRefs(boundary.messages),
+          skill: hydrateActiveSkillStateFromMessages(boundary.messages).activeSkillId,
+          overrides: boundary.runtimeContinuation?.activeSkillDelegationOverrides,
+        });
+        return Promise.resolve();
       },
     });
-    await new Response(await runtime.stream(parsed.messages)).text();
-    assertEquals(observed, true);
+    const output = await new Response(await runtime.stream(parsed.messages)).text();
+    assertEquals(output.includes("Complete"), true);
+    assertEquals(observations.length > 0, true);
+    for (const observation of observations) {
+      assertEquals(observation, { refs: [], skill: undefined, overrides: undefined });
+    }
     const authenticated = validateRecoverySnapshotForRestore(parsed, parsed.binding);
     assertEquals(getTrustedSkillLoadResultRefs(authenticated.messages).length, 1);
     assertEquals(

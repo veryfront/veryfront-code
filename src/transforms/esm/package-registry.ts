@@ -40,13 +40,15 @@ import { isVirtualFilesystem } from "#veryfront/platform/adapters/fs/wrapper.ts"
 
 const logger = rendererLogger.component("package-registry");
 import type { VeryfrontConfig } from "#veryfront/config";
-import { getHostEnv } from "#veryfront/platform/compat/process.ts";
-import { DEPENDENCY_PINNING_ENV_FLAG } from "../../release-assets/constants.ts";
+import { isProjectInDependencyPinningCohort } from "./dependency-pinning-cohort.ts";
 import {
-  readDependencyPinningCohortConfig,
-  resolveDependencyPinningCohort,
-} from "./dependency-pinning-cohort.ts";
-import { isExactSemver } from "./npm-registry-client.ts";
+  DependencyLockfileReadError,
+  getDependencyLockfilePath,
+  isDependencyFileMissing,
+  overlayDependencyLockfilePins,
+  readDependencyLockfilePins,
+} from "./dependency-lockfile.ts";
+import { isDependencyPinningEnabled, isExactSemver } from "./npm-registry-client.ts";
 import { DEFAULT_REACT_VERSION } from "../import-rewriter/url-builder.ts";
 import {
   assertReactDOMPeerVersion,
@@ -57,10 +59,10 @@ import {
 
 interface CachedDependencyVersions {
   mtimeMs: number | null;
-  react?: string;
+  /** The mtime only validates authored values, never lockfile pins. */
   reactDeclaration?: string;
   veryfront?: string;
-  /** Full merged dependency map (dependencies + devDependencies, raw semver strings). */
+  /** Effective dependency map for pinning, including applicable lockfile versions. */
   dependencies?: Record<string, string>;
   /** Stable hash of the sorted dependency map, computed only while pinning is enabled. */
   dependencyPinHash?: string;
@@ -189,7 +191,9 @@ export function resolveDependencyWritebackTarget(
 export interface DependencyPinningSource {
   readonly projectDir: string | null | undefined;
   /** Adapter-backed reads are required for proxy/cloud projects. */
-  readonly fs?: Pick<FileSystemAdapter, "readFile" | "stat">;
+  readonly fs?: Pick<FileSystemAdapter, "readFile" | "stat"> & {
+    readOptionalTextFile?(path: string): Promise<string>;
+  };
   /** Stable project + content-source namespace for shared proxy projectDir values. */
   readonly cacheNamespace?: string;
   /** Stable project identity used to resolve the pinning rollout cohort. */
@@ -499,6 +503,7 @@ export function getProjectDependenciesSync(
       | Record<string, string>
       | undefined;
   }
+  if (!pinningEnabledForSource(source)) return undefined;
   return getDependencyVersionCache(normalized.cacheIdentity)?.dependencies;
 }
 
@@ -527,8 +532,9 @@ function getPackageJsonPath(projectDir: string): string {
 interface NormalizedDependencyPinningSource {
   projectDir: string | null | undefined;
   packageJsonPath?: string;
+  dependencyLockfilePath?: string;
   cacheIdentity: string;
-  fs?: Pick<FileSystemAdapter, "readFile" | "stat">;
+  fs?: DependencyPinningSource["fs"];
   config?: VeryfrontConfig | null;
 }
 
@@ -545,6 +551,7 @@ function normalizeDependencyPinningSource(
   return {
     projectDir,
     packageJsonPath,
+    dependencyLockfilePath: projectDir ? getDependencyLockfilePath(projectDir) : undefined,
     cacheIdentity,
     fs: objectSource?.fs,
     config: objectSource?.config,
@@ -787,6 +794,11 @@ export async function getDependencyPinningCacheKey(
   return (await getDependencyPinningSnapshot(source)).cacheKey;
 }
 
+function pinningEnabledForSource(source: DependencyPinningSourceInput): boolean {
+  const projectId = typeof source === "object" && source !== null ? source.projectId : undefined;
+  return isDependencyPinningEnabled() && isProjectInDependencyPinningCohort(projectId);
+}
+
 /**
  * Atomically capture the dependency cache key and the exact immutable package
  * map that produced it. Callers must keep the pair together so an interleaved
@@ -796,19 +808,7 @@ export async function getDependencyPinningSnapshot(
   source: DependencyPinningSourceInput,
 ): Promise<DependencyPinningSnapshot> {
   const normalized = normalizeDependencyPinningSource(source);
-  if (getHostEnv(DEPENDENCY_PINNING_ENV_FLAG) !== "1") {
-    currentDependencyPinningKeys.delete(normalized.cacheIdentity);
-    return FLAG_OFF_DEPENDENCY_SNAPSHOT;
-  }
-  // The flag arms the rollout; the cohort decides who is in it. Returning the
-  // flag-off snapshot keeps out-of-cohort projects byte-identical to today,
-  // including their render cache identities.
-  const cohortProjectId = typeof source === "object" && source !== null
-    ? source.projectId
-    : undefined;
-  if (
-    !resolveDependencyPinningCohort(cohortProjectId, readDependencyPinningCohortConfig())
-  ) {
+  if (!pinningEnabledForSource(source)) {
     currentDependencyPinningKeys.delete(normalized.cacheIdentity);
     return FLAG_OFF_DEPENDENCY_SNAPSHOT;
   }
@@ -822,7 +822,7 @@ export async function getDependencyPinningSnapshot(
   activeSnapshotCaptures.set(normalized.cacheIdentity, capture);
   currentDependencyPinningKeys.delete(normalized.cacheIdentity);
   try {
-    const result = await readProjectDependencyVersions(source);
+    const result = await readProjectDependencyVersionsWithMode(source, true);
     if (result.dependencyState === "unknown") {
       return Object.freeze({ cacheKey: "on:unknown" });
     }
@@ -888,7 +888,7 @@ export async function readProjectDependencyVersions(
 ): Promise<DependencyVersionsResult> {
   return await readProjectDependencyVersionsWithMode(
     source,
-    getHostEnv(DEPENDENCY_PINNING_ENV_FLAG) === "1",
+    pinningEnabledForSource(source),
   );
 }
 
@@ -929,14 +929,64 @@ async function readProjectDependencyVersionsWithMode(
   return read;
 }
 
+async function readProjectManifest(
+  source: NormalizedDependencyPinningSource,
+  pinningOn: boolean,
+  statPath: (path: string) => Promise<FileInfo>,
+  readPath: (path: string) => Promise<string>,
+): Promise<
+  { cached: CachedDependencyVersions } | {
+    mtimeMs: number | null;
+    declarations: Record<string, string>;
+  } | undefined
+> {
+  const packageJsonPath = source.packageJsonPath!;
+  let beforeStat: FileInfo;
+  try {
+    beforeStat = await statPath(packageJsonPath);
+  } catch (error) {
+    if (pinningOn && isDependencyFileMissing(error)) return undefined;
+    throw error;
+  }
+  let mtimeMs = getMtimeMs(beforeStat.mtime);
+  const cached = getDependencyVersionCache(source.cacheIdentity);
+
+  if (
+    cached &&
+    !pinningOn &&
+    mtimeMs !== null &&
+    cached.mtimeMs === mtimeMs
+  ) {
+    return { cached };
+  }
+
+  let content = await readPath(packageJsonPath);
+  // If package.json changes while being read, retry until the bytes are
+  // paired with a stable post-read mtime. This avoids caching state A under
+  // state B's mtime and then treating the mixed entry as current forever.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const afterStat = await statPath(packageJsonPath);
+    const afterMtimeMs = getMtimeMs(afterStat.mtime);
+    if (mtimeMs === afterMtimeMs) {
+      mtimeMs = afterMtimeMs;
+      break;
+    }
+    if (attempt === 2) {
+      throw new Error("package.json changed repeatedly while dependency pins were captured");
+    }
+    mtimeMs = afterMtimeMs;
+    content = await readPath(packageJsonPath);
+  }
+
+  return { mtimeMs, declarations: parsePackageDependencyMap(content) };
+}
+
 async function readProjectDependencyVersionsUncoalesced(
   source: NormalizedDependencyPinningSource,
   pinningOn: boolean,
   selectReact = true,
 ): Promise<DependencyVersionsResult> {
   dependencyVersionReadOperations++;
-  const packageJsonPath = source.packageJsonPath!;
-
   try {
     let statPath: (path: string) => Promise<FileInfo>;
     let readPath: (path: string) => Promise<string>;
@@ -950,39 +1000,28 @@ async function readProjectDependencyVersionsUncoalesced(
       readPath = (path) => fs.readTextFile(path);
     }
 
-    const beforeStat = await statPath(packageJsonPath);
-    let mtimeMs = getMtimeMs(beforeStat.mtime);
-    const cached = getDependencyVersionCache(source.cacheIdentity);
-
-    if (
-      cached &&
-      !pinningOn &&
-      mtimeMs !== null &&
-      cached.mtimeMs === mtimeMs
-    ) {
-      return readCachedDependencyVersions(cached, selectReact);
+    const manifest = await readProjectManifest(source, pinningOn, statPath, readPath);
+    if (manifest && "cached" in manifest) {
+      return readCachedDependencyVersions(manifest.cached, selectReact);
     }
 
-    let content = await readPath(packageJsonPath);
-    // If package.json changes while being read, retry until the bytes are
-    // paired with a stable post-read mtime. This avoids caching state A under
-    // state B's mtime and then treating the mixed entry as current forever.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const afterStat = await statPath(packageJsonPath);
-      const afterMtimeMs = getMtimeMs(afterStat.mtime);
-      if (mtimeMs === afterMtimeMs) {
-        mtimeMs = afterMtimeMs;
-        break;
-      }
-      if (attempt === 2) {
-        throw new Error("package.json changed repeatedly while dependency pins were captured");
-      }
-      mtimeMs = afterMtimeMs;
-      content = await readPath(packageJsonPath);
+    const authored = manifest?.declarations ?? copyDependencyMap();
+    // A registry pin must never hide an alias or alternate peer source.
+    if (pinningOn) assertReactPackageDeclaration(authored.react);
+    assertReactPackageDeclaration(authored["react-dom"]);
+    const pins = pinningOn && source.dependencyLockfilePath
+      ? await readDependencyLockfilePins({
+        path: source.dependencyLockfilePath,
+        readFile: source.fs?.readOptionalTextFile?.bind(source.fs) ?? readPath,
+      })
+      : undefined;
+    const deps = pins ? overlayDependencyLockfilePins(authored, pins) : authored;
+    // Projects can import packages before they have a manifest. Only pins
+    // resolved for undeclared imports can survive an absent package.json.
+    if (!manifest && Object.keys(deps).length === 0) {
+      invalidateDependencyVersions(source);
+      return { dependencyState: "absent" };
     }
-
-    const deps = parsePackageDependencyMap(content);
-    assertReactPackageDeclaration(deps["react-dom"]);
     const react = selectReact && deps.react ? selectReactDeclarationVersion(deps.react) : undefined;
     const veryfront = deps.veryfront ? stripSemverRange(deps.veryfront) : undefined;
 
@@ -997,10 +1036,9 @@ async function readProjectDependencyVersionsUncoalesced(
     }
 
     setDependencyVersionCache(source.cacheIdentity, {
-      mtimeMs,
-      react,
-      reactDeclaration: deps.react,
-      veryfront,
+      mtimeMs: manifest?.mtimeMs ?? null,
+      reactDeclaration: authored.react,
+      veryfront: authored.veryfront ? stripSemverRange(authored.veryfront) : undefined,
       dependencies,
       dependencyPinHash,
     });
@@ -1013,7 +1051,7 @@ async function readProjectDependencyVersionsUncoalesced(
       dependencyState: "verified",
     };
   } catch (error) {
-    return handleDependencyVersionReadFailure(error, source, packageJsonPath);
+    return handleDependencyVersionReadFailure(error, source);
   }
 }
 
@@ -1021,14 +1059,10 @@ function readCachedDependencyVersions(
   cached: CachedDependencyVersions,
   selectReact: boolean,
 ): DependencyVersionsResult {
-  let react: string | undefined;
-  if (selectReact) {
-    react = cached.reactDeclaration
-      ? selectReactDeclarationVersion(cached.reactDeclaration)
-      : cached.react;
-  }
   return {
-    react,
+    react: selectReact && cached.reactDeclaration
+      ? selectReactDeclarationVersion(cached.reactDeclaration)
+      : undefined,
     reactDeclaration: cached.reactDeclaration,
     veryfront: cached.veryfront,
     dependencies: undefined,
@@ -1036,36 +1070,31 @@ function readCachedDependencyVersions(
   };
 }
 
+function invalidateDependencyVersions(source: NormalizedDependencyPinningSource): void {
+  dependencyVersionCache.delete(source.cacheIdentity);
+  currentDependencyPinningKeys.delete(source.cacheIdentity);
+}
+
 function handleDependencyVersionReadFailure(
   error: unknown,
   source: NormalizedDependencyPinningSource,
-  packageJsonPath: string,
 ): DependencyVersionsResult {
-  // Never retain transform-affecting pins after the backing package.json
-  // disappears or becomes unreadable/malformed. A later valid file will be
-  // re-read because there is no stale mtime entry to short-circuit on.
-  dependencyVersionCache.delete(source.cacheIdentity);
-  currentDependencyPinningKeys.delete(source.cacheIdentity);
-
+  invalidateDependencyVersions(source);
+  if (error instanceof DependencyLockfileReadError) return { dependencyState: "unknown" };
   if (error instanceof ReactPackageIdentityError) throw error;
 
   // ENOENT means there is no package.json in the project dir — expected for
   // framework-only environments.  Any other error (permission denied, malformed
   // JSON, etc.) is logged at warn so it is visible without crashing the server.
   const errorRecord = error !== null && typeof error === "object"
-    ? error as { code?: unknown; name?: unknown; message?: unknown }
+    ? error as { message?: unknown }
     : undefined;
   const errorMessage = String(errorRecord?.message ?? error);
-  const isNotFound = errorRecord?.code === "ENOENT" ||
-    errorRecord?.name === "NotFound" ||
+  const isNotFound = isDependencyFileMissing(error) ||
     /\b(?:file|path) not found\b/i.test(errorMessage) ||
     /\bno such file or directory\b/i.test(errorMessage);
   if (!isNotFound) {
-    logger.warn("Failed to read project dependency versions", {
-      packageJsonPath,
-      cacheNamespace: source.cacheIdentity,
-      error: String(error),
-    });
+    logger.warn("Failed to read project dependency versions");
   }
   return { dependencyState: isNotFound ? "absent" : "unknown" };
 }
@@ -1147,6 +1176,16 @@ function captureConfiguredVersions(
   };
 }
 
+function readLivePackageVersions(
+  options: ProjectPackageVersionOptions,
+): Promise<DependencyVersionsResult> {
+  const source = options.dependencyPinningSource ?? options.projectDir;
+  // A captured off decision must survive a rollout change during the render.
+  return options.dependencyPinningCacheKey === "off"
+    ? readProjectDependencyVersionsWithMode(source, false)
+    : readProjectDependencyVersions(source);
+}
+
 function hasEnabledDependencySnapshot(
   options: ProjectPackageVersionOptions,
 ): boolean {
@@ -1192,9 +1231,7 @@ export async function resolveProjectPackageVersions(
     options.projectDir &&
     (configuredReact === undefined || configuredVeryfront === undefined)
   ) {
-    const detected = await readProjectDependencyVersions(
-      options.dependencyPinningSource ?? options.projectDir,
-    );
+    const detected = await readLivePackageVersions(options);
     detectedReact = detected.react;
     detectedVeryfront = detected.veryfront;
   }
@@ -1346,9 +1383,7 @@ export async function resolveProjectReactVersion(
 
   // 4. Detect from package.json
   if (projectDir) {
-    const detected = await readProjectDependencyVersions(
-      options.dependencyPinningSource ?? projectDir,
-    );
+    const detected = await readLivePackageVersions(options);
     if (detected.react) return detected.react;
   }
 

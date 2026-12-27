@@ -1,4 +1,9 @@
+import {
+  createExecutorRunEventTransport,
+  createExecutorRunStopTransport,
+} from "./run-credential-egress-client.ts";
 import { constants } from "node:fs";
+import { installExecutorMetricsExporter } from "./executor-metrics-exporter.ts";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import process from "node:process";
@@ -13,6 +18,7 @@ import {
 } from "./executor-node-bootstrap.ts";
 import { createExecutorRuntimeInstallation } from "./executor-runtime-install.ts";
 import { awaitExecutorCleanup } from "./executor-runtime-settlement.ts";
+import { resolveVeryfrontDocsOrigin } from "./docs-origin.ts";
 export { initializeExecutorRuntimeContracts } from "./executor-runtime-contracts.ts";
 import {
   type ExecutorArtifactManifest,
@@ -104,6 +110,8 @@ export async function startExecutorRuntimeEntrypoint(
   ) {
     throw new TypeError("HTTP runtime factory requires the HTTP profile");
   }
+  // The agent runtime profile renders hosted agent instructions; fail at startup on a bad origin.
+  if (mode === undefined || mode === "runtime") resolveVeryfrontDocsOrigin();
   const environment = options.environment ?? { get: (name) => process.env[name] };
   const { binding } = readExecutorBootstrapConfiguration(environment);
   for (
@@ -118,8 +126,9 @@ export async function startExecutorRuntimeEntrypoint(
   signal.throwIfAborted();
   const channel = Promise.withResolvers<ExecutorChannel>();
   void channel.promise.catch(() => {});
-  const installation = mode === "http"
-    ? createExecutorRuntimeInstallation({
+  let installation: ReturnType<typeof createExecutorRuntimeInstallation>;
+  if (mode === "http") {
+    installation = createExecutorRuntimeInstallation({
       mode: "http",
       binding,
       artifact: artifact.manifest,
@@ -173,9 +182,9 @@ export async function startExecutorRuntimeEntrypoint(
           settled: runtime.settled,
         };
       },
-    })
-    : mode === "project-runs"
-    ? createExecutorRuntimeInstallation({
+    });
+  } else if (mode === "project-runs") {
+    installation = createExecutorRuntimeInstallation({
       mode: "project-runs",
       binding,
       artifact: artifact.manifest,
@@ -196,7 +205,16 @@ export async function startExecutorRuntimeEntrypoint(
         const { createExecutorProjectRunApplicationRuntime } = await import(
           "#veryfront/server/isolated-http/project-run-application-runtime.ts"
         );
+        const hostStop = input.hostStopExpiresAt === undefined
+          ? undefined
+          : createExecutorRunStopTransport(
+            connected,
+            input.hostStopExpiresAt,
+          );
+        runtimeSignal.throwIfAborted();
         return createExecutorProjectRunApplicationRuntime({
+          hostStop,
+          hostEvents: input.hostEvents ? createExecutorRunEventTransport(connected) : undefined,
           installation: input,
           configuration: admitted.configuration,
           credentials: admitted.credentials,
@@ -204,9 +222,9 @@ export async function startExecutorRuntimeEntrypoint(
           signal: runtimeSignal,
         });
       },
-    })
-    : mode === "project-tools"
-    ? createExecutorRuntimeInstallation({
+    });
+  } else if (mode === "project-tools") {
+    installation = createExecutorRuntimeInstallation({
       mode: "project-tools",
       binding,
       artifact: artifact.manifest,
@@ -269,8 +287,9 @@ export async function startExecutorRuntimeEntrypoint(
           })
         );
       },
-    })
-    : createExecutorRuntimeInstallation({
+    });
+  } else {
+    installation = createExecutorRuntimeInstallation({
       binding,
       artifact: artifact.manifest,
       signal,
@@ -315,6 +334,7 @@ export async function startExecutorRuntimeEntrypoint(
         }
       },
     });
+  }
   try {
     const bootstrap = await startExecutorNodeBootstrap({
       ...options,
@@ -322,7 +342,17 @@ export async function startExecutorRuntimeEntrypoint(
       operations: installation.operations,
       signal,
     });
-    void bootstrap.ready.then(channel.resolve, channel.reject);
+    // The exporter is installed before the channel is handed to any installation, so no
+    // project code runs without it. Project metrics reach the host; the host files them.
+    void bootstrap.ready.then((connected) => {
+      try {
+        installExecutorMetricsExporter({ channel: connected, signal });
+      } catch {
+        channel.reject(new Error("Executor metrics unavailable"));
+        return;
+      }
+      channel.resolve(connected);
+    }, channel.reject);
     void bootstrap.ready.then(async (connected) => {
       await connected.closed;
       lifetime.abort();

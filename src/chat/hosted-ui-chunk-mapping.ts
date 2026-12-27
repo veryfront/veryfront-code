@@ -1,7 +1,11 @@
 import type { ChatMessageMetadata, ChatUiMessageChunk } from "./protocol.ts";
 import { deriveKnowledgeSourceDocumentChunk } from "./knowledge-source-document.ts";
 
-/** Options accepted by hosted UI chunk mapping. */
+/**
+ * Options accepted by hosted UI chunk mapping.
+ *
+ * @beta
+ */
 export type HostedUiChunkMappingOptions = {
   messageId?: string | null;
   reasoningMessageId?: string | null;
@@ -25,9 +29,15 @@ export type HostedStreamSourcePart =
     mediaType: string;
     title?: string;
     filename?: string;
+    page?: number;
+    passage?: string;
   };
 
-/** Public API contract for hosted stream part for UI chunk mapping. */
+/**
+ * Public API contract for hosted stream part for UI chunk mapping.
+ *
+ * @beta
+ */
 export type HostedStreamPartForUiChunkMapping =
   | {
     type: "start";
@@ -171,6 +181,8 @@ function mapHostedStreamSourceToUiChunks(
       mediaType: part.mediaType,
       title: part.title ?? part.filename ?? part.id,
       ...(part.filename ? { filename: part.filename } : {}),
+      ...(part.page === undefined ? {} : { page: part.page }),
+      ...(part.passage ? { passage: part.passage } : {}),
     },
   ];
 }
@@ -217,7 +229,11 @@ function mapToolErrorPartToUiChunks(
   ];
 }
 
-/** Map hosted stream part to chat UI chunks. */
+/**
+ * Map hosted stream part to chat UI chunks.
+ *
+ * @beta
+ */
 export function mapHostedStreamPartToChatUiChunks(
   part: HostedStreamPartForUiChunkMapping,
   options: HostedUiChunkMappingOptions = {},

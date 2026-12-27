@@ -35,6 +35,20 @@ function scope(overrides: Partial<ProjectEnvironmentScope> = {}): ProjectEnviron
 }
 
 describe("project-env/cache", () => {
+  it("passes the project token to the fetch and shares the entry when it is renewed", async () => {
+    const tokens: Array<string | undefined> = [];
+    const cache = new EnvironmentVariableCache((scope) => {
+      tokens.push(scope.projectToken);
+      return Promise.resolve({ KEY: "value" });
+    });
+    const scope = { projectSlug: "project-a", environmentId: "env-a", token: "visitor" };
+
+    await cache.get({ ...scope, projectToken: "first" });
+    await cache.get({ ...scope, projectToken: "renewed" });
+
+    assertEquals(tokens, ["first"]);
+  });
+
   it("fetches cold data for the complete canonical scope", async () => {
     let received: ProjectEnvironmentScope | undefined;
     const cache = new EnvironmentVariableCache(async (input) => {

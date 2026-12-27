@@ -67,6 +67,19 @@ export const PROVIDER_OUTPUT_TRUNCATED_ERROR = {
 } as const;
 
 /**
+ * The provider refused one request as larger than its per-minute token limit.
+ * A large attachment is the usual cause, and the same request is refused again
+ * however long the user waits, so the message names the attachment instead of
+ * asking the user to wait as a rate limit does.
+ */
+export const REQUEST_TOO_LARGE_ERROR = {
+  code: "REQUEST_TOO_LARGE",
+  message: "The request is too large for the model, most likely because of an attached file. " +
+    "Attach a smaller file, or upload the file and ask the agent to read it.",
+  status: 413,
+} as const;
+
+/**
  * The provider returned a successful status, but its response stream broke the
  * provider's event protocol. Non-retryable for the same attempt.
  */
@@ -126,6 +139,7 @@ export const CURATED_PROVIDER_FAILURE_CODES = [
   "agent-provider-auth-error",
   "OVERLOADED_ERROR",
   "CONTEXT_LENGTH_EXCEEDED",
+  "REQUEST_TOO_LARGE",
   "INSUFFICIENT_CREDITS",
   "RESOURCE_LIMIT_EXCEEDED",
   "RATE_LIMITED",
@@ -160,6 +174,7 @@ const failures = {
     message: "Conversation is too long",
     status: 413,
   },
+  REQUEST_TOO_LARGE: REQUEST_TOO_LARGE_ERROR,
   INSUFFICIENT_CREDITS: {
     code: "INSUFFICIENT_CREDITS",
     message: "Insufficient AI credits",

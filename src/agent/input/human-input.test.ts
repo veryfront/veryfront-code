@@ -5,6 +5,7 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import { RunCancelledError, RunResumeSessionManager } from "../index.ts";
 import {
   executeDurableHumanInputFlow,
+  getHumanInputRequestSchema,
   getHumanInputResultSchema,
   HumanInputResumeError,
   type HumanInputResumeValue,
@@ -14,6 +15,62 @@ import {
 } from "./human-input.ts";
 
 describe("agent/human-input", () => {
+  it("does not submit a cancelled poll into a restarted run with the same IDs", async () => {
+    const manager = new RunResumeSessionManager<HumanInputResumeValue>();
+    const started = Promise.withResolvers<void>();
+    const snapshot = Promise.withResolvers<null>();
+    const pending = executeDurableHumanInputFlow({
+      sessionManager: manager,
+      runId: "restarted",
+      threadId: "thread",
+      toolCallId: "same-tool",
+      request: getHumanInputRequestSchema().parse({
+        title: "Question",
+        fields: [{ type: "text", name: "answer", label: "Answer" }],
+      }),
+      timeoutMs: 1000,
+      pollIntervalMs: 100,
+      onRequest: () => ({}),
+      getSnapshot: () => {
+        started.resolve();
+        return snapshot.promise;
+      },
+      resolveSnapshot: () => undefined,
+    });
+    const cancelled = assertRejects(() => pending, RunCancelledError);
+    await started.promise;
+    manager.cancelRun("restarted");
+    const newSignal = manager.startRun({ runId: "restarted", threadId: "thread" });
+    const resumed = manager.waitForSignal("restarted", "same-tool", newSignal);
+    snapshot.resolve(null);
+    await cancelled;
+    const expected = { result: { submitted: true, values: { answer: "new" } }, isError: false };
+    manager.submitSignal("restarted", { waitKey: "same-tool", value: expected });
+    assertEquals(await resumed, expected);
+    manager.completeRun("restarted", newSignal);
+  });
+
+  it("cancels the durable polling timer when its owner aborts", async () => {
+    using time = new FakeTime();
+    const controller = new AbortController();
+    let polls = 0;
+    const pending = waitForDurableHumanInputResolution({
+      deadline: Date.now() + 1000,
+      pollIntervalMs: 100,
+      abortSignal: controller.signal,
+      getSnapshot: () => {
+        polls++;
+        return null;
+      },
+      resolveSnapshot: () => undefined,
+    });
+    await time.tickAsync(0);
+    controller.abort(new Error("Owner cancelled"));
+    await assertRejects(() => pending, Error, "Owner cancelled");
+    await time.tickAsync(1000);
+    assertEquals(polls, 1);
+  });
+
   it("publishes a canonical pending request and resolves submitted values", async () => {
     const sessionManager = new RunResumeSessionManager<{
       result: unknown;

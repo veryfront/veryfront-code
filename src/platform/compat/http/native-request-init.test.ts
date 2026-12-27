@@ -10,6 +10,7 @@ import {
   isCheckedNativeRequestProperty,
   recordNativePrototypeUse,
   replaceRequestSignalGetter,
+  withGlobalRequest,
 } from "./native-request-use.test-helpers.ts";
 import {
   assertArrayWritesUnobserved,
@@ -316,6 +317,156 @@ describe("platform/compat/http/native-request-init", () => {
     assertThrows(
       () => copyNativeHeaders([["accept"]] as unknown as HeadersInit),
       TypeError,
+    );
+  });
+
+  it("loads when the global Request subclasses the native one", async () => {
+    // A subclass owns no `headers` accessor: the native one sits further up
+    // its prototype chain, as a Request wrapper installed during SSR leaves it.
+    class SubclassedRequest extends Request {}
+    assertEquals(
+      Object.getOwnPropertyDescriptor(SubclassedRequest.prototype, "headers"),
+      undefined,
+    );
+
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./native-request-init.ts?request-subclass-without-own-headers"),
+    );
+
+    const expiring = "a=1; Expires=Wed, 01 Oct 2026 07:28:00 GMT";
+    const headers = new Headers({ authorization: BEARER });
+    headers.append("set-cookie", expiring);
+    const request = isolated.createNativeRequest(
+      "https://api.example.test/",
+      isolated.createNativeRequestInit(undefined, { headers }),
+    );
+
+    assertEquals(request instanceof SubclassedRequest, true);
+    assertEquals(request.headers.get("authorization"), BEARER);
+    assertEquals(request.headers.getSetCookie(), [expiring]);
+    // Both prototypes behind the subclass global are what the guard checks:
+    // `signal` was snapshotted on the subclass prototype as absent, so an
+    // exact copy of the native accessor shadowed there still refuses. The
+    // shadow is the case this subclass path introduced, and unlike replacing
+    // the native accessor it works on every runtime: Bun's Web IDL accessors
+    // are non-configurable, so there `replaceRequestSignalGetter` throws
+    // `Attempting to change the getter of an unconfigurable property` — which
+    // is why the native replacement is only asserted in the Deno case above.
+    isolated.assertNativeRequestProcessing();
+    Object.defineProperty(SubclassedRequest.prototype, "signal", {
+      ...Object.getOwnPropertyDescriptor(Request.prototype, "signal")!,
+      configurable: true,
+    });
+    try {
+      assertThrows(
+        () => isolated.assertNativeRequestProcessing(),
+        TypeError,
+        "Request.prototype.signal was replaced",
+      );
+    } finally {
+      Reflect.deleteProperty(SubclassedRequest.prototype, "signal");
+    }
+    isolated.assertNativeRequestProcessing();
+  });
+
+  it("catches an internal symbol shadowed on the subclass prototype", async () => {
+    // `lockNativeRequestInternals` locks the native descriptors, which does
+    // not stop a shadow one hop down. The subclass owns no internals at load,
+    // so snapshotting only what each prototype already owns would leave every
+    // snapshot unchanged when one is added, and the guard would still pass
+    // while a replacement reached a credential-bearing request.
+    class SubclassedRequest extends Request {}
+    const internals = Reflect.ownKeys(Request.prototype).filter((key): key is symbol =>
+      typeof key === "symbol" && key !== Symbol.iterator && key !== Symbol.toStringTag
+    );
+    // Deno keeps the request's header list behind these; another runtime may not.
+    if (internals.length === 0) return;
+
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./native-request-init.ts?request-subclass-internal-shadow"),
+    );
+    isolated.assertNativeRequestProcessing();
+
+    // The hostile case: an exact copy of the native descriptor, so nothing
+    // about the member's shape changed — only which prototype answers for it.
+    const shadowed = internals[0]!;
+    Object.defineProperty(SubclassedRequest.prototype, shadowed, {
+      ...Object.getOwnPropertyDescriptor(Request.prototype, shadowed)!,
+      configurable: true,
+    });
+    try {
+      assertThrows(() => isolated.assertNativeRequestProcessing(), TypeError, "Request.prototype");
+    } finally {
+      Reflect.deleteProperty(SubclassedRequest.prototype, shadowed);
+    }
+    isolated.assertNativeRequestProcessing();
+  });
+
+  it("catches a prototype inserted into the chain after load", async () => {
+    // The member snapshots hold the objects that were in the chain at load.
+    // `Object.setPrototypeOf` puts a new one between the subclass and the
+    // native prototype, and a native internal defined there answers reads
+    // without any snapshotted object's descriptor changing.
+    class SubclassedRequest extends Request {}
+    const isolated = await withGlobalRequest(
+      SubclassedRequest,
+      () => import("./native-request-init.ts?request-subclass-inserted-prototype"),
+    );
+    isolated.assertNativeRequestProcessing();
+
+    const original = Object.getPrototypeOf(SubclassedRequest.prototype);
+    const inserted = Object.create(original);
+    Object.setPrototypeOf(SubclassedRequest.prototype, inserted);
+    try {
+      assertThrows(
+        () => isolated.assertNativeRequestProcessing(),
+        TypeError,
+        "prototype chain of Request.prototype was changed",
+      );
+    } finally {
+      Object.setPrototypeOf(SubclassedRequest.prototype, original);
+    }
+    isolated.assertNativeRequestProcessing();
+  });
+
+  it("refuses only the set-cookie path without a headers accessor", async () => {
+    // A polyfill that exposes `headers` as an instance field leaves no getter
+    // on any prototype to capture.
+    class FieldHeadersRequest {
+      readonly headers: Headers;
+      constructor(_input: RequestInfo | URL, init?: RequestInit) {
+        this.headers = new Headers(init?.headers);
+      }
+    }
+
+    const isolated = await withGlobalRequest(
+      FieldHeadersRequest,
+      () => import("./native-request-init.ts?request-without-headers-accessor"),
+    );
+
+    // Every request without a set-cookie field still goes out.
+    const plain = isolated.createNativeRequest(
+      "https://api.example.test/",
+      isolated.createNativeRequestInit(undefined, {
+        headers: new Headers({ authorization: BEARER }),
+      }),
+    );
+    assertEquals(plain.headers.get("authorization"), BEARER);
+
+    const headers = new Headers({ authorization: BEARER });
+    headers.append("set-cookie", "a=1; Path=/");
+    const init = isolated.createNativeRequestInit(undefined, { headers });
+    assertThrows(
+      () => isolated.createNativeRequest("https://api.example.test/", init),
+      TypeError,
+      "no headers accessor on its prototype chain",
+    );
+    assertThrows(
+      () => isolated.nativeFetchArguments("https://api.example.test/", init),
+      TypeError,
+      "no headers accessor on its prototype chain",
     );
   });
 });

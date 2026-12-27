@@ -261,6 +261,38 @@
           }
         }
       }
+    },
+    {
+      "id": "heroku__list_formation",
+      "name": "List Formation",
+      "description": "List dyno sizes and quantities",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://api.heroku.com/apps/{appIdOrName}/formation",
+        "params": {
+          "appIdOrName": {
+            "type": "string",
+            "in": "path",
+            "description": "App name or UUID",
+            "required": true
+          },
+          "accept": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Accept",
+            "description": "Heroku API version header",
+            "default": "application/vnd.heroku+json; version=3"
+          },
+          "range": {
+            "type": "string",
+            "in": "header",
+            "headerName": "Range",
+            "description": "Pagination/sort range, e.g. 'name ..; order=asc; max=200;' (use the Next-Range response header to continue)"
+          }
+        }
+      }
     }
   ],
   "prompts": [

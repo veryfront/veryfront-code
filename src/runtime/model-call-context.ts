@@ -84,6 +84,18 @@ export type ModelCallRequestProviderOptions = Readonly<
   }>
 >;
 
+/** Provider-neutral tool choice that names one tool. */
+export interface ModelCallNamedToolChoice {
+  type: "tool";
+  toolName: string;
+}
+
+/**
+ * Provider-neutral tool choice exact capture records: `"none"` lets the model
+ * call no tool, a named choice forces that one tool.
+ */
+export type ModelCallToolChoice = "none" | ModelCallNamedToolChoice;
+
 /** Generation controls that materially affect one model call. */
 export interface ModelCallRequest {
   /** Exact native JSON options, including buckets not selected by the provider. */
@@ -91,6 +103,11 @@ export interface ModelCallRequest {
   maxOutputTokens?: number;
   temperature?: number;
   parallelToolCalls?: boolean;
+  /**
+   * Lets the model call no tool (`"none"`) or forces one named tool; exact
+   * capture records either, other tool choices are refused.
+   */
+  toolChoice?: ModelCallToolChoice;
   topP?: number;
   topK?: number;
   stopSequences?: string[];

@@ -174,7 +174,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
           runtimeTargetKind: "main_branch",
         },
         agentSource: { type: "release", releaseId: "release-1" },
-        credentials: { authToken: "execution-token", sourceAuthToken: "source-read-token" },
+        credentials: { authToken: "execution-token" },
       });
       const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
         requestId: "run_1",
@@ -184,7 +184,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
       const result = await handler.handle(
         new Request("https://example.com/api/control-plane/runs/run_1/stream", {
           method: "POST",
-          headers: { "x-veryfront-control-plane-jws": jws },
+          headers: {
+            "x-veryfront-control-plane-jws": jws,
+            "x-veryfront-source-token": "source-read-token",
+          },
           body,
         }),
         { ...createCtx(publicKeyPem), projectId: sourceId, projectSlug: "source-project" },
@@ -195,7 +198,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals(discoveryCalls, 0);
   });
 
-  it("rejects a source credential header that differs from the body before discovery", async () => {
+  it("rejects a source credential in the body before discovery, even beside its header", async () => {
     const sourceId = "20000000-1000-4000-8000-100000000005";
     let discoveryCalls = 0;
     const handler = createTestAgentStreamHandler({
@@ -260,9 +263,8 @@ describe("server/handlers/request/agent-stream.handler", () => {
   ) {
     for (
       const [exactEntrypoint, sourceCredentialVia] of [
-        [false, "body"],
-        [true, "body"],
         [false, "header"],
+        [true, "header"],
       ] as const
     ) {
       it(`executes ${exactEntrypoint ? "exact" : "discovered"} shared source with consuming ${executionTarget.runtimeTargetKind} identity and no source secrets (source credential in ${sourceCredentialVia})`, async () => {
@@ -342,9 +344,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
             runtimeTargetEnvironmentId: "20000000-1000-4000-8000-100000000007",
           },
           agentSource: { type: "environment", environmentName: "staging", releaseId: "release-1" },
-          credentials: sourceCredentialVia === "body"
-            ? { authToken: "execution-token", sourceAuthToken: "source-read-token" }
-            : { authToken: "execution-token" },
+          credentials: { authToken: "execution-token" },
         });
         const { jws, publicKeyPem } = await createControlPlaneSignature(body, {
           requestId: "run_1",
@@ -1186,9 +1186,9 @@ describe("server/handlers/request/agent-stream.handler", () => {
     const prompt = flattenSystemInstructions(resolvedRuntimeSystem as ChatSystemMessage[]);
     assertStringIncludes(
       prompt,
-      'branch_id: "10000000-1000-4000-8000-100000000006"',
+      'branch: "10000000-1000-4000-8000-100000000006"',
     );
-    assertEquals(prompt.includes("branch_id: main"), false);
+    assertEquals(prompt.includes("branch: main"), false);
 
     const text = await result.response.text();
     assertStringIncludes(text, "event: RunStarted");
@@ -4618,7 +4618,11 @@ describe("server/handlers/request/agent-stream.handler", () => {
           "authorization",
         );
 
-        if (String(url).endsWith("/projects/support-agent-fork/environments")) {
+        if (
+          String(url).endsWith(
+            "/projects/support-agent-fork/environments?name=production&limit=100",
+          )
+        ) {
           assertEquals(authorization, "Bearer request-scoped-user-token");
           return Promise.resolve(
             new Response(
@@ -4751,7 +4755,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     // The environment is resolved before the source config is evaluated, so
     // both the config and the MCP tool headers see the same variables.
     assertEquals(fetchUrls, [
-      `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments`,
+      `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments?name=production&limit=100`,
       `${TEST_PUBLIC_API_ORIGIN}/projects/support-agent-fork/environments/10000000-1000-4000-8000-100000000097/variables?limit=100`,
       `${TEST_PUBLIC_API_ORIGIN}/mcp`,
     ]);
@@ -4774,7 +4778,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
           new Headers(observeFetchRequestInit(init).headers).get("authorization"),
           "Bearer request-scoped-user-token",
         );
-        if (urlString === "https://api.veryfront.org/projects/demo-project/environments") {
+        if (
+          urlString ===
+            "https://api.veryfront.org/projects/demo-project/environments?name=staging&limit=100"
+        ) {
           return Promise.resolve(Response.json({
             data: [{
               id: targetEnvironmentId,
@@ -4872,7 +4879,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     assertEquals(result.response.status, 200);
     assertStringIncludes(capturedProjectEnv ?? "", "target=staging-value");
     assertEquals(fetchUrls, [
-      "https://api.veryfront.org/projects/demo-project/environments",
+      "https://api.veryfront.org/projects/demo-project/environments?name=staging&limit=100",
       `https://api.veryfront.org/projects/demo-project/environments/${targetEnvironmentId}/variables?limit=100`,
     ]);
   });
@@ -4983,7 +4990,10 @@ describe("server/handlers/request/agent-stream.handler", () => {
           );
         }
 
-        if (String(url) === `${canonicalApiOrigin}/projects/base-url-agent-fork/environments`) {
+        if (
+          String(url) ===
+            `${canonicalApiOrigin}/projects/base-url-agent-fork/environments?name=production&limit=100`
+        ) {
           return Promise.resolve(
             new Response(
               JSON.stringify({
@@ -5051,7 +5061,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     });
     assertStringIncludes(capturedSystem ?? "", `api=${apiBaseUrl}`);
     assertEquals(fetchUrls, [
-      `${canonicalApiOrigin}/projects/base-url-agent-fork/environments`,
+      `${canonicalApiOrigin}/projects/base-url-agent-fork/environments?name=production&limit=100`,
       `${apiBaseUrl}/projects/base-url-agent-fork/environments/10000000-1000-4000-8000-100000000096/variables?limit=100`,
       `${canonicalApiOrigin}/mcp`,
     ]);
@@ -5378,10 +5388,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
         environmentName: "staging",
         releaseId: "10000000-1000-4000-8000-100000000099",
       },
-      credentials: {
-        authToken: "request-scoped-user-token",
-        inferenceAuthToken: "run-scoped-inference-token",
-      },
+      credentials: { authToken: "request-scoped-user-token" },
     });
     const { jws, publicKeyPem } = await createControlPlaneSignature(body, { requestId: "run_1" });
     const ctx = createCtx(publicKeyPem);
@@ -5411,6 +5418,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
           headers: {
             "content-type": "application/json",
             "x-veryfront-control-plane-jws": jws,
+            "x-veryfront-inference-token": "run-scoped-inference-token",
           },
           body,
         }),
@@ -6355,7 +6363,7 @@ describe("server/handlers/request/agent-stream.handler", () => {
     installMockFetch(
       ((input) => {
         const url = String(input);
-        if (url.endsWith("/projects/support-agent-fork/environments")) {
+        if (url.endsWith("/projects/support-agent-fork/environments?name=staging&limit=100")) {
           return Promise.resolve(Response.json({
             data: [{
               id: "10000000-1000-4000-8000-100000000098",

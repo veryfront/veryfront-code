@@ -1,5 +1,6 @@
 import * as React from "react";
 import { createStrictContext } from "../../../create-strict-context.ts";
+import { Floating } from "../../../ui/floating.tsx";
 import type { Source } from "./sources.tsx";
 import { cn } from "../../theme.ts";
 
@@ -7,6 +8,16 @@ import { cn } from "../../theme.ts";
 export interface InlineCitationProps {
   index: number;
   source?: Source;
+  /**
+   * Every passage this marker cites. The card pages through them, starting
+   * with the first. Takes precedence over `source`.
+   */
+  sources?: Source[];
+  /**
+   * Words the answer quotes from the cited passages. Each one found verbatim
+   * in a passage is highlighted in the card.
+   */
+  quotes?: string[];
   className?: string;
   onClick?: (index: number) => void;
   /** Compose the trigger and hover card. */
@@ -15,15 +26,23 @@ export interface InlineCitationProps {
 
 interface InlineCitationContextValue {
   index: number;
-  source?: Source;
+  sources: Source[];
+  quotes: string[];
+  /** The passage the card shows. */
+  active: number;
+  setActive: (index: number) => void;
   triggerClasses?: string;
   onCitationClick?: (index: number) => void;
   cardVisible: boolean;
-  cardStyle: React.CSSProperties;
+  /** A phone: the card opens as a bottom sheet instead of beside the marker. */
+  sheet: boolean;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
   show: () => void;
   hide: () => void;
+  close: () => void;
+  /** Open the card and keep it open until a second click, Escape or a click outside. */
+  toggle: () => void;
   setTriggerRef: (node: HTMLButtonElement | null) => void;
-  setCardRef: (node: HTMLDivElement | null) => void;
 }
 
 const [InlineCitationContext, useInlineCitation] = createStrictContext<InlineCitationContextValue>(
@@ -31,13 +50,80 @@ const [InlineCitationContext, useInlineCitation] = createStrictContext<InlineCit
   "an InlineCitation",
 );
 
+/** Below this viewport width the card opens as a bottom sheet. */
+const SHEET_MAX_WIDTH_PX = 640;
+const CARD_STYLE: React.CSSProperties = { zIndex: 9999 };
+const SHEET_STYLE: React.CSSProperties = {
+  top: "auto",
+  left: 0,
+  right: 0,
+  bottom: 0,
+  zIndex: 9999,
+};
+
+/** `p. 52`, or `p. 52, 53` when the cited passages span pages; `null` without pages. */
+function formatCitationPages(sources: Source[]): string | null {
+  const pages = [
+    ...new Set(sources.map((source) => source.page).filter((page) => page != null)),
+  ];
+  return pages.length > 0 ? `p. ${pages.join(", ")}` : null;
+}
+
+// Curly quotes and apostrophes become straight ones, one character for one, so
+// indices in the normalized text are indices in the original.
+function normalizeQuotes(text: string): string {
+  return text.replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
+}
+
+/**
+ * Split a passage into plain text and the `quotes` it contains verbatim.
+ * A quote's trailing punctuation is ignored when the passage goes on differently.
+ */
+function highlightQuotes(
+  passage: string,
+  quotes: string[],
+): Array<{ text: string; quoted: boolean }> {
+  const haystack = normalizeQuotes(passage);
+  const ranges: Array<[number, number]> = [];
+  for (const quote of quotes) {
+    const exact = normalizeQuotes(quote.trim());
+    const candidates = [exact, exact.replace(/[\s,.;:!?]+$/, "")];
+    for (const needle of candidates) {
+      if (needle.length < 3) continue;
+      let from = haystack.indexOf(needle);
+      if (from === -1) continue;
+      while (from !== -1) {
+        ranges.push([from, from + needle.length]);
+        from = haystack.indexOf(needle, from + needle.length);
+      }
+      break;
+    }
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+    else merged.push([...range]);
+  }
+  const segments: Array<{ text: string; quoted: boolean }> = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) segments.push({ text: passage.slice(cursor, start), quoted: false });
+    segments.push({ text: passage.slice(start, end), quoted: true });
+    cursor = end;
+  }
+  if (cursor < passage.length) segments.push({ text: passage.slice(cursor), quoted: false });
+  return segments;
+}
+
 /** Props accepted by `InlineCitation.Trigger`. */
 export interface InlineCitationTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   /** React 19: ref is a regular prop. */
   ref?: React.Ref<HTMLButtonElement>;
 }
 
-/** Numbered citation trigger. */
+/** Citation chip: the cited page (`p. 52`), or the citation number when there is no page. */
 function InlineCitationTrigger({
   className,
   children,
@@ -49,10 +135,13 @@ function InlineCitationTrigger({
 }: InlineCitationTriggerProps): React.ReactElement {
   const {
     index,
+    sources,
     triggerClasses,
     onCitationClick,
+    cardVisible,
     show,
     hide,
+    toggle,
     setTriggerRef,
   } = useInlineCitation();
 
@@ -68,9 +157,13 @@ function InlineCitationTrigger({
         {...props}
         ref={setRef}
         type={props.type ?? "button"}
+        aria-expanded={cardVisible}
         onClick={(event) => {
           onClick?.(event);
-          if (!event.defaultPrevented) onCitationClick?.(index);
+          if (event.defaultPrevented) return;
+          // A click (or a tap on a phone, which has no hover) opens the card.
+          toggle();
+          onCitationClick?.(index);
         }}
         onMouseEnter={(event) => {
           show();
@@ -82,15 +175,15 @@ function InlineCitationTrigger({
         }}
         className={cn(
           "inline-flex items-center justify-center",
-          "size-[15px] rounded-full border border-[var(--outline-border)] text-[10px] font-semibold leading-none tabular-nums",
-          "bg-[var(--secondary)] text-[var(--soft)] shadow-sm",
+          "h-4 min-w-4 px-1.5 rounded-full border border-[var(--outline-border)] text-[10px] font-semibold leading-none tabular-nums whitespace-nowrap",
+          "bg-[var(--accent)] text-[var(--soft)]",
           "hover:border-[var(--faint)] hover:text-[var(--foreground)] transition-colors",
           "cursor-pointer align-super -translate-y-px ml-0.5",
           triggerClasses,
           className,
         )}
       >
-        {children ?? index + 1}
+        {children ?? formatCitationPages(sources) ?? index + 1}
       </button>
     </span>
   );
@@ -103,7 +196,11 @@ export interface InlineCitationCardProps extends React.HTMLAttributes<HTMLDivEle
   ref?: React.Ref<HTMLDivElement>;
 }
 
-/** Positioned hover card. */
+/**
+ * The card, on the shared `Floating` surface: above the marker when it fits, below when only that
+ * side has room, capped to the roomier side otherwise, or a bottom sheet on a phone. `Floating`
+ * keeps it inside an enclosing dialog, and its Escape returns focus to the marker.
+ */
 function InlineCitationCard({
   className,
   children,
@@ -113,29 +210,25 @@ function InlineCitationCard({
   ref,
   ...props
 }: InlineCitationCardProps): React.ReactElement | null {
-  const {
-    source,
-    cardVisible,
-    cardStyle,
-    show,
-    hide,
-    setCardRef,
-  } = useInlineCitation();
-
-  const setRef = React.useCallback((node: HTMLDivElement | null) => {
-    setCardRef(node);
-    if (typeof ref === "function") ref(node);
-    else if (ref) ref.current = node;
-  }, [ref, setCardRef]);
-
-  if (!cardVisible || !source) return null;
+  const { sources, cardVisible, sheet, triggerRef, show, hide, close } = useInlineCitation();
 
   return (
-    <div
+    <Floating
       {...props}
-      ref={setRef}
-      style={{ ...cardStyle, ...style }}
-      className={cn("w-80 animate-in fade-in duration-150", className)}
+      anchorRef={triggerRef}
+      open={cardVisible && sources.length > 0}
+      side="top"
+      align="center"
+      onDismiss={close}
+      contentRef={ref}
+      data-citation-card=""
+      data-placement={sheet ? "sheet" : undefined}
+      style={{ ...(sheet ? SHEET_STYLE : CARD_STYLE), ...style }}
+      className={cn(
+        "group/citation animate-in fade-in duration-150",
+        sheet ? "w-full" : "w-80",
+        className,
+      )}
       onMouseEnter={(event) => {
         show();
         onMouseEnter?.(event);
@@ -145,45 +238,129 @@ function InlineCitationCard({
         onMouseLeave?.(event);
       }}
     >
-      {children ?? <InlineCitationCardBody source={source} />}
-    </div>
+      {children ?? <InlineCitationCardBody />}
+    </Floating>
   );
 }
 InlineCitationCard.displayName = "InlineCitation.Card";
 
-function InlineCitationCardBody({ source }: { source: Source }): React.ReactElement {
+function InlineCitationPager(): React.ReactElement | null {
+  const { sources, active, setActive } = useInlineCitation();
+  if (sources.length < 2) return null;
+  const pagerButton =
+    "inline-flex size-5 items-center justify-center rounded-full text-sm leading-none text-[var(--soft)] hover:bg-[var(--tertiary)] hover:text-[var(--foreground)] disabled:opacity-40 disabled:hover:bg-transparent";
   return (
-    <div className="rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm">
-      <div className="min-w-0">
-        <p className="text-sm font-medium text-[var(--foreground)] line-clamp-2">
-          {source.title}
+    <div className="flex shrink-0 items-center gap-1 text-[11px] tabular-nums text-[var(--soft)]">
+      <button
+        type="button"
+        aria-label="Previous passage"
+        className={pagerButton}
+        disabled={active === 0}
+        onClick={() => setActive(active - 1)}
+      >
+        ‹
+      </button>
+      <span>{`${active + 1} of ${sources.length}`}</span>
+      <button
+        type="button"
+        aria-label="Next passage"
+        className={pagerButton}
+        disabled={active === sources.length - 1}
+        onClick={() => setActive(active + 1)}
+      >
+        ›
+      </button>
+    </div>
+  );
+}
+
+/** Puts a scrolled passage on its first highlighted quote, a line below the top so the lead-in shows. */
+function alignFirstQuote(node: HTMLQuoteElement): void {
+  const mark = node.querySelector("mark");
+  if (mark) node.scrollTop = Math.max(0, mark.offsetTop - 24);
+}
+
+/**
+ * Opens a passage on its first quote, and again whenever its height settles: the card is capped
+ * to the room beside the chip only after it opens, and a shorter scrollport clamps the scroll.
+ */
+function scrollToFirstQuote(node: HTMLQuoteElement | null): (() => void) | undefined {
+  if (!node) return;
+  alignFirstQuote(node);
+  const ResizeObserverImpl = node.ownerDocument.defaultView?.ResizeObserver;
+  if (!ResizeObserverImpl) return;
+  const observer = new ResizeObserverImpl(() => alignFirstQuote(node));
+  observer.observe(node);
+  return () => observer.disconnect();
+}
+
+function InlineCitationCardBody(): React.ReactElement | null {
+  const { sources, quotes, active } = useInlineCitation();
+  const source = sources[active];
+  if (!source) return null;
+  const isDocument = source.page != null;
+
+  return (
+    <div
+      className={cn(
+        // A long passage scrolls inside the card: the card never runs off a short screen or fills a phone.
+        "flex max-h-[min(24rem,60vh,var(--floating-available-height,100vh))] flex-col rounded-lg bg-[var(--popover)] p-3.5 text-left shadow-sm",
+        "group-data-[placement=sheet]/citation:max-h-[70vh]",
+        "group-data-[placement=sheet]/citation:rounded-b-none group-data-[placement=sheet]/citation:rounded-t-2xl",
+        "group-data-[placement=sheet]/citation:border-t group-data-[placement=sheet]/citation:border-[var(--outline-border)]",
+        "group-data-[placement=sheet]/citation:px-5 group-data-[placement=sheet]/citation:pt-4 group-data-[placement=sheet]/citation:pb-8",
+        "group-data-[placement=sheet]/citation:shadow-[0_-8px_24px_rgba(0,0,0,0.08)]",
+      )}
+    >
+      <div className="flex min-w-0 shrink-0 items-start justify-between gap-3">
+        <p className="min-w-0 text-sm font-medium text-[var(--foreground)] line-clamp-2">
+          {isDocument ? `${source.title} · Page ${source.page}` : source.title}
         </p>
-        {source.url && (
-          <p className="text-[10px] text-[var(--faint)] truncate mt-1 flex items-center gap-1">
-            <svg
-              className="size-2.5 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1 2-2V8a2 2 0 0 1 2-2h6" />
-              <polyline points="15 3 21 3 21 9" />
-              <line x1="10" y1="14" x2="21" y2="3" />
-            </svg>
-            {source.url}
-          </p>
-        )}
+        <InlineCitationPager />
       </div>
+      {source.url && (
+        <p className="text-[10px] text-[var(--faint)] truncate mt-1 flex shrink-0 items-center gap-1">
+          <svg
+            className="size-2.5 shrink-0"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1 2-2V8a2 2 0 0 1 2-2h6" />
+            <polyline points="15 3 21 3 21 9" />
+            <line x1="10" y1="14" x2="21" y2="3" />
+          </svg>
+          {source.url}
+        </p>
+      )}
 
       {source.snippet && (
-        <div className="mt-2.5 border-l-2 border-[var(--outline-border)] pl-3">
-          <p className="text-xs text-[var(--foreground)] line-clamp-4 leading-relaxed italic">
-            {source.snippet}
-          </p>
-        </div>
+        <blockquote
+          // Remount per passage so each one opens on its first quote.
+          key={active}
+          ref={scrollToFirstQuote}
+          className={cn(
+            "relative mt-2.5 min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent] border-l-2 border-[var(--outline-border)] pl-3 text-sm leading-6 text-[var(--foreground)]",
+            // A document passage is the proof of the quote: show all of it.
+            !isDocument && "line-clamp-4",
+          )}
+        >
+          {highlightQuotes(source.snippet, quotes).map((segment, i) =>
+            segment.quoted
+              ? (
+                <mark
+                  key={i}
+                  className="rounded-sm bg-[var(--accent)] text-[var(--foreground)] [box-decoration-break:clone]"
+                >
+                  {segment.text}
+                </mark>
+              )
+              : <React.Fragment key={i}>{segment.text}</React.Fragment>
+          )}
+        </blockquote>
       )}
 
       {source.score != null && (
@@ -213,82 +390,100 @@ function InlineCitationCardBody({ source }: { source: Source }): React.ReactElem
   );
 }
 
+const NO_QUOTES: string[] = [];
+
 /** Render inline citation. */
 function InlineCitationRoot({
   index,
   source,
+  sources: citedSources,
+  quotes = NO_QUOTES,
   className,
   onClick,
   children,
 }: InlineCitationProps): React.ReactElement {
+  const sources = React.useMemo(
+    () => citedSources ?? (source ? [source] : []),
+    [citedSources, source],
+  );
   const [cardVisible, setCardVisible] = React.useState(false);
+  // A card opened by click stays open when the pointer leaves.
+  const [pinned, setPinned] = React.useState(false);
+  const [active, setActive] = React.useState(0);
   const timerRef = React.useRef<ReturnType<typeof setTimeout>>(undefined);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const cardRef = React.useRef<HTMLDivElement>(null);
-  const [cardStyle, setCardStyle] = React.useState<React.CSSProperties>({});
+  const [sheet, setSheet] = React.useState(false);
 
-  const positionCard = React.useCallback((card: HTMLDivElement | null) => {
-    const trigger = triggerRef.current;
-    if (!trigger) return;
-
-    const triggerRect = trigger.getBoundingClientRect();
-    const measuredWidth = card?.getBoundingClientRect().width || 320;
-    const viewportWidth = globalThis.innerWidth;
-    const viewportHeight = globalThis.innerHeight;
-    const centeredLeft = triggerRect.left + triggerRect.width / 2 - measuredWidth / 2;
-    setCardStyle({
-      position: "fixed",
-      left: Math.max(8, Math.min(centeredLeft, viewportWidth - measuredWidth - 8)),
-      bottom: viewportHeight - triggerRect.top + 8,
-      zIndex: 9999,
-    });
+  const open = React.useCallback(() => {
+    setActive(0);
+    setSheet(globalThis.innerWidth < SHEET_MAX_WIDTH_PX);
+    setCardVisible(true);
   }, []);
 
   const show = React.useCallback(() => {
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      positionCard(cardRef.current);
-      setCardVisible(true);
-    }, 150);
-  }, [positionCard]);
+    if (cardVisible) return;
+    timerRef.current = setTimeout(open, 150);
+  }, [cardVisible, open]);
 
   const hide = React.useCallback(() => {
     clearTimeout(timerRef.current);
+    if (pinned) return;
     timerRef.current = setTimeout(() => setCardVisible(false), 100);
+  }, [pinned]);
+
+  const close = React.useCallback(() => {
+    clearTimeout(timerRef.current);
+    setPinned(false);
+    setCardVisible(false);
   }, []);
+
+  const toggle = React.useCallback(() => {
+    if (pinned) {
+      close();
+      return;
+    }
+    clearTimeout(timerRef.current);
+    setPinned(true);
+    if (!cardVisible) open();
+  }, [cardVisible, close, open, pinned]);
 
   const setTriggerRef = React.useCallback((node: HTMLButtonElement | null) => {
     triggerRef.current = node;
   }, []);
-  const setCardRef = React.useCallback((node: HTMLDivElement | null) => {
-    cardRef.current = node;
-    if (node) positionCard(node);
-  }, [positionCard]);
 
   React.useEffect(() => () => clearTimeout(timerRef.current), []);
 
   const contextValue = React.useMemo<InlineCitationContextValue>(() => ({
     index,
-    source,
+    sources,
+    quotes,
+    active,
+    setActive,
     triggerClasses: className,
     onCitationClick: onClick,
     cardVisible,
-    cardStyle,
+    sheet,
+    triggerRef,
     show,
     hide,
+    close,
+    toggle,
     setTriggerRef,
-    setCardRef,
   }), [
     index,
-    source,
+    sources,
+    quotes,
+    active,
     className,
     onClick,
     cardVisible,
-    cardStyle,
+    sheet,
     show,
     hide,
+    close,
+    toggle,
     setTriggerRef,
-    setCardRef,
   ]);
 
   return (

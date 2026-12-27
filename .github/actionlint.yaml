@@ -1,0 +1,6 @@
+# GitHub Actions accepts `concurrency.queue` (queued runs instead of replacing
+# the pending one); actionlint does not know the key yet.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'

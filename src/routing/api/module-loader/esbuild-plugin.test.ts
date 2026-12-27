@@ -1,3 +1,4 @@
+import { isApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertExists, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -409,6 +410,66 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
       }
     });
 
+    it("preserves explicit rejection identity for fresh and integrity-verified remote source", async () => {
+      const projectDir = await makeTempDir();
+      const requestUrl = "https://esm.sh/rejected.ts";
+      const source = `export const getServerData = (acc, key) => acc[key];`;
+      const lockfile = createLockfileManager(projectDir);
+      try {
+        installMockFetch((async () => new Response(source)) as typeof fetch);
+        for (const locked of [false, true]) {
+          if (locked) {
+            await lockfile.set(requestUrl, {
+              resolved: requestUrl,
+              integrity: await computeIntegrity(source),
+              fetchedAt: new Date().toISOString(),
+            });
+          }
+          let loadHandler: ((args: OnLoadArgs) => unknown) | undefined;
+          createHTTPPlugin({ allowedHosts: ["https://esm.sh"], ...(locked ? { lockfile } : {}) })
+            .setup(createMockBuild(
+              () => {},
+              (_opts, fn) => {
+                loadHandler = fn;
+              },
+            ));
+          assertExists(loadHandler);
+          const args = {
+            path: requestUrl,
+            namespace: "http-url",
+            pluginData: undefined,
+            suffix: "",
+          };
+          let refusal: unknown;
+          if (locked) {
+            const errors =
+              (await loadHandler(args) as { errors: Array<{ text: string; detail?: unknown }> })
+                .errors;
+            // The fetch succeeded; the validator refused the source. Reporting
+            // "Failed to fetch locked remote module" would leave the user with
+            // neither the reason nor the remedy while the capture is suppressed.
+            assertEquals(
+              errors[0]?.text.includes("Use a Map, or a literal key"),
+              true,
+              errors[0]?.text,
+            );
+            assertEquals(errors[0]?.text.includes("Failed to fetch"), false, errors[0]?.text);
+            refusal = errors[0]?.detail;
+          } else {
+            refusal = await assertRejects(
+              async () => await loadHandler!(args),
+              Error,
+              "Use a Map, or a literal key",
+            );
+          }
+          assertEquals(isApiImportRejection(refusal), true, `locked=${locked}`);
+        }
+      } finally {
+        restoreMockFetch();
+        await Deno.remove(projectDir, { recursive: true });
+      }
+    });
+
     it("compiles remote TypeScript with the resolved module's loader", async () => {
       const projectDir = await makeTempDir();
       const resolvedUrl = "https://esm.sh/typed/parse.ts?version=1&filename=ignored.js";
@@ -726,9 +787,12 @@ describe("routing/api/module-loader/esbuild-plugin", () => {
           pluginData: undefined,
           suffix: "",
         });
-        const errors = (result as { errors?: Array<{ text: string }> }).errors;
+        const errors = (result as { errors?: Array<{ text: string; detail?: unknown }> }).errors;
         assertExists(errors?.[0]);
         assertEquals(errors[0].text.includes("Remote import blocked by allow-list"), true);
+        // A redirect to a host outside the allow-list is a deliberate refusal,
+        // not a server fault, so it must carry the classification too.
+        assertEquals(isApiImportRejection(errors[0].detail), true);
         assertEquals(fetchCalls, 1);
       } finally {
         restoreMockFetch();

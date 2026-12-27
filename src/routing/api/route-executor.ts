@@ -1,7 +1,15 @@
+import { captureInheritedGetter } from "#veryfront/platform/compat/primordials/accessor.ts";
 import type { FileSystemAdapter, RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import { createContext, normalizeParams, parseCookies } from "./context-builder.ts";
 import type { RouteMatch } from "./api-route-matcher.ts";
-import { createError, errorToRFC9457Response, NOT_SUPPORTED, toError } from "#veryfront/errors";
+import {
+  createError,
+  createErrorResponseFromDefinition,
+  errorToRFC9457Response,
+  NOT_SUPPORTED,
+  PROJECT_EXECUTION_UNAVAILABLE,
+  toError,
+} from "#veryfront/errors";
 import {
   detachThrowableForBoundary,
   snapshotThrowableDiagnostic,
@@ -22,6 +30,10 @@ import { formatTraceparent } from "#veryfront/observability/tracing/traceparent.
 import type { Span } from "#veryfront/observability/tracing/api-shim.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { serverLogger as logger } from "#veryfront/utils";
+import {
+  clientClosedRequestResponse,
+  isClientDisconnectedError,
+} from "#veryfront/platform/compat/http/client-disconnect.ts";
 import { runWithRouteConsoleCapture } from "./route-console.ts";
 import type { HandlerContext } from "#veryfront/types";
 import {
@@ -43,9 +55,19 @@ import {
   type WorkerAgentHandoffResponse,
   type WorkerResponse,
   type WorkerRouteMethodsResponse,
+  type WorkerRouteStreamResponse,
 } from "#veryfront/security/sandbox/worker-types.ts";
+import { holdResponseBodyScopes } from "#veryfront/utils/response-body-scope.ts";
 import { requireActiveSourceIntegrationPolicy } from "#veryfront/integrations/source-policy-context.ts";
+import { runWithRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
+import { createProjectHostServices } from "#veryfront/embedding/project-host-services.ts";
+import { withHostAgentModelService } from "#veryfront/agent/hosted/worker-model-host.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
+import {
+  snapshotWorkerSkillCatalog,
+  type WorkerSkillCatalog,
+  workerSkillCatalogIdentity,
+} from "#veryfront/skill/worker-catalog.ts";
 import {
   normalizeRouteMethod,
   resolveRouteHandlerExport,
@@ -68,7 +90,10 @@ import {
   isExplicitlyLocalProject,
   readOwnDataProperty,
 } from "#veryfront/security/project-locality.ts";
-import { isInfrastructureOnlyRequestHeader } from "#veryfront/security/http/application-request.ts";
+import {
+  inheritLocalAdmission,
+  isInfrastructureOnlyRequestHeader,
+} from "#veryfront/security/http/application-request.ts";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
 import { snapshotApplicationIdentity } from "#veryfront/security/application-auth/identity.ts";
 import { LRUCache } from "#veryfront/utils/lru-wrapper.ts";
@@ -105,11 +130,30 @@ const textEncoderEncode = NativeTextEncoder.prototype.encode;
 const nativeCrypto = crypto;
 const nativeSubtleCrypto = nativeCrypto.subtle;
 const subtleDigest = nativeSubtleCrypto.digest;
-const requestUrlGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "url")!.get!;
-const requestMethodGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "method")!.get!;
-const requestHeadersGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "headers")!.get!;
-const requestBodyGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "body")!.get!;
-const requestSignalGetter = getOwnPropertyDescriptor(NativeRequest.prototype, "signal")!.get!;
+// Resolved along the prototype chain, not read as own properties: a host
+// that installs `class extends Request {}` as the global (what
+// @hono/node-server's serve() does) leaves the native accessors one hop up.
+const readRequestUrl = captureInheritedGetter<string>(NativeRequest.prototype, "url", "Request");
+const readRequestMethod = captureInheritedGetter<string>(
+  NativeRequest.prototype,
+  "method",
+  "Request",
+);
+const readRequestHeaders = captureInheritedGetter<Headers>(
+  NativeRequest.prototype,
+  "headers",
+  "Request",
+);
+const readRequestBody = captureInheritedGetter<ReadableStream<Uint8Array> | null>(
+  NativeRequest.prototype,
+  "body",
+  "Request",
+);
+const readRequestSignal = captureInheritedGetter<AbortSignal>(
+  NativeRequest.prototype,
+  "signal",
+  "Request",
+);
 const headersGet = Headers.prototype.get;
 const headersForEach = Headers.prototype.forEach;
 const abortSignalAbortedGetter = getOwnPropertyDescriptor(
@@ -169,23 +213,23 @@ function resolvePromise<T>(value: T): Promise<Awaited<T>> {
 }
 
 function getRequestUrl(request: Request): string {
-  return apply(requestUrlGetter, request, []) as string;
+  return readRequestUrl(request);
 }
 
 function getRequestMethod(request: Request): string {
-  return apply(requestMethodGetter, request, []) as string;
+  return readRequestMethod(request);
 }
 
 function getRequestHeaders(request: Request): Headers {
-  return apply(requestHeadersGetter, request, []) as Headers;
+  return readRequestHeaders(request);
 }
 
 function getRequestBody(request: Request): ReadableStream<Uint8Array> | null {
-  return apply(requestBodyGetter, request, []) as ReadableStream<Uint8Array> | null;
+  return readRequestBody(request);
 }
 
 function getRequestSignal(request: Request): AbortSignal {
-  return apply(requestSignalGetter, request, []) as AbortSignal;
+  return readRequestSignal(request);
 }
 
 function getHeader(headers: Headers, name: string): string | null {
@@ -364,13 +408,19 @@ async function digestSemanticMaterial(material: string): Promise<string> {
   return apply(arrayJoin, hex, [""]) as string;
 }
 
-interface WorkerSemanticContext {
+/** What a project worker needs to know besides the code and input of one request. */
+export interface WorkerSemanticContext {
   readonly projectEnv?: ProjectEnvSnapshot;
   readonly sourceIntegrationPolicy: SourceIntegrationPolicyManifest;
+  /** Skills discovered for the project, registered by the worker before a module loads. */
+  readonly skills?: WorkerSkillCatalog;
   readonly generation: string;
 }
 
-async function snapshotWorkerSemanticContext(): Promise<WorkerSemanticContext> {
+/** Snapshot the active project environment, integration policy and skills for a worker. */
+export async function snapshotWorkerSemanticContext(
+  options: { includeSkills?: boolean } = {},
+): Promise<WorkerSemanticContext> {
   const projectEnv = snapshotProjectEnvForWorker();
   const sourceIntegrationPolicy = requireActiveSourceIntegrationPolicy();
   const parts: string[] = [];
@@ -384,10 +434,17 @@ async function snapshotWorkerSemanticContext(): Promise<WorkerSemanticContext> {
     }
   }
   appendSourcePolicyMaterial(parts, sourceIntegrationPolicy);
+  // A worker keeps the modules it evaluated, so one worker serves one catalog.
+  const skills = options.includeSkills === false ? undefined : snapshotWorkerSkillCatalog();
+  if (skills) {
+    appendFramed(parts, "skills");
+    appendFramed(parts, workerSkillCatalogIdentity(skills));
+  }
 
   return {
     projectEnv,
     sourceIntegrationPolicy,
+    ...(skills ? { skills } : {}),
     generation: await digestSemanticMaterial(apply(arrayJoin, parts, ["|"]) as string),
   };
 }
@@ -412,6 +469,10 @@ function handleAPIError(
   pathname: string,
   isLocalProject: boolean,
 ): Response {
+  if (isClientDisconnectedError(error)) {
+    logger.info(`API route in ${pathname} stopped: the client disconnected`);
+    return clientClosedRequestResponse();
+  }
   const detached = detachThrowableForBoundary(error);
   logger.error(`API route error in ${pathname}:`, detached);
 
@@ -420,7 +481,10 @@ function handleAPIError(
   const response = errorToRFC9457Response(detached, ctx, req);
   // The pool's limit errors are host-created; their retry delay is trusted.
   if (error instanceof WorkerPoolLimitError) {
-    response.headers.set("retry-after", String(error.retryAfterSeconds));
+    // A request stopped for its own wall-time overrun carries no retry delay.
+    if (error.retryAfterSeconds !== undefined) {
+      response.headers.set("retry-after", String(error.retryAfterSeconds));
+    }
     response.headers.set("cache-control", "no-store");
   }
   return response;
@@ -934,6 +998,37 @@ function workerResponseToResponse(
 }
 
 /**
+ * Build the response of a route whose body its worker streams. The call that
+ * returns it ends at the response head, so everything the request holds on the
+ * host is kept until the body ends. The worker's trace records arrive with
+ * the end of the body and are imported then.
+ */
+function streamedWorkerResponseToResponse(
+  workerResponse: WorkerRouteStreamResponse,
+  importTrace: (records: string) => void,
+): Response {
+  const { response, completion } = workerResponse;
+  holdResponseBodyScopes(completion);
+  void completion.then(({ traceRecords }) => {
+    if (typeof traceRecords === "string") importTrace(traceRecords);
+  }).catch((error) => {
+    logger.debug("Failed to import worker trace records", { error });
+  });
+  try {
+    return deserializeRouteResponse(response, response.body);
+  } catch (error) {
+    // Nobody will read this body: stop the route that is producing it.
+    void response.body.cancel(error).catch(() => {});
+    throw error;
+  }
+}
+
+/** Run a host-realm route with relative store paths anchored to its project. */
+function runInProjectDir<T>(projectDir: string | undefined, fn: () => T): T {
+  return projectDir ? runWithRagStoreProjectDir(projectDir, fn) : fn();
+}
+
+/**
  * Answer a route whose worker handed its agent request back to the host.
  *
  * Agents, their tools, model credentials and inference admission live in the
@@ -951,11 +1046,32 @@ async function runAgentHandoffOnHost(
     throw createRequestBodyReadError("Worker returned an invalid agent handoff");
   }
   const { createAgUiHandler } = await import("#veryfront/agent/ag-ui/handler.ts");
-  const handler = createAgUiHandler(
-    snapshot.agentId,
-    snapshot.context === undefined ? undefined : { context: snapshot.context },
-  );
+  const options = snapshot.context === undefined ? undefined : { context: snapshot.context };
+  // A route that named no agent is answered by the same unbound handler on the
+  // host, so the app's agent resolves against the host's registry and an id the
+  // app does not offer is refused there too.
+  const handler = snapshot.agentId === undefined
+    ? createAgUiHandler(options)
+    : createAgUiHandler(snapshot.agentId, options);
+  // The host rebuilt this request from the worker's fields; it answers for the client request.
+  inheritLocalAdmission(clientRequest, snapshot.request);
   return await handler(snapshot.request);
+}
+
+/** Run a handed-back agent request on the host, or refuse it before reading it. */
+async function answerAgentHandoff(
+  handoff: WorkerAgentHandoffResponse,
+  clientRequest: Request,
+  pathname: string,
+  allowHostAgentHandoff: boolean,
+): Promise<Response> {
+  if (allowHostAgentHandoff) return await runAgentHandoffOnHost(handoff, clientRequest);
+  const refused = createErrorResponseFromDefinition(PROJECT_EXECUTION_UNAVAILABLE, {
+    detail: "This runtime does not run a project's agents for an API route",
+    instance: pathname,
+  });
+  refused.headers.set("cache-control", "no-store");
+  return refused;
 }
 
 const MAX_WORKER_HANDOFF_HEADERS = 1_024;
@@ -963,15 +1079,18 @@ const MAX_WORKER_HANDOFF_HEADERS = 1_024;
 function snapshotAgentHandoff(
   handoff: WorkerAgentHandoffResponse,
   signal: AbortSignal,
-): { agentId: string; request: Request; context?: Record<string, unknown> } | null {
+): { agentId?: string; request: Request; context?: Record<string, unknown> } | null {
   const descriptors = getDataDescriptors(handoff);
   if (!descriptors || dataField(descriptors, "type") !== "agent-handoff") return null;
 
+  // No id means the route named no agent, so the host resolves the app's agent
+  // for this request itself.
   const agentId = dataField(descriptors, "agentId");
   if (
-    typeof agentId !== "string" ||
-    agentId.length === 0 ||
-    agentId.length > MAX_WORKER_AGENT_ID_CHARS
+    agentId !== undefined &&
+    (typeof agentId !== "string" ||
+      agentId.length === 0 ||
+      agentId.length > MAX_WORKER_AGENT_ID_CHARS)
   ) {
     return null;
   }
@@ -982,7 +1101,7 @@ function snapshotAgentHandoff(
   const request = snapshotAgentHandoffRequest(dataField(descriptors, "request"), signal);
   if (!request) return null;
   return {
-    agentId,
+    ...(agentId === undefined ? {} : { agentId }),
     request,
     ...(context === undefined ? {} : { context: context as Record<string, unknown> }),
   };
@@ -1169,6 +1288,7 @@ function executeAppRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  allowHostAgentHandoff: boolean,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1205,11 +1325,24 @@ function executeAppRouteIsolated(
             projectDir,
             sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
             projectEnv: semanticContext.projectEnv,
+            ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey },
+          {
+            projectKey,
+            // A client that goes away stops its request in the worker.
+            signal: getRequestSignal(request),
+            hostServices: withHostAgentModelService(
+              createProjectHostServices(projectDir, isLocalProject),
+            ),
+          },
         );
 
+        if (workerResponse.type === "route-stream") {
+          return streamedWorkerResponseToResponse(workerResponse, (records) => {
+            if (parent) traceProvider?.importSpans?.(records, parent);
+          });
+        }
         if (
           parent &&
           (workerResponse.type === "result" || workerResponse.type === "error" ||
@@ -1218,8 +1351,13 @@ function executeAppRouteIsolated(
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
+        // Only a locally served project's directory identifies the project.
+        const handoffProjectDir = isLocalProject ? projectDir : undefined;
         const response = workerResponse.type === "agent-handoff"
-          ? await runAgentHandoffOnHost(workerResponse, request)
+          ? await runInProjectDir(
+            handoffProjectDir,
+            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
+          )
           : workerResponseToResponse(
             workerResponse,
             pathname,
@@ -1249,6 +1387,7 @@ function executePagesRouteIsolated(
   projectDir: string,
   isLocalProject: boolean,
   applicationIdentity: ApplicationIdentity | null,
+  allowHostAgentHandoff: boolean,
   projectKey?: string,
 ): Promise<Response> {
   const method = uppercaseMethod(getRequestMethod(request));
@@ -1293,11 +1432,24 @@ function executePagesRouteIsolated(
             projectDir,
             sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
             projectEnv: semanticContext.projectEnv,
+            ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
             applicationIdentity: workerApplicationIdentity,
           },
-          { projectKey },
+          {
+            projectKey,
+            // A client that goes away stops its request in the worker.
+            signal: getRequestSignal(request),
+            hostServices: withHostAgentModelService(
+              createProjectHostServices(projectDir, isLocalProject),
+            ),
+          },
         );
 
+        if (workerResponse.type === "route-stream") {
+          return streamedWorkerResponseToResponse(workerResponse, (records) => {
+            if (parent) traceProvider?.importSpans?.(records, parent);
+          });
+        }
         if (
           parent &&
           (workerResponse.type === "result" || workerResponse.type === "error" ||
@@ -1306,8 +1458,13 @@ function executePagesRouteIsolated(
         ) {
           traceProvider?.importSpans?.(workerResponse.traceRecords, parent);
         }
+        // Only a locally served project's directory identifies the project.
+        const handoffProjectDir = isLocalProject ? projectDir : undefined;
         const response = workerResponse.type === "agent-handoff"
-          ? await runAgentHandoffOnHost(workerResponse, request)
+          ? await runInProjectDir(
+            handoffProjectDir,
+            () => answerAgentHandoff(workerResponse, request, pathname, allowHostAgentHandoff),
+          )
           : workerResponseToResponse(
             workerResponse,
             pathname,
@@ -1361,6 +1518,12 @@ export interface PreparedRouteExecutionOptions {
   readonly applicationIdentity?: ApplicationIdentity | null;
   /** Host-owned project identity for the worker pool's per-project limits. */
   readonly projectKey?: string;
+  /**
+   * Whether the server may run an agent the route hands back to it. Where the
+   * server loads no project code it registers no agents, so the route answers
+   * `project-execution-unavailable` instead.
+   */
+  readonly allowHostAgentHandoff: boolean;
 }
 
 export function executePreparedAppRoute(
@@ -1379,6 +1542,7 @@ export function executePreparedAppRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.allowHostAgentHandoff,
     options.projectKey,
   );
 }
@@ -1399,13 +1563,14 @@ export function executePreparedPagesRoute(
     options.projectDir,
     options.isLocalProject,
     options.applicationIdentity ?? null,
+    options.allowHostAgentHandoff,
     options.projectKey,
   );
 }
 
 export async function resolvePreparedRouteMethods(
   requestedMethod: string | undefined,
-  options: Omit<PreparedRouteExecutionOptions, "isLocalProject">,
+  options: Omit<PreparedRouteExecutionOptions, "isLocalProject" | "allowHostAgentHandoff">,
   methodOptions: { includeFrameworkOptions?: boolean } = {},
 ): Promise<readonly string[]> {
   const semanticContext = await snapshotWorkerSemanticContext();
@@ -1440,6 +1605,7 @@ export async function resolvePreparedRouteMethods(
           projectDir: options.projectDir,
           sourceIntegrationPolicy: semanticContext.sourceIntegrationPolicy,
           projectEnv: semanticContext.projectEnv,
+          ...(semanticContext.skills ? { skills: semanticContext.skills } : {}),
         },
         { projectKey: options.projectKey },
       );
@@ -1505,6 +1671,7 @@ export function executeAppRoute(
         routeOptions.projectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1539,7 +1706,9 @@ export function executeAppRoute(
           identity: routeOptions.applicationIdentity,
           env: snapshotProjectEnvForWorker() ?? EMPTY_PROJECT_ENV,
         };
-        const pendingResult = runWithRouteConsoleCapture(() => resolvedFn(request, appContext));
+        const pendingResult = runWithRouteConsoleCapture(() =>
+          runInProjectDir(routeOptions.projectDir, () => resolvedFn(request, appContext))
+        );
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult
           : pendingResult;
@@ -1587,6 +1756,7 @@ export function executePagesRoute(
         isolatedProjectDir,
         isLocalProject,
         routeOptions.applicationIdentity,
+        routeOptions.allowHostProjectCodeExecution,
         // No project key: route options carry no project identity, so the
         // pool counts the request by its read roots.
       );
@@ -1627,7 +1797,7 @@ export function executePagesRoute(
           routeOptions.applicationIdentity,
         );
         const pendingResult = runWithRouteConsoleCapture(() =>
-          (methodHandler as PagesRouteHandler)(ctx)
+          runInProjectDir(projectDir, () => (methodHandler as PagesRouteHandler)(ctx))
         );
         const result = isTrustedRouteResponsePromise(pendingResult)
           ? await pendingResult

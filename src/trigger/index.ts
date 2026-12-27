@@ -1,6 +1,7 @@
 /**
  * Shared source-trigger discovery and local execution primitives.
  *
+ * @beta
  * @module trigger
  *
  * @example Discover and run a source-defined trigger target

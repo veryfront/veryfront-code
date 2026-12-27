@@ -6,6 +6,7 @@ import {
   __setDistributedCacheAccessorForTests,
   __setDistributedCacheFallbackForTests,
   detokenize,
+  flushHttpBundleCacheWrites,
   httpBundleCache,
   initializeHttpModuleDistributedCache,
   tokenize,
@@ -168,6 +169,7 @@ describe("transforms/esm/http-cache-wrapper", () => {
             serverExternalPackages: ["knex"],
             localReact: true,
           });
+          await flushHttpBundleCacheWrites();
         }
 
         const identityValues = [...backend.entries]
@@ -221,6 +223,7 @@ describe("transforms/esm/http-cache-wrapper", () => {
             importMapFingerprint,
           },
         );
+        await flushHttpBundleCacheWrites();
         const importMapKey = [...backend.entries.keys()].find((key) =>
           key.includes(":import-map:")
         );
@@ -263,6 +266,7 @@ describe("transforms/esm/http-cache-wrapper", () => {
             importMap,
           },
         );
+        await flushHttpBundleCacheWrites();
         const identityKey = [...backend.entries.keys()].find((key) =>
           key.endsWith(":identity:legacy-bundle")
         );
@@ -300,6 +304,7 @@ describe("transforms/esm/http-cache-wrapper", () => {
           "https://modules.example.com/a.js",
           60,
         );
+        await flushHttpBundleCacheWrites();
 
         const stored = backend.entries.get(`${VERSION}:code:bundle-tokenized`);
         assertExists(stored);

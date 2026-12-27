@@ -31,6 +31,30 @@ describe("agent/fork-runtime-part-mapper", () => {
     }]);
   });
 
+  it("keeps a passage citation's page and passage on the fork source part", () => {
+    const parts = mapAgUiRuntimeEventToForkParts(
+      {
+        type: "source-document",
+        sourceId: "kp_1",
+        mediaType: "text/markdown",
+        title: "Moby-Dick",
+        page: 52,
+        passage: "…substituting a perpendicular side ladder…",
+      },
+      createForkRuntimeStreamMappingState(),
+    );
+
+    assertEquals(parts, [{
+      type: "source",
+      id: "kp_1",
+      sourceType: "document",
+      mediaType: "text/markdown",
+      title: "Moby-Dick",
+      page: 52,
+      passage: "…substituting a perpendicular side ladder…",
+    }]);
+  });
+
   it("maps direct source-url events to fork source parts", () => {
     const state = createForkRuntimeStreamMappingState();
 

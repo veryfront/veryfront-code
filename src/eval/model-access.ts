@@ -45,6 +45,13 @@ export interface EvalModelAccessDenial {
   message: string;
 }
 
+/** A denial the server classified from the provider's own error. */
+export class ReportedModelAccessDenialError extends Error {
+  constructor(readonly denial: EvalModelAccessDenial) {
+    super(denial.message);
+  }
+}
+
 const DENIAL_ERRORS = {
   billing: EVAL_MODEL_ACCESS_DENIED,
   "spend-limit": EVAL_MODEL_SPEND_LIMIT_EXCEEDED,
@@ -54,6 +61,12 @@ const DENIAL_ERRORS = {
   "egress-blocked": EVAL_MODEL_EGRESS_BLOCKED,
   "inference-policy": EVAL_MODEL_INFERENCE_POLICY_DENIED,
 } as const;
+
+function denialError(denial: EvalModelAccessDenial) {
+  return denial.kind === "inference-policy" && denial.code === "INFERENCE_POLICY_DENIED"
+    ? EVAL_INFERENCE_POLICY_DENIED
+    : DENIAL_ERRORS[denial.kind];
+}
 
 const UNAUTHORIZED_DENIAL: EvalModelAccessDenial = {
   kind: "unauthorized",
@@ -275,6 +288,7 @@ function findDenial(
   if (seen.has(error)) return undefined;
   seen.add(error);
 
+  if (error instanceof ReportedModelAccessDenialError) return error.denial;
   if (error instanceof ProviderError) return classifyProviderError(error);
   if (error instanceof OutboundRequestBlockedError) {
     const blocked = classifyOutboundRequestBlocked(error);
@@ -361,20 +375,43 @@ export function classifyAgentServiceModelAccessDenial(input: {
   return undefined;
 }
 
-/** Build the fail-fast error for an eval whose model requests are refused. */
+/**
+ * Build the fail-fast error for an eval whose model requests are refused. `refusedCall` names the call that was
+ * refused when it was not the eval's target, such as `metric "Answer Correctness"` for a judge, so the run's error
+ * says which call to fix.
+ */
 export function createEvalModelAccessDeniedError(
   evalId: string,
   denial: EvalModelAccessDenial,
   cause: unknown,
+  refusedCall?: string,
 ): VeryfrontError {
-  const definition = denial.kind === "inference-policy" && denial.code === "INFERENCE_POLICY_DENIED"
-    ? EVAL_INFERENCE_POLICY_DENIED
-    : DENIAL_ERRORS[denial.kind];
-  return definition.create({
-    detail: `Eval "${evalId}" stopped at its first refused model request: ${denial.message}`,
-    context: { evalId, denialCode: denial.code },
+  return denialError(denial).create({
+    detail: `Eval "${evalId}" stopped at its first refused model request${
+      refusedCall ? ` (${refusedCall})` : ""
+    }: ${denial.message}`,
+    context: { evalId, denialCode: denial.code, refusedCall: refusedCall ?? "target" },
     cause,
   });
+}
+
+/** The error that tells a project worker which denial its model call met. */
+export function createModelAccessDenialReport(denial: EvalModelAccessDenial): VeryfrontError {
+  return denialError(denial).create({ detail: denial.message });
+}
+
+/** The denial in a call's error that {@link createModelAccessDenialReport} made. */
+export function readModelAccessDenialReport(error: unknown): EvalModelAccessDenial | undefined {
+  for (let depth = 0, current = error; depth < 8 && current instanceof Error; depth++) {
+    const kind = getEvalModelAccessDenialKind(current);
+    if (kind) {
+      const { slug, detail, message } = current as VeryfrontError;
+      const code = slug === EVAL_INFERENCE_POLICY_DENIED.slug ? "INFERENCE_POLICY_DENIED" : slug;
+      return { kind, code, message: detail ?? message };
+    }
+    current = current.cause;
+  }
+  return undefined;
 }
 
 /** Return the denial kind when an error is one of the eval fail-fast errors. */
@@ -414,15 +451,23 @@ export function explainConfiguredProjectDenial(
   if (!projectSlug?.trim() || getEvalModelAccessDenialKind(error) !== "project-required") {
     return error;
   }
-  const evalId = readProperty(readProperty(error, "context"), "evalId");
+  const context = readProperty(error, "context");
+  const evalId = readProperty(context, "evalId");
   if (typeof evalId !== "string") return error;
-  return createEvalModelAccessDeniedError(evalId, {
-    kind: "project-required",
-    code: GATEWAY_PROJECT_REQUIRED_CODE,
-    message:
-      "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
-      "credential has no access to it",
-  }, error);
+  // Keep the refused call the original error named (a metric's judge, the check).
+  const refusedCall = readProperty(context, "refusedCall");
+  return createEvalModelAccessDeniedError(
+    evalId,
+    {
+      kind: "project-required",
+      code: GATEWAY_PROJECT_REQUIRED_CODE,
+      message:
+        "Veryfront Cloud rejected the project this run is configured with: it does not exist or this " +
+        "credential has no access to it",
+    },
+    error,
+    typeof refusedCall === "string" && refusedCall !== "target" ? refusedCall : undefined,
+  );
 }
 
 export function isEvalModelAccessDeniedError(error: unknown): error is VeryfrontError {

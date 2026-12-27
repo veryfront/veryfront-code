@@ -35,15 +35,6 @@ export const pushHelp: CommandHelp = {
       flag: "-q, --quiet",
       description: "Suppress progress and summary output",
     },
-    {
-      flag: "--no-adopt-pins",
-      description: "Never reconcile a server-written dependency pin set into local package.json",
-    },
-    {
-      flag: "--adopt-new-deps",
-      description:
-        "Accept resolved dependencies package.json does not declare, or that the resolver moved between dependencies and devDependencies, without asking",
-    },
   ],
   examples: [
     "veryfront push",
@@ -52,14 +43,14 @@ export const pushHelp: CommandHelp = {
     "veryfront push --prune --dry-run",
   ],
   notes: [
+    "Push checks tool and agent approval policies before uploading files. Name approvers in each policy.",
+    "Upload permission errors name the token source. Use a token with write access to the project",
     "Pushes main by default and prints its stable cloud preview URL",
     "In a folder with no linked project, asks before it creates or uses the project named after the folder, and stops when it cannot ask (--yes, --quiet, JSON, no terminal). Run veryfront up to create one",
     "Use --branch to create or update an isolated branch preview",
     "Preview branch names use lowercase letters, numbers, and hyphens",
     "By default, push uploads local files and preserves remote-only files",
     "Push rejects files changed remotely since the last pull or push",
-    "Dependency versions the platform resolved into package.json are adopted locally and reported",
-    "A resolved dependency package.json never declared, or that the resolver moved out of devDependencies, is only written after you confirm it",
     "Run pull and reconcile changes with Git before retrying a rejected push",
     "Use --force only when you intend to overwrite remote changes",
     "Use --prune to remove managed remote files that are missing locally",

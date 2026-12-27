@@ -34,6 +34,8 @@ function createAdmission(capacity: number) {
   };
   return {
     supportsApproval: capacity >= 2,
+    // A person action holds one more call beside its tool's execution stream.
+    supportsPersonActions: capacity >= 2,
     async acquire(signal: AbortSignal): Promise<() => void> {
       signal.throwIfAborted();
       if (active < limit) {

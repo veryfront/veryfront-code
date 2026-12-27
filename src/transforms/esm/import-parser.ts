@@ -386,15 +386,11 @@ export async function parseLocalImports(
       // part of the file path. The canonical resolvers split it off before
       // touching the filesystem (see splitSpecifierSuffix), so probing with it
       // attached would report an existing file as missing.
-      const resolved = await resolveLocalImportPath(
-        filePath,
-        splitSpecifierSuffix(specifier).path,
-        adapter,
-      );
-      if (resolved) {
+      const entry = await resolveLocalImportPath(filePath, specifier, containment);
+      if (entry) {
         if (
           rejectJsonImportWithoutType(
-            resolved,
+            entry.absolutePath,
             specifier,
             filePath,
             hasJsonTypeAttribute,
@@ -403,11 +399,8 @@ export async function parseLocalImports(
         ) {
           continue;
         }
-        if (stringEndsWith(resolved, ".css")) {
-          arrayPush(cssImports, { specifier, absolutePath: resolved });
-        } else {
-          arrayPush(localImports, { specifier, absolutePath: resolved });
-        }
+        if (stringEndsWith(entry.absolutePath, ".css")) arrayPush(cssImports, entry);
+        else arrayPush(localImports, entry);
         continue;
       }
 
@@ -720,25 +713,35 @@ async function checkFileExists(path: string, adapter?: RuntimeAdapter): Promise<
 
 async function resolveLocalImportPath(
   fromFile: string,
-  importSpecifier: string,
-  adapter?: RuntimeAdapter,
-): Promise<string | null> {
+  specifier: string,
+  containment: ContainmentContext,
+): Promise<LocalImport | null> {
+  const importPath = splitSpecifierSuffix(specifier).path;
   if (isFrameworkSourcePath(fromFile)) {
-    const resolvedFrameworkImport = await resolveRelativeFrameworkSourceImport(
-      importSpecifier,
-      fromFile,
-    );
-    if (resolvedFrameworkImport) return resolvedFrameworkImport;
+    const absolutePath = await resolveRelativeFrameworkSourceImport(importPath, fromFile);
+    if (absolutePath) return { specifier, absolutePath };
   }
 
-  const lastSeparator = stringLastIndexOf(fromFile, "/");
-  const fromDir = stringSlice(fromFile, 0, lastSeparator < 0 ? 0 : lastSeparator);
-  return await resolveExistingFilePath(resolveRelative(fromDir, importSpecifier), adapter);
+  // A hosted resolver may return a project-relative read key. Keep the
+  // absolute module identity for recursion and the adapter read authority
+  // even when the project is mounted at the filesystem root.
+  if (containment.symlinkFree) {
+    const importer = resolveRelative(containment.projectDir, fromFile);
+    const target = resolveRelative(dirname(importer), importPath);
+    const resolved = await resolveContainedFilePath(target, containment);
+    return resolved ? { specifier, ...resolved, projectContained: true } : null;
+  }
+
+  const absolutePath = await resolveExistingFilePath(
+    resolveRelative(dirname(fromFile), importPath),
+    containment.adapter,
+  );
+  return absolutePath ? { specifier, absolutePath } : null;
 }
 
 /**
- * Path of the file a local import points at: the adapter's own resolution
- * first, then the extension and directory-index probes. Every local import
+ * Path of the file a local import points at: an existing explicit path first,
+ * then the adapter's resolution and extension and directory-index probes. Every local import
  * shape resolves through here, so an extensionless or directory specifier
  * behaves the same however it reached this module.
  */
@@ -746,22 +749,31 @@ async function resolveExistingFilePath(
   basePath: string,
   adapter?: RuntimeAdapter,
 ): Promise<string | null> {
+  // An authored extension already identifies the first candidate. Hosted
+  // adapters can answer its stat from the snapshot without searching every
+  // extension and directory prefix through the API.
+  const hasExtension = regExpTest(HAS_EXTENSION_RE, basePath);
+  if (hasExtension && await checkFileExists(basePath, adapter)) return basePath;
+
+  const sourceSpecifier = regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath);
   if (adapter?.fs.resolveFile) {
     try {
-      const normalizedPath = stringReplace(basePath, /^\/+/, "");
-      const resolved = await adapter.fs.resolveFile(normalizedPath);
-      if (resolved) return resolved;
+      // The adapter uses the absolute prefix to distinguish a project
+      // directory from an identically named folder inside the project.
+      const resolved = await adapter.fs.resolveFile(basePath);
+      // Hosted indexes also rank Markdown for extensionless imports.
+      // An explicit source suffix must keep the source-only fallback.
+      if (resolved && (!sourceSpecifier || regExpTest(JAVASCRIPT_SOURCE_EXTENSION_RE, resolved))) {
+        return resolved;
+      }
     } catch (_) {
       /* expected: resolveFile may not be supported */
       // Fall through to traditional resolution
     }
   }
 
-  const hasExtension = regExpTest(HAS_EXTENSION_RE, basePath);
-  if (hasExtension && await checkFileExists(basePath, adapter)) return basePath;
-  if (hasExtension && !regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath)) return null;
+  if (hasExtension && !sourceSpecifier) return null;
 
-  const sourceSpecifier = regExpTest(SOURCE_SPECIFIER_EXTENSION_RE, basePath);
   const probeBasePath = sourceSpecifier
     ? stringReplace(basePath, SOURCE_SPECIFIER_EXTENSION_RE, "")
     : basePath;

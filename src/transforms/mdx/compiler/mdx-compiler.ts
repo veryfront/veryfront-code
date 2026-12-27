@@ -6,7 +6,13 @@ import type {
   ContentProcessingResult,
   ContentProcessor,
 } from "#veryfront/extensions/content/index.ts";
-import { MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
+import { snapshotVeryfrontError } from "#veryfront/errors/types.ts";
+import {
+  MARKDOWN_COMPILE_ERROR,
+  MDX_COMPILE_ERROR,
+  RENDER_ERROR,
+  VeryfrontError,
+} from "#veryfront/errors";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { isFrontmatterSyntaxError } from "./frontmatter-extractor.ts";
 
@@ -15,7 +21,8 @@ const ObjectPrototypeHasOwnProperty = Object.prototype.hasOwnProperty;
 const ReflectApply = Reflect.apply;
 const ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
 
-function readOwnDataProperty(value: Error, key: PropertyKey): unknown {
+function readOwnDataProperty(value: unknown, key: PropertyKey): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
   try {
     const descriptor = ReflectGetOwnPropertyDescriptor(value, key);
     if (
@@ -30,23 +37,47 @@ function readOwnDataProperty(value: Error, key: PropertyKey): unknown {
   return undefined;
 }
 
-function isMdxSourceCompileError(error: Error): boolean {
+function getMdxSourceDiagnostic(error: unknown) {
+  if (typeof error !== "object" || error === null) return undefined;
+  // The extractor marks YAML syntax errors at the throw site. Providers do
+  // not expose a common position, and their messages can quote the source.
+  if (isFrontmatterSyntaxError(error)) {
+    return { fields: { rule: "frontmatter" }, wrap: true };
+  }
+
   const source = readOwnDataProperty(error, "source");
   const ruleId = readOwnDataProperty(error, "ruleId");
+  if (
+    typeof source !== "string" ||
+    !/(?:^|-)mdx(?:-|$)|micromark|remark|recma|rehype/.test(source) ||
+    typeof ruleId !== "string"
+  ) return undefined;
+
   const line = readOwnDataProperty(error, "line");
   const column = readOwnDataProperty(error, "column");
-  const isMdxParserError = typeof source === "string" &&
-    /(?:^|-)mdx(?:-|$)|micromark|remark|recma|rehype/.test(source) &&
-    typeof ruleId === "string" &&
-    Number.isSafeInteger(line) &&
-    Number.isSafeInteger(column);
-  // Frontmatter failures are identified by the symbol `extractFrontmatter`
-  // stamps at the throw site, not by matching stack-frame paths: `extract()` is
-  // the only frontmatter path and it tags every SyntaxError it raises. A
-  // stack-path heuristic would only add false positives (any SyntaxError whose
-  // stack happened to pass through the YAML shim) and does not survive
-  // `deno compile` anyway.
-  return isMdxParserError || isFrontmatterSyntaxError(error);
+  const rule = /^[a-z][a-z0-9-]{0,63}$/.test(ruleId) ? ruleId : "mdx";
+  if (Number.isSafeInteger(line) && Number.isSafeInteger(column)) {
+    return { fields: { rule, bodyLine: line, column }, wrap: true };
+  }
+  // The parser sees the extracted body. Missing positions prevent wrapping,
+  // but the parser message can still quote the source.
+  return { fields: { rule }, wrap: false };
+}
+
+/** Render failures retain the original in context.error or cause. */
+export function contentSourceDiagnostic(error: unknown) {
+  // Bound the walk even for cyclic or hostile error chains.
+  for (let depth = 0; depth < 8 && error != null; depth++) {
+    const wrapped = snapshotVeryfrontError(error);
+    if (!wrapped) return getMdxSourceDiagnostic(error)?.fields;
+    if (wrapped.slug === MDX_COMPILE_ERROR.slug || wrapped.slug === MARKDOWN_COMPILE_ERROR.slug) {
+      return getMdxSourceDiagnostic(wrapped.cause)?.fields ?? { rule: wrapped.slug };
+    }
+    error = wrapped.slug === RENDER_ERROR.slug
+      ? readOwnDataProperty(wrapped.context, "error") ?? wrapped.cause
+      : wrapped.cause;
+  }
+  return undefined;
 }
 
 export function compileMDXRuntime(
@@ -78,15 +109,9 @@ export function compileMDXRuntime(
         });
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
-        logger.error("Compilation failed:", {
-          filePath,
-          error: err.message,
-          stack: err.stack,
-        });
-
-        if (err instanceof VeryfrontError || !isMdxSourceCompileError(err)) {
-          throw err;
-        }
+        const diagnostic = getMdxSourceDiagnostic(err);
+        logger.error("Compilation failed:", diagnostic?.fields ?? err);
+        if (!diagnostic?.wrap || err instanceof VeryfrontError) throw err;
 
         throw MDX_COMPILE_ERROR.create({
           detail: `MDX compilation error: ${err.message} | file: ${filePath ?? "<memory>"}`,

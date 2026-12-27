@@ -9,10 +9,12 @@
  *
  * @module routing/api/module-loader/http-validator
  */
+import { createApiImportRejection } from "#veryfront/errors/api-import-rejection.ts";
 import { createError, toError } from "#veryfront/errors";
 import {
   analyzeSourceCapabilities,
   describeSourceParseFailure,
+  type ImportMetaLocator,
   type SourceCapabilityAnalysis,
   type SourceLocation,
   type SourceParseOptions,
@@ -32,12 +34,8 @@ export function isAllowedRemoteHost(url: URL, allowedHosts: string[]): boolean {
 export function validateModuleSpecifierHosts(specifiers: string[], allowedHosts: string[]): void {
   for (const url of specifiers) {
     if (/^(?:data|blob):/i.test(url)) {
-      throw toError(
-        createError({
-          type: "api",
-          message:
-            "[API] handler build failed: inline module URLs cannot be checked against the remote import allow-list.",
-        }),
+      throw createApiImportRejection(
+        "[API] handler build failed: inline module URLs cannot be checked against the remote import allow-list.",
       );
     }
     if (!/^https?:\/\//i.test(url)) continue;
@@ -56,12 +54,8 @@ export function validateModuleSpecifierHosts(specifiers: string[], allowedHosts:
     const remediation =
       `Add "${u.origin}" to security.remoteHosts in veryfront.config.(ts|js) or replace with an approved CDN (e.g., https://esm.sh).`;
 
-    throw toError(
-      createError({
-        type: "api",
-        message:
-          `[API] handler build failed: Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
-      }),
+    throw createApiImportRejection(
+      `[API] handler build failed: Remote import blocked by allow-list: ${u.origin}. ${remediation}`,
     );
   }
 }
@@ -136,12 +130,7 @@ function assertNoRestrictedRuntimeModules(specifiers: readonly string[]): void {
   for (const specifier of specifiers) {
     const reason = restrictedRuntimeModuleReason(specifier);
     if (reason === null) continue;
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${reason}.`,
-      }),
-    );
+    throw createApiImportRejection(`[API] handler build failed: ${reason}.`);
   }
 }
 
@@ -184,10 +173,18 @@ export interface LocalWorkerSpecifier {
 
 /** Options for {@linkcode validateHTTPImports}. */
 /** Runs the capability analysis, possibly off the calling thread. */
-export type SourceAnalyzer = (
-  source: string,
-  options: SourceParseOptions,
-) => Promise<SourceCapabilityAnalysis | null>;
+export type SourceAnalyzer =
+  & ((
+    source: string,
+    options: SourceParseOptions,
+  ) => Promise<SourceCapabilityAnalysis | null>)
+  & {
+    /**
+     * Where the same build finds a module's `import.meta` reads. Absent
+     * parses on the calling thread.
+     */
+    readonly locateImportMeta?: ImportMetaLocator;
+  };
 
 export interface HTTPImportValidationOptions extends SourceParseOptions {
   /** The module's path or URL, named in a rejection so the reader can find it. */
@@ -253,28 +250,18 @@ export async function validateHTTPImports(
   assertNoRestrictedRuntimeModules(specifiers);
   const workerViolation = firstWorkerViolation(analysis.workers);
   if (workerViolation !== null) {
-    throw toError(
-      createError({
-        type: "api",
-        message: `[API] handler build failed: ${workerViolationDetail(workerViolation)}.`,
-      }),
+    throw createApiImportRejection(
+      `[API] handler build failed: ${workerViolationDetail(workerViolation)}.`,
     );
   }
   if (analysis.hasDynamicCodeGeneration) {
-    throw toError(
-      createError({
-        type: "api",
-        message: dynamicCodeGenerationMessage(analysis.unresolvedComputedRead, options.path),
-      }),
+    throw createApiImportRejection(
+      dynamicCodeGenerationMessage(analysis.unresolvedComputedRead, options.path),
     );
   }
   if (analysis.hasUnconstrainedDynamicImport) {
-    throw toError(
-      createError({
-        type: "api",
-        message:
-          "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically.",
-      }),
+    throw createApiImportRejection(
+      "[API] handler build failed: unconstrained dynamic import cannot be allow-listed statically.",
     );
   }
 

@@ -17,6 +17,7 @@ import { join } from "#veryfront/compat/path/index.ts";
 import { rememberBundleManifestHashes } from "./bundle-manifest-ttl.ts";
 import type { BundleEntry, BundleManifest } from "./bundle-manifest-types.ts";
 import { validateBundleDepsExist } from "./bundle-deps-validator.ts";
+import { enqueueDistributedWrites, readDistributedKey } from "./http-cache-batcher.ts";
 import {
   isValidHttpBundleHash,
   MAX_CACHED_HTTP_BUNDLE_BYTES,
@@ -108,7 +109,11 @@ export async function createBundleManifest(bundles: BundleEntry[]): Promise<Bund
 }
 
 /**
- * Store a bundle manifest in the distributed cache.
+ * Queue a bundle manifest for the distributed cache.
+ *
+ * The write is sent in a batch after this returns, so a render never waits on
+ * it. A lost write is safe: a missing manifest makes the reader validate the
+ * bundles named in the code instead.
  */
 export async function storeBundleManifest(manifest: BundleManifest): Promise<void> {
   const cache = await getCache();
@@ -127,8 +132,8 @@ export async function storeBundleManifest(manifest: BundleManifest): Promise<voi
       });
       return;
     }
-    await cache.set(key, serialized, manifest.ttlSeconds);
-    logger.debug(`${LOG_PREFIX} Stored manifest`, {
+    enqueueDistributedWrites(cache, [{ key, value: serialized, ttl: manifest.ttlSeconds }]);
+    logger.debug(`${LOG_PREFIX} Queued manifest`, {
       manifestId: manifest.manifestId.slice(0, 12),
       bundleCount: manifest.bundles.length,
     });
@@ -221,7 +226,8 @@ async function loadBundleManifest(manifestId: string): Promise<BundleManifest | 
   const key = buildBundleManifestCacheKey(manifestId);
 
   try {
-    const raw = await cache.get(key);
+    // Sees a manifest this process has queued but not sent yet.
+    const raw = await readDistributedKey(cache, key);
     return raw ? await parseBundleManifest(raw, manifestId) : null;
   } catch (error) {
     logger.debug(`${LOG_PREFIX} Failed to load manifest`, {

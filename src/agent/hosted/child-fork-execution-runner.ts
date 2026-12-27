@@ -5,6 +5,7 @@ import {
 } from "./inference-credential.ts";
 import type { HostToolTraceAttributes } from "#veryfront/tool";
 import type { AgentSystem } from "#veryfront/agent/types.ts";
+import type { HistoricalToolOutputCompactionDiagnostic } from "#veryfront/chat/message-prep.ts";
 import type { ChatSystemMessage } from "#veryfront/chat/types.ts";
 import { buildChildRunFailureResult } from "../child-run/execution-snapshot.ts";
 import {
@@ -480,15 +481,31 @@ async function executeHostedChildForkWithoutWriterAuthority<
         childRunMonitorPollIntervalMs: input.childRunMonitorPollIntervalMs ??
           DEFAULT_HOSTED_CHILD_STATUS_POLL_INTERVAL_MS,
         logger: input.logger?.warn ? { warn: input.logger.warn } : undefined,
-        prepareStep: ({ messages, buildInstructions: prepareBuildInstructions, forkToolNames }) =>
-          prepareHostedChildForkRuntimeStepMessages({
-            messages,
-            buildInstructions: prepareBuildInstructions,
-            forkToolNames,
-            ...(input.bootstrapSkill === undefined ? {} : { bootstrapSkill: input.bootstrapSkill }),
-            providerOptionKey: input.provider,
-            resolveSystem: input.resolveSystem ?? defaultResolveSystem,
-          }),
+        prepareStep: ({ messages, buildInstructions: prepareBuildInstructions, forkToolNames }) => {
+          const outputDiagnostics: HistoricalToolOutputCompactionDiagnostic[] = [];
+          try {
+            return prepareHostedChildForkRuntimeStepMessages({
+              messages,
+              buildInstructions: prepareBuildInstructions,
+              forkToolNames,
+              ...(input.bootstrapSkill === undefined
+                ? {}
+                : { bootstrapSkill: input.bootstrapSkill }),
+              providerOptionKey: input.provider,
+              resolveSystem: input.resolveSystem ?? defaultResolveSystem,
+              outputDiagnostics,
+            });
+          } finally {
+            // Also report what was dropped when the step still exceeds its budget.
+            if (outputDiagnostics.length > 0) {
+              input.logger?.debug?.("Hosted child historical tool outputs compacted", {
+                parentRunId: input.parentRunId,
+                childRunId: input.durableChildRun?.childRunId,
+                toolOutputCompactions: outputDiagnostics,
+              });
+            }
+          }
+        },
         runStep: input.runStep ??
           ((stepInput) =>
             runHostedChildForkRuntimeStep(

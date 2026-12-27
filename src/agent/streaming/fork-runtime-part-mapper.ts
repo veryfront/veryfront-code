@@ -190,6 +190,8 @@ function mapRenderableSourceToForkPart(value: unknown): ForkSourcePart | null {
       mediaType: chunk.mediaType,
       title: chunk.title,
       ...(chunk.filename ? { filename: chunk.filename } : {}),
+      ...(chunk.page === undefined ? {} : { page: chunk.page }),
+      ...(chunk.passage ? { passage: chunk.passage } : {}),
     };
   }
 

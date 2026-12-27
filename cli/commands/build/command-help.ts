@@ -45,6 +45,7 @@ export const buildHelp: CommandHelp = {
     },
   ],
   notes: [
+    "Both presets check tool and agent definitions for approval policies without approvers before writing output.",
     "The default production preset requires build.outDir to resolve inside the project because the build clears that directory. Use -o/--output for a one-off external destination.",
     "--preset embedded emits a single bundle, so of the build flags it honours only -o/--output and build.outDir. Global flags such as --json, --verbose and --quiet are unaffected.",
     "The embedded preset does not clear its output root, so its build.outDir can resolve outside the project.",

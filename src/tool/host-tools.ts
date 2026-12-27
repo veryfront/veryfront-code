@@ -1,3 +1,8 @@
+import {
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  markConfirmingExecute,
+} from "./approval-start-gate.ts";
 import { inheritFrameworkSkillLoader } from "#veryfront/skill/loader-provenance.ts";
 import { dynamicTool, markSelfParsingExecute, readSelfParsingExecute, tool } from "./factory.ts";
 import { createError, getErrorMessage, toError } from "#veryfront/errors";
@@ -23,11 +28,15 @@ import {
   askToolCallApproval,
   combineToolApprovalPolicies,
   grantToolCallApproval,
+  isPerCallToolApprovalPolicy,
+  markSourceToolApproval,
+  ownToolTitle,
   revokeToolCallApproval,
   snapshotToolApprovalArguments,
   snapshotToolApprovalPolicy,
   throwIfRunCancelled,
   type ToolApprovalPolicy,
+  toolApprovalTitle,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
 
@@ -57,8 +66,13 @@ export type HostToolDefinition = {
   shortName?: string;
   /** Source-owned canonical platform dependencies, separate from host authorization. */
   delegatedPlatformTools?: ToolConfig["delegatedPlatformTools"];
+  /** Preview, not yet active: source-owned delegated capability declarations; grant nothing. */
+  actsForPerson?: ToolConfig["actsForPerson"];
+  /** Arguments whose values only the tool and a call's approvers read. */
+  sensitiveArguments?: ToolConfig["sensitiveArguments"];
   title?: string;
   description?: string;
+  display?: ToolConfig["display"];
   inputSchema?: unknown;
   inputSchemaJson?: JsonSchema;
   /** Declared result contract; disclosure metadata only, without result validation. */
@@ -74,6 +88,11 @@ export type HostToolDefinition = {
    * approval channel in the execution context the call fails.
    */
   approval?: ToolApprovalPolicy;
+  /**
+   * The approval the tool's source asks for before it runs a call (for example a project tool run in the project's
+   * own process). The host does not ask under it; agent approval rules combine with it so one request covers both.
+   */
+  sourceApproval?: ToolApprovalPolicy;
 };
 
 /** Public API contract for host tool set. */
@@ -146,7 +165,9 @@ function snapshotHostToolDefinition(value: unknown): Record<string, unknown> | u
     "inputSchemaJson",
     "outputSchemaJson",
     "discovery",
+    "display",
     "mcp",
+    "sensitiveArguments",
   ];
   for (let index = 0; index < prototypeFields.length; index++) {
     const key = prototypeFields[index]!;
@@ -219,7 +240,8 @@ function normalizeExecutionContext(
  * The input check a gated host tool runs before asking: the definition's own schema parser, the
  * same one its ungated call runs, captured once so a later change to the schema cannot skip it.
  */
-function captureHostInputParser(
+/** @internal A parser for a tool's input schema that reports a failure as the tool's input validation error. */
+export function captureHostInputParser(
   schema: unknown,
 ): ((toolName: string, input: unknown) => unknown) | undefined {
   if (!isRecord(schema) || typeof schema.parse !== "function") return undefined;
@@ -271,6 +293,17 @@ function snapshotHostToolApproval(
   }
 }
 
+/**
+ * Keep a host tool's declared title on the tool it materializes as, where an approval reads it (an agent rule's
+ * approval covers the call before the tool's own gate, so that gate never shows it). A title in its MCP metadata wins,
+ * as on every approval path, and a title an approval could not show is left out, so it never blocks the listing.
+ */
+function carryHostToolTitle(materialized: Tool, definition: HostToolDefinition): void {
+  const title = toolApprovalTitle(ownToolTitle(definition));
+  if (title === undefined || ownToolTitle(materialized.mcp) !== undefined) return;
+  materialized.mcp = { ...materialized.mcp, title };
+}
+
 /** Create tools from host definitions. */
 export function createToolsFromHostDefinitions(
   definitions: HostToolSet,
@@ -299,7 +332,11 @@ export function createToolsFromHostDefinitions(
 
     // A gated tool asks under the name it is exposed as, which its execute reads from `this.id`
     // (see below); every other tool keeps its original receiver.
-    const declaredApproval = objectHasOwn(definition, "approval") ? definition.approval : undefined;
+    const ownApproval = objectHasOwn(definition, "approval") ? definition.approval : undefined;
+    // A tool with an approval function decides each call in its own execute, so its marker is not
+    // a host policy: asking under it would add a gate the function may have decided against.
+    const perCallApproval = isPerCallToolApprovalPolicy(ownApproval);
+    const declaredApproval = perCallApproval ? undefined : ownApproval;
     const receiverNamed = (name: string) =>
       objectCreate(originalDefinition as object, { id: { value: name, enumerable: true } });
     const execute = async (input: unknown, context: ToolExecutionContext | undefined) =>
@@ -307,6 +344,7 @@ export function createToolsFromHostDefinitions(
         input,
         normalizeExecutionContext(toolName, context, options),
       ]);
+    if (isConfirmingExecute(definition.execute)) markConfirmingExecute(execute);
 
     try {
       let materializedTool: Tool | undefined;
@@ -315,6 +353,7 @@ export function createToolsFromHostDefinitions(
           __proto__: null,
           id: toolName,
           description: definition.description,
+          display: definition.display,
           inputSchema: definition.inputSchema,
           inputSchemaJson: definition.inputSchemaJson,
           ...(definition.outputSchemaJson === undefined
@@ -323,6 +362,8 @@ export function createToolsFromHostDefinitions(
           execute,
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
+          actsForPerson: definition.actsForPerson,
+          sensitiveArguments: definition.sensitiveArguments,
         };
         materializedTool = dynamicTool(config);
       } else if (isSchemaLike(definition.inputSchema)) {
@@ -330,10 +371,13 @@ export function createToolsFromHostDefinitions(
           __proto__: null,
           id: toolName,
           description: definition.description,
+          display: definition.display,
           inputSchema: definition.inputSchema,
           execute,
           mcp: definition.mcp,
           delegatedPlatformTools: definition.delegatedPlatformTools,
+          actsForPerson: definition.actsForPerson,
+          sensitiveArguments: definition.sensitiveArguments,
         };
         materializedTool = tool(config);
         if (definition.outputSchemaJson !== undefined) {
@@ -346,6 +390,7 @@ export function createToolsFromHostDefinitions(
           materializedTool.outputSchemaJson = outputSchemaJson;
         }
       }
+      if (materializedTool) carryHostToolTitle(materializedTool, definition);
       const approval = materializedTool
         ? snapshotHostToolApproval(declaredApproval, toolName, materializedTool.inputSchemaJson)
         : undefined;
@@ -355,6 +400,7 @@ export function createToolsFromHostDefinitions(
       // transform it twice. An execute with another schema gets the definition's parsed input, so
       // that schema's defaults and transforms still apply.
       const inner = readSelfParsingExecute(definition.execute);
+      const leavesStart = isConfirmingExecute(definition.execute);
       const forwardsAsCalled = inner !== undefined && inner.inputSchema === definition.inputSchema;
       // When the definition runs a gated execute, one request satisfies both gates: each
       // strictness wins, and the grant below covers the inner policy, so the inner gate never
@@ -383,6 +429,7 @@ export function createToolsFromHostDefinitions(
         // asking: a checker never approves a call that could not run, and the call never runs on
         // input its schema rejects.
         const parseInput = captureHostInputParser(definition.inputSchema);
+        const gatedTool = materializedTool;
         // The gate is enforced here, whatever built the definition's execute. When that execute
         // is a gated `tool()` execute, the receiver carries this approval so it does not ask again.
         materializedTool.execute = async function (
@@ -394,9 +441,18 @@ export function createToolsFromHostDefinitions(
           const executionContext = normalizeExecutionContext(toolName, context, options);
           const args = snapshotToolApprovalArguments(name, input);
           const validated = parseInput ? parseInput(name, args) : args;
-          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext);
+          const refusal = await askToolCallApproval(this, name, askPolicy, args, executionContext, {
+            title: ownToolTitle(gatedTool.mcp, definition),
+            inputSchema: gatedTool.inputSchemaJson,
+            sensitiveArguments: gatedTool.sensitiveArguments,
+          });
           if (refusal) return refusal;
           throwIfRunCancelled(executionContext);
+          // An execute that confirms its own calls does so after an approval it may still ask for.
+          const starting = leavesStart
+            ? undefined
+            : confirmRunningToolStart(name, true, executionContext);
+          if (starting) await starting;
           const receiver = receiverNamed(name);
           // The grant names the input the inner execute receives: a self-parsing execute matches
           // it against the input as called, anything else gets the validated input. Validated
@@ -440,11 +496,32 @@ export function createToolsFromHostDefinitions(
           approval: inner.approval,
         });
       }
+      if (materializedTool && !askPolicy && perCallApproval) {
+        // Still gated, by the function: readers of the tool and later wrappers see the marker.
+        defineOwnDataProperty(materializedTool, "approval", ownApproval, {
+          enumerable: true,
+          configurable: true,
+          writable: false,
+        });
+      }
       const advertisedSchemaGetter = materializedTool && !definition.inputSchemaJson
         ? getTrustedAdvertisedSchemaGetter(originalDefinition)
         : undefined;
       if (materializedTool && advertisedSchemaGetter) {
         forwardAdvertisedInputSchema(materializedTool, originalDefinition, advertisedSchemaGetter);
+      }
+      if (materializedTool && !askPolicy && objectHasOwn(definition, "sourceApproval")) {
+        const sourceApproval = definition.sourceApproval as ToolApprovalPolicy | undefined;
+        if (sourceApproval) {
+          markSourceToolApproval(
+            materializedTool,
+            isPerCallToolApprovalPolicy(sourceApproval) ? sourceApproval : snapshotHostToolApproval(
+              sourceApproval,
+              toolName,
+              materializedTool.inputSchemaJson,
+            )!,
+          );
+        }
       }
       if (materializedTool) {
         copyToolDiscoveryMetadata(definition, materializedTool);

@@ -94,6 +94,12 @@ export interface RetryWithBackoffOptions {
   timeoutMs?: number;
   /** Return false to rethrow immediately without further attempts (default: always retry). */
   shouldRetry?: (error: unknown, attempt: number) => boolean;
+  /**
+   * Return false to stop after a failure `shouldRetry` accepted, without sending
+   * again. The failure then ends the loop like the last attempt: `wrapFinalError`
+   * still applies.
+   */
+  mayResend?: (error: unknown, attempt: number) => boolean;
   /** Override the exponential backoff delay for the wait after `attempt`. */
   computeDelay?: (attempt: number, error: unknown) => number;
   /**
@@ -168,6 +174,7 @@ export async function retryWithBackoff<T>(
     logger: retryLogger = serverLogger,
     timeoutMs,
     shouldRetry,
+    mayResend,
     computeDelay,
     onRetry,
     wrapFinalError,
@@ -186,6 +193,7 @@ export async function retryWithBackoff<T>(
 
   let lastError: Error | undefined;
   let lastThrown: unknown;
+  let lastAttempt = Math.max(0, maxAttempts - 1);
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     abortSignal?.throwIfAborted();
@@ -215,7 +223,8 @@ export async function retryWithBackoff<T>(
       }
       lastError = detachThrowableForBoundary(error);
 
-      if (attempt >= maxAttempts - 1) {
+      if (attempt >= maxAttempts - 1 || (mayResend && !mayResend(error, attempt))) {
+        lastAttempt = attempt;
         break;
       }
       abortSignal?.throwIfAborted();
@@ -241,7 +250,7 @@ export async function retryWithBackoff<T>(
 
   const finalError = lastError ?? new NativeError("Retry failed without capturing an error");
   if (wrapFinalError) {
-    throw wrapFinalError(finalError, Math.max(0, maxAttempts - 1));
+    throw wrapFinalError(finalError, lastAttempt);
   }
   throw isNativeErrorWithoutHooks(lastThrown) ? lastThrown : finalError;
 }

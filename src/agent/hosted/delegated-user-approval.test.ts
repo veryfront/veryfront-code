@@ -8,6 +8,7 @@ import {
   HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
   HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES,
   HOSTED_DELEGATED_USER_TOOL_RUNNING_TIMEOUT_MS_BY_TOOL_NAME,
+  waitForDelegatedApproval,
 } from "./delegated-user-approval.ts";
 import type { HostedDelegatedUserApi } from "./delegated-user-http.ts";
 
@@ -172,6 +173,82 @@ describe("agent/hosted/delegated-user-approval callWithApproval", () => {
   });
 });
 
+describe("agent/hosted/delegated-user-approval park on the card", () => {
+  function parkRequired(): Response {
+    return Response.json({
+      slug: "approval-required",
+      detail: "This change needs the person's approval.",
+      approval_id: APPROVAL_ID,
+      expires_at: EXPIRES_AT,
+      wait: "park",
+    }, { status: 403 });
+  }
+
+  it("names the call and the approval for the control plane to park the run on", async () => {
+    const published: unknown[] = [];
+    const { api } = fakeApi(parkRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(
+      api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: (event) => void published.push(event) }),
+    );
+    const value = { approval_id: APPROVAL_ID, tool_call_id: "call_rename_1" };
+    assertEquals(published, [{
+      type: "veryfront.delegated_approval_park",
+      name: "veryfront.delegated_approval_park",
+      data: value,
+      value,
+    }]);
+  });
+
+  it("stops when the control plane parks the run, having read the card no more than it must", async () => {
+    const controller = new AbortController();
+    const parked = new Error("delegated_approval_park");
+    const { api, read } = fakeApi(parkRequired, [() => approvalStatus("pending")]);
+    const error = await assertRejects(() =>
+      callWithApproval(
+        api,
+        REQUEST,
+        describeRename,
+        call({
+          abortSignal: controller.signal,
+          publishDataEvent: () => controller.abort(parked),
+        }),
+      )
+    );
+    assertEquals(error, parked);
+    assertEquals(read, []);
+  });
+
+  it("follows the card as an attended call does when the run is not parked", async () => {
+    const { api } = fakeApi(parkRequired, [
+      () => approvalStatus("executed", { http_status: 200, body: { name: "Blue" } }),
+    ]);
+    const result = await callWithApproval(
+      api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: () => {} }),
+    );
+    assertEquals(result, { renamed: { name: "Blue" }, approved: true });
+  });
+
+  it("announces no park without a run event channel, or for an attended card", async () => {
+    const withoutChannel = fakeApi(parkRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(withoutChannel.api, REQUEST, describeRename, call());
+    const published: unknown[] = [];
+    const attended = fakeApi(approvalRequired, [() => approvalStatus("denied")]);
+    await callWithApproval(
+      attended.api,
+      REQUEST,
+      describeRename,
+      call({ publishDataEvent: (event) => void published.push(event) }),
+    );
+    assertEquals(published, []);
+  });
+});
+
 describe("agent/hosted/delegated-user-approval long-running tools", () => {
   it("caps each name an approval tool is offered under", () => {
     for (const name of HOSTED_DELEGATED_USER_LONG_RUNNING_TOOL_NAMES) {
@@ -180,5 +257,78 @@ describe("agent/hosted/delegated-user-approval long-running tools", () => {
         HOSTED_DELEGATED_USER_APPROVAL_TOOL_RUNNING_TIMEOUT_MS,
       );
     }
+  });
+});
+
+describe("agent/hosted/delegated-user-approval wait before the run stops", () => {
+  const pending = () => Promise.resolve({ status: 200, body: { status: "pending" } });
+
+  it("ends by the given instant and says the run is ending", async () => {
+    const clock = fakeClock();
+    let reads = 0;
+    const outcome = await waitForDelegatedApproval(
+      () => {
+        reads += 1;
+        return pending();
+      },
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS + 90_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals(clock.now() - START_MS, 90_000);
+    assert(reads >= 1);
+  });
+
+  it("starts no read once the run's reporting deadline has passed", async () => {
+    const clock = fakeClock();
+    let reads = 0;
+    const outcome = await waitForDelegatedApproval(
+      () => {
+        reads += 1;
+        return pending();
+      },
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS - 5_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals([reads, clock.now()], [0, START_MS]);
+  });
+
+  it("cancels a slow read at the run's reporting deadline", async () => {
+    const clock = fakeClock();
+    let cancelled = false;
+    const outcome = await waitForDelegatedApproval(
+      // A read that answers only when it is cancelled.
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener("abort", () => {
+            cancelled = true;
+            reject(new Error("cancelled"));
+          }, { once: true });
+        }),
+      START_MS + 10 * 60_000,
+      undefined,
+      clock,
+      // The first poll waits a second; the read then has 20 ms before the deadline.
+      { endsByMs: START_MS + 1_020 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false, runEnding: true });
+    assertEquals(cancelled, true);
+  });
+
+  it("is a plain time-out when the card's own end comes first", async () => {
+    const clock = fakeClock();
+    const outcome = await waitForDelegatedApproval(
+      pending,
+      START_MS + 60_000,
+      undefined,
+      clock,
+      { endsByMs: START_MS + 5 * 60_000 },
+    );
+    assertEquals(outcome, { status: "timed_out", approved: false });
   });
 });

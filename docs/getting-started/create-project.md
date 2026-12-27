@@ -45,6 +45,26 @@ veryfront init web-app --template minimal
 veryfront init workflow-app --template agentic-workflow
 ```
 
+### Start from a Veryfront template or a GitHub repository
+
+A `--template` value that is not a bundled starter is looked up in the Veryfront
+template catalog. You can also pass any public GitHub repository as
+`<owner>/<repo>`:
+
+```bash
+# Curated Veryfront template
+veryfront init my-triage --template agentic-case-processing-salesforce
+
+# Public GitHub repository
+veryfront init my-app --template <owner>/<repo>
+```
+
+The CLI downloads the repository's default branch from GitHub without sending
+any credentials and writes its files as they are, including its own
+`package.json`. Symlinks in the repository are not copied. If the template's
+agents call integrations, `init` lists them so you can connect each one with
+`veryfront integration connect <name>` after `veryfront login`.
+
 If the project needs end-user login, add it after the initial app is running
 with `veryfront generate auth <provider>` or by configuring
 [`security.auth.oidc`](../guides/application-auth.md). This works for new
@@ -125,8 +145,8 @@ browser URLs use `http://<PROJECT>.preview.localhost:<PORT>`. Chromium treats
 the reserved `.localhost` tree as loopback on Windows.
 
 Native Node, Deno, and command-line resolvers can depend on operating-system
-resolver behavior for wildcard names. Veryfront's Windows Server 2022 CI
-records `ENOTFOUND` from Node 24 for project and preview hosts. Runtime versions
+resolver behavior for wildcard names. Node 24 on Windows Server 2022 can return
+`ENOTFOUND` for project and preview hosts. Runtime versions
 can differ in their IPv4 and IPv6 loopback resolution. Use literal loopback
 transport and keep the canonical virtual host when a native request does not
 resolve the browser URL:
@@ -210,6 +230,10 @@ test-app/
   tsconfig.json
 ```
 
+The `ai-agent` template pins `react` and `react-dom` to the same exact version
+in `package.json`. This avoids resolving React during the first preview.
+When you upgrade React, update both packages together.
+
 Pages live in `app/`. The agent template also adds root-level `agents/`,
 `tools/`, and `evals/`. For the convention behind these directories, see
 [Framework conventions](../concepts/framework-conventions.md).
@@ -245,7 +269,7 @@ Studio identifies local runs by the machine hostname by default. To use a
 recognizable label, set it before starting the app:
 
 ```bash
-VERYFRONT_WORKER_NAME="Kentaro laptop" npm run dev
+VERYFRONT_WORKER_NAME="Office laptop" npm run dev
 ```
 
 Names are limited to 128 characters. The label does not change the project,

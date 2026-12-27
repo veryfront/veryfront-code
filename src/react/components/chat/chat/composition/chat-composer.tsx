@@ -275,7 +275,7 @@ function ChatInputBase(
                 onDrop={onFileDrop}
                 ref={fieldContainerRef}
                 className={cn(
-                  "relative overflow-hidden rounded-[var(--radius-lg)] border border-transparent bg-[var(--secondary)] px-3 py-2 shadow-sm transition-all md:px-4 md:py-3",
+                  "relative overflow-hidden rounded-[var(--radius-lg)] border border-transparent bg-[var(--secondary)] px-3 py-2 shadow-[var(--shadow-xs)] transition-all md:px-4 md:py-3",
                   isDragActive && "border-dashed border-[var(--edge-medium)]",
                 )}
               >

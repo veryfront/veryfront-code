@@ -69,7 +69,7 @@ export interface LiveEvalWaitForOpenInputRequestInput extends LiveEvalConversati
 
 /** Public API contract for live eval input response values. */
 export interface LiveEvalInputResponseValues {
-  [key: string]: string | boolean | number | null;
+  [key: string]: string | string[] | boolean | number | null;
 }
 
 /** Input payload for live eval submit input response. */
@@ -344,7 +344,8 @@ function assertLiveEvalInputResponseValues(
       value !== null &&
       typeof value !== "string" &&
       typeof value !== "boolean" &&
-      typeof value !== "number"
+      typeof value !== "number" &&
+      !(Array.isArray(value) && value.every((entry) => typeof entry === "string"))
     ) {
       throw INVALID_ARGUMENT.create({
         detail: `Live eval input response value "${key}" has an unsupported type`,

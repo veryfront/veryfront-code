@@ -1,7 +1,13 @@
+import {
+  getHostedPersonActionCapability,
+  lendApprovalWaitHold,
+} from "./person-action-capability.ts";
 import type { CapturedProjectConfiguration } from "#veryfront/server/project-env/captured-configuration.ts";
 import { createExecutorConfigurationOperation } from "./executor-configuration-transport.ts";
+import { holdToolApprovalWaits } from "./tool-approval-wait.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import {
-  getHostedToolApprovalCapability,
+  getHostedProjectToolApprovalCapability,
   inheritHostedToolApprovalCapability,
 } from "./tool-approval-capability.ts";
 import {
@@ -109,6 +115,8 @@ import { executorInitialCheckpointsOperation } from "#veryfront/agent/hosted/exe
 import { createExecutorStateBroker } from "#veryfront/agent/hosted/executor-state-bridge.ts";
 import { executorStateOperations } from "#veryfront/agent/hosted/executor-state-schema.ts";
 import type { ExecutorOperation } from "../executor/channel.ts";
+import { getRunIdentity } from "#veryfront/runtime/run-identity.ts";
+import { inheritTerminalRunControl } from "../runtime/terminal-run-control.ts";
 
 type SessionInput = Omit<HostedExecutorSessionOptions, "createOperations">;
 type InstallInput = Omit<ExecutorRuntimeInstall, "binding">;
@@ -424,8 +432,10 @@ export function createManagedExecutorBroker(
     const runtimeObservationWriter = getRuntimeObservationWriterScope(
       operationInput.model.runEventSink,
     );
+    const canonicalRunId = runtimeObservationWriter?.canonicalRunId ??
+      getRunIdentity(operationInput.model.runEventSink);
     assertExecutorObservationWriter(installation, runtimeObservationWriter);
-    assertExecutorToolAdmission(installation, operationInput, trusted !== undefined);
+    assertExecutorToolAdmission(installation, operationInput);
     assertExecutorSessionWorkBinder(installation, operationInput, bindSessionOwnedWork);
     const skillObservation = createExecutorSkillObservation();
     // Validate every trusted capability before reserving pool admission.
@@ -534,8 +544,23 @@ export function createManagedExecutorBroker(
         ) throw new ExecutorDiscoveryError("EXECUTOR_DISCOVERY_INVALID_OUTPUT");
         definition = description.value.definition;
       }
+      /** Every route to the run's approval gate waits on this session's budget hold. */
+      const holdSessionApprovalWaits = (approvalGate: ToolApprovalGate) =>
+        holdToolApprovalWaits(approvalGate, session, {
+          now: () => clock.now(),
+          setTimeout: (callback, ms) => setTimeout(callback, ms),
+          clearTimeout: (handle) => clearTimeout(handle as number),
+        });
       if (trusted) {
         activateHostedAgentPauseCapability(input, session.signal);
+        // Opened by the broker only for a bound publication run; keyed by its admission writer.
+        // A wait on the person's approval card pauses this session's run budget, within its
+        // hard deadline, so an approval the person gives in time is not lost to the budget; a
+        // wait the session cannot outlast ends before it stops, so the run can report it.
+        const personActions = lendApprovalWaitHold(
+          getHostedPersonActionCapability(operationInput.tools.admitToolCall),
+          session,
+        );
         const runtimeOptions: Parameters<TrustedManagedRuntimeFactory>[0] = {
           binding: channelBinding,
           defaultTimeoutMs: Math.max(1, request.hardDeadlineAt - clock.now()),
@@ -546,9 +571,16 @@ export function createManagedExecutorBroker(
           toolLimits: operationInput.tools.limits,
           sourceIntegrationPolicy: trusted.sourceIntegrationPolicy,
           hostedKnowledgeContext: trusted.hostedKnowledgeContext,
+          ...(personActions ? { personActions } : {}),
           createGate(projectTools) {
+            // A project tool's own approval wait pauses the run budget as a person's card does,
+            // and ends before the session stops.
             const approvalGate = installation.grant.execution.kind === "canonical"
-              ? getHostedToolApprovalCapability(input, installation.grant.execution.runId)
+              ? getHostedProjectToolApprovalCapability(
+                input,
+                installation.grant.execution.runId,
+                holdSessionApprovalWaits,
+              )
               : undefined;
             const localOperations = buildBrokerOperations(
               channelBinding,
@@ -598,7 +630,9 @@ export function createManagedExecutorBroker(
           },
         };
         inheritHostedAgentPauseCapability(runtimeOptions, input);
-        inheritHostedToolApprovalCapability(runtimeOptions, input);
+        // Approvals the runtime asks itself (agent `toolApproval` rules, registered MCP servers)
+        // hold the run budget the same way.
+        inheritHostedToolApprovalCapability(runtimeOptions, input, holdSessionApprovalWaits);
         localRuntime = await session.runOwned(() => trustedRuntimeFactory!(runtimeOptions));
         gate = localRuntime.gate;
       }
@@ -619,6 +653,7 @@ export function createManagedExecutorBroker(
         preparedRuntimeHandle: prepared.value.preparedRuntimeHandle,
         ...(operationInput.tools.admitToolCall ? { toolCallAdmissions: true } : {}),
         ...(runtimeObservationWriter ? { runtimeObservations: true } : {}),
+        ...(canonicalRunId ? { canonicalRunId } : {}),
         ...(operationInput.model.runEventSink &&
             getManagedToolResultFence(operationInput.model.runEventSink)
           ? {
@@ -660,7 +695,7 @@ export function createManagedExecutorBroker(
         },
       } as ManagedExecutorRuntime;
       inheritHostedAgentPauseCapability(runtime, input);
-      inheritHostedToolApprovalCapability(runtime, input);
+      inheritHostedToolApprovalCapability(runtime, input, holdSessionApprovalWaits);
       return runtime;
     } catch (error) {
       gate?.revoke();
@@ -769,14 +804,15 @@ function assertExecutorObservationWriter(
 function assertExecutorToolAdmission(
   installation: ExecutorRuntimeInstall,
   operationInput: ManagedExecutorOperationInput,
-  trusted: boolean,
 ): void {
+  // A trusted runtime runs its agent loop in the broker but still dispatches each
+  // tool call through the broker's tool gate, so the same admission applies.
   if (
     operationInput.tools.admitToolCall &&
     (installation.grant.execution.kind !== "canonical" ||
-      installation.grant.execution.projectId === null || trusted)
+      installation.grant.execution.projectId === null)
   ) {
-    throw new TypeError("Tool-call admissions require a project-bound remote canonical runtime");
+    throw new TypeError("Tool-call admissions require a project-bound canonical runtime");
   }
   if (operationInput.tools.admitToolCall) {
     const owner = getToolCallAdmissionOwner(operationInput.tools.admitToolCall);
@@ -1152,12 +1188,12 @@ function snapshotOperationInput(input: ManagedExecutorStartInput): ManagedExecut
       allowedToolNames: new Set(capability.allowedToolNames),
       ...(capability.toolApproval === true ? { toolApproval: true as const } : {}),
       retired: capability.retired,
-      context: Object.freeze({
+      context: Object.freeze(inheritTerminalRunControl(context, {
         ...context,
         ...(context.publishDataEvent
           ? { publishDataEvent: context.publishDataEvent.bind(context) }
           : {}),
-      }),
+      })),
     });
   }
   return {

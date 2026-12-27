@@ -5,7 +5,7 @@ import {
   firstPartyExtensionSourceSpecifiers,
   importFirstPartyExtensionModule,
   isMissingFirstPartyExtensionModule,
-} from "veryfront/extensions/first-party-import";
+} from "veryfront/internal/extensions/first-party-import";
 
 type ContentMdxExtensionModule = {
   MdxContentProcessor: new () => ContentProcessor;

@@ -26,7 +26,7 @@ export function AgentAvatar(
 ): React.ReactElement {
   const [failed, setFailed] = React.useState(false);
   const base = cn(
-    "mt-1 shrink-0 size-8 rounded-full flex items-center justify-center overflow-hidden",
+    "shrink-0 size-8 rounded-full flex items-center justify-center overflow-hidden",
     className,
   );
 

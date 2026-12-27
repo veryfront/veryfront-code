@@ -1,9 +1,10 @@
 #!/usr/bin/env -S deno run --allow-read
 
-// Reference slugs that need a page without a matching top-level export.
-// Intentionally empty today: the last entry ("channels") was dropped when the
-// public docs sync stopped accepting internal transport pages.
-const SYNTHETIC_PARENTS = new Set<string>();
+import {
+  documentedExports,
+  readEntryStatuses,
+  SYNTHETIC_PARENTS,
+} from "./entry-statuses.ts";
 
 // Code-unit comparator. Coverage output is compared against generated file
 // names, so ordering must stay locale-independent.
@@ -211,8 +212,10 @@ export async function collectDocsCoverage(
   const denoConfig = JSON.parse(
     await Deno.readTextFile(fromRoot(root, "deno.json")),
   );
-  const exportsMap =
-    (denoConfig.exports as Record<string, string> | undefined) ?? {};
+  const exportsMap = documentedExports<string>(
+    denoConfig.exports ?? {},
+    readEntryStatuses(root),
+  );
   const exportPaths = Object.keys(exportsMap);
   const topLevelExports = exportPaths.filter((path) =>
     path.split("/").length <= 2
@@ -222,7 +225,7 @@ export async function collectDocsCoverage(
   for (const exportPath of topLevelExports) {
     requiredSlugs.add(topLevelSlug(exportPath));
   }
-  for (const slug of SYNTHETIC_PARENTS) requiredSlugs.add(slug);
+  for (const slug of Object.keys(SYNTHETIC_PARENTS)) requiredSlugs.add(slug);
   const requiredSlugList = [...requiredSlugs].sort(byCodeUnit);
 
   const referenceDir = fromRoot(root, "docs/api-reference/veryfront");

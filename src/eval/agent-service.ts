@@ -1,3 +1,9 @@
+/**
+ * Evals that run against a deployed agent service.
+ *
+ * @module eval/agent-service
+ * @beta
+ */
 import {
   agUiSseEventTypes,
   type AgUiSseProgressSnapshot,

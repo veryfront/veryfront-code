@@ -120,6 +120,7 @@ import {
 } from "./manifest-schema.ts";
 import type { CompileProjectCssResult } from "./css-compile.ts";
 import { materializeReleaseDependencyGraph } from "./dependency-artifact-graph.ts";
+import { createProjectDiscoveryConfig } from "#veryfront/discovery/project-discovery-config.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
 import { mergeImportMaps } from "#veryfront/modules/import-map/index.ts";
 import {
@@ -131,7 +132,13 @@ import {
   describeBrowserModuleBoundaryViolation,
   inspectBrowserModuleBoundary,
 } from "#veryfront/server/shared/browser-module-boundary.ts";
+import { MDX_COMPILE_ERROR, VeryfrontError } from "#veryfront/errors";
 import { isRSCEnabled } from "#veryfront/utils/feature-flags.ts";
+import {
+  isEsbuildSourceDiagnostic,
+  isMdxSourceDiagnostic,
+  isParserSourceDiagnostic,
+} from "#veryfront/transforms/shared/source-diagnostics.ts";
 import { splitSpecifierSuffix } from "#veryfront/transforms/shared/specifier-suffix.ts";
 import { snapshotImportMap } from "#veryfront/transforms/pipeline/cache-identity.ts";
 import { parseBarePackageSpecifier } from "#veryfront/transforms/shared/package-specifier.ts";
@@ -153,6 +160,7 @@ const SERVER_MODULE_EXTENSIONS = [
   ".mdx",
   ".md",
 ];
+const TOOL_MODULE_EXTENSIONS = [...SERVER_MODULE_EXTENSIONS, ".mts", ".cts", ".cjs"];
 /** Directories used as browser graph entry seeds. Imports may reach any project directory. */
 const BROWSER_MODULE_DIRS = ["components/", "layouts/", "lib/", "src/"];
 const PROJECT_IMPORT_ROOTS = ["app/", "pages/", ...BROWSER_MODULE_DIRS];
@@ -539,11 +547,20 @@ function matchPublishedRuntimeHelper(
   return null;
 }
 
+/**
+ * A path that can leave the project: one that starts at `/`, `~/` or `../`,
+ * or follows a `host:port`. `app/page.tsx` and `./components/Hero` are the
+ * member's own project paths and stay readable; `/tmp/build-1/app/page.tsx`,
+ * `../../tmp/build-1/app/page.tsx` (compilers report paths relative to their
+ * working directory) and `file:///srv/x` do not.
+ */
+const OUTSIDE_PROJECT_PATH_PATTERN = /(?:(?:\.\.\/)+|~\/|(?<=:\d+)\/|(?<![\w.@-])\/)[^\s'"`]+/g;
+
 /** Sanitize an error for state reporting (no internal paths / stack traces). */
 function sanitizeError(error: unknown): string {
   try {
     const message = error instanceof Error ? error.message : String(error);
-    return String(message).replace(/\/[^\s]+/g, "<path>").slice(0, 300);
+    return String(message).replace(OUTSIDE_PROJECT_PATH_PATTERN, "<path>").slice(0, 300);
   } catch {
     return "Unknown release asset build error";
   }
@@ -557,8 +574,11 @@ function isTransformableBrowserModule(path: string): boolean {
 }
 
 /** True when authored source can be traversed without publishing it to the browser. */
-function isTraversableServerModule(path: string): boolean {
-  if (!SERVER_MODULE_EXTENSIONS.some((ext) => path.endsWith(ext))) return false;
+function isTraversableServerModule(
+  path: string,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): boolean {
+  if (!extensions.some((ext) => path.endsWith(ext))) return false;
   return !/\.d\.(?:ts|mts|cts)$/.test(path);
 }
 
@@ -677,19 +697,18 @@ function resolveKnownModulePath(path: string, knownPaths: Set<string>): string |
   return resolveKnownModulePathWithExtensions(path, knownPaths, BROWSER_MODULE_EXTENSIONS);
 }
 
-function resolveKnownServerModulePath(path: string, knownPaths: Set<string>): string | null {
-  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, SERVER_MODULE_EXTENSIONS);
-  return resolved && isTraversableServerModule(resolved) ? resolved : null;
+function resolveKnownServerModulePath(
+  path: string,
+  knownPaths: Set<string>,
+  extensions: readonly string[] = SERVER_MODULE_EXTENSIONS,
+): string | null {
+  const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, extensions);
+  return resolved && isTraversableServerModule(resolved, extensions) ? resolved : null;
 }
 
 function resolveKnownStylesheetPath(path: string, knownPaths: Set<string>): string | null {
   const resolved = resolveKnownModulePathWithExtensions(path, knownPaths, [".css"]);
   return resolved?.endsWith(".css") ? resolved : null;
-}
-
-function resolveKnownServerDependencyPath(path: string, knownPaths: Set<string>): string | null {
-  return resolveKnownServerModulePath(path, knownPaths) ??
-    resolveKnownStylesheetPath(path, knownPaths);
 }
 
 function normalizeLogicalPath(path: string): string | null {
@@ -896,7 +915,9 @@ function releaseLogicalPathFromMaterializedPath(
 
 /** @internal Test seams for portable release materialization rules. */
 export const releaseAssetBuildInternals = Object.freeze({
+  describeCoverageFailures,
   releaseLogicalPathFromMaterializedPath,
+  sanitizeError,
 });
 
 /**
@@ -967,17 +988,20 @@ function collectResolvedServerModuleImports(
   knownPaths: Set<string>,
   resolveRuntimeImportAlias: (specifier: string) => ProjectImportAliasResolution,
   addResolved: (path: string | null, allowCss?: boolean) => boolean,
-): number {
-  let missingProjectImports = 0;
+  resolveModule: (path: string, knownPaths: Set<string>) => string | null,
+): string[] {
+  const missingSpecifiers: string[] = [];
   for (const { specifier, absolutePath } of parsed.imports) {
     const aliasResolution = resolveRuntimeImportAlias(specifier);
     if (aliasResolution.matched) {
-      if (resolvedServerAliasImportIsMissing(aliasResolution, addResolved)) missingProjectImports++;
+      if (resolvedServerAliasImportIsMissing(aliasResolution, addResolved)) {
+        missingSpecifiers.push(specifier);
+      }
       continue;
     }
     const relativePath = relative(tempDir, absolutePath).replaceAll("\\", "/");
-    if (!addResolved(resolveKnownServerModulePath(relativePath, knownPaths))) {
-      missingProjectImports++;
+    if (!addResolved(resolveModule(relativePath, knownPaths))) {
+      missingSpecifiers.push(specifier);
     }
   }
   for (const { specifier } of parsed.missing) {
@@ -985,10 +1009,10 @@ function collectResolvedServerModuleImports(
     if (
       !aliasResolution.matched || resolvedServerAliasImportIsMissing(aliasResolution, addResolved)
     ) {
-      missingProjectImports++;
+      missingSpecifiers.push(specifier);
     }
   }
-  return missingProjectImports;
+  return missingSpecifiers;
 }
 
 function addCommonJsServerImportSpecifiers(
@@ -1031,7 +1055,13 @@ async function collectServerModuleImports(
   knownPaths: Set<string>,
   projectImportAliases: ReadonlyMap<string, string>,
   adapter: RuntimeAdapter,
+  target: "route" | "tool" = "route",
 ): Promise<string[]> {
+  const extensions = target === "tool" ? TOOL_MODULE_EXTENSIONS : SERVER_MODULE_EXTENSIONS;
+  const resolveModule = (path: string, paths: Set<string>) =>
+    resolveKnownServerModulePath(path, paths, extensions);
+  const resolveDependency = (path: string, paths: Set<string>) =>
+    resolveModule(path, paths) ?? resolveKnownStylesheetPath(path, paths);
   const materializedFs = createFileSystem();
   const resolutionAdapter: RuntimeAdapter = {
     ...adapter,
@@ -1062,7 +1092,7 @@ async function collectServerModuleImports(
     tempDir,
     resolutionAdapter,
   );
-  if (parsed.nonLiteralDynamicImports > 0) {
+  if (target === "route" && parsed.nonLiteralDynamicImports > 0) {
     throw new Error(
       `Server module has ${parsed.nonLiteralDynamicImports} non-literal dynamic import(s)`,
     );
@@ -1072,7 +1102,7 @@ async function collectServerModuleImports(
   const imports = new Set<string>();
   const addResolved = (importedPath: string | null, allowCss = true): boolean => {
     if (importedPath?.endsWith(".css")) return allowCss;
-    if (importedPath && isTraversableServerModule(importedPath)) {
+    if (importedPath && isTraversableServerModule(importedPath, extensions)) {
       imports.add(importedPath);
       return true;
     }
@@ -1084,27 +1114,30 @@ async function collectServerModuleImports(
         specifier,
         projectImportAliases,
         knownPaths,
-        resolveKnownServerDependencyPath,
+        resolveDependency,
       )
       : { matched: false };
-  let missingProjectImports = collectResolvedServerModuleImports(
+  const missingSpecifiers = collectResolvedServerModuleImports(
     parsed,
     tempDir,
     knownPaths,
     resolveRuntimeImportAlias,
     addResolved,
+    resolveModule,
   );
   // Cross-project imports are resolved by the runtime's project boundary, not
   // by a single release asset. They cannot be represented in this closure, so
   // fail the route closed instead of publishing an incomplete server module.
-  missingProjectImports += parsed.crossProjectImports.length;
+  if (target === "route") {
+    for (const { specifier } of parsed.crossProjectImports) missingSpecifiers.push(specifier);
+  }
   const resolveUnresolvedImport = (
     specifier: string,
     hasJsonTypeAttribute?: boolean,
     fromCommonJs = false,
   ) => {
     if (unusableServerImportSpecifier(specifier, hasJsonTypeAttribute)) {
-      missingProjectImports++;
+      missingSpecifiers.push(specifier);
       return;
     }
     const aliasResolution = resolveRuntimeImportAlias(specifier);
@@ -1112,26 +1145,26 @@ async function collectServerModuleImports(
       if (
         unresolvedServerAliasImportIsMissing(aliasResolution, hasJsonTypeAttribute, addResolved)
       ) {
-        missingProjectImports++;
+        missingSpecifiers.push(specifier);
       }
       return;
     }
     if (specifier.startsWith("#")) {
-      missingProjectImports++;
+      missingSpecifiers.push(specifier);
       return;
     }
     const normalized = normalizeProjectSpecifier(specifier, logicalPath);
     if (normalized === null) return;
-    const importedPath = resolveKnownServerModulePath(normalized, knownPaths);
+    const importedPath = resolveModule(normalized, knownPaths);
     if (importedPath === null) {
-      missingProjectImports++;
+      missingSpecifiers.push(specifier);
       return;
     }
     if (importedPath.endsWith(".json") && hasJsonTypeAttribute === false) {
-      missingProjectImports++;
+      missingSpecifiers.push(specifier);
       return;
     }
-    if (!addResolved(importedPath, !fromCommonJs)) missingProjectImports++;
+    if (!addResolved(importedPath, !fromCommonJs)) missingSpecifiers.push(specifier);
   };
 
   const unresolvedImports = new Map<string, boolean | undefined>();
@@ -1165,12 +1198,100 @@ async function collectServerModuleImports(
   for (const [specifier, hasJsonTypeAttribute] of unresolvedImports) {
     resolveUnresolvedImport(specifier, hasJsonTypeAttribute, commonJsSpecifiers.has(specifier));
   }
-  if (missingProjectImports > 0) {
-    throw new Error(
-      `Server module has ${missingProjectImports} unresolved project import(s)`,
-    );
+  if (missingSpecifiers.length > 0) {
+    if (target === "tool") {
+      const jsonAttributeError = 'JSON imports require with { type: "json" }';
+      const invalid = parsed.missing.find(({ reason, specifier }) =>
+        reason === jsonAttributeError && missingSpecifiers.includes(specifier)
+      );
+      if (invalid) {
+        throw new MissingServerImportsError(`'${invalid.specifier}': ${jsonAttributeError}`);
+      }
+    }
+    throw new MissingServerImportsError(describeMissingImports(missingSpecifiers));
   }
   return [...imports];
+}
+
+/** Carries only the compiler-owned description of unresolved authored imports. */
+class MissingServerImportsError extends Error {}
+
+/** True when a compiler or parser rejected the authored source, rather than failing itself. */
+function isAuthoredSyntaxError(error: unknown): boolean {
+  if (
+    isEsbuildSourceDiagnostic(error) || isParserSourceDiagnostic(error) ||
+    isMdxSourceDiagnostic(error)
+  ) return true;
+  if (!(error instanceof Error)) return false;
+  // The MDX compiler wraps only the errors it attributes to the source. The
+  // module lexer reports its position as `idx`, and Babel reports a duplicate
+  // declaration as a TypeError without one.
+  return (error instanceof VeryfrontError && error.slug === MDX_COMPILE_ERROR.slug) ||
+    typeof (error as { idx?: unknown }).idx === "number" ||
+    (error instanceof TypeError && error.message.startsWith("Duplicate declaration "));
+}
+
+/** Validate discovered tools without executing them or publishing their server sources. */
+async function validateReleaseTools(
+  sourceByPath: ReadonlyMap<string, string>,
+  config: VeryfrontConfig,
+  tempDir: string,
+  projectImportAliases: ReadonlyMap<string, string>,
+  adapter: RuntimeAdapter,
+): Promise<void> {
+  const discovery = createProjectDiscoveryConfig({ projectDir: "", config });
+  // Discovery paths are project-relative, including roots written as "/tools".
+  const discoveryPrefix = (root: string) => {
+    const dir = normalize(root).replaceAll("\\", "/").replace(/^\/+/, "").replace(/\/+$/, "");
+    return dir === "." || !dir ? "" : `${dir}/`;
+  };
+  const toolPrefixes = discovery.toolDirs.map(discoveryPrefix);
+  const agentPrefixes = discovery.agentDirs.map(discoveryPrefix);
+  const roots = [...sourceByPath.keys()].filter((path) =>
+    /(?<!\.d)\.tsx?$/.test(path) &&
+    (toolPrefixes.some((prefix) => path.startsWith(prefix)) ||
+      agentPrefixes.some((prefix) => {
+        if (!path.startsWith(prefix)) return false;
+        const [agentId, folder] = path.slice(prefix.length).split("/");
+        return folder === "tools" && sourceByPath.has(`${prefix}${agentId}/AGENT.md`);
+      }))
+  );
+  const knownPaths = new Set(sourceByPath.keys());
+  const visited = new Set<string>();
+  const queue = [...roots];
+  for (let index = 0; index < queue.length; index++) {
+    const path = queue[index]!;
+    if (visited.has(path)) continue;
+    visited.add(path);
+    try {
+      queue.push(
+        ...await collectServerModuleImports(
+          sourceByPath.get(path)!,
+          path,
+          tempDir,
+          knownPaths,
+          projectImportAliases,
+          adapter,
+          "tool",
+        ),
+      );
+    } catch (error) {
+      if (error instanceof MissingServerImportsError) {
+        throw new Error(`Tool build failed: ${path}: ${error.message}`);
+      }
+      // A syntax diagnostic can quote the private source, so it is neither
+      // reported nor logged.
+      if (isAuthoredSyntaxError(error)) {
+        throw new Error(`Tool build failed: ${path}: invalid module syntax`);
+      }
+      // The build itself failed. Keep the original for operators only.
+      logger.error("Tool validation failed during release asset build", {
+        path,
+        error: sanitizeError(error),
+      });
+      throw new Error(`Tool build failed: ${path}: internal build error`);
+    }
+  }
 }
 
 interface ProjectImportAliasResolution {
@@ -1530,7 +1651,7 @@ async function assertFinalModuleImports(
     try {
       parsed = new URL(specifier);
     } catch {
-      throw new Error(`Release module contains an unresolved import: ${specifier}`);
+      throw new Error(describeMissingImports([specifier]));
     }
 
     const protocol = parsed.protocol.toLowerCase();
@@ -2024,14 +2145,69 @@ function pushGap(gaps: string[], gap: string): void {
   gaps.push(boundedGap);
 }
 
+/** One line naming the imports a module could not resolve. */
+function describeMissingImports(specifiers: readonly string[]): string {
+  const unique = [...new Set(specifiers)];
+  const shown = unique.slice(0, 3).map((specifier) => `'${specifier}'`).join(", ");
+  const remaining = unique.length > 3 ? ` (+${unique.length - 3} more)` : "";
+  return `cannot find ${shown}${remaining}`;
+}
+
+/**
+ * Why each failed project file failed, keyed by its logical path. A coverage
+ * failure only names its kind and file; this keeps the cause a member can act
+ * on, such as the import that does not resolve.
+ */
+type FailureReasons = Map<string, string>;
+
+function recordFailureReason(reasons: FailureReasons, logicalPath: string, error: unknown): void {
+  if (!reasons.has(logicalPath)) reasons.set(logicalPath, sanitizeError(error));
+}
+
+/**
+ * Coverage failures as a person reads them: a failure on a file with a known
+ * cause becomes `<file>: <cause>`, once per file, and the rest keep their code.
+ */
+function summarizeCoverageFailures(
+  failures: readonly string[],
+  reasons: ReadonlyMap<string, string>,
+): string[] {
+  const lines: string[] = [];
+  const described = new Set<string>();
+  for (const failure of failures) {
+    const separator = failure.indexOf(":");
+    const path = separator < 0 ? "" : failure.slice(separator + 1);
+    const reason = reasons.get(path);
+    if (reason === undefined) {
+      lines.push(failure);
+    } else if (!described.has(path)) {
+      described.add(path);
+      lines.push(`${path}: ${reason}`);
+    }
+  }
+  return lines;
+}
+
+/** The failure message: at most 3 summarized lines, then how many more. */
+function describeCoverageFailures(
+  failures: readonly string[],
+  reasons: ReadonlyMap<string, string>,
+): string {
+  const lines = summarizeCoverageFailures(failures, reasons);
+  const summary = lines.slice(0, 3).map((line) => line.slice(0, 200)).join(", ");
+  const remaining = lines.length > 3 ? ` (+${lines.length - 3} more)` : "";
+  return `Release asset coverage is incomplete: ${summary}${remaining}`;
+}
+
 class IncompleteReleaseAssetBuildError extends Error {
   readonly coverageFailures: readonly string[];
 
-  constructor(coverageFailures: readonly string[]) {
+  constructor(
+    coverageFailures: readonly string[],
+    reasons: ReadonlyMap<string, string> = new Map(),
+  ) {
     const snapshot = Object.freeze([...coverageFailures]);
-    const summary = snapshot.slice(0, 3).map((failure) => failure.slice(0, 200)).join(", ");
-    const remaining = snapshot.length > 3 ? ` (+${snapshot.length - 3} more)` : "";
-    super(`Release asset coverage is incomplete: ${summary}${remaining}`);
+    super(describeCoverageFailures(snapshot, reasons));
     this.name = "IncompleteReleaseAssetBuildError";
     this.coverageFailures = snapshot;
   }
@@ -2049,12 +2225,13 @@ class IncompleteReleaseAssetBuildError extends Error {
 function assertCompleteReleaseAssetCoverage(
   coverageFailures: readonly string[],
   moduleGaps: readonly string[] = [],
+  reasons: ReadonlyMap<string, string> = new Map(),
 ): void {
   if (coverageFailures.length === 0) return;
 
   const combined = [...coverageFailures];
   for (const gap of moduleGaps) pushGap(combined, gap);
-  throw new IncompleteReleaseAssetBuildError(combined);
+  throw new IncompleteReleaseAssetBuildError(combined, reasons);
 }
 
 function dependencyLookupKeys(specifier: string): Set<string> {
@@ -2633,13 +2810,21 @@ async function finalizeProjectModules(
     uploadQueue: PreparedAsset[];
     pendingBytes: PendingAssetStore;
     gaps: string[];
+    failureReasons: FailureReasons;
     allowHttp: boolean;
     reactVersion: string;
     serverExternalPackages: readonly string[] | undefined;
   },
 ): Promise<{ modules: Record<string, PreparedAsset>; skippedModules: Set<string> }> {
-  const { uploadQueue, pendingBytes, gaps, allowHttp, reactVersion, serverExternalPackages } =
-    options;
+  const {
+    uploadQueue,
+    pendingBytes,
+    gaps,
+    failureReasons,
+    allowHttp,
+    reactVersion,
+    serverExternalPackages,
+  } = options;
   const finalized = new Map<string, PreparedAsset>();
   const unresolvedCycles = new Set<string>();
   const nonSizeFailures = new Set<string>();
@@ -2681,6 +2866,7 @@ async function finalizeProjectModules(
       );
     } catch (error) {
       pushGap(gaps, `module-import-parse-failed:${logicalPath}`);
+      recordFailureReason(failureReasons, logicalPath, error);
       logger.warn("Module import parse failed during release asset finalization", {
         path: logicalPath,
         error: sanitizeError(error),
@@ -2706,6 +2892,7 @@ async function finalizeProjectModules(
       await assertFinalModuleImports(rewritten, { allowHttp });
     } catch (error) {
       pushGap(gaps, `module-rewrite-failed:${logicalPath}`);
+      recordFailureReason(failureReasons, logicalPath, error);
       logger.warn("Module import rewrite failed during release asset finalization", {
         path: logicalPath,
         error: sanitizeError(error),
@@ -3422,6 +3609,7 @@ async function runBuildInner(
   // absent from the manifest. These are promoted into `gaps` at route assembly,
   // and only when they leave the release with no serveable route at all.
   const moduleGaps: string[] = [];
+  const failureReasons: FailureReasons = new Map();
   const uploadQueue: PreparedAsset[] = [];
   // Bytes are held per-hash only until uploaded, then dropped (M3).
   const pendingBytes = createPendingAssetStore();
@@ -3443,6 +3631,13 @@ async function runBuildInner(
     throw new Error("Release asset config loader returned an invalid config");
   }
   const projectImportAliases = readReleaseProjectImportAliases(sourceByPath, releaseConfig);
+  await validateReleaseTools(
+    sourceByPath,
+    releaseConfig,
+    tempDir,
+    projectImportAliases,
+    transformAdapter,
+  );
   const routeDirectories = releaseRouterDirectories(releaseConfig);
   const releaseRscEnabled = isRSCEnabled(releaseConfig);
   const dependencyPinningSource = createDependencyPinningSource({
@@ -3572,6 +3767,7 @@ async function runBuildInner(
         // this module serves lose coverage and are dropped, and the failure
         // only becomes fatal when it leaves the release with nothing to serve.
         pushGap(moduleGaps, `module-import-parse-failed:${logicalPath}`);
+        recordFailureReason(failureReasons, logicalPath, error);
         logger.warn("Server module import parse failed during release asset build", {
           path: logicalPath,
           error: sanitizeError(error),
@@ -3608,6 +3804,7 @@ async function runBuildInner(
     } catch (error) {
       const sanitized = sanitizeError(error);
       pushGap(moduleGaps, `module-transform-failed:${logicalPath}`);
+      recordFailureReason(failureReasons, logicalPath, error);
       logger.warn("Module transform failed during release asset build", {
         path: logicalPath,
         error: sanitized,
@@ -3715,6 +3912,7 @@ async function runBuildInner(
       } catch (error) {
         const sanitized = sanitizeError(error);
         pushGap(moduleGaps, `module-import-parse-failed:${logicalPath}`);
+        recordFailureReason(failureReasons, logicalPath, error);
         logger.warn("Module import parse failed during release asset build", {
           path: logicalPath,
           error: sanitized,
@@ -3907,6 +4105,7 @@ async function runBuildInner(
       uploadQueue,
       pendingBytes,
       gaps: moduleGaps,
+      failureReasons,
       allowHttp: !vendorDependencies,
       reactVersion: releaseReactVersion,
       serverExternalPackages: releaseConfig.build?.serverExternalPackages,
@@ -3937,14 +4136,14 @@ async function runBuildInner(
   const resolvedStylesheet = resolveProjectStylesheet(sourceByPath, stylesheetPath);
   if (stylesheetPath !== undefined && resolvedStylesheet === undefined) {
     pushGap(gaps, `stylesheet-missing:${stylesheetPath}`);
-    assertCompleteReleaseAssetCoverage(gaps, moduleGaps);
+    assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   }
   const stylesheet = await mergeModuleCssImports(
     sourceByPath,
     resolvedStylesheet,
     projectImportAliases,
   );
-  assertCompleteReleaseAssetCoverage(gaps, moduleGaps);
+  assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
   const cssRequested = candidates.size > 0 || stylesheet !== undefined;
   if (cssRequested) {
     const stylesheetBytes = stylesheet ? textEncoder.encode(stylesheet).byteLength : 0;
@@ -4067,7 +4266,7 @@ async function runBuildInner(
 
   // A v2 manifest is publishable only when every requested module,
   // dependency, route closure, and stylesheet has complete immutable coverage.
-  assertCompleteReleaseAssetCoverage(gaps, moduleGaps);
+  assertCompleteReleaseAssetCoverage(gaps, moduleGaps, failureReasons);
 
   // Upload only after coverage is proven complete, so failed builds do not
   // leave unreferenced immutable assets behind.

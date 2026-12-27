@@ -1,5 +1,6 @@
 import type { TrustedSkillLoadResultRef } from "./skill-policy-enforcement.ts";
 import type { SkillDelegationOverrides } from "./skill-delegation-overrides.ts";
+import type { SavedPermanentToolFailure } from "./permanent-tool-failures.ts";
 import {
   isValidRuntimeSkillModel,
   MAX_RUNTIME_SKILL_MODEL_LENGTH,
@@ -30,6 +31,8 @@ export interface AgentPauseCheckpoint {
   finishReason?: string;
   recoveredEmptyResponse: boolean;
   startupSkillLoaded?: boolean;
+  /** The user turn's first model call has not run yet (search-first still applies). */
+  searchFirstPending?: boolean;
   recoveredInterruptedLocalToolBatch: boolean;
   resumeToolCallExecuted?: boolean;
   agentWriteFinalResponseToolGuardEnabled?: boolean;
@@ -43,6 +46,8 @@ export interface AgentPauseCheckpoint {
   trustedSkillLoadResultIds?: string[];
   trustedSkillLoadResultRefs?: TrustedSkillLoadResultRef[];
   toolExposureCheckpoint?: { version: 1 | 2; loadedToolNames: string[] };
+  /** Tools that failed for good in the run; they stay refused after the resume. */
+  permanentToolFailures?: SavedPermanentToolFailure[];
 }
 
 export interface AgentManualPause {
@@ -54,6 +59,24 @@ export interface AgentManualPause {
   persisted?(succeeded: boolean): void;
   /** Retire an oversized resumed continuation only when no pause is requested. */
   release?(): Promise<boolean>;
+  /**
+   * Refuse a requested pause whose continuation is over the stored bound. True when the
+   * control plane withdrew the request and the agent continues; false falls back to `release`.
+   */
+  refuse?(continuationBytes: number): Promise<boolean>;
+}
+
+/** The largest continuation a pause boundary stores. */
+export const MAX_AGENT_PAUSE_CHECKPOINT_BYTES = 2 * 1024 * 1024;
+
+/** UTF-8 size of a continuation as it would be stored, or undefined when it cannot be encoded. */
+export function measureAgentPauseContinuationBytes(value: unknown): number | undefined {
+  try {
+    const encoded = privateJsonStringify(value);
+    return encoded === undefined ? undefined : utf8ByteLength(encoded);
+  } catch {
+    return undefined;
+  }
 }
 
 export const getAgentPauseCheckpointSchema = defineSchema((v) =>
@@ -100,6 +123,7 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
     finishReason: v.string().optional(),
     recoveredEmptyResponse: v.boolean(),
     startupSkillLoaded: v.boolean().optional(),
+    searchFirstPending: v.boolean().optional(),
     recoveredInterruptedLocalToolBatch: v.boolean(),
     resumeToolCallExecuted: v.boolean().optional(),
     agentWriteFinalResponseToolGuardEnabled: v.boolean().optional(),
@@ -135,12 +159,19 @@ export const getAgentPauseCheckpointSchema = defineSchema((v) =>
       version: v.union([v.literal(1), v.literal(2)]),
       loadedToolNames: v.array(v.string().min(1)),
     }).strict().optional(),
+    permanentToolFailures: v.array(
+      v.object({
+        key: v.string().min(1),
+        toolName: v.string().min(1),
+        message: v.string(),
+      }).strict(),
+    ).optional(),
   }).strict()
 );
 
 export function parseAgentPauseCheckpoint(value: unknown): AgentPauseCheckpoint {
   const encoded = privateJsonStringify(value);
-  const maxBytes = 2 * 1024 * 1024;
+  const maxBytes = MAX_AGENT_PAUSE_CHECKPOINT_BYTES;
   if (encoded === undefined || utf8ByteLength(encoded) > maxBytes) {
     throw new TypeError("Invalid agent pause checkpoint");
   }

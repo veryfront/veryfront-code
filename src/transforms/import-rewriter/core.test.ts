@@ -97,8 +97,8 @@ describe("import rewrite compatibility golden tests", () => {
     );
   });
 
-  it("preserves Deno discovery rewrites", () => {
-    const out = rewriteForDeno(
+  it("preserves Deno discovery rewrites", async () => {
+    const out = await rewriteForDeno(
       [
         `import { tool } from "veryfront/tool";`,
         `import "reflect-metadata";`,
@@ -140,7 +140,7 @@ describe("import rewrite compatibility golden tests", () => {
 
   it("preserves route loader compiled and Deno rewrites", async () => {
     assertEquals(
-      rewriteCompiledBinaryVeryfrontImports(`import { x } from "veryfront/agent";`),
+      await rewriteCompiledBinaryVeryfrontImports(`import { x } from "veryfront/agent";`),
       `import { x } from "./_vf_agent.mjs";`,
     );
     // CommonJS dependencies are left for the native-require bundle plugin.
@@ -525,16 +525,16 @@ describe("import rewrite core runner", () => {
 });
 
 describe("route import Adapter", () => {
-  it("preserves route compiled Veryfront shim parity with the facade", () => {
+  it("preserves route compiled Veryfront import parity with the facade", async () => {
     const code = `const a = import("veryfront/react/head");`;
 
     assertEquals(
-      rewriteCompiledVeryfrontImportsForRoute(code),
-      rewriteCompiledBinaryVeryfrontImports(code),
+      await rewriteCompiledVeryfrontImportsForRoute(code),
+      await rewriteCompiledBinaryVeryfrontImports(code),
     );
     assertEquals(
-      rewriteCompiledVeryfrontImportsForRoute(code),
-      `const a = import("./_vf_react_head.mjs");`,
+      await rewriteCompiledVeryfrontImportsForRoute(code),
+      `const a = import("${import.meta.resolve("veryfront/react/head")}");`,
     );
   });
 
@@ -545,12 +545,12 @@ describe("route import Adapter", () => {
     assertEquals(rewriteDenoNodeBuiltinsForRoute(code), `const p = import("node:path");`);
   });
 
-  it("preserves route regex scope for import-looking strings", () => {
+  it("only rewrites actual Veryfront specifiers in route source", async () => {
     const code = `const source = 'import x from "veryfront/react/head"; import("path");';`;
 
     assertEquals(
-      rewriteDenoNodeBuiltinsForRoute(rewriteCompiledVeryfrontImportsForRoute(code)),
-      `const source = 'import x from "./_vf_react_head.mjs"; import("node:path");';`,
+      rewriteDenoNodeBuiltinsForRoute(await rewriteCompiledVeryfrontImportsForRoute(code)),
+      `const source = 'import x from "veryfront/react/head"; import("node:path");';`,
     );
   });
 

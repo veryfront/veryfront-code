@@ -41,7 +41,7 @@ export function devReadinessLines(options: {
   } else {
     lines.push(
       "    Execution       This machine",
-      '    Veryfront       Not linked. For gateway inference and Studio runs, restart veryfront dev and answer Yes to "Use Veryfront Cloud?". Linked dev syncs your source to a Cloud preview.',
+      '    Veryfront       Not linked. If no hosted inference is configured, restart veryfront dev and select Veryfront Cloud at "How should your agent get a model?". Linked dev syncs your source to a Cloud preview.',
     );
   }
   return lines;

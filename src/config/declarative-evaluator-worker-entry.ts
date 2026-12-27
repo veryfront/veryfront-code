@@ -10,6 +10,7 @@
  */
 
 import { BabelParseOnlyParser } from "@veryfront/ext-parser-babel/parser-only";
+import { declarativeAgentParser } from "./declarative-agent-parser.ts";
 import { evaluateDeclarativeConfigWithParser } from "./declarative-evaluator.ts";
 import {
   createDeclarativeConfigWorkerErrorResponse,
@@ -37,10 +38,12 @@ interface WebWorkerScope {
 
 async function evaluateRequest(value: unknown): Promise<unknown> {
   try {
-    const request = decodeDeclarativeConfigWorkerRequest(value);
+    const agent = Array.isArray(value) && value.length === 2 && value[0] === "agent";
+    const request = decodeDeclarativeConfigWorkerRequest(agent ? value[1] : value);
+    const parser = new BabelParseOnlyParser();
     const snapshot = await evaluateDeclarativeConfigWithParser(
       request.evaluationOptions,
-      new BabelParseOnlyParser(),
+      agent ? declarativeAgentParser(parser) : parser,
     );
     return createDeclarativeConfigWorkerSuccessResponse(snapshot);
   } catch (error) {

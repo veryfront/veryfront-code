@@ -45,6 +45,11 @@ const _isCompiledBinary = (() => {
   }
 })();
 
+/** Whether the host runs as a compiled binary rather than from source. */
+export function isCompiledBinaryRuntime(): boolean {
+  return _isCompiledBinary;
+}
+
 function normalizeReadPaths(paths: Array<string | undefined>): string[] {
   const unique = new Set<string>();
   for (const path of paths) {
@@ -62,6 +67,20 @@ export function getCompiledFrameworkReadPaths(): string[] {
   return normalizeReadPaths([
     join(frameworkRoot, "src"),
     join(frameworkRoot, "dist", "framework-src"),
+  ]);
+}
+
+/**
+ * Framework files a runner process started from source reads: the source a
+ * compiled worker may read too, and the extension the framework loads by
+ * computed name. A server run from source holds these in its module graph
+ * already, and a compiled binary embeds the extension.
+ */
+export function getSourceRunnerReadPaths(): string[] {
+  if (_isCompiledBinary) return [];
+  return normalizeReadPaths([
+    ...getCompiledFrameworkReadPaths(),
+    join(getFrameworkRootFromMeta(import.meta.url), "extensions", "ext-yaml"),
   ]);
 }
 

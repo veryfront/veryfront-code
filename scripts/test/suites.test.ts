@@ -9,6 +9,7 @@ import {
   PROVIDER_ENV_KEYS,
   resolveLeafSuiteOwners,
   shouldRunDenoBatchInParallel,
+  UNIT_CWD_EXCLUSION_FILES,
   validateLeafSuiteRegistry,
 } from "./suites.ts";
 
@@ -68,6 +69,22 @@ describe("leaf test suite registry", () => {
     assertEquals(env.OpenAI_Api_Key, undefined);
     assertEquals(env.anthropic_api_key, undefined);
     assertEquals(env.PATH, "/test/bin");
+  });
+
+  it("scrubs inherited proxy routing in every case variant", () => {
+    // Runner hygiene only: test processes start without inherited proxy
+    // routing. The guard's own NO_PROXY behavior is pinned in
+    // src/security/sandbox/worker-egress-guard.test.ts.
+    const env = buildTestProcessEnv({
+      NO_PROXY: "localhost",
+      no_proxy: "127.0.0.1",
+      HTTP_PROXY: "http://127.0.0.1:9",
+      https_proxy: "http://127.0.0.1:9",
+      All_Proxy: "socks5://127.0.0.1:9",
+      PATH: "/test/bin",
+    });
+
+    assertEquals(env, { PATH: "/test/bin" });
   });
 
   it("scrubs case variants of hook Git configuration without removing GitHub CI context", () => {
@@ -209,6 +226,31 @@ describe("leaf test suite registry", () => {
 });
 
 describe("process isolation", () => {
+  it("keeps the cwd probes together but out of other coverage workers", () => {
+    const handler =
+      "src/server/handlers/request/project-run-execute.handler.test.ts";
+    for (
+      const probes of [
+        ...UNIT_CWD_EXCLUSION_FILES.map((file) => [file]),
+        UNIT_CWD_EXCLUSION_FILES,
+      ]
+    ) {
+      const files = [handler, ...probes, "src/tool.test.ts"];
+      assertEquals(partitionDenoSuiteFiles(files, null), [
+        [handler],
+        probes,
+        ["src/tool.test.ts"],
+      ]);
+    }
+    assertEquals(partitionDenoSuiteFiles(UNIT_CWD_EXCLUSION_FILES, null), [
+      UNIT_CWD_EXCLUSION_FILES,
+    ]);
+    assertEquals(
+      shouldRunDenoBatchInParallel(true, UNIT_CWD_EXCLUSION_FILES),
+      true,
+    );
+  });
+
   it("isolates Studio cwd changes from subprocess-based integration tests", () => {
     const studio = "tests/integration/cli/studio-config.integration.test.ts";
     const files = [

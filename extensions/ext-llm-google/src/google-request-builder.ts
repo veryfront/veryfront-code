@@ -1,21 +1,20 @@
 import {
   assertProviderFetchablePayloadFileUrls,
+  isGeminiFileUri,
   isImageFileInput,
   jsonValuesEqual,
+  type ModelRuntimeCallOptions,
+  type ModelRuntimePromptMessage,
+  type ModelRuntimeToolDefinition,
   type PayloadFileUrlReader,
   readInlineFileData,
   readRecord,
   readRemoteFileUrl,
   type RemoteFileUrlPolicy,
+  type RuntimeReasoningOption,
   unsupportedFileInputError,
   unwrapToolInputSchema,
-} from "veryfront/provider/shared";
-import type {
-  ModelRuntimeCallOptions,
-  ModelRuntimePromptMessage,
-  ModelRuntimeToolDefinition,
-  RuntimeReasoningOption,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import {
   createGoogleToolCallCorrelationRegistry,
   GOOGLE_CODE_EXECUTION_TOOL_NAME,
@@ -43,7 +42,7 @@ export interface OpenAICompatibleLanguageOptions extends ModelRuntimeCallOptions
   }>;
 }
 
-/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/provider/shared` instead. */
+/** @deprecated Import `ModelRuntimeToolDefinition` from `veryfront/internal/provider/shared` instead. */
 export type RuntimeToolDefinition = ModelRuntimeToolDefinition;
 
 type WarningCollector = {
@@ -644,14 +643,6 @@ function toGoogleContents(
   };
 }
 
-/** A URI the Gemini Files API returned; Gemini reads any supported type from it. */
-function isGeminiFileUri(url: string): boolean {
-  if (!URL.canParse(url)) return false;
-  const { protocol, hostname, pathname } = new URL(url);
-  return protocol === "https:" && hostname === "generativelanguage.googleapis.com" &&
-    /^\/v1[a-z0-9]*\/files\/[^/]+$/.test(pathname);
-}
-
 /**
  * Inline types Gemini reads, besides images, audio, video, `text/*`, and
  * `+json`/`+xml` types.
@@ -989,11 +980,13 @@ function normalizeGoogleToolChoice(toolChoice: unknown):
   const record = readRecord(toolChoice);
   if (!record) return undefined;
 
-  if (record.type === "tool" && typeof record.name === "string") {
+  // Native `{ type: "tool", name }` or the neutral `{ type: "tool", toolName }`.
+  const toolName = [record.name, record.toolName].find((name) => typeof name === "string");
+  if (record.type === "tool" && typeof toolName === "string") {
     return {
       functionCallingConfig: {
         mode: "ANY",
-        allowedFunctionNames: [record.name],
+        allowedFunctionNames: [toolName],
       },
     };
   }

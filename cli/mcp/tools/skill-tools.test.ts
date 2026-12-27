@@ -73,6 +73,10 @@ describe("mcp/tools/skill-tools", () => {
       });
 
       assertEquals(result.content?.includes("## Recovery"), true);
+      assertEquals(result.content?.includes("`create_connection_session`"), true);
+      assertEquals(result.content?.includes("`check_connection_status`"), true);
+      assertEquals(result.content?.includes("`create_connect_session`"), false);
+      assertEquals(result.content?.includes("`get_connection_status`"), false);
     });
 
     it("returns an error for a path outside the skill's references", async () => {

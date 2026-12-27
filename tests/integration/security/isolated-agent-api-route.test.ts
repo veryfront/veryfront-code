@@ -7,6 +7,7 @@
  */
 import "#veryfront/schemas/_test-setup.ts";
 import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { afterEach, describe, it as bddIt } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import type { HandlerContext } from "#veryfront/types";
@@ -25,6 +26,8 @@ import { runWithCacheKeyContext } from "#veryfront/cache/cache-key-builder.ts";
 import { agentRegistry, registerAgent } from "#veryfront/agent/composition/index.ts";
 import { createAgUiHandler } from "#veryfront/agent/ag-ui/handler.ts";
 import type { Agent } from "#veryfront/agent/types.ts";
+import { skillRegistryInternal } from "#veryfront/skill/registry.ts";
+import type { Skill } from "#veryfront/skill/types.ts";
 import {
   type ApplicationInferenceAdmission,
   runWithApplicationInferenceAdmission,
@@ -33,6 +36,8 @@ import { deleteEnv, setEnv } from "#veryfront/compat/process.ts";
 import { isDeno } from "#veryfront/platform/compat/runtime.ts";
 import { fromFileUrl } from "#veryfront/compat/path";
 import { exists } from "#veryfront/platform/compat/fs.ts";
+import { recordRequestPeerFromTransport } from "#veryfront/platform/adapters/runtime/shared/request-peer.ts";
+import { installDevApprovalGate } from "#veryfront/tool/approval-dev-gate.ts";
 
 function it(name: string, fn: () => void | Promise<void>): void {
   // Project workers are Deno Workers.
@@ -220,6 +225,8 @@ async function enableApiIsolation(): Promise<void> {
 async function disableApiIsolation(): Promise<void> {
   deleteEnv("WORKER_ISOLATION_ENABLED");
   deleteEnv("WORKER_ISOLATION_API");
+  deleteEnv("WORKER_ISOLATION_PROCESS");
+  deleteEnv("WORKER_ISOLATION_PROCESS_LAUNCHER");
   await __resetPoolForTests();
 }
 
@@ -230,11 +237,22 @@ async function answerOf(response: Response | null): Promise<{
   body: string | undefined;
 }> {
   const body = await response?.text();
+  for (const block of body?.split("\n\n") ?? []) {
+    if (!/^event: (RunFinished|RunError)\n/.test(block)) continue;
+    const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+    assert(dataLine, "terminal frame must contain data");
+    const payload = JSON.parse(dataLine.slice("data: ".length));
+    assert(Number.isInteger(payload.timestamp) && payload.timestamp >= 0);
+    assertEquals(payload.timestamp, payload.emittedAt);
+    assert(payload.timestamp <= Date.now(), "terminal stamp must precede receipt");
+  }
   return {
     status: response?.status,
     contentType: response?.headers.get("content-type"),
     // Event timing differs between any two runs.
-    body: body?.replace(/"(emittedAt|elapsedMs)":\d+/g, '"$1":0'),
+    // Clocks and the step's minted id differ on every run.
+    body: body?.replace(/"(emittedAt|elapsedMs|timestamp)":\d+/g, '"$1":0')
+      .replace(/"stepId":"[0-9a-f-]{36}"/g, '"stepId":"<step>"'),
   };
 }
 
@@ -263,10 +281,58 @@ afterEach(async () => {
   while (handlers.length) handlers.pop()?.destroy();
   __injectDepsForTests(null);
   agentRegistry.clearAll();
+  skillRegistryInternal.clearAll();
   await disableApiIsolation();
 });
 
 describe("agent-backed API routes in project workers", () => {
+  it("authorizes a visitor form in the worker and forwards it once from the host", async () => {
+    await enableApiIsolation();
+    const { handler, ctx } = await createRouteHandler({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(
+        `createAgUiHandler({ authorize: (request) => request.headers.get("x-visitor") === "allowed" })`,
+      ),
+      hostModule: {},
+    });
+    const id = crypto.randomUUID();
+    const answer = {
+      conversation_id: crypto.randomUUID(),
+      run_id: crypto.randomUUID(),
+      answer_token: "fixture-answer",
+      values: { city: "Tokyo" },
+    };
+    const submit = (visitor: string) => {
+      const request = agUiRequest({ input_request_id: id, ...answer });
+      request.headers.set("x-agent-form-answer", "1");
+      request.headers.set("x-visitor", visitor);
+      return handleIn("project-a", handler, ctx, request);
+    };
+    const sent: Request[] = [];
+    await withMockHostTransport((input, init) => {
+      sent.push(new Request(input, init));
+      return Promise.resolve(Response.json({ accepted: true }));
+    }, async () => {
+      const denied = await submit("denied");
+      assertEquals(denied?.status, 401);
+      await denied?.body?.cancel();
+      assertEquals(sent.length, 0);
+
+      const result = await submit("allowed");
+      assertEquals(result?.status, 200);
+      assertEquals(result?.headers.get("cache-control"), "no-store");
+      assertEquals(await result?.json(), { accepted: true });
+    });
+    assertEquals(sent.length, 1);
+    const upstream = sent[0]!;
+    assertEquals(upstream.method, "POST");
+    assertEquals(new URL(upstream.url).pathname, `/input-requests/${id}/public-responses`);
+    assertEquals(upstream.headers.has("x-visitor"), false);
+    assertEquals(await upstream.json(), answer);
+  });
+
   it("streams a project agent's AG-UI response from an isolated App Router route as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "hello from project a").agent);
 
@@ -283,6 +349,35 @@ describe("agent-backed API routes in project workers", () => {
     assertStringIncludes(host.body ?? "", "hello from project a");
     assertEquals(worker, host);
   });
+
+  for (const routeFile of ["app/api/ag-ui/route.ts", "pages/api/ag-ui.ts"]) {
+    it(`does not run a handed-back agent where the server may not run project code: ${routeFile}`, async () => {
+      const fake = createFakeAgent("assistant", "must not run");
+      registerIn("project-a", fake.agent);
+      await enableApiIsolation();
+      setEnv("WORKER_ISOLATION_PROCESS", "1");
+      setEnv("WORKER_ISOLATION_PROCESS_LAUNCHER", "/usr/bin/env");
+      const { handler, ctx } = await createRouteHandler({
+        projectId: "project-a",
+        projectDir: PROJECT_DIR,
+        routeFile,
+        workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+        hostModule: {},
+      });
+
+      const response = await handleIn("project-a", handler, {
+        ...ctx,
+        config: {},
+        isLocalProject: false,
+        prepareHostedConfigContext: () => Promise.reject(new Error("not used")),
+      }, agUiRequest());
+
+      assertEquals(response?.status, 503);
+      assertEquals(response?.headers.get("cache-control"), "no-store");
+      assertStringIncludes(await response?.text() ?? "", "project-execution-unavailable");
+      assertEquals(fake.contexts, []);
+    });
+  }
 
   it("streams a project agent from an isolated Pages Router route as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "hello from pages").agent);
@@ -360,6 +455,74 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(worker, host);
   });
 
+  it("answers an agent check as on the host, without running the agent", async () => {
+    registerIn("project-a", createFakeAgent("assistant", "unused").agent);
+    const check = () =>
+      new Request("http://localhost/api/ag-ui", {
+        method: "POST",
+        headers: { "x-agent-check": "1" },
+      });
+
+    const present = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+      hostModule: { POST: createAgUiHandler("assistant") },
+    }, check);
+    assertEquals(present.host.status, 204);
+    assertEquals(present.worker, present.host);
+
+    const missing = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("missing-agent")`),
+      hostModule: { POST: createAgUiHandler("missing-agent") },
+    }, check);
+    assertEquals(missing.host.status, 404);
+    assertEquals(JSON.parse(missing.host.body ?? "null"), { error: "Agent not found" });
+    assertEquals(missing.worker, missing.host);
+  });
+
+  it("streams the project's only agent for a route that names none, as on the host", async () => {
+    // What the `ai-agent` starter ships: the published page and its route name
+    // no agent id, so a project whose agent carries another id still answers.
+    registerIn("project-a", createFakeAgent("house_sitter_helper", "hello from the sitter").agent);
+
+    const { host, worker } = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler()`),
+      hostModule: { POST: createAgUiHandler() },
+    }, () => agUiRequest());
+
+    assertEquals(host.status, 200);
+    assertEquals(host.contentType, "text/event-stream");
+    assertStringIncludes(host.body ?? "", "hello from the sitter");
+    assertEquals(worker, host);
+  });
+
+  it("refuses a sub-agent id on a route that names no agent, as on the host", async () => {
+    const subAgent = createFakeAgent("retriever", "never answers");
+    subAgent.agent.config = { ...subAgent.agent.config, listed: false } as Agent["config"];
+    registerIn("project-a", createFakeAgent("book-club", "hello from the club").agent);
+    registerIn("project-a", subAgent.agent);
+
+    const { host, worker } = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler()`),
+      hostModule: { POST: createAgUiHandler() },
+    }, () => agUiRequest({ ...defaultAgUiBody(), agentId: "retriever" }));
+
+    assertEquals(host.status, 404);
+    assertEquals(JSON.parse(host.body ?? "null"), { error: "Agent not found" });
+    assertEquals(worker, host);
+  });
+
   it("rejects a malformed AG-UI body as on the host", async () => {
     registerIn("project-a", createFakeAgent("assistant", "unused").agent);
 
@@ -374,6 +537,38 @@ describe("agent-backed API routes in project workers", () => {
     assertEquals(host.status, 400);
     assertEquals(worker, host);
   });
+
+  for (const explicitId of [true, false]) {
+    for (const credential of [undefined, "Bearer invalid", "Bearer valid"]) {
+      it(`authorizes ${explicitId ? "by-id" : "implicit"} routes with ${credential ?? "missing"} credentials in the worker`, async () => {
+        const fake = createFakeAgent("assistant", "authorized reply");
+        registerIn("project-a", fake.agent);
+        const authorize = (request: Request) =>
+          request.headers.get("authorization") === "Bearer valid";
+        const options = { authorize };
+        const { host, worker } = await answerOnBothPaths({
+          projectId: "project-a",
+          projectDir: PROJECT_DIR,
+          routeFile: "app/api/ag-ui/route.ts",
+          workerSource: appRouteSource(
+            `createAgUiHandler(${
+              explicitId ? '"assistant", ' : ""
+            }{ authorize: (request) => request.headers.get("authorization") === "Bearer valid" })`,
+          ),
+          hostModule: {
+            POST: explicitId ? createAgUiHandler("assistant", options) : createAgUiHandler(options),
+          },
+        }, () => {
+          const request = agUiRequest();
+          if (credential) request.headers.set("authorization", credential);
+          return request;
+        });
+        assertEquals(host.status, credential === "Bearer valid" ? 200 : 401);
+        assertEquals(worker, host);
+        assertEquals(fake.contexts.length, credential === "Bearer valid" ? 2 : 0);
+      });
+    }
+  }
 
   it("passes a context function's result, resolved in the worker, to the host agent", async () => {
     const fake = createFakeAgent("assistant", "with context");
@@ -508,6 +703,118 @@ describe("agent-backed API routes in project workers", () => {
   }
 });
 
+describe("agent skill selectors in project workers", () => {
+  const UNAVAILABLE_SKILLS = "configured skills are not available";
+
+  function projectSkill(id: string, owner?: { agentId: string; shortName: string }): Skill {
+    return {
+      id,
+      metadata: { name: owner?.shortName ?? id, description: `Skill ${id}` },
+      rootPath: `${PROJECT_DIR}/skills/${id}`,
+      ...(owner ? { ownerAgentId: owner.agentId, shortName: owner.shortName } : {}),
+    };
+  }
+
+  function registerSkillIn(projectId: string, skill: Skill): void {
+    runWithCacheKeyContext(
+      projectScope(projectId),
+      () => skillRegistryInternal.register(skill.id, skill),
+    );
+  }
+
+  /** A route whose module constructs an agent while it loads and exports only GET. */
+  function skillRouteSource(skills: readonly string[]): string {
+    return [
+      `import { agent } from ${JSON.stringify(AGENT_MODULE_URL)};`,
+      `const routeAgent = agent({ id: "route-agent", system: "Answer briefly.", ` +
+      `skills: ${JSON.stringify(skills)} });`,
+      `export function GET() { return new Response(routeAgent.id); }`,
+    ].join("\n");
+  }
+
+  async function requestSkillRoute(
+    projectId: string,
+    skills: readonly string[],
+    method = "GET",
+  ): Promise<{ status: number | undefined; body: string }> {
+    const { handler, ctx } = await createRouteHandler({
+      projectId,
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/skills/route.ts",
+      workerSource: skillRouteSource(skills),
+      hostModule: {},
+    });
+    const response = await handleIn(
+      projectId,
+      handler,
+      ctx,
+      new Request("http://localhost/api/skills", { method }),
+    );
+    return { status: response?.status, body: await response?.text() ?? "" };
+  }
+
+  function assertUnavailable(answer: { status: number | undefined; body: string }): void {
+    assertEquals(answer.status, 400);
+    assertStringIncludes(answer.body, UNAVAILABLE_SKILLS);
+  }
+
+  it("loads a route whose agent selects a project skill, for every method", async () => {
+    registerSkillIn("project-a", projectSkill("known"));
+    await enableApiIsolation();
+
+    const served = await requestSkillRoute("project-a", ["known"]);
+    assertEquals(served, { status: 200, body: "route-agent" });
+    assertEquals((await requestSkillRoute("project-a", ["known"], "POST")).status, 405);
+  });
+
+  it("resolves the agent's own skill by short name", async () => {
+    registerSkillIn(
+      "project-a",
+      projectSkill("route-agent--cite", { agentId: "route-agent", shortName: "cite" }),
+    );
+    await enableApiIsolation();
+
+    assertEquals((await requestSkillRoute("project-a", ["cite"])).status, 200);
+  });
+
+  it("rejects a skill the project does not have", async () => {
+    registerSkillIn("project-a", projectSkill("unrelated"));
+    await enableApiIsolation();
+
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
+
+  it("rejects a skill owned by another agent", async () => {
+    registerSkillIn(
+      "project-a",
+      projectSkill("known", { agentId: "other-agent", shortName: "known" }),
+    );
+    await enableApiIsolation();
+
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
+
+  it("keeps the skills of two projects separate", async () => {
+    registerSkillIn("project-a", projectSkill("known"));
+    await enableApiIsolation();
+
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+    assertUnavailable(await requestSkillRoute("project-b", ["known"]));
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+  });
+
+  it("follows skills added to and removed from a project", async () => {
+    await enableApiIsolation();
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+
+    registerSkillIn("project-a", projectSkill("known"));
+    assertEquals((await requestSkillRoute("project-a", ["known"])).status, 200);
+
+    runWithCacheKeyContext(projectScope("project-a"), () => skillRegistryInternal.delete("known"));
+    assertUnavailable(await requestSkillRoute("project-a", ["known"]));
+  });
+});
+
 describe("agent handoff from a project worker", () => {
   const signal = new AbortController().signal;
   function handoff(overrides: Record<string, unknown> = {}): WorkerAgentHandoffResponse {
@@ -572,4 +879,69 @@ describe("agent handoff from a project worker", () => {
       assertEquals(__snapshotAgentHandoffForTests(handoff(overrides), signal), null);
     });
   }
+});
+
+describe("the veryfront dev approval channel through an agent API route", () => {
+  function peerRequest(peer: string, headers: Record<string, string> = {}): Request {
+    const request = new Request("http://localhost/api/ag-ui", {
+      method: "POST",
+      headers: { "content-type": "application/json", host: "localhost", ...headers },
+      body: JSON.stringify(defaultAgUiBody()),
+    });
+    recordRequestPeerFromTransport(request, { runtime: "deno", transport: "tcp", hostname: peer });
+    return request;
+  }
+
+  /** Whether the agent got an approval channel, on the host path and on the worker path. */
+  async function gateOnBothPaths(
+    request: () => Request,
+  ): Promise<{ host: string; worker: string }> {
+    const fake = createFakeAgent("assistant", "hi");
+    registerIn("project-a", fake.agent);
+    const answers = await answerOnBothPaths({
+      projectId: "project-a",
+      projectDir: PROJECT_DIR,
+      routeFile: "app/api/ag-ui/route.ts",
+      workerSource: appRouteSource(`createAgUiHandler("assistant")`),
+      hostModule: { POST: createAgUiHandler("assistant") },
+    }, request);
+    assertEquals(answers.host.status, 200);
+    assertEquals(answers.worker.status, 200);
+    const [host, worker] = fake.contexts.map((context) => typeof context?.requestToolApproval);
+    return { host: String(host), worker: String(worker) };
+  }
+
+  let dispose: (() => void) | undefined;
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+  });
+
+  it("gives a chat request straight from this machine the channel, though the route sees a copy", async () => {
+    dispose = installDevApprovalGate();
+    assertEquals(await gateOnBothPaths(() => peerRequest("127.0.0.1")), {
+      host: "function",
+      worker: "function",
+    });
+  });
+
+  for (
+    const [name, request] of [
+      ["from a remote peer", () => peerRequest("192.0.2.10")],
+      ["through a proxy", () => peerRequest("127.0.0.1", { "x-forwarded-for": "203.0.113.10" })],
+      ["from another site", () => peerRequest("127.0.0.1", { "sec-fetch-site": "cross-site" })],
+    ] as const
+  ) {
+    it(`gives a chat request ${name} no channel`, async () => {
+      dispose = installDevApprovalGate();
+      assertEquals(await gateOnBothPaths(request), { host: "undefined", worker: "undefined" });
+    });
+  }
+
+  it("gives no channel when the dev command did not install it", async () => {
+    assertEquals(await gateOnBothPaths(() => peerRequest("127.0.0.1")), {
+      host: "undefined",
+      worker: "undefined",
+    });
+  });
 });

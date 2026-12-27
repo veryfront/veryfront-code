@@ -211,6 +211,132 @@ describe("SSRModuleLoader", { sanitizeResources: false, sanitizeOps: false }, ()
     );
   });
 
+  it("runs one distributed lookup per module for a graph", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    let lookups = 0;
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/shared.js", contentHash: "shared" };
+    const lookup = () => {
+      lookups++;
+      return Promise.resolve(entry);
+    };
+
+    const entries = await Promise.all(
+      Array.from(
+        { length: 20 },
+        () => __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      ),
+    );
+    assertEquals(new Set(entries), new Set([entry]));
+    assertEquals(lookups, 1);
+    // A second load reads the shared cache again, because it may have changed.
+    await __ssrModuleLoaderInternals.lookupDistributedOnce(
+      createDependencyHashCache(),
+      "module-key",
+      lookup,
+    );
+    assertEquals(lookups, 2);
+  });
+
+  it("gives an importer its own distributed lookup after a shared one was aborted", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    const aborted = new DOMException("render cancelled", "AbortError");
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/retried.js", contentHash: "retried" };
+    let lookups = 0;
+    // The first importer's lookup is aborted under its own signal; later ones succeed.
+    const lookup = () => ++lookups === 1 ? Promise.reject(aborted) : Promise.resolve(entry);
+    const live = new AbortController();
+
+    const leader = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    const follower = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      graph,
+      "module-key",
+      lookup,
+      live.signal,
+    );
+    // The importer that started the aborted lookup still sees its own failure.
+    assertStrictEquals(await leader.then(() => null, (error: unknown) => error), aborted);
+    // The one that joined it does not: its own signal is live, so it runs its own lookup.
+    assertStrictEquals(await follower, entry);
+    assertEquals(lookups, 2);
+
+    // The rejection is not kept for the rest of the load either.
+    assertStrictEquals(
+      await __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup),
+      entry,
+    );
+    assertEquals(lookups, 2);
+  });
+
+  it("retries the depth limit of another importer's chain, not its cycle", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const { importChainTooLongError } = await import("./ssr-dependency-validator.ts");
+    const entry: ModuleCacheEntry = { tempPath: "/tmp/deep.js", contentHash: "deep" };
+
+    // The depth limit belongs to the chain that hit it, so a shorter chain retries.
+    const tooLong = importChainTooLongError("/app/deep.ts", 60, ["/app/deep.ts"], "/app");
+    const depthGraph = createDependencyHashCache();
+    let depthLookups = 0;
+    const depthLookup = () =>
+      ++depthLookups === 1 ? Promise.reject(tooLong) : Promise.resolve(entry);
+    const depthLeader = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      depthGraph,
+      "module-key",
+      depthLookup,
+    );
+    const depthJoiner = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      depthGraph,
+      "module-key",
+      depthLookup,
+    );
+    assertStrictEquals(await depthLeader.then(() => null, (error: unknown) => error), tooLong);
+    assertStrictEquals(await depthJoiner, entry);
+    assertEquals(depthLookups, 2);
+
+    // A build failure of the module itself holds for every importer of it.
+    const buildFailure = new Error("Circular import is not supported in SSR: a -> b -> a");
+    const cycleGraph = createDependencyHashCache();
+    let cycleLookups = 0;
+    const cycleLookup = () => {
+      cycleLookups++;
+      return Promise.reject(buildFailure);
+    };
+    const joiners = Array.from(
+      { length: 5 },
+      () =>
+        __ssrModuleLoaderInternals.lookupDistributedOnce(cycleGraph, "module-key", cycleLookup)
+          .then(() => null, (error: unknown) => error),
+    );
+    assertEquals(await Promise.all(joiners), Array.from({ length: 5 }, () => buildFailure));
+    assertEquals(cycleLookups, 1);
+  });
+
+  it("keeps a failed shared lookup for an importer whose own signal aborted", async () => {
+    const { createDependencyHashCache } = await import("#veryfront/cache/dependency-graph.ts");
+    const graph = createDependencyHashCache();
+    const aborted = new DOMException("render cancelled", "AbortError");
+    let lookups = 0;
+    const lookup = () => {
+      lookups++;
+      return Promise.reject(aborted);
+    };
+    // The whole request is gone, so a joiner has nothing left to look up.
+    const cancelled = new AbortController();
+    cancelled.abort(aborted);
+
+    const leader = __ssrModuleLoaderInternals.lookupDistributedOnce(graph, "module-key", lookup);
+    const joiner = __ssrModuleLoaderInternals.lookupDistributedOnce(
+      graph,
+      "module-key",
+      lookup,
+      cancelled.signal,
+    );
+    assertStrictEquals(await leader.then(() => null, (error: unknown) => error), aborted);
+    assertStrictEquals(await joiner.then(() => null, (error: unknown) => error), aborted);
+    assertEquals(lookups, 1);
+  });
+
   afterAll(async () => {
     await stopEsbuild();
   });

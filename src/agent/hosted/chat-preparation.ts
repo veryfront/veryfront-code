@@ -1,3 +1,4 @@
+import { resolveProviderNativeToolProvider } from "../runtime/provider-native-tool-inventory.ts";
 import { isActiveSkillContextId } from "#veryfront/skill/active-skill-context-id.ts";
 import { bindHostedToolRunAuthorization } from "./terminal-credential.ts";
 import { somePrivateArray } from "#veryfront/security/private-array.ts";
@@ -18,6 +19,7 @@ import type {
   HistoricalToolOutputCompactionDiagnostic,
 } from "#veryfront/chat/message-prep.ts";
 import type { AgentRuntimeMessage } from "../runtime/message-adapter.ts";
+import type { StudioMcpTab } from "../project/live-studio-mcp-tools.ts";
 import type { ConversationRunEvent } from "../conversation/run-events.ts";
 import type {
   HostedChatRuntimeCreationOptions,
@@ -53,6 +55,7 @@ import {
   isLoadSkillToolName,
   restoreTrustedHostedPlatformPolicyResultsFromServerHistory,
 } from "../runtime/skill-policy-enforcement.ts";
+import { studioUploadProjectId } from "../runtime/message-file-url-refresh.ts";
 import { getRuntimeUploadUrl } from "../runtime/upload-url-client.ts";
 import {
   resolveRuntimeSkillSelectorForAgent,
@@ -112,6 +115,7 @@ export type NormalizedHostedChatRequest = {
 export type PrepareHostedChatRuntimeMessagesOptions =
   & Pick<
     PrepareAgentRuntimeMessagesFromUiMessagesOptions,
+    | "fileInputProvider"
     | "emptyConversationPrompt"
     | "providerOwnedToolNames"
     | "abortSignal"
@@ -188,6 +192,9 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
     bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   };
   projectId: string | null;
   authToken: string;
@@ -196,6 +203,8 @@ export type HostedChatRuntimeCreationPreparationInput<TRuntimeAgentDefinition> =
   runtimeTargetKind?: ChatRequestContext["runtimeTargetKind"];
   runtimeTargetEnvironmentId?: string | null;
   environmentContext?: string;
+  /** The workspace tabs the request was sent from; forwarded to Studio MCP, never to the prompt. */
+  studioTabs?: readonly StudioMcpTab[];
   rootRunContext?: HostedChatRuntimePreparationRootRunContext;
   /** Trusted checkpoint resolved after hosted service authentication. */
   serverResolvedToolExposureCheckpoint?: ToolExposureCheckpoint;
@@ -630,6 +639,12 @@ export async function prepareHostedChatRuntimeCreationOptions<
       ...(input.agentConfig.knowledge !== undefined
         ? { knowledge: input.agentConfig.knowledge }
         : {}),
+      ...(input.agentConfig.knowledgeSearchFirst !== undefined
+        ? { knowledgeSearchFirst: input.agentConfig.knowledgeSearchFirst }
+        : {}),
+      ...(input.agentConfig.toolApproval !== undefined
+        ? { toolApproval: input.agentConfig.toolApproval as AgentConfig["toolApproval"] }
+        : {}),
     };
   }
 
@@ -653,6 +668,9 @@ export async function prepareHostedChatRuntimeCreationOptions<
         ? { allowDelegation: input.request.allowDelegation }
         : {}),
       ...(input.conversationId ? { conversationId: input.conversationId } : {}),
+      // Only a request that carried a tab strip says where the user is: an absent list must stay
+      // absent, so `studio_current_location` answers "I do not know" instead of guessing.
+      ...(input.studioTabs?.length ? { studioTabs: input.studioTabs } : {}),
       ...(input.rootRunContext?.durableRootRun?.runId
         ? { runId: input.rootRunContext.durableRootRun.runId }
         : {}),
@@ -752,6 +770,9 @@ export async function prepareHostedChatExecution<
     bootstrapSkill?: AgentConfig["bootstrapSkill"];
     toolResultContext?: AgentConfig["toolResultContext"];
     knowledge?: AgentConfig["knowledge"];
+    knowledgeSearchFirst?: AgentConfig["knowledgeSearchFirst"];
+    /** Checked in full when the runtime is built, as a rule from the agent file is. */
+    toolApproval?: unknown;
   },
   TRuntimeResult extends HostedChatRuntimeCreationResult,
 >(
@@ -820,6 +841,9 @@ export async function prepareHostedChatExecution<
     runtimeTargetKind: normalized.effectiveValidatedContext.runtimeTargetKind,
     runtimeTargetEnvironmentId: normalized.effectiveValidatedContext.runtimeTargetEnvironmentId,
     environmentContext: normalized.effectiveValidatedContext.environmentContext,
+    ...(normalized.effectiveValidatedContext.tabs
+      ? { studioTabs: normalized.effectiveValidatedContext.tabs }
+      : {}),
     rootRunContext,
     resolveModelId: input.resolveModelId,
     resolveModelThinking: input.resolveModelThinking,
@@ -846,6 +870,9 @@ export async function prepareHostedChatExecution<
       authToken: input.request.authToken,
       apiUrl: input.apiUrl,
       projectId: input.request.projectId,
+      fileInputProvider: resolveProviderNativeToolProvider({
+        model: runtimePreparation.runtimeConfig.requestedModel ?? input.agentConfig.model,
+      }),
       providerOwnedToolNames: getProviderOwnedToolNames({
         agentConfig: input.agentConfig,
         runtimeConfig: runtimePreparation.runtimeConfig,
@@ -1035,6 +1062,7 @@ export async function prepareHostedChatRuntimeMessages(
       messages,
       emptyConversationPrompt: options.emptyConversationPrompt,
       providerOwnedToolNames: options.providerOwnedToolNames,
+      fileInputProvider: options.fileInputProvider,
       preserveProviderOwnedToolSourceMessageIds: options.providerReplayCheckpointMessageIds,
       abortSignal: options.abortSignal,
       fileContentFetchTimeoutMs: options.fileContentFetchTimeoutMs,
@@ -1067,6 +1095,7 @@ export async function prepareHostedChatRuntimeMessages(
     messages,
     emptyConversationPrompt: options.emptyConversationPrompt,
     providerOwnedToolNames: options.providerOwnedToolNames,
+    fileInputProvider: options.fileInputProvider,
     preserveProviderOwnedToolSourceMessageIds: options.providerReplayCheckpointMessageIds,
     abortSignal: options.abortSignal,
     fileContentFetchTimeoutMs: options.fileContentFetchTimeoutMs,
@@ -1078,12 +1107,12 @@ export async function prepareHostedChatRuntimeMessages(
         options.historicalToolInputRetention?.preserveSourceMessageIds,
       ),
     },
-    resolveFileUrl: ({ uploadId }) =>
+    resolveFileUrl: ({ uploadId, part }) =>
       getRuntimeUploadUrl({
         apiUrl,
         authToken,
         uploadId,
-        projectId: options.projectId,
+        projectId: options.projectId ?? studioUploadProjectId(part.url, uploadId),
       }),
     onUnresolvableAttachment: options.onUnresolvableAttachment,
   });

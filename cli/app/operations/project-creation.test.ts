@@ -9,7 +9,7 @@ import {
 import { __resetEnvLoaderForTests, loadEnv } from "#veryfront/utils/env-loader.ts";
 import { withMockFetch } from "#veryfront/testing/mock-fetch.ts";
 import { makeTempDir } from "#veryfront/testing/deno-compat.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import { createProject } from "./project-creation.ts";
 import { createInitialState } from "../state.ts";
 

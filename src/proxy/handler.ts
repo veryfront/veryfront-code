@@ -1,4 +1,7 @@
+import { projectHost } from "#veryfront/security/http/project-cookies.ts";
+import { previewBranchIds } from "#veryfront/utils/preview-branch.ts";
 import { TokenManager, type TokenScope } from "./token-manager.ts";
+import { readServiceTokenProjectId } from "./service-token-project.ts";
 import { routingRefreshDelayRange, RoutingRefreshScheduler } from "./routing-refresh-scheduler.ts";
 import { isErrorAcrossRealms } from "#veryfront/platform/compat/error-introspection.ts";
 import {
@@ -51,7 +54,9 @@ import {
 } from "./legacy-managed-agent-route-denial.ts";
 
 export const INTERNAL_PROXY_HEADERS = [
+  "sec-veryfront-probe",
   "x-token",
+  "x-veryfront-project-token",
   "x-project-slug",
   "x-environment",
   "x-environment-id",
@@ -61,6 +66,7 @@ export const INTERNAL_PROXY_HEADERS = [
   "x-project-path",
   "x-project-id",
   "x-release-id",
+  "x-branch-preview",
   "x-branch-id",
   "x-branch-name",
   "x-default-branch-name",
@@ -166,6 +172,8 @@ export interface ProxyConfig {
 
 export interface ProxyContext {
   token?: string;
+  /** The proxy's own token for this project, set only when `token` is a visitor's session. */
+  projectToken?: string;
   projectSlug?: string;
   projectId?: string;
   releaseId?: string;
@@ -183,12 +191,26 @@ export interface ProxyContext {
   requestAuthority?: string;
   parsedDomain: ParsedDomain;
   isLocalProject: boolean;
+  /**
+   * The request passed a protected Preview environment's access gate as a
+   * verified principal, so its response may name the source snapshot it was
+   * rendered from (`x-veryfront-source-snapshot`). Every other response has
+   * that header stripped.
+   */
+  discloseSourceSnapshot?: boolean;
   error?: {
     status: number;
     message: string;
     slug?: string;
     redirectUrl?: string;
+    switchAccountUrl?: string;
   };
+}
+
+/** Why the API passthrough refused a request the page gate would refuse. */
+export interface ApiProxyDenial {
+  status: number;
+  message: string;
 }
 
 type ResolvedProjectMetadata =
@@ -199,12 +221,15 @@ type ResolvedProjectMetadata =
     environmentId?: string;
     environmentName?: string;
     signedInternalControlPlaneRequest?: boolean;
+    /** A protected environment's gate verified the caller's principal. */
+    passedAccessGate?: boolean;
   }
   | {
     error: {
       status: number;
       message: string;
       redirectUrl?: string;
+      switchAccountUrl?: string;
       discardToken?: boolean;
     };
     /** Set when the lookup resolved the project before the request was refused. */
@@ -360,6 +385,57 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       ? !!config.previewApiClientId && !!config.previewApiClientSecret
       : !!config.apiClientId && !!config.apiClientSecret;
   }
+
+  /**
+   * Return a service token that belongs to the routed project.
+   *
+   * The token cache is keyed by slug or custom domain, and either can come to
+   * route to a different project while a cached token is still valid. A token
+   * for another project is replaced once; `undefined` means no token for the
+   * routed project could be obtained and nothing may be forwarded with it.
+   */
+  async function resolveServiceTokenForProject(
+    serviceToken: string,
+    expectedProjectId: string,
+    scope: TokenScope,
+    identity: { projectSlug?: string; customDomain?: string },
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    if (readServiceTokenProjectId(serviceToken) === expectedProjectId) return serviceToken;
+
+    const logContext = { scope, ...identity, projectId: expectedProjectId };
+    logger?.warn("Cached proxy service token is not for the routed project; replacing it", {
+      ...logContext,
+      tokenProjectId: readServiceTokenProjectId(serviceToken),
+    });
+
+    let replacement: string;
+    try {
+      replacement = await tokenManager.replaceToken(
+        scope,
+        identity.projectSlug,
+        identity.customDomain,
+        serviceToken,
+        { signal },
+      );
+    } catch (error) {
+      if (signal.aborted) throw requestAbortReason(signal);
+      logger?.error("Failed to replace proxy service token for the routed project", error, {
+        ...logContext,
+      });
+      return undefined;
+    }
+
+    const replacementProjectId = readServiceTokenProjectId(replacement);
+    if (replacementProjectId === expectedProjectId) return replacement;
+
+    logger?.error("Proxy service token is not for the routed project", undefined, {
+      ...logContext,
+      tokenProjectId: replacementProjectId,
+    });
+    return undefined;
+  }
+
   const routingLookupCache = new Map<string, ProjectRoutingCacheEntry>();
   const routingLookupInflight = new Map<string, ProjectRoutingInflightEntry>();
   const projectInvalidationGenerations = new Map<string, number>();
@@ -819,6 +895,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       environmentId: matchingEnv?.id,
       environmentName: matchingEnv?.name,
       signedInternalControlPlaneRequest,
+      passedAccessGate: matchingEnv.protected === true && !signedInternalControlPlaneRequest,
     };
   }
 
@@ -949,6 +1026,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           environmentId: routingEnv?.id,
           environmentName: routingEnv?.name,
           signedInternalControlPlaneRequest,
+          passedAccessGate: accessEnv.protected === true && !signedInternalControlPlaneRequest,
         };
       },
     );
@@ -980,7 +1058,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       return createProxyErrorContext(base, { status: 404, message: "Not found" });
     }
 
-    let projectSlug = parsedDomain.slug ?? undefined;
+    const previewIds = previewBranchIds(parsedDomain);
+    // Token and proxy metadata endpoints both accept a project UUID as a reference.
+    let projectSlug = previewIds?.projectId ?? parsedDomain.slug ?? undefined;
     let projectId: string | undefined;
     let releaseId: string | undefined;
     let environmentId: string | undefined;
@@ -995,14 +1075,14 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     // custom domains are audience- and id-bound after lookup. No authorization
     // bypass or renderer forwarding is granted before that second binding.
     let signedInternalControlPlaneCandidate = false;
-    if (projectSlug !== undefined) {
+    if (projectSlug !== undefined && !previewIds) {
       signedInternalControlPlaneCandidate = await isVerifiedInternalControlPlaneRequest(
         req,
         url,
         { audience: projectSlug },
         logger,
       );
-    } else if (isCustomDomain) {
+    } else if (isCustomDomain || previewIds) {
       signedInternalControlPlaneCandidate = await isAuthenticInternalControlPlaneCandidate(
         req,
         url,
@@ -1010,6 +1090,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       );
     }
     let signedInternalControlPlaneRequest = false;
+    let passedPreviewAccessGate = false;
 
     const verifySignedInternalControlPlaneBinding: VerifySignedInternalControlPlaneBinding = async (
       resolvedProjectSlug,
@@ -1052,7 +1133,9 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       };
     }
 
-    const localPath = projectSlug ? await localProjectResolver.find(projectSlug) : undefined;
+    const localPath = projectSlug && !previewIds
+      ? await localProjectResolver.find(projectSlug)
+      : undefined;
     const isLocalProject = !!localPath;
 
     logger?.debug("Processing request", {
@@ -1067,6 +1150,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
     let token: string | undefined;
     let tokenSource: "signed-internal" | "user" | "service" | "static" | undefined;
     let metadataToken: string | undefined;
+    let visitorProjectToken: string | undefined;
     let tokenFetchError: unknown;
 
     async function resolveProjectMetadataWithTokenRetry(
@@ -1156,6 +1240,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           );
           if (tokenSource !== "user" && tokenSource !== "signed-internal") {
             token = metadataToken;
+            tokenSource = "service";
           }
         } catch (refreshError) {
           if (req.signal.aborted) throw requestAbortReason(req.signal);
@@ -1210,6 +1295,12 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
         }
       }
     }
+
+    // The identity the service token is cached under. A custom domain keeps
+    // its domain identity after the lookup has resolved the project slug.
+    const serviceTokenIdentity: { projectSlug?: string; customDomain?: string } = projectSlug
+      ? { projectSlug }
+      : { customDomain: host };
 
     if (isLocalProject) {
       logger?.debug("Local project, skipping token fetch", { localPath });
@@ -1325,6 +1416,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 
@@ -1368,6 +1460,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 
@@ -1411,6 +1504,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             message: resolved.error.message,
             token: resolved.error.discardToken ? undefined : token,
             redirectUrl: resolved.error.redirectUrl,
+            switchAccountUrl: resolved.error.switchAccountUrl,
           });
         }
 
@@ -1419,10 +1513,18 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
           return createProjectNotFoundProxyContext(base, "Preview project not found", token);
         }
 
+        if (previewIds) {
+          if (resolved.projectId !== previewIds.projectId || !resolved.projectSlug) {
+            return createProjectNotFoundProxyContext(base, "Preview project not found", token);
+          }
+          projectSlug = resolved.projectSlug;
+          parsedDomain.slug = projectSlug;
+        }
         projectId = resolved.projectId;
         environmentId = resolved.environmentId;
         environmentName = resolved.environmentName;
         signedInternalControlPlaneRequest = resolved.signedInternalControlPlaneRequest ?? false;
+        passedPreviewAccessGate = resolved.passedAccessGate === true;
 
         if (projectId) {
           logger?.info("Resolved preview project", {
@@ -1430,6 +1532,54 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
             projectId,
             environmentId,
           });
+        }
+      }
+
+      // User, signed control-plane and static tokens are not issued per
+      // project by the token cache, so only the service token is checked.
+      if (projectId && token && tokenSource === "service") {
+        const projectToken = await resolveServiceTokenForProject(
+          token,
+          projectId,
+          scope,
+          serviceTokenIdentity,
+          req.signal,
+        );
+        if (!projectToken) {
+          // Either side may be the stale one; resolve routing again next time.
+          deleteCachedRoutingLookup(
+            normalizeProjectLookupKey(
+              serviceTokenIdentity.projectSlug ?? serviceTokenIdentity.customDomain ?? host,
+            ),
+          );
+          return createProxyErrorContext({ ...base, projectId }, {
+            status: 503,
+            message: "Proxy service token does not match the routed project; retry",
+          });
+        }
+        token = projectToken;
+      }
+
+      // The visitor's session still authorizes the request. Without this token
+      // the runtime falls back to the session, so a failure does not end it.
+      if (
+        projectId && environmentId && tokenSource === "user" && metadataToken &&
+        metadataToken !== token
+      ) {
+        visitorProjectToken = await resolveServiceTokenForProject(
+          metadataToken,
+          projectId,
+          scope,
+          serviceTokenIdentity,
+          req.signal,
+        );
+        if (!visitorProjectToken) {
+          // Either side may be the stale one; resolve routing again next time.
+          deleteCachedRoutingLookup(
+            normalizeProjectLookupKey(
+              serviceTokenIdentity.projectSlug ?? serviceTokenIdentity.customDomain ?? host,
+            ),
+          );
         }
       }
     }
@@ -1474,6 +1624,38 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       }
     }
 
+    if (previewIds) {
+      // The URL selects the runtime preview. Signed source selectors above can
+      // refer to another branch, so keep those headers independent.
+      const credential = tokenSource === "service" ? token : metadataToken;
+      if (!credential || projectId !== previewIds.projectId) {
+        return createProxyErrorContext(resolvedBase, { status: 404, message: "Preview not found" });
+      }
+      try {
+        const name = await metadataClient.lookupPreviewBranch(
+          projectId,
+          previewIds.branchId,
+          credential,
+          {
+            signal: req.signal,
+          },
+        );
+        if (!name) {
+          return createProxyErrorContext(resolvedBase, {
+            status: 404,
+            message: "Preview branch not found",
+          });
+        }
+        parsedDomain.branch = name;
+      } catch (error) {
+        if (req.signal.aborted) throw requestAbortReason(req.signal);
+        return createProxyErrorContext(resolvedBase, {
+          status: error instanceof ProxyLookupFailure ? error.publicStatus : 502,
+          message: "Preview branch lookup failed",
+        });
+      }
+    }
+
     if (scope === "production" && projectSlug && !releaseId && !isLocalProject) {
       logger?.warn("No active release found", {
         projectSlug,
@@ -1496,6 +1678,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
 
     return {
       token,
+      ...(visitorProjectToken && { projectToken: visitorProjectToken }),
       projectSlug,
       projectId,
       releaseId,
@@ -1512,21 +1695,37 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       requestAuthority,
       parsedDomain,
       isLocalProject,
+      ...(passedPreviewAccessGate && { discloseSourceSnapshot: true }),
     };
   }
 
-  async function getTokenForApi(
+  /**
+   * The token for the API passthrough. `serviceTokenUnavailable` is set when
+   * the proxy's own service token could not be obtained for the routed
+   * project: a proxy-side failure, not a missing client credential.
+   *
+   * The passthrough acts for the visitor of the page it serves, so it admits
+   * only a visitor the page itself would admit: `denied` carries the page's
+   * refusal (a protected environment without a verified member, an unknown
+   * project) and no token is resolved. An authentication redirect becomes 401.
+   */
+  async function resolveTokenForApi(
     req: Request,
     options: ProxyRequestOptions = {},
-  ): Promise<string | undefined> {
+  ): Promise<{ token?: string; serviceTokenUnavailable?: true; denied?: ApiProxyDenial }> {
+    const access = await processRequest(req, options);
+    if (access.error) {
+      const { status, message } = access.error;
+      return { denied: { status: status === 302 ? 401 : status, message } };
+    }
     const url = options.url ?? new URL(req.url);
     const host = resolveProxyRequestHost(req, url);
     const parsedDomain = parseProjectDomain(host);
     const scope = getScope(parsedDomain.environment);
-    const projectSlug = parsedDomain.slug ?? undefined;
+    const projectSlug = previewBranchIds(parsedDomain)?.projectId ?? parsedDomain.slug ?? undefined;
     const signedInternalControlPlaneRequest = projectSlug !== undefined &&
       await isVerifiedInternalControlPlaneRequest(req, url, { audience: projectSlug }, logger);
-    const { token } = await resolveProxyRequestToken({
+    const { token, tokenSource } = await resolveProxyRequestToken({
       req,
       url,
       scope,
@@ -1538,7 +1737,50 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
       signedInternalControlPlaneRequest,
       tokenFetchErrorMessage: "Token fetch failed for API",
     });
-    return token;
+    if (!token || tokenSource !== "service") return { token };
+
+    // This path does not otherwise resolve the project, so look it up to
+    // check the cached service token against it.
+    const lookupKey = projectSlug ?? host;
+    let routedProjectId: string | undefined;
+    try {
+      routedProjectId = (await resolveProjectRoutingLookup(
+        lookupKey,
+        token,
+        options.timing,
+        req.signal,
+      ))?.id;
+    } catch (error) {
+      if (req.signal.aborted) throw requestAbortReason(req.signal);
+      // No project was resolved to compare with; the API verifies the token.
+      logger?.warn("Proxy routing lookup failed while checking the API service token", {
+        lookupKey,
+        scope,
+        error: error instanceof Error ? error.name : "unknown",
+      });
+      return { token };
+    }
+    if (!routedProjectId) return { token };
+
+    const projectToken = await resolveServiceTokenForProject(
+      token,
+      routedProjectId,
+      scope,
+      projectSlug ? { projectSlug } : { customDomain: host },
+      req.signal,
+    );
+    if (!projectToken) {
+      deleteCachedRoutingLookup(normalizeProjectLookupKey(lookupKey));
+      return { serviceTokenUnavailable: true };
+    }
+    return { token: projectToken };
+  }
+
+  async function getTokenForApi(
+    req: Request,
+    options: ProxyRequestOptions = {},
+  ): Promise<string | undefined> {
+    return (await resolveTokenForApi(req, options)).token;
   }
 
   async function getStats() {
@@ -1556,6 +1798,7 @@ export function createProxyHandler(options: ProxyHandlerOptions) {
   return {
     processRequest,
     getTokenForApi,
+    resolveTokenForApi,
     getStats,
     close,
     validateConfig,
@@ -1593,7 +1836,7 @@ export function createProxyContextHeaders(
   if (!ctx.isLocalProject) {
     const cookieHeader = headers.get("cookie");
     if (cookieHeader !== null) {
-      const remainingCookies = stripUserTokenCookie(cookieHeader);
+      const remainingCookies = stripUserTokenCookie(cookieHeader, !!projectHost(ctx.host));
       if (remainingCookies === undefined) headers.delete("cookie");
       else headers.set("cookie", remainingCookies);
     }
@@ -1607,6 +1850,7 @@ export function createProxyContextHeaders(
   // is harmless — the renderer rejects it.
 
   if (ctx.token) headers.set("x-token", ctx.token);
+  if (ctx.projectToken) headers.set("x-veryfront-project-token", ctx.projectToken);
   headers.set("x-project-slug", ctx.projectSlug ?? "");
   headers.set("x-environment", ctx.environment);
   headers.set("x-content-source-id", ctx.contentSourceId);
@@ -1620,6 +1864,13 @@ export function createProxyContextHeaders(
     headers.set("x-environment-name", encodeIdentityHeaderValue(ctx.environmentName));
   }
 
+  const previewIds = previewBranchIds(parseProjectDomain(ctx.host));
+  if (previewIds && ctx.parsedDomain.branch) {
+    headers.set(
+      "x-branch-preview",
+      encodeIdentityHeaderValue(`${previewIds.branchId}:${ctx.parsedDomain.branch}`),
+    );
+  }
   if (ctx.branchId) headers.set("x-branch-id", ctx.branchId);
   if (ctx.branchName) headers.set("x-branch-name", encodeIdentityHeaderValue(ctx.branchName));
   if (ctx.defaultBranchName) {

@@ -1104,6 +1104,7 @@ jobs:
       "lint",
       "typecheck",
       "test-typecheck",
+      "scripts",
     ]);
     assertEquals(
       ciJob.needs,
@@ -1121,10 +1122,22 @@ jobs:
         .tasks,
       "deno.json tasks",
     );
+    const lintChain = String(tasks["lint:ci"]).split(" && ");
+    const workflowTests = lintChain.find((command) =>
+      command.includes("scripts/ci/setup-deno-workflow.test.ts")
+    );
+    assert(workflowTests, "the lint shard must run the setup workflow tests");
     assertStringIncludes(
-      String(tasks["lint:ci"]),
-      "--allow-read --allow-write --allow-run=bash scripts/ci/setup-deno-workflow.test.ts",
-      "required lint shard must allow temporary workflow fixtures and running the installer under stubbed curl",
+      workflowTests,
+      "--allow-read --allow-write --allow-run=bash,node scripts/ci/setup-deno-workflow.test.ts",
+      "workflow fixtures need temporary files, Bash for the installer and Node for the coverage observer",
+    );
+    assertEquals(
+      workflowTests.split(" ").includes(
+        "tests/integration/ci/merge-quality-gate-workflow.test.ts",
+      ),
+      true,
+      "the coverage observer fixture must run with the workflow test permissions",
     );
     assertStringIncludes(
       String(tasks["lint:ci"]),
@@ -1158,7 +1171,6 @@ jobs:
     );
     // `docs:validate` is a local task. These two of its checks once failed on
     // main for weeks because no CI job ran them.
-    const lintChain = String(tasks["lint:ci"]).split(" && ");
     for (
       const command of [
         "deno run --allow-read scripts/docs/validate-api-reference.ts",
@@ -1251,7 +1263,7 @@ jobs:
     );
     assertEquals(
       nodeSetup.uses,
-      "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+      "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
     );
     const nodeOptions = asRecord(nodeSetup.with, "coverage Node setup options");
     assertEquals(nodeOptions["node-version"], "24");
@@ -1449,7 +1461,7 @@ describe("parallel integration workflow contract", () => {
     const strategy = asRecord(job.strategy, "integration strategy");
     assertEquals(
       strategy["fail-fast"],
-      "${{ github.event_name == 'merge_group' }}",
+      "${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}",
     );
     assertEquals(asRecord(strategy.matrix, "integration matrix").shard, [
       1,
@@ -1748,7 +1760,7 @@ describe("official Bun npm bootstrap", () => {
 });
 
 describe("registry Docker Deno bootstrap", () => {
-  it("copies the authoritative installer into both actual generated Dockerfiles", async () => {
+  it("copies the authoritative installer into every actual generated Dockerfile", async () => {
     const workflow = await parseYamlFile(".github/workflows/cicd.yml");
     const jobs = asRecord(workflow.jobs, "CI jobs");
     let count = 0;
@@ -1808,7 +1820,8 @@ describe("registry Docker Deno bootstrap", () => {
         }
       }
     }
-    assertEquals(count, 2);
+    // RC release-asset validation, RC npm validation and stable validation.
+    assertEquals(count, 3);
     // The exact same generated shell is exercised against canonical failure,
     // official fallback success and corrupt fallback rejection above.
   });

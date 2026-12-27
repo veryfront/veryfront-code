@@ -1,10 +1,30 @@
+import { readOwnProperty } from "#veryfront/security/own-data-property.ts";
+import {
+  filterPrivateArray,
+  mapPrivateArray,
+  pushPrivateArray,
+  slicePrivateArray,
+} from "#veryfront/security/private-array.ts";
+import { createPrivateWeakStore } from "#veryfront/security/private-weak-store.ts";
+import { normalizeToolDisplay } from "./display.ts";
+import { readSensitiveArguments } from "./sensitive-arguments.ts";
+import {
+  carryCoveredToolCall,
+  describeToolApproval,
+  readToolApprovalMetadata,
+} from "./approval.ts";
 import { copyToolDiscoveryMetadata } from "./discovery-metadata.ts";
+import { readRegisteredMcpServer } from "./registered-mcp-server.ts";
 import { isToolAllowedBySourcePolicy } from "./platform-tool-policy.ts";
+import { hasTrustedPlatformSource } from "./platform-source-provenance.ts";
+import { listedPlatformToolInput } from "./platform-tool-input-renames.ts";
 import type { SourceIntegrationPolicyManifest } from "#veryfront/integrations/source-policy.ts";
 import { INPUT_VALIDATION_FAILED, PERMISSION_DENIED } from "#veryfront/errors";
 import { snapshotBoundedJsonValue } from "#veryfront/schemas/json-value.ts";
+import type { HostToolTraceRunner } from "./tracing.ts";
 import type { RemoteToolSource, ToolDefinition, ToolExecutionContext } from "./types.ts";
 import { compareStrings } from "#veryfront/utils/compare.ts";
+import { inheritTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
 
 /** Options accepted by project-scoped remote tool. */
 export type ProjectScopedRemoteToolOptions = {
@@ -30,6 +50,12 @@ export type ProjectScopedRemoteToolCatalogOptions = {
     activeProjectId: string | null;
     context?: ToolExecutionContext;
   }) => Promise<ToolDefinition[]> | ToolDefinition[];
+  /**
+   * Called once when an execution names a tool the listed catalog does not
+   * advertise, before the call is refused. Return `true` when the next listing
+   * refetches the catalog, so the tool is looked up once more.
+   */
+  refreshToolDefinitions?: () => boolean;
 };
 
 /** Public API contract for project-scoped remote tool definitions. */
@@ -189,11 +215,12 @@ export function filterProjectScopedRemoteToolDefinitions(
   options: ProjectScopedRemoteToolOptions = {},
 ): ToolDefinition[] {
   if (projectId) {
-    return [...toolDefinitions];
+    return slicePrivateArray(toolDefinitions);
   }
 
-  return toolDefinitions.filter((toolDefinition) =>
-    !requiresActiveProject(toolDefinition, options)
+  return filterPrivateArray(
+    toolDefinitions,
+    (toolDefinition) => !requiresActiveProject(toolDefinition, options),
   );
 }
 
@@ -275,6 +302,43 @@ export function resolveProjectScopedRemoteToolProjectId(
   return normalizeProjectId(context?.projectId) ?? normalizeProjectId(defaultProjectId);
 }
 
+/** The project a call with `context` goes to now. */
+function resolveActiveRemoteToolProjectId(
+  context: ToolExecutionContext | undefined,
+  defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
+): string | null {
+  return resolveProjectScopedRemoteToolProjectId(
+    context,
+    resolveDefaultProjectId(defaultProjectId),
+  );
+}
+
+/**
+ * @internal An approval can take long. A call prepared before it is sent only to the project it was
+ * prepared for, and only while `catalog` still lists the tool.
+ */
+export async function assertPreparedRemoteToolCall(
+  catalog: Pick<ProjectScopedRemoteToolCatalog, "id" | "listTools">,
+  call: { toolName: string; activeProjectId: string | null },
+  context: ToolExecutionContext | undefined,
+  defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
+): Promise<void> {
+  const definitions = await catalog.listTools(context);
+  // After the listing, which can take a while itself.
+  if (resolveActiveRemoteToolProjectId(context, defaultProjectId) !== call.activeProjectId) {
+    throw PERMISSION_DENIED.create({
+      detail:
+        `The active project changed before "${call.toolName}" was sent. The call did not run.`,
+    });
+  }
+  for (let index = 0; index < definitions.length; index++) {
+    if (definitions[index]?.name === call.toolName) return;
+  }
+  throw PERMISSION_DENIED.create({
+    detail: `Tool "${call.toolName}" is not advertised by remote source "${catalog.id}"`,
+  });
+}
+
 function resolveDefaultProjectId(
   defaultProjectId: ProjectScopedRemoteToolDefaultProjectId,
 ): string | null {
@@ -284,7 +348,8 @@ function resolveDefaultProjectId(
   return normalizeProjectId(resolvedProjectId);
 }
 
-function withActiveProjectContext(
+/** @internal The context a call to `activeProjectId` is sent with. */
+export function withActiveProjectContext(
   context: ToolExecutionContext | undefined,
   activeProjectId: string | null,
 ): ToolExecutionContext | undefined {
@@ -296,10 +361,10 @@ function withActiveProjectContext(
     return context;
   }
 
-  return {
+  return inheritTerminalRunControl(context, {
     ...(context ?? {}),
     projectId: activeProjectId,
-  };
+  });
 }
 
 function snapshotToolInput(
@@ -325,34 +390,43 @@ function normalizeToolDefinitions(
   definitions: readonly ToolDefinition[],
 ): ToolDefinition[] {
   const names = new Set<string>();
-  return definitions.map((definition, index) => {
+  if (!Array.isArray(definitions)) {
+    throw new TypeError(`Remote source "${sourceId}" returned a malformed tool definition list`);
+  }
+  const result: ToolDefinition[] = [];
+  const length = definitions.length;
+  for (let index = 0; index < length; index++) {
+    const definition: ToolDefinition | undefined = Object.hasOwn(definitions, index)
+      ? definitions[index]
+      : undefined;
+    const name = definition?.name;
+    const description = definition?.description;
     if (
-      typeof definition !== "object" ||
-      definition === null ||
-      typeof definition.name !== "string" ||
-      definition.name.length === 0 ||
-      typeof definition.description !== "string"
+      typeof definition !== "object" || definition === null ||
+      typeof name !== "string" || name.length === 0 || typeof description !== "string"
     ) {
       throw new TypeError(
         `Remote source "${sourceId}" returned a malformed tool definition at index ${index}`,
       );
     }
-    if (names.has(definition.name)) {
+    if (names.has(name)) {
       throw new TypeError(
-        `Remote source "${sourceId}" advertised duplicate tool name "${definition.name}"`,
+        `Remote source "${sourceId}" advertised duplicate tool name "${name}"`,
       );
     }
-    names.add(definition.name);
+    names.add(name);
 
+    const registeredMcpServer = readRegisteredMcpServer(definition);
     const normalized: ToolDefinition = {
-      name: definition.name,
-      description: definition.description,
+      name,
+      description,
       parameters: snapshotToolParameters(definition),
+      ...(registeredMcpServer ? { registeredMcpServer } : {}),
     };
     const outputDescriptor = Object.getOwnPropertyDescriptor(definition, "outputSchema");
     if (outputDescriptor && !("value" in outputDescriptor)) {
       throw new TypeError(
-        `Remote source "${sourceId}" returned an accessor output schema for tool "${definition.name}"`,
+        `Remote source "${sourceId}" returned an accessor output schema for tool "${name}"`,
       );
     }
     if (outputDescriptor?.value !== undefined) {
@@ -362,22 +436,34 @@ function normalizeToolDefinitions(
         output.value === null || Array.isArray(output.value)
       ) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned a malformed output schema for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned a malformed output schema for tool "${name}"`,
         );
       }
       normalized.outputSchema = output.value;
     }
+    const display = normalizeToolDisplay(
+      Object.getOwnPropertyDescriptor(definition, "display")?.value,
+    );
+    if (display) normalized.display = display;
+    const sensitiveArguments = readSensitiveArguments(definition, name);
+    if (sensitiveArguments) normalized.sensitiveArguments = sensitiveArguments;
+    const approval = Object.getOwnPropertyDescriptor(definition, "approval")?.value;
+    if (approval !== undefined) {
+      normalized.approval = describeToolApproval(readToolApprovalMetadata(approval, name));
+    }
     copyToolDiscoveryMetadata(definition, normalized);
-    if (definition.title !== undefined) {
-      if (typeof definition.title !== "string" || definition.title.length === 0) {
+    const title = definition.title;
+    if (title !== undefined) {
+      if (typeof title !== "string" || title.length === 0) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned a malformed title for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned a malformed title for tool "${name}"`,
         );
       }
-      normalized.title = definition.title;
+      normalized.title = title;
     }
-    if (definition.annotations !== undefined) {
-      const annotations = snapshotBoundedJsonValue(definition.annotations);
+    const rawAnnotations = readOwnProperty(definition, "annotations");
+    if (rawAnnotations !== undefined) {
+      const annotations = snapshotBoundedJsonValue(rawAnnotations);
       if (
         !annotations.success ||
         typeof annotations.value !== "object" ||
@@ -385,21 +471,132 @@ function normalizeToolDefinitions(
         Array.isArray(annotations.value)
       ) {
         throw new TypeError(
-          `Remote source "${sourceId}" returned malformed annotations for tool "${definition.name}"`,
+          `Remote source "${sourceId}" returned malformed annotations for tool "${name}"`,
         );
       }
       normalized.annotations = annotations.value;
     }
-    return normalized;
-  });
+    pushPrivateArray(result, normalized);
+  }
+  return result;
 }
 
 /** Create project-scoped remote tool catalog. */
 export function createProjectScopedRemoteToolCatalog(
   input: ProjectScopedRemoteToolCatalogOptions,
 ): ProjectScopedRemoteToolCatalog {
+  return createScopedCatalogWithVisibility(input);
+}
+
+const cloneCatalog = globalThis.structuredClone?.bind(globalThis);
+const freeze = Object.freeze;
+const setPrototypeOf = Object.setPrototypeOf;
+const hasOwn = Object.hasOwn;
+
+// Only clone private, validated data. Structured clone restores ordinary
+// prototypes and writable fields, so restore the two metadata contracts.
+function copyNormalizedCatalog(snapshot: ToolDefinition[]): ToolDefinition[] {
+  const copy = cloneCatalog(snapshot);
+  for (let index = 0; index < copy.length; index++) {
+    const tool = copy[index]!;
+    if (hasOwn(tool, "display")) freeze(tool.display);
+    if (hasOwn(tool, "sensitiveArguments")) freeze(tool.sensitiveArguments);
+    if (hasOwn(tool, "discovery")) setPrototypeOf(tool.discovery!, null);
+  }
+  return copy;
+}
+
+type ToolListing = Pick<RemoteToolSource, "listTools">;
+type ProjectNameReader = (context: ToolExecutionContext) => Promise<{ name: string }[]>;
+
+// Replacing listTools can introduce a new filter. Use a name reader only
+// while all the listing functions it wraps are still in place.
+const projectNameReaders = createPrivateWeakStore<
+  ToolListing,
+  () => ProjectNameReader | undefined
+>();
+const ownDescriptor = Object.getOwnPropertyDescriptor;
+
+function registerProjectNameReader(
+  source: ToolListing,
+  read: ProjectNameReader,
+  parent?: () => ProjectNameReader | undefined,
+) {
+  const listTools = source.listTools;
+  projectNameReaders.set(
+    source,
+    () =>
+      ownDescriptor(source, "listTools")?.value === listTools && (!parent || parent())
+        ? read
+        : undefined,
+  );
+}
+
+/** @internal Preserve name-only discovery through a wrapper that applies the same filters. */
+export function withProjectNameReader<T extends RemoteToolSource>(
+  source: ToolListing,
+  wrapper: T,
+  wrap: (read: ProjectNameReader) => ProjectNameReader,
+): T {
+  const parent = projectNameReaders.get(source);
+  const read = parent?.();
+  if (read) registerProjectNameReader(wrapper, wrap(read), parent);
+  return wrapper;
+}
+
+/** @internal Resolve name visibility without exposing the normalized schemas to the selector. */
+export function createScopedCatalogWithVisibility(
+  input: ProjectScopedRemoteToolCatalogOptions,
+  resolveVisibility?: (
+    projectId: string | null,
+    context?: ToolExecutionContext,
+    prepareCatalog?: () => void,
+  ) => Promise<(name: string) => boolean>,
+  trace?: HostToolTraceRunner,
+  stableCatalog = false,
+): ProjectScopedRemoteToolCatalog {
+  // The run cache owns a new array for every successful fetch, including
+  // refreshes in the same scope. Never key by a source-supplied definition.
+  const snapshots = stableCatalog && typeof cloneCatalog === "function"
+    ? createPrivateWeakStore<readonly ToolDefinition[], ToolDefinition[]>()
+    : undefined;
+
+  function normalize(definitions: readonly ToolDefinition[]) {
+    const operation = () => normalizeToolDefinitions(input.source.id, definitions);
+    return trace ? trace("chat.normalizeRemoteCatalog", operation) : operation();
+  }
+
+  function validatedSnapshot(definitions: readonly ToolDefinition[]) {
+    if (!snapshots) return normalize(definitions);
+    if (!snapshots.get(definitions)) {
+      // A host trace runner can retain its operation's result. Keep the
+      // private snapshot inside the operation, including on the first read.
+      const capture = () => {
+        snapshots.set(definitions, normalizeToolDefinitions(input.source.id, definitions));
+      };
+      if (trace) trace("chat.normalizeRemoteCatalog", capture);
+      else capture();
+    }
+    return snapshots.get(definitions)!;
+  }
+
+  function readCatalog(definitions: readonly ToolDefinition[], executionToolName?: string) {
+    const snapshot = validatedSnapshot(definitions);
+    if (!snapshots) return snapshot;
+    const copy = () => {
+      // Hosted API execution consumes one schema. Select it only after the
+      // entire catalog has passed validation, and never expose the snapshot.
+      const selected = executionToolName === undefined
+        ? snapshot
+        : filterPrivateArray(snapshot, ({ name }) => name === executionToolName);
+      return copyNormalizedCatalog(selected);
+    };
+    return trace ? trace("chat.copyRemoteCatalog", copy) : copy();
+  }
+
   async function listActiveToolDefinitions(
     context?: ToolExecutionContext,
+    executionToolName?: string,
   ): Promise<ProjectScopedRemoteToolDefinitions> {
     const activeProjectId = resolveProjectScopedRemoteToolProjectId(
       context,
@@ -407,38 +604,41 @@ export function createProjectScopedRemoteToolCatalog(
     );
 
     const sourceContext = withActiveProjectContext(context, activeProjectId);
-    const scopedToolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      normalizeToolDefinitions(
-        input.source.id,
-        await input.source.listTools(sourceContext),
-      ),
+    let toolDefinitions = filterProjectScopedRemoteToolDefinitions(
+      readCatalog(await input.source.listTools(sourceContext), executionToolName),
       activeProjectId,
       input.projectScopedRemoteToolOptions,
     );
-    const toolDefinitions = input.filterToolDefinitions
-      ? await input.filterToolDefinitions({
-        source: input.source,
-        toolDefinitions: scopedToolDefinitions,
-        activeProjectId,
-        context: sourceContext,
-      })
-      : scopedToolDefinitions;
-
-    return {
-      activeProjectId,
-      toolDefinitions: normalizeToolDefinitions(input.source.id, toolDefinitions),
-    };
+    // A custom filter can replace or retain schemas. Detach and validate its
+    // output again. Selecting by name alone never hands out the snapshots.
+    if (input.filterToolDefinitions) {
+      toolDefinitions = normalize(
+        await input.filterToolDefinitions({
+          source: input.source,
+          toolDefinitions,
+          activeProjectId,
+          context: sourceContext,
+        }),
+      );
+    }
+    if (resolveVisibility) {
+      const visible = await resolveVisibility(activeProjectId, sourceContext);
+      toolDefinitions = filterPrivateArray(toolDefinitions, ({ name }) => visible(name));
+    }
+    return { activeProjectId, toolDefinitions };
   }
 
-  return {
+  const allowed = ({ name }: { name: string }) =>
+    isRemoteToolNameAllowed(name, input.allowedToolNames);
+  async function listTools(context?: ToolExecutionContext) {
+    const { toolDefinitions } = await listActiveToolDefinitions(context);
+    return filterPrivateArray(toolDefinitions, allowed);
+  }
+
+  const catalog: ProjectScopedRemoteToolCatalog = {
     id: input.source.id,
     listActiveToolDefinitions,
-    async listTools(context) {
-      const { toolDefinitions } = await listActiveToolDefinitions(context);
-      return toolDefinitions.filter((toolDefinition) =>
-        isRemoteToolNameAllowed(toolDefinition.name, input.allowedToolNames)
-      );
-    },
+    listTools,
     async prepareExecution(executionInput) {
       if (!isRemoteToolNameAllowed(executionInput.toolName, input.allowedToolNames)) {
         throw PERMISSION_DENIED.create({
@@ -446,25 +646,54 @@ export function createProjectScopedRemoteToolCatalog(
         });
       }
 
-      const { activeProjectId, toolDefinitions } = await listActiveToolDefinitions(
-        executionInput.context,
-      );
-      const toolDefinition = toolDefinitions.find((definition) =>
-        definition.name === executionInput.toolName
-      );
+      // Public catalogs and custom filters need the full set of definitions.
+      const load = () =>
+        listActiveToolDefinitions(
+          executionInput.context,
+          snapshots && !input.filterToolDefinitions ? executionInput.toolName : undefined,
+        );
+      let { activeProjectId, toolDefinitions } = await load();
+      const findToolDefinition = () =>
+        toolDefinitions.find((definition) => definition.name === executionInput.toolName);
+      let toolDefinition = findToolDefinition();
+      if (!toolDefinition && input.refreshToolDefinitions?.() === true) {
+        ({ activeProjectId, toolDefinitions } = await load());
+        toolDefinition = findToolDefinition();
+      }
       if (!toolDefinition) {
         throw PERMISSION_DENIED.create({
           detail:
             `Tool "${executionInput.toolName}" is not advertised by remote source "${input.source.id}"`,
         });
       }
-      const toolInput = hydrateProjectScopedRemoteToolInput({
+      const givenInput = snapshotToolInput(executionInput.toolName, executionInput.toolInput);
+      const hydratedInput = hydrateProjectScopedRemoteToolInput({
         toolDefinition,
         activeProjectId,
-        toolInput: snapshotToolInput(executionInput.toolName, executionInput.toolInput),
+        toolInput: givenInput,
         projectScopedRemoteToolOptions: input.projectScopedRemoteToolOptions,
       });
+      // Before the required-input check, which knows only the listed names. After hydration, so
+      // a renamed project selector never replaces the active project.
+      const toolInput = hasTrustedPlatformSource(input.source)
+        ? listedPlatformToolInput(toolDefinition.name, hydratedInput, toolDefinition.parameters)
+        : hydratedInput;
       validateRequiredToolInput({ toolDefinition, toolInput });
+      const carryCovered = (before: Record<string, unknown>, after: Record<string, unknown>) => {
+        carryCoveredToolCall(
+          executionInput.context?.requestToolApproval,
+          executionInput.toolName,
+          before,
+          after,
+        );
+      };
+      // Only the run's own project, on a call that named none: any other project is asked about again.
+      if (
+        hydratedInput !== givenInput && !hasOwn(givenInput, "project_reference") &&
+        executionInput.context?.projectId === activeProjectId
+      ) carryCovered(givenInput, hydratedInput);
+      // The same values under the names the platform lists.
+      if (toolInput !== hydratedInput) carryCovered(hydratedInput, toolInput);
 
       return {
         activeProjectId,
@@ -475,6 +704,29 @@ export function createProjectScopedRemoteToolCatalog(
       };
     },
   };
+  if (snapshots && resolveVisibility && !input.filterToolDefinitions) {
+    // With an active project, scope filtering accepts every validated
+    // definition. Only names are needed to apply visibility and the ceiling.
+    registerProjectNameReader(catalog, async (context) => {
+      const projectId = resolveProjectScopedRemoteToolProjectId(
+        context,
+        resolveDefaultProjectId(input.defaultProjectId),
+      );
+      const sourceContext = withActiveProjectContext(context, projectId);
+      const definitions = await input.source.listTools(sourceContext);
+      // The raw listing determines the profile operation's wire name. Its
+      // response is independent of the synchronous schema validation.
+      const visible = await resolveVisibility(projectId, sourceContext, () => {
+        validatedSnapshot(definitions);
+      });
+      const snapshot = validatedSnapshot(definitions);
+      const selectNames = () => mapPrivateArray(snapshot, ({ name }) => ({ name }));
+      const names = trace ? trace("chat.listRemoteToolNames", selectNames) : selectNames();
+      return filterPrivateArray(names, (tool) => visible(tool.name) && allowed(tool));
+    });
+  }
+
+  return catalog;
 }
 
 /** List project-scoped remote tool names. */
@@ -488,11 +740,16 @@ export async function listProjectScopedRemoteToolNames(
   for (let index = 0; index < remoteSources.length; index++) {
     const source = remoteSources[index];
     if (source === undefined) continue;
-    const toolDefinitions = filterProjectScopedRemoteToolDefinitions(
-      await source.listTools(sourceContext),
-      options.projectId,
-      options.projectScopedRemoteToolOptions,
-    );
+    // A projectless listing needs the schemas to determine project requirements.
+    const readNames = projectNameReaders.get(source)?.();
+    const toolDefinitions = readNames && sourceContext && normalizeProjectId(options.projectId) &&
+        ownDescriptor(sourceContext, "projectId")?.value === options.projectId
+      ? await readNames(sourceContext)
+      : filterProjectScopedRemoteToolDefinitions(
+        await source.listTools(sourceContext),
+        options.projectId,
+        options.projectScopedRemoteToolOptions,
+      );
     for (const toolDefinition of toolDefinitions) {
       if (
         isToolAllowedBySourcePolicy(

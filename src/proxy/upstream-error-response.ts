@@ -4,6 +4,12 @@ import { jsonErrorResponse } from "./error-response.ts";
 export const UPSTREAM_TIMEOUT_STATUS = 504;
 export const UPSTREAM_FAILURE_STATUS = 502;
 export const UPSTREAM_NOT_STARTED_STATUS = 503;
+export const DEDICATED_RUNTIME_UNAVAILABLE_STATUS = 503;
+
+/** Stable code for a project whose dedicated server cannot be reached. */
+export const DEDICATED_RUNTIME_UNAVAILABLE_CODE = "DEDICATED_RUNTIME_UNAVAILABLE";
+/** Carries the stable code of a response the proxy answers itself. */
+export const PROXY_ERROR_CODE_HEADER = "X-Veryfront-Proxy-Error-Code";
 
 export function createUpstreamTimeoutResponse(timeoutMs: number): Response {
   return jsonErrorResponse(UPSTREAM_TIMEOUT_STATUS, {
@@ -26,10 +32,27 @@ export function createUpstreamFailureResponse(_error: unknown): Response {
  * The upstream runtime refused the connection, so the request was never
  * delivered. Answers with the runtime's own not-started rejection, which run
  * dispatchers already treat as safe to dispatch again; for example while a
- * single-replica runtime pod is being replaced. The body stays generic.
+ * single-replica runtime pod is being replaced. The body stays generic; a
+ * header names a dedicated server as the one that refused.
  */
-export function createUpstreamNotStartedResponse(): Response {
-  return buildRuntimeShuttingDownResponse();
+export function createUpstreamNotStartedResponse(dedicatedServerRefused = false): Response {
+  const response = buildRuntimeShuttingDownResponse();
+  return dedicatedServerRefused ? withDedicatedRuntimeUnavailableCode(response) : response;
+}
+
+/** The project's dedicated server cannot be used, and no other server may answer. */
+export function createDedicatedRuntimeUnavailableResponse(): Response {
+  return withDedicatedRuntimeUnavailableCode(
+    jsonErrorResponse(DEDICATED_RUNTIME_UNAVAILABLE_STATUS, {
+      error: "Dedicated Runtime Unavailable",
+      code: DEDICATED_RUNTIME_UNAVAILABLE_CODE,
+    }),
+  );
+}
+
+function withDedicatedRuntimeUnavailableCode(response: Response): Response {
+  response.headers.set(PROXY_ERROR_CODE_HEADER, DEDICATED_RUNTIME_UNAVAILABLE_CODE);
+  return response;
 }
 
 export function createClientClosedRequestResponse(): Response {

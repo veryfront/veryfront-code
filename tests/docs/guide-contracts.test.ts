@@ -64,6 +64,16 @@ async function readPublishedGuide(path: string): Promise<string> {
 }
 
 const GUIDE_CONTRACTS: Record<string, GuideContract> = {
+  "guides/api-sdk.md": {
+    references: ["./runs.md"],
+    snippets: [
+      "createProjectsApi",
+      "ApiConfig",
+      "responseTransport",
+      "project_reference",
+      "maxResponseBytes",
+    ],
+  },
   "guides/connect-runtime.md": {
     references: [
       "./agent-service-runtime.md",
@@ -75,8 +85,10 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       'import { Conversation, createConversationsApiTransport } from "veryfront/conversations";',
       '{ projectReference: projectId, title: "Runtime connection demo" }',
       'await conversation.createMessage({ parts: [{ type: "text", text: prompt }] });',
-      "registerWorker",
+      "createWorker",
       "claimRun",
+      "renewRunLease",
+      "deleteWorker",
       "ConversationRunEventEncoder",
       "const messageId = run.message_id;",
       "x-csrf-token",
@@ -127,6 +139,8 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/agents.md": {
     references: ["../api-reference/veryfront/agent.md"],
     snippets: [
+      'eagerTools: ["veryfront__get_project"]',
+      'optionalEagerTools: ["veryfront__create_file"]',
       "createAgUiHandler",
       "veryfront__load_skill_reference",
       "RunFinished",
@@ -220,8 +234,9 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "IndexedDB transactions",
       "API-backed store",
       "There is no unlocked fallback.",
-      "coordinated rollout",
-      "older rollback build",
+      "Reload or close older tabs",
+      "Older app versions cannot read",
+      "Export conversations before reverting",
       "never calls an injected store's optional `dispose`",
       "last-writer-wins",
       "durable tombstones",
@@ -399,7 +414,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "security.auth.oidc",
       "VERYFRONT_API_KEY",
       "veryfront env token",
-      "Public Environment",
+      "Anyone with the link",
       "<environment-url>/<route>",
     ],
   },
@@ -478,6 +493,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   "guides/evals.md": {
     references: ["../api-reference/veryfront/eval.md"],
     snippets: [
+      "missing USD values as `-`",
       "evalAgent",
       "datasets.inline",
       "metrics.answer.contains",
@@ -924,7 +940,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "Langfuse",
       "LangSmith",
       "Braintrust",
-      "Do not expose arbitrary raw metric writes over MCP",
+      "Record metrics in project code or a typed project tool",
     ],
   },
   "guides/runtime-dashboards.md": {
@@ -935,7 +951,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "workflow.run_id",
       "quantile_over_time(duration, .95)",
       "setActiveSpanAttributes",
-      "vf_work_item_total",
+      "work_item_total",
       "Langfuse",
     ],
     verificationHeading: "## Verify the dashboard",
@@ -1043,7 +1059,7 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "npx veryfront@latest deploy",
       "prints the environment URL",
       "open --site",
-      "Public Environment",
+      "Anyone with the link",
     ],
   },
   "guides/move-studio-changes-to-git.md": {
@@ -1131,7 +1147,14 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/tools.md": {
     references: ["../api-reference/veryfront/tool.md"],
-    snippets: ["tool", "inputSchema", "toolRegistry"],
+    snippets: [
+      "tool",
+      "inputSchema",
+      "toolRegistry",
+      'approvers: [role("admin")], summary: "Transfer {amount} EUR"',
+      'tools: ["transfer_*", "payments__*"], approvers: [role("admin")]',
+      'destructive: true, approvers: [role("admin"), role("owner")]',
+    ],
   },
   "guides/workflows.md": {
     references: ["../api-reference/veryfront/workflow.md"],
@@ -1152,6 +1175,16 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
       "useWorkflowStart",
     ],
   },
+  "guides/approvals-self-hosted.md": {
+    references: [],
+    snippets: [
+      "createWorkflowApprovalGate",
+      "requestToolApproval",
+      "resolveApprovers",
+      "PERMISSION_DENIED",
+      "not_approved",
+    ],
+  },
   "guides/workflow-retention.md": {
     references: [],
     snippets: [
@@ -1163,7 +1196,15 @@ const GUIDE_CONTRACTS: Record<string, GuideContract> = {
   },
   "guides/eval-comparison.md": {
     references: ["/code/guides/evals"],
-    snippets: ["baselineModel", "candidateModels", "comparison.json"],
+    snippets: [
+      "missing USD values as `-`",
+      "baselineModel",
+      "candidateModels",
+      "comparison.json",
+      "Use `costCredits` for credits-only gateway runs",
+      "costUsd was not measured",
+      "set thresholds in credits",
+    ],
     verificationHeading: "## Verify the comparison",
   },
   "guides/eval-reporting.md": {

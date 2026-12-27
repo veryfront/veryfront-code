@@ -1,11 +1,14 @@
+import { serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
 import type { ApiClient, ResolvedConfig } from "#cli/shared/config";
 import { createApiClient } from "#cli/shared/config";
 import {
+  computeSourceDigest,
   getProjectTarget,
   normalizeControlPlane,
   type ProjectTarget,
 } from "../deployment-provenance.ts";
 import { DEPLOYMENT_ERROR } from "veryfront/errors";
+import { computeSourceSnapshotHeaderValue, VeryfrontApiClient } from "veryfront/internal/platform";
 import { lookupSignedInAccountWith, type SignedInAccount } from "../signed-in-account.ts";
 
 export interface DeployProjectRecord {
@@ -95,6 +98,33 @@ export interface DeployControlPlane {
    * effort: it only adds context to messages and project links.
    */
   getSignedInAccount?(): Promise<SignedInAccount | null>;
+  /**
+   * `branch` as the API lists it now. `snapshot` is the
+   * `x-veryfront-source-snapshot` value Preview serves once it renders that
+   * list, from the renderer's own fingerprint function; `undefined` when the
+   * list has no fingerprint. `sourceDigest` covers the same list.
+   * `serverOwnedOmittedSourceDigest` covers it again without the server-owned
+   * dependency lockfile, and is absent when the list holds none.
+   */
+  getBranchSourceSnapshot?(
+    project: DeployProjectRecord,
+    branch: string,
+    signal?: AbortSignal,
+  ): Promise<BranchSourceSnapshot>;
+}
+
+export interface BranchSourceSnapshot {
+  snapshot: string | undefined;
+  sourceDigest: string;
+  /**
+   * The same digest over the branch's own files alone.
+   *
+   * A push that uploaded no dependency lockfile leaves a receipt whose digest
+   * names this value once the API writes one, so the comparison accepts it
+   * beside {@link sourceDigest}. Omitting the file rather than trusting the
+   * branch wholesale is what keeps a foreign edit a mismatch.
+   */
+  serverOwnedOmittedSourceDigest?: string;
 }
 
 export interface EnvironmentAccessTarget {
@@ -268,15 +298,48 @@ export function createHttpDeployControlPlane(
       return lookupSignedInAccountWith(client, config.apiToken);
     },
 
+    async getBranchSourceSnapshot(project, branch, signal) {
+      // The renderer lists a branch through this client; reading it the same
+      // way keeps the expected value computed from the very records it hashes.
+      const sourceClient = new VeryfrontApiClient({
+        apiBaseUrl: config.apiUrl,
+        ...(config.apiToken ? { apiToken: config.apiToken } : {}),
+        projectSlug: project.slug,
+        projectId: project.id,
+      });
+      await sourceClient.initialize();
+      signal?.throwIfAborted();
+      const files = await sourceClient.listAllFiles(
+        signal ? { signal } : {},
+        { type: "branch", name: branch },
+      );
+      const sourceFiles = files.map((file) => ({
+        path: file.path,
+        content: getReleaseFileContent(file),
+      }));
+      // The snapshot stays the fingerprint of the list Preview renders, server
+      // writes included; only the receipt comparison sets those files aside.
+      return {
+        snapshot: await computeSourceSnapshotHeaderValue(files),
+        sourceDigest: await computeSourceDigest(sourceFiles),
+        serverOwnedOmittedSourceDigest: await serverOwnedOmittedSourceDigest(
+          sourceFiles,
+          computeSourceDigest,
+        ),
+      };
+    },
+
     async getProject(reference) {
       return normalizeProject(await getProjectTarget(client, reference));
     },
 
     async getEnvironment(reference, name) {
       let cursor: string | undefined;
+      let match: WireEnvironment | undefined;
+      let count = 0;
 
       do {
-        const params: Record<string, string> = { limit: "100" };
+        const params: Record<string, string> = { limit: "100", name };
         if (cursor) params.cursor = cursor;
 
         const response = await client.get<ListEnvironmentsResponse>(
@@ -284,13 +347,23 @@ export function createHttpDeployControlPlane(
           params,
         );
 
-        const found = response.data.find((environment) => environment.name === name);
-        if (found) return normalizeEnvironment(found);
+        // Older APIs can ignore the filter. Check every page before choosing a target.
+        for (const environment of response.data) {
+          if (environment.name !== name) continue;
+          match = environment;
+          count++;
+        }
 
         cursor = response.page_info?.next;
       } while (cursor);
 
-      return null;
+      if (count > 1) {
+        const quotedName = JSON.stringify(name);
+        throw new Error(
+          `Found ${count} environments named ${quotedName}. Choose a unique environment name.`,
+        );
+      }
+      return match ? normalizeEnvironment(match) : null;
     },
 
     async createRelease(reference, input) {

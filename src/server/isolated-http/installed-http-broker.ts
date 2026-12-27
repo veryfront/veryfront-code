@@ -3,7 +3,6 @@ import {
   type InstalledConfigurationReferences,
 } from "./installed-configuration-registry.ts";
 import type { RuntimeConfigurationReference } from "#veryfront/agent/runtime/runtime-configuration-reference.ts";
-import { EXECUTOR_MAX_TIMEOUT_MS } from "#veryfront/agent/executor/protocol.ts";
 import type { HostedExecutorSessionOptions } from "#veryfront/agent/hosted/executor-session.ts";
 import { getHostedExecutorImageSchema } from "#veryfront/agent/hosted/executor-session-schema.ts";
 import {
@@ -17,6 +16,7 @@ import {
   snapshotExecutorHttpApplicationConfiguration,
 } from "./application-configuration.ts";
 import { createHostedHttpBroker, type HostedHttpBrokerOptions } from "./hosted-http-broker.ts";
+import { buildAuthorizedHttpInput, isHttpSourceToken } from "./authorized-http-input.ts";
 import type {
   HostedHttpIngressOptions,
   HostedHttpRequestAuthority,
@@ -124,6 +124,17 @@ export function createInstalledHttpBroker(options: InstalledHttpBrokerOptions) {
     if (!captured && registry.has(key)) throw new TypeError("Duplicate installed HTTP identity");
     registry.set(key, { image: parsedImage.data, configuration });
   }
+  // The registry returns the same frozen configuration for one reference, so each
+  // configuration's identity key is derived once, not on every request.
+  const capturedKeys = new WeakMap<object, string>();
+  const capturedKey = (configuration: ExecutorHttpApplicationConfiguration) => {
+    let key = capturedKeys.get(configuration);
+    if (key === undefined) {
+      key = identityKey(configuration).key;
+      capturedKeys.set(configuration, key);
+    }
+    return key;
+  };
   const authorizationOwner = options.authorize;
   const authorize = options.authorize.bind(options);
   const allocator = options.allocator;
@@ -165,7 +176,7 @@ export function createInstalledHttpBroker(options: InstalledHttpBrokerOptions) {
     let selected = registry.get(key);
     if (!selected) throw new Error("Installed HTTP source is unavailable");
     const sourceToken = authority.sourceToken;
-    if (typeof sourceToken !== "string" || !/^[\x21-\x7e]{1,8192}$/.test(sourceToken)) {
+    if (!isHttpSourceToken(sourceToken)) {
       throw new TypeError("Invalid installed HTTP source authority");
     }
     const lifetime = AbortSignal.any([signal, owner.signal]);
@@ -175,50 +186,28 @@ export function createInstalledHttpBroker(options: InstalledHttpBrokerOptions) {
     const reference = await authorize(Object.freeze({ ...binding, sourceToken }), lifetime);
     if (captured) {
       selected = captured.select(reference);
-      if (identityKey(selected.configuration).key !== key) {
+      if (capturedKey(selected.configuration) !== key) {
         throw new Error("Captured HTTP configuration scope mismatch");
       }
     } else if (reference !== undefined) {
       throw new TypeError("Captured configuration requires an explicit installed capability");
     }
     lifetime.throwIfAborted();
-    // The configured lifetime runs from the end of authorization. The allocation as a
-    // whole, authorization included, stays within the executor session bound.
-    const now = Date.now();
-    const hardDeadlineAt = Math.min(now + requestLifetimeMs, requestedAt + EXECUTOR_MAX_TIMEOUT_MS);
-    const configuration = selected.configuration;
-    const source = { type: "release" as const, releaseId: binding.releaseId };
-    const projectOwner = { scopeKind: "project" as const, projectId: binding.projectId };
-    return {
+    return buildAuthorizedHttpInput({
+      binding,
+      image: selected.image,
+      configuration: selected.configuration,
       session: {
-        request: {
-          allocationId: crypto.randomUUID(),
-          invocationId: crypto.randomUUID(),
-          owner: projectOwner,
-          source,
-          executionProfile: "http",
-          requestedAt,
-          prepareDeadlineAt: Math.min(now + Math.min(30_000, requestLifetimeMs), hardDeadlineAt),
-          hardDeadlineAt,
-        },
         expectedBrokerInstanceId,
-        expectedImage: selected.image,
         allocator,
         connectTransport,
         ...(observeAttachment === undefined ? {} : { observeAttachment }),
         ownerSignal: owner.signal,
       },
-      installation: {
-        version: 1,
-        mode: "http",
-        owner: projectOwner,
-        source,
-        root: "project",
-        environmentId: binding.environmentId,
-        configurationId: configuration.configurationId,
-      },
-      configuration,
-    };
+      requestedAt,
+      prepareMs: Math.min(30_000, requestLifetimeMs),
+      lifetimeMs: requestLifetimeMs,
+    });
   }
   return {
     hostedHttp,

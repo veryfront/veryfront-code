@@ -2,7 +2,7 @@ import "#veryfront/schemas/_test-setup.ts";
 
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { join } from "veryfront/platform/path";
+import { join } from "veryfront/internal/platform/path";
 import {
   readSyncTarget,
   SYNC_STATE_RELATIVE_PATH,
@@ -109,6 +109,35 @@ describe("sync state", () => {
       );
       assertEquals((error as Error & { slug?: string }).slug, "sync-state-invalid");
       assertEquals((error as Error & { exitCode?: number }).exitCode, undefined);
+    });
+  });
+
+  it("keeps a valid local digest and fails closed on a malformed one", async () => {
+    await withTempProject(async (projectDir) => {
+      const scope = {
+        controlPlane: "https://api.veryfront.com/control-plane",
+        projectId: "project-1",
+        branch: "main",
+      };
+      const withLocal = target("main");
+      withLocal.files["app.ts"] = { digest: DIGEST_A, localDigest: DIGEST_B };
+      await writeSyncTarget(projectDir, withLocal);
+      assertEquals(
+        (await readSyncTarget(projectDir, scope))?.files["app.ts"]?.localDigest,
+        DIGEST_B,
+      );
+
+      const malformed = target("main");
+      malformed.files["app.ts"] = { digest: DIGEST_A, localDigest: "sha256:not-a-digest" };
+      await Deno.writeTextFile(
+        join(projectDir, SYNC_STATE_RELATIVE_PATH),
+        JSON.stringify({ version: 1, targets: [malformed] }),
+      );
+      await assertRejects(
+        () => readSyncTarget(projectDir, scope),
+        Error,
+        `Veryfront could not read ${SYNC_STATE_RELATIVE_PATH}`,
+      );
     });
   });
 

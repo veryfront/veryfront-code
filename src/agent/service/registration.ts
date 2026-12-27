@@ -46,14 +46,23 @@ export type ResolvedAgentServiceRegistrationInput = {
   scopeKind: "global" | "project";
   projectId?: string;
   agentId?: string;
+  /** Model from the loaded built-in Veryfront Agent definition, for discovery. */
+  agentModel?: string;
   baseUrl: string;
   invokeUrl: string;
   version?: string;
   runtime?: string;
   region?: string;
   heartbeatIntervalMs: number;
+  /**
+   * The service key belongs to this instance alone, because it was derived from
+   * the instance's own identity. Only then may a stopping instance remove the
+   * registration: a configured key, or one derived without an instance
+   * identity, can be shared with an instance that is still running.
+   */
+  instanceScopedKey?: boolean;
 };
-/** Public API contract for agent push runtime service rest. */
+/** Agent push runtime service as the Veryfront API answers it. */
 export type AgentPushRuntimeServiceRest = {
   id: string;
   service_name: string;
@@ -74,7 +83,7 @@ export type AgentPushRuntimeServiceRest = {
   created_at: string;
   updated_at: string;
 };
-/** Request payload for register agent push runtime service. */
+/** Request body of `createAgentPushRuntimeService`, which registers an agent push runtime service. */
 export type RegisterAgentPushRuntimeServiceRequest = {
   service_name: string;
   service_key: string;
@@ -90,6 +99,8 @@ export type RegisterAgentPushRuntimeServiceRequest = {
   runtime?: string;
   region?: string;
   capabilities?: AgentServiceRegistrationCapabilities;
+  /** The global Veryfront Agent advertises only its configured model ID. */
+  metadata?: { agent_model: string };
 };
 
 /**
@@ -118,14 +129,27 @@ export const AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY = "delegated_user
 export const AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY = "delegated_user_dpop";
 
 /**
+ * Registration capability a runtime advertises when a delegated tool told
+ * `approval-required` with `wait: "park"` names the call and the approval in a
+ * `delegated_approval_park` run event, stops when the control plane parks the
+ * run (cancel reason `delegated_approval_park`), and resumes from the tool
+ * result the control plane delivers once the card settles. The control plane
+ * gives an unattended run an approval-tier capability only for a runtime that
+ * advertises it.
+ */
+export const AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY = "delegated_user_approval_park";
+
+/**
  * Capabilities a runtime advertises to the control plane at registration.
- * `delegated_user_approvals` and `delegated_user_dpop` are optional so a
- * token-only registration stays valid; this runtime advertises all three.
+ * `delegated_user_approvals`, `delegated_user_dpop` and
+ * `delegated_user_approval_park` are optional so a token-only registration
+ * stays valid; this runtime advertises all four.
  */
 export type AgentServiceRegistrationCapabilities = {
   [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true;
   [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]?: true;
   [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]?: true;
+  [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]?: true;
 };
 
 const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistrationCapabilities> =
@@ -133,6 +157,7 @@ const AGENT_SERVICE_REGISTRATION_CAPABILITIES: Required<AgentServiceRegistration
     [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: true as const,
     [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: true as const,
+    [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]: true as const,
   });
 
 function agentServiceRegistrationMode(
@@ -182,12 +207,14 @@ export const resolvedAgentServiceRegistrationInputSchema = lazySchema(
       scopeKind: v.enum(["global", "project"] as const),
       projectId: v.string().min(1).optional(),
       agentId: v.string().min(1).max(128).optional(),
+      agentModel: v.string().min(1).max(256).optional(),
       baseUrl: v.string().url(),
       invokeUrl: v.string().url(),
       version: v.string().min(1).max(128).optional(),
       runtime: v.string().min(1).max(128).optional(),
       region: v.string().min(1).max(128).optional(),
       heartbeatIntervalMs: v.number().positive(),
+      instanceScopedKey: v.boolean().optional(),
     })
   ),
 );
@@ -239,10 +266,12 @@ const registerAgentPushRuntimeServiceRequestSchema = lazySchema(
       version: v.string().optional(),
       runtime: v.string().optional(),
       region: v.string().optional(),
+      metadata: v.object({ agent_model: v.string().min(1).max(256) }).optional(),
       capabilities: v.object({
         [AGENT_SERVICE_DELEGATED_USER_TOKEN_CAPABILITY]: v.literal(true),
         [AGENT_SERVICE_DELEGATED_USER_APPROVALS_CAPABILITY]: v.literal(true).optional(),
         [AGENT_SERVICE_DELEGATED_USER_DPOP_CAPABILITY]: v.literal(true).optional(),
+        [AGENT_SERVICE_DELEGATED_USER_APPROVAL_PARK_CAPABILITY]: v.literal(true).optional(),
       }).optional(),
     })
   ),
@@ -264,12 +293,19 @@ export type ResolveAgentServiceRegistrationInputOptions = {
   runtime?: string;
 };
 
-/** Public API contract for agent service registration lifecycle. */
+/** Lifecycle of the agent push runtime service that agent service registration creates. */
 export type AgentServiceRegistrationLifecycle = {
   serviceId: string;
   service: AgentPushRuntimeServiceRest;
   heartbeat: () => Promise<void>;
   stop: () => void;
+  /**
+   * Stops like {@link AgentServiceRegistrationLifecycle.stop}, then removes the
+   * registration so the control plane stops counting this service at once. Best
+   * effort and bounded: it never rejects, and a control plane without the
+   * deregistration route lets the registration age out as before.
+   */
+  deregister: () => Promise<void>;
 };
 
 /** Options accepted by create agent service registration lifecycle. */
@@ -303,6 +339,16 @@ function getHeartbeatEndpoint(apiUrl: string, serviceId: string): string {
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
+
+function getDeregistrationEndpoint(apiUrl: string, serviceId: string): string {
+  return new URL(`/agent-runtimes/push-services/${serviceId}`, apiUrl).toString();
+}
+
+/**
+ * Time allowed for the one deregistration attempt. Shutdown waits on it, so it
+ * stays well inside a pod's termination grace period.
+ */
+const DEREGISTRATION_TIMEOUT_MS = 3_000;
 
 /** Total heartbeat attempts for one tick, including the first. */
 const HEARTBEAT_MAX_ATTEMPTS = 3;
@@ -458,6 +504,8 @@ export async function resolveAgentServiceRegistrationInput(
     runtime: options.runtime,
     region: config.VERYFRONT_AGENT_SERVICE_REGION,
     heartbeatIntervalMs: config.VERYFRONT_AGENT_SERVICE_HEARTBEAT_INTERVAL_MS,
+    instanceScopedKey: config.VERYFRONT_AGENT_SERVICE_KEY === undefined &&
+      podIdentity !== undefined,
   });
 }
 
@@ -520,6 +568,10 @@ function buildRegistrationRequest(
     runtime: input.runtime,
     region: input.region,
     capabilities: AGENT_SERVICE_REGISTRATION_CAPABILITIES,
+    ...(input.scopeKind === "global" && input.serviceName === "veryfront-agent" &&
+        input.agentId === "veryfront" && input.agentModel
+      ? { metadata: { agent_model: input.agentModel } }
+      : {}),
   });
 }
 
@@ -585,6 +637,37 @@ async function sendHeartbeatRequest(
   // mapping, so a failed body read is still retried, while a non-ok status
   // keeps its httpStatus and a schema mismatch stays permanent.
   return await readAgentPushRuntimeServiceResponse(response);
+}
+
+/**
+ * Remove the registration through the Veryfront API operation
+ * `deleteAgentPushRuntimeService` (`DELETE /agent-runtimes/push-services/{service_id}`).
+ * A 404 counts as removed: the control plane no longer holds the registration.
+ */
+async function deregisterAgentPushRuntimeService(
+  input: Pick<HeartbeatRequest, "apiUrl" | "authToken" | "serviceId">,
+  fetchImpl: typeof globalThis.fetch,
+  abortSignal?: AbortSignal,
+): Promise<void> {
+  const headers = createHeaders(input.authToken);
+  headers.delete("Content-Type");
+  let response: Response;
+  try {
+    response = await fetchImpl(getDeregistrationEndpoint(input.apiUrl, input.serviceId), {
+      method: "DELETE",
+      headers,
+      signal: abortSignal,
+    });
+  } catch (cause) {
+    if (isVeryfrontError(cause)) throw cause;
+    throw NETWORK_ERROR.create({ detail: getErrorMessage(cause), cause });
+  }
+  await response.body?.cancel().catch(() => {});
+  if (response.ok || response.status === 404) return;
+  throw NETWORK_ERROR.create({
+    detail: `Agent runtime deregistration request failed with HTTP ${response.status}`,
+    context: { httpStatus: response.status },
+  });
 }
 
 /** Upstream response status recorded on a heartbeat failure, if it got one. */
@@ -820,15 +903,49 @@ export async function createAgentServiceRegistrationLifecycle(
     });
   }, input.heartbeatIntervalMs);
 
+  const stop = () => {
+    stopped = true;
+    clearInterval(interval);
+    teardown.abort();
+  };
+
+  const removeRegistration = async () => {
+    stop();
+    // An aborted tick settles first, so it cannot register again behind the removal.
+    await heartbeatInFlight?.catch(() => {});
+    const serviceId = service.id;
+    try {
+      await retryWithBackoff(
+        (signal) =>
+          deregisterAgentPushRuntimeService(
+            { apiUrl: input.apiUrl, authToken: input.authToken, serviceId },
+            fetchImpl,
+            signal,
+          ),
+        { maxAttempts: 1, timeoutMs: DEREGISTRATION_TIMEOUT_MS },
+      );
+      options.logger?.info?.("Agent service deregistered from control plane", { serviceId });
+    } catch (error) {
+      // Shutdown goes on: the control plane ages the registration out by itself.
+      options.logger?.warn?.("Agent service deregistration failed", {
+        serviceId,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  let deregistration: Promise<void> | undefined;
+  const deregister = () => {
+    deregistration ??= removeRegistration();
+    return deregistration;
+  };
+
   const lifecycle: AgentServiceRegistrationLifecycle = {
     serviceId: service.id,
     service,
     heartbeat,
-    stop: () => {
-      stopped = true;
-      clearInterval(interval);
-      teardown.abort();
-    },
+    stop,
+    deregister,
   };
 
   options.logger?.info?.("Agent service registered with control plane", {

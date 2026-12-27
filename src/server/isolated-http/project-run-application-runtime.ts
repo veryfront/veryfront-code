@@ -1,3 +1,8 @@
+import { copyPrivateMap } from "#veryfront/security/private-map.ts";
+import type {
+  createExecutorRunEventTransport,
+  RunStopTransport,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import {
   type ExecutorProjectRunCredentials,
   snapshotExecutorProjectRunCredentials,
@@ -32,6 +37,8 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   installation: ExecutorProjectRunInstall;
   configuration: CapturedProjectConfiguration;
   credentials: ExecutorProjectRunCredentials;
+  hostStop?: RunStopTransport;
+  hostEvents?: ReturnType<typeof createExecutorRunEventTransport>;
   projectDir: string;
   signal: AbortSignal;
 }): Promise<InstalledExecutorRuntime> {
@@ -44,6 +51,25 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
     input.runtimeConfiguration,
   );
   const credentials = snapshotExecutorProjectRunCredentials(options.credentials);
+  const hostStop = options.hostStop;
+  const hostEvents = options.hostEvents;
+  if (
+    input.hostEvents === true
+      ? typeof hostEvents?.append !== "function" || hostEvents.bodyOperation?.mode !== "stream" ||
+        typeof hostEvents.bodyOperation.handle !== "function"
+      : hostEvents !== undefined
+  ) {
+    throw new TypeError("Run event transport does not match installation");
+  }
+  if (
+    (input.hostStopExpiresAt !== undefined) !== (hostStop !== undefined) ||
+    hostStop?.expiresAt !== (input.hostStopExpiresAt ?? undefined)
+  ) {
+    throw new TypeError("Run stop transport does not match installation");
+  }
+  if (hostStop && credentials.stopToken !== undefined) {
+    throw new TypeError("Ambiguous run stop capability");
+  }
   const headers = new Headers({
     "content-type": "application/json",
     "x-veryfront-control-plane-jws": credentials.signature,
@@ -58,6 +84,8 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   const signal = options.signal;
   const application = await createInstalledProjectApplicationRuntime({
     installation: input,
+    hostStop,
+    hostAppend: hostEvents?.append,
     configuration,
     signal,
     projectDir: options.projectDir,
@@ -139,5 +167,7 @@ export async function createExecutorProjectRunApplicationRuntime(options: {
   }
   signal.addEventListener("abort", abort, { once: true });
   if (signal.aborted) abort();
-  return { operations: runtime.operations, close, settled: retired.promise };
+  const operations = copyPrivateMap(runtime.operations);
+  if (hostEvents) operations.set("project.run.event-body", hostEvents.bodyOperation);
+  return { operations, close, settled: retired.promise };
 }

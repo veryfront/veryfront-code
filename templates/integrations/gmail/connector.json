@@ -18,6 +18,9 @@
         "name": "Gmail API",
         "enableUrl": "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
       }
+    ],
+    "optionalScopes": [
+      "https://www.googleapis.com/auth/gmail.settings.basic"
     ]
   },
   "envVars": [
@@ -71,7 +74,8 @@
     "notes": [
       "The connection requests gmail.modify for reading, drafts, sending, labels, and reversible Trash. Permanent message and thread deletion is not exposed.",
       "Every list, get and search tool is read-only. Tools that send, draft, label, archive, trash or delete mail are marked as writes and need write authority.",
-      "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only."
+      "Each Gmail connection belongs to the Google account that approved consent; the tools act on that mailbox only.",
+      "List Filters and Get Filter use gmail.modify. Create Filter and Delete Filter require gmail.settings.basic. Reconnect with this scope before changing filters."
     ],
     "documentation": "https://developers.google.com/workspace/gmail/api/guides"
   },
@@ -100,6 +104,11 @@
             "type": "string[]",
             "in": "query",
             "description": "Only return messages with these label IDs (e.g. INBOX, UNREAD)"
+          },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include messages from Spam and Trash. Defaults to false."
           },
           "pageToken": {
             "type": "string",
@@ -208,6 +217,11 @@
             "in": "query",
             "description": "Maximum number of message summaries to return (1-50)",
             "default": 10
+          },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include messages from Spam and Trash. Defaults to false."
           },
           "pageToken": {
             "type": "string",
@@ -576,6 +590,11 @@
             "in": "query",
             "description": "Only return threads with these label IDs"
           },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include threads from Spam and Trash. Defaults to false."
+          },
           "pageToken": {
             "type": "string",
             "in": "query",
@@ -635,6 +654,11 @@
             "in": "query",
             "description": "Format: full, metadata, minimal",
             "default": "full"
+          },
+          "metadataHeaders": {
+            "type": "string[]",
+            "in": "query",
+            "description": "Headers to include when format is metadata, e.g. From, To, Subject, Date"
           }
         }
       }
@@ -739,6 +763,11 @@
             "type": "string",
             "in": "query",
             "description": "Gmail search query"
+          },
+          "includeSpamTrash": {
+            "type": "boolean",
+            "in": "query",
+            "description": "Include drafts from Spam and Trash. Defaults to false."
           },
           "pageToken": {
             "type": "string",
@@ -967,6 +996,204 @@
             ]
           }
         }}
+    },
+    {
+      "id": "gmail__list_filters",
+      "name": "List Filters",
+      "description": "List filters",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["filter", "data"],
+            "collectionName": "filters",
+            "itemFields": [{ "name": "id" }],
+            "omitted": "filter criteria and actions"
+          }
+        }
+      }
+    },
+    {
+      "id": "gmail__get_filter",
+      "name": "Get Filter",
+      "description": "Get filter",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "gmail__create_filter",
+      "name": "Create Filter",
+      "description": "Create filter",
+      "kind": "write",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "POST",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters",
+        "body": {
+          "criteria": {
+            "type": "object",
+            "description": "Match incoming mail by sender, recipient, subject, Gmail search query, attachments or size in bytes",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "from": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "to": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "subject": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "query": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "negatedQuery": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "hasAttachment": {
+                  "type": "boolean"
+                },
+                "excludeChats": {
+                  "type": "boolean"
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "sizeComparison": {
+                  "type": "string",
+                  "enum": [
+                    "larger",
+                    "smaller"
+                  ]
+                }
+              }
+            }
+          },
+          "action": {
+            "type": "object",
+            "description": "Add or remove label IDs on matching mail. Remove INBOX to archive.",
+            "required": true,
+            "inputSchema": {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "addLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "removeLabelIds": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "gmail__delete_filter",
+      "name": "Delete Filter",
+      "description": "Delete filter",
+      "kind": "write",
+      "requiresWrite": true,
+      "endpoint": {
+        "method": "DELETE",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/filters/{filterId}",
+        "params": {
+          "filterId": {
+            "type": "string",
+            "in": "path",
+            "description": "Filter ID from List Filters",
+            "required": true,
+            "pattern": "^[A-Za-z0-9_-]+$"
+          }
+        }
+      }
+    },
+    {
+      "id": "gmail__get_auto_forwarding",
+      "name": "Get Auto Forwarding",
+      "description": "Get auto-forwarding settings",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/autoForwarding"
+      }
+    },
+    {
+      "id": "gmail__list_forwarding_addresses",
+      "name": "List Forwarding Addresses",
+      "description": "List forwarding addresses",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses",
+        "response": {
+          "historicalSummary": {
+            "collectionKeys": ["forwardingAddresses"],
+            "collectionName": "forwarding addresses",
+            "itemFields": [{ "name": "verificationStatus" }],
+            "omitted": "forwarding email addresses"
+          }
+        }
+      }
+    },
+    {
+      "id": "gmail__get_forwarding_address",
+      "name": "Get Forwarding Address",
+      "description": "Get forwarding address",
+      "kind": "read",
+      "requiresWrite": false,
+      "endpoint": {
+        "method": "GET",
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/settings/forwardingAddresses/{forwardingEmail}",
+        "params": {
+          "forwardingEmail": {
+            "type": "string",
+            "in": "path",
+            "description": "Forwarding email address from List Forwarding Addresses",
+            "required": true
+          }
+        }
+      }
     }
   ],
   "prompts": [

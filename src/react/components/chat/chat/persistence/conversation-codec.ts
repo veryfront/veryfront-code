@@ -705,6 +705,8 @@ function validatePart(value: JsonValue, path: string): void {
       requireString(value, "title", path);
       optionalString(value, "mediaType", path);
       optionalString(value, "filename", path);
+      optionalSafeCount(value, "page", path);
+      optionalString(value, "passage", path);
       return;
     case "tool-result":
       requireString(value, "toolCallId", path, {

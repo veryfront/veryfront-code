@@ -12,6 +12,7 @@ import {
   getExecutorAgentFailureCodeSchema,
 } from "../hosted/executor-agent-schema.ts";
 import { getToolResultSequenceSchema } from "#veryfront/runtime/tool-result-sequence.ts";
+import { normalizeToolDisplay } from "#veryfront/tool/display.ts";
 
 const getUsageSchema = defineSchema((v) => {
   const count = v.number().nonnegative().optional();
@@ -122,6 +123,10 @@ export const getExecutorDataEventSchema = defineSchema((v) => {
       type: v.literal("tool-input-start"),
       toolCallId: id,
       toolName: id,
+      // Declared state labels are public display data. The reader has to accept
+      // the field before an emitter on the other side of the bridge can send it,
+      // and a malformed label is dropped rather than failing the run.
+      display: v.unknown().optional().transform(normalizeToolDisplay),
       privateToolCallOccurrenceId: v.string().uuid().optional(),
       privateObservedToolResult: v.literal(true).optional(),
       ...flags,
@@ -202,6 +207,8 @@ export const getExecutorDataEventSchema = defineSchema((v) => {
       title: v.string(),
       mediaType: v.string(),
       filename: v.string().optional(),
+      page: v.number().int().min(1).optional(),
+      passage: v.string().max(2_000).optional(),
     }).strict(),
     v.object({
       type: v.literal("file"),

@@ -4,6 +4,12 @@ export const DEFAULT_WORKFLOW_RUN_LIST_LIMIT = 100;
 /** Maximum workflow-run page size accepted by built-in backends and schemas. */
 export const MAX_WORKFLOW_RUN_LIST_LIMIT = 1_000;
 
+/**
+ * Default time without run activity after which workers treat a running run as stalled
+ * and may claim it.
+ */
+export const DEFAULT_WORKFLOW_STALLED_THRESHOLD_MS = 60_000;
+
 /** Maximum durable child-run dependencies one workflow pause may report. */
 export const MAX_WORKFLOW_CHILD_RUN_DEPENDENCIES = 1_000;
 
@@ -42,6 +48,16 @@ export const MAX_WORKFLOW_DEFINITION_STATIC_BYTES = 16 * 1024 * 1024;
  * backends evict the oldest entries by append order once this bound is reached.
  */
 export const MAX_WORKFLOW_CHECKPOINT_HISTORY_ENTRIES = 1_000;
+
+/**
+ * Maximum serialized bytes of one run's checkpoint list in the Redis store.
+ * Every checkpoint carries the whole context, so a long run reached 19.5 MiB
+ * under the entry bound alone, and a few such runs can fill a noeviction
+ * Valkey. Resume reads only the newest entry, so the append drops the oldest
+ * entries past this bound and always keeps the newest, even when it alone is
+ * larger.
+ */
+export const MAX_WORKFLOW_CHECKPOINT_HISTORY_BYTES = 1024 * 1024;
 
 /**
  * Maximum per-run approval records retained. The per-run approval list is

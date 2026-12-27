@@ -12,7 +12,7 @@
 
 /// <reference lib="deno.worker" />
 
-import type { DocumentExtractionProgressEvent } from "veryfront/extensions/compat";
+import type { DocumentExtractionProgressEvent } from "veryfront/internal/extensions/compat";
 import { extractNativeDocument } from "./native-extraction.ts";
 
 interface ExtractRequest {

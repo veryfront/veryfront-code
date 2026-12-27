@@ -34,6 +34,14 @@ function TestRenderer({
 }
 
 describe("Markdown", () => {
+  it("shows plain source in the page's font, not the browser's monospace", () => {
+    const html = renderToString(<Markdown>Bildad offers the 777th lay.</Markdown>);
+    const pre = html.match(/<pre[^>]*>/)?.[0] ?? "";
+    const code = html.match(/<code[^>]*>/)?.[0] ?? "";
+    assertStringIncludes(pre, "font-[inherit]");
+    assertStringIncludes(code, "font-[inherit]");
+  });
+
   it("renders escaped source explicitly when no rich renderer is installed", () => {
     const source = '# Heading\n\n<script>alert("raw")</script>\n\n[unsafe](javascript:run())';
     const html = renderToString(<Markdown>{source}</Markdown>);

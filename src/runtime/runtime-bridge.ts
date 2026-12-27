@@ -77,6 +77,7 @@ import { getRuntimeObservationWriterBinding } from "./runtime-observation-carrie
 import type { AgentRunModelCallCaptureReceipt } from "./model-call-capture-receipt.ts";
 import {
   buildModelCallContextRequest,
+  readModelCallToolChoice,
   resolveModelCallProvider,
   snapshotModelCallAssistantProviderMetadata,
   snapshotModelCallContextMessages,
@@ -871,9 +872,16 @@ function assertExactModelCallCaptureControlsSupported(
   directOptions: DirectModelOptions,
 ): void {
   const unsupportedControls: string[] = [];
+  // The capture records "none" or a tool choice that names one tool, and no
+  // other kind.
+  if (
+    directOptions.toolChoice !== undefined &&
+    readModelCallToolChoice(directOptions.toolChoice) === undefined
+  ) {
+    pushPrivateArray(unsupportedControls, "toolChoice");
+  }
   forEachPrivateArray(
     [
-      "toolChoice",
       "headers",
       "includeRawChunks",
     ] as const,

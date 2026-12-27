@@ -1,0 +1,71 @@
+{
+  "repository": "veryfront/veryfront-api",
+  "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
+  "path": "src/api/contracts/generated/openapi.sdk.json",
+  "sha256": "b9d9d6789447051bc970b2f02a28224b11569b427f5d8b9abd3fc5e84f38c7b2",
+  "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
+  "toolTargets": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 9612,
+    "commit": "44482b8ba875395ef5234c92c14124bb500530ef",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "175c5e80ab9cec5a0969d2a8652a9281fdc747f8bba681c1e6b5d326cc4c1541",
+    "change": "Apply only the tool target enums for run creation and reads to the pinned base."
+  },
+  "agentRunRequester": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 9902,
+    "commit": "1354266f3416e143fe2e6abb668275dd1f530184",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "0611fc5a4073977ff454393b2884746fab2937e1085f945a09cba017628110c6",
+    "change": "Apply only the nullable requested_by_user_id field on ExactAgentRunSummary."
+  },
+  "conversationResponses": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10062,
+    "commit": "62794bdbb58893abe1fd554fa28bb7b55aaf982f",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "a4124f969862e7fad41885ed37eb985aeaff9f19ba6e63dbd6851664a273c6e5",
+    "change": "Remove type and responding_agent_id only from conversation list, create, get and update response records."
+  },
+  "agentWorkerOutcomes": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10077,
+    "commit": "27589fefd630f7c15b549caa1b643333ab4c0cef",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "c206a3d3bc219bbdd7b5d1b8195f3a017d549497278a0cb460f4f44843664330",
+    "change": "Apply only the typed outcome fields on numeric worker claim and lease renewal responses."
+  },
+  "agentWorkerRunTimestamps": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10233,
+    "commit": "077a024646840d9fc76d33a59646493696b96178",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "c00a5fd3c163e2594ae54acb66d8fa4a8fa9da86c47c95a10a79f7c0a7256ec4",
+    "change": "Apply only created_at, claimed_at, last_heartbeat_at and finished_at on numeric and exact worker claim and lease renewal runs."
+  },
+  "environmentName": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10079,
+    "commit": "465a99dab635104a92bb74ed55912b1fac1aaf5a",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "6ba899d6bbf42f1cbe442bd8969dfd1b20b99f4c479b1ab6d7cd2ca043af30fd",
+    "change": "Apply only the optional exact name query parameter on listEnvironments."
+  },
+  "sourceScheduleMaterialization": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10439,
+    "commit": "2bafb45a7df56613aa97681e51425d41ac89e54b",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "8568d04df70c9a90e04b39afe2aa0562daa99d2652b61ea8edd98c0ead7036ef",
+    "change": "Apply only source schedule cron, optional nullable materialized_schedule_id, optional health.max_staleness_seconds and the createSchedule 200 reuse response; retain the pinned stored schedule body."
+  },
+  "apiKeySelfAndIdempotency": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10105,
+    "commit": "1214f68db7cbcde8502c35baace70b0c18118650",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
+    "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
+  }
+}

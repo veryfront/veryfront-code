@@ -9,7 +9,7 @@ import {
   ProviderRateLimitError,
   ProviderRequestError,
   ProviderStreamProtocolError,
-} from "veryfront/provider/shared";
+} from "veryfront/internal/provider/shared";
 import { MAX_OPENAI_STREAM_TOOL_CALLS, streamOpenAICompatibleParts } from "./openai-chat-stream.ts";
 import {
   MAX_OPENAI_STREAM_TOOL_ARGUMENT_BYTES,

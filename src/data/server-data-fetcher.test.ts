@@ -12,6 +12,7 @@ import { DATA_FETCH_TIMEOUT_MS } from "#veryfront/config/defaults.ts";
 import { TimeoutError } from "#veryfront/rendering/utils/stream-utils.ts";
 import { FakeTime } from "#std/testing/time";
 import type { ApplicationIdentity } from "#veryfront/security/application-auth/types.ts";
+import { currentRagStoreProjectDir } from "#veryfront/embedding/host-rag-store.ts";
 
 describe("ServerDataFetcher", () => {
   function createContext(overrides: Partial<DataContext> = {}): DataContext {
@@ -46,7 +47,58 @@ describe("ServerDataFetcher", () => {
     });
   });
 
+  for (const cause of ["abort", "deadline"]) {
+    it(`stops getServerData on ${cause} even if the handler ignores cancellation`, async () => {
+      using time = new FakeTime();
+      const owner = new AbortController();
+      const reason = new Error("render cancelled");
+      const started = Promise.withResolvers<AbortSignal | undefined>();
+      const context = createContext({ signal: owner.signal });
+      const result = new ServerDataFetcher().fetch({
+        default: () => null,
+        getServerData: ({ signal }) => {
+          started.resolve(signal);
+          return new Promise<never>(() => {});
+        },
+      }, context);
+      const rejected = assertRejects(() => result);
+      const signal = await started.promise;
+      if (cause === "abort") owner.abort(reason);
+      await time.tickAsync(cause === "abort" ? 0 : DATA_FETCH_TIMEOUT_MS);
+      assertExists(signal);
+      assertEquals(signal.aborted, true);
+      const error = await rejected;
+      assertEquals(error === signal.reason, true);
+      if (cause === "abort") assertEquals(error === reason, true);
+      else assertEquals(error instanceof TimeoutError, true);
+    });
+  }
+
   describe("fetch", () => {
+    it("does not charge disconnects to the project circuit breaker", async () => {
+      const fetcher = new ServerDataFetcher();
+      const request = new Request("http://localhost/", {
+        headers: { "x-project-id": "disconnects" },
+      });
+      const reason = new Error("disconnect");
+      for (let i = 0; i < 6; i++) {
+        const owner = new AbortController();
+        const result = fetcher.fetch({
+          default: () => null,
+          getServerData: () => {
+            owner.abort(reason);
+            return Promise.reject(reason);
+          },
+        }, createContext({ request, signal: owner.signal }));
+        assertEquals((await assertRejects(() => result)) === reason, true);
+      }
+      const result = await fetcher.fetch({
+        default: () => null,
+        getServerData: () => ({ props: { ok: true } }),
+      }, createContext({ request }));
+      assertEquals(result.props, { ok: true });
+    });
+
     it("rejects remote raw server-data execution before project code runs", async () => {
       const fetcher = new ServerDataFetcher();
       let executed = false;
@@ -434,6 +486,28 @@ describe("ServerDataFetcher", () => {
       assertExists(receivedQuery);
       assertEquals(receivedQuery.get("search"), "test");
       assertEquals(receivedQuery.get("page"), "2");
+    });
+  });
+
+  describe("project directory scope", () => {
+    it("runs a host getServerData with store paths relative to its project", async () => {
+      const fetcher = new ServerDataFetcher();
+      const pageModule: PageWithData = {
+        default: () => null,
+        getServerData: async () => {
+          await Promise.resolve();
+          return { props: { storeDir: currentRagStoreProjectDir() ?? null } };
+        },
+      };
+
+      const scoped = await fetcher.fetch(pageModule, createContext(), {
+        projectDir: "/srv/projects/project-a",
+        isLocalProject: true,
+      });
+      const unscoped = await fetcher.fetch(pageModule, createContext());
+
+      assertEquals(scoped.props, { storeDir: "/srv/projects/project-a" });
+      assertEquals(unscoped.props, { storeDir: null });
     });
   });
 

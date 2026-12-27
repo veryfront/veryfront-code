@@ -1,5 +1,12 @@
-import { walk } from "#std/fs/walk";
-import { dirname, fromFileUrl, resolve, toFileUrl } from "#std/path";
+import { walk, walkSync } from "#std/fs/walk";
+import {
+  dirname,
+  fromFileUrl,
+  join,
+  relative,
+  resolve,
+  toFileUrl,
+} from "#std/path";
 import {
   buildTestProcessEnv,
   LOOPBACK_TEST_PERMISSIONS,
@@ -567,18 +574,74 @@ async function runShard(args: string[]): Promise<void> {
   const { planSuiteFiles } = await import("./run-suite.ts");
   const { files } = await planSuiteFiles({ suite: "coverage:unit", shard });
 
-  for (const batch of partitionDenoSuiteFiles(files, null)) {
-    await runDeno(
-      buildDenoTestCommandArgs({
-        coverageDir,
-        files: batch,
-        parallel: shouldRunDenoBatchInParallel(true, batch),
-      }),
-      { ...UNIT_COVERAGE_ENV },
+  await runShardBatches(coverageDir, partitionDenoSuiteFiles(files, null));
+}
+
+export async function runShardBatches(
+  coverageDir: string,
+  batches: readonly string[][],
+  run = runDeno,
+  report = writeShardReport,
+): Promise<void> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    for (const batch of batches) {
+      await run(
+        buildDenoTestCommandArgs({
+          coverageDir,
+          files: batch,
+          parallel: shouldRunDenoBatchInParallel(true, batch),
+        }),
+        { ...UNIT_COVERAGE_ENV },
+      );
+    }
+
+    // A worker can leave an incomplete profile even when all tests pass.
+    // Only malformed JSON warrants recollection. Test, I/O and report errors
+    // propagate immediately, including Deno's profile schema checks.
+    const malformed = malformedProfiles(coverageDir);
+    if (!malformed.length) return await report(coverageDir);
+
+    const message =
+      `Malformed coverage profiles in ${coverageDir} (attempt ${attempt}/2): ${
+        malformed.join(", ")
+      }`;
+    if (attempt === 2) throw new Error(message);
+
+    // Keep the entire first collection outside the report tree. Deno creates
+    // the original directory again when the next batch starts.
+    const saved = join(
+      dirname(coverageDir),
+      `invalid-coverage-${crypto.randomUUID()}`,
+    );
+    await Deno.rename(coverageDir, saved);
+    console.warn(
+      `${message}. Saved profiles in ${saved}. Collecting the entire shard again.`,
     );
   }
+}
 
-  await clearEmptyCoverageProfileJson(coverageDir);
+function malformedProfiles(coverageDir: string): string[] {
+  const malformed: string[] = [];
+  for (
+    const entry of walkSync(coverageDir, {
+      includeDirs: false,
+      exts: [".json"],
+    })
+  ) {
+    const content = Deno.readTextFileSync(entry.path);
+    try {
+      JSON.parse(content);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      malformed.push(relative(coverageDir, entry.path));
+    }
+  }
+  return malformed;
+}
+
+export async function writeShardReport(coverageDir: string): Promise<void> {
+  // Deno validates every profile and names the broken file on stderr. Even
+  // a zero-byte profile can mean the writer lost the rest of its modules.
   const lcov = await captureDeno(buildCoverageCommandArgs([coverageDir]));
   await clearCoverageProfileJson(coverageDir);
   await Deno.writeTextFile(
@@ -714,20 +777,6 @@ async function clearCoverageProfileJson(path: string): Promise<void> {
     })
   ) {
     await Deno.remove(entry.path);
-  }
-}
-
-async function clearEmptyCoverageProfileJson(path: string): Promise<void> {
-  for await (
-    const entry of walk(path, {
-      includeDirs: false,
-      exts: [".json"],
-    })
-  ) {
-    const stat = await Deno.stat(entry.path);
-    if (stat.size === 0) {
-      await Deno.remove(entry.path);
-    }
   }
 }
 

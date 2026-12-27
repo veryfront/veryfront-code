@@ -218,9 +218,9 @@ export function Markdown({
     >
       <pre
         aria-label="Markdown source"
-        className="m-0 max-w-full whitespace-pre-wrap break-words font-inherit [overflow-wrap:anywhere]"
+        className="m-0 max-w-full whitespace-pre-wrap break-words font-[inherit] [overflow-wrap:anywhere]"
       >
-        <code>{children}</code>
+        <code className="font-[inherit]">{children}</code>
       </pre>
     </div>
   );

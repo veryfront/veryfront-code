@@ -14,7 +14,7 @@ import apiRunCancellationContract from "../../fixtures/contracts/api-run-cancell
   type: "json",
 };
 
-it("accepts every API-minted cancellation contract under real RS256 verification", async () => {
+it("accepts the API's cancellation contracts and refuses the retired session shape under real RS256 verification", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicKeyPem = publicKey.export({ type: "spki", format: "pem" }).toString();
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -24,17 +24,17 @@ it("accepts every API-minted cancellation contract under real RS256 verification
     return `${body}.${sign("RSA-SHA256", Buffer.from(body), privateKey).toString("base64url")}`;
   };
 
-  for (const shape of ["projectScoped", "projectless", "projectlessCancellationOnly"] as const) {
+  const auth = createHostedServiceAuth({
+    getConfig: () => ({
+      VERYFRONT_API_URL: "https://api.example.test",
+      OAUTH_PUBLIC_KEY: publicKeyPem,
+      SERVICE_ACCOUNT_VERYFRONT_SERVER_ID:
+        apiRunCancellationContract.projectScoped.payload.serviceAccountId,
+      NODE_ENV: "production",
+    }),
+  });
+  for (const shape of ["projectScoped", "projectlessCancellationOnly"] as const) {
     const { payload } = apiRunCancellationContract[shape];
-    const auth = createHostedServiceAuth({
-      getConfig: () => ({
-        VERYFRONT_API_URL: "https://api.example.test",
-        OAUTH_PUBLIC_KEY: publicKeyPem,
-        SERVICE_ACCOUNT_VERYFRONT_SERVER_ID:
-          apiRunCancellationContract.projectScoped.payload.serviceAccountId,
-        NODE_ENV: "production",
-      }),
-    });
     const token = signContract(payload);
     assertEquals(
       await auth.verifyRunCancellationToken({ token, runId: payload.runId }),
@@ -47,6 +47,15 @@ it("accepts every API-minted cancellation contract under real RS256 verification
       `${shape} cancellation contract must stay bound to its own run`,
     );
   }
+  // The retired projectless shape, a plain user session, is genuinely signed
+  // and names this run, but it is no longer cancellation authority.
+  const sessionPayload = apiRunCancellationContract.projectless.payload;
+  const sessionToken = signContract(sessionPayload);
+  assertEquals(
+    await auth.verifyRunCancellationToken({ token: sessionToken, runId: sessionPayload.runId }),
+    false,
+    "the session-shaped projectless bearer must be refused for cancellation",
+  );
 
   // End to end through the hosted route with the project contract, the shape
   // the API mints for every run that has a projectId.
@@ -80,6 +89,12 @@ it("accepts every API-minted cancellation contract under real RS256 verification
     threadId: "other-thread",
   });
   try {
+    const session = await bundle.runtime.request(`/api/runs/${narrowRunId}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${sessionToken}` },
+    });
+    assertEquals(session.status, 403);
+    assertEquals(narrowRunning.aborted, false);
     const denied = await bundle.runtime.request("/api/runs/run_other", {
       method: "DELETE",
       headers: { authorization: `Bearer ${narrowToken}` },
@@ -120,8 +135,9 @@ it("verifies cancellation signatures and exact run binding with the real JWT pro
   const header = encode({ alg: "RS256", typ: "JWT" });
   const claims = {
     userId: "synthetic-user",
+    tokenUse: "projectless_run_cancellation",
+    scope: [],
     runId: "run-owned",
-    scope: ["read", "write", "delete"],
     exp: Math.floor(Date.now() / 1000) + 60,
   };
   const body = `${header}.${encode(claims)}`;

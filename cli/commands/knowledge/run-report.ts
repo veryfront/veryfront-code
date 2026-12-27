@@ -24,6 +24,14 @@ export function reportKnowledgeIngestRunResult(
   for (const result of runResult.ingested) {
     cliLogger.info(`Ingested ${result.source} -> ${result.remotePath}`);
     cliLogger.info(`  ${result.summary}`);
+    const needed = result.partCount ?? 1;
+    for (const retired of result.retired ?? []) {
+      cliLogger.info(
+        `  Retired ${retired.remotePath} (source now needs ${needed} part${
+          needed === 1 ? "" : "s"
+        })`,
+      );
+    }
   }
 
   for (const skipped of runResult.skipped) {

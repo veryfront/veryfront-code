@@ -30,6 +30,7 @@ import {
   defaultAgentServiceMcpServers,
 } from "../service/mcp-server-config.ts";
 import type { AgentMcpToolPolicy } from "../types.ts";
+import { mergeMcpToolApproval, mergeMcpToolApprovalPolicy } from "../mcp-tool-policy.ts";
 import type { RuntimeLoadSkillToolContext } from "../runtime/load-skill-tool.ts";
 import type { RuntimeProjectSteeringLookup } from "../runtime/project-skill-catalog.ts";
 import {
@@ -222,12 +223,18 @@ function mergeMcpToolPolicies(
       ...(agentPolicy.deny ?? []),
     ]),
   ];
-  const approval = hostPolicy.approval ?? agentPolicy.approval;
+  // Approval only ever tightens: a call either layer gates waits, under both layers' approvers.
+  const approval = mergeMcpToolApproval(hostPolicy.approval, agentPolicy.approval);
+  const approvalPolicy = mergeMcpToolApprovalPolicy(
+    hostPolicy.approvalPolicy,
+    agentPolicy.approvalPolicy,
+  );
 
   return {
     ...(allow === undefined ? {} : { allow }),
     ...(deny.length === 0 ? {} : { deny }),
     ...(approval === undefined ? {} : { approval }),
+    ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
   };
 }
 

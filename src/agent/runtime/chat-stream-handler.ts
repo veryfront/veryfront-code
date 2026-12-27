@@ -1,3 +1,5 @@
+import type { CreditLimit } from "#veryfront/chat/credit-limit.ts";
+import { platformMcpLegacyName } from "../platform-mcp-tool-source.ts";
 import { isPersistedReasoningPart } from "./streamed-assistant-message.ts";
 import { awaitAbortable } from "#veryfront/utils/abort.ts";
 import { isTerminalRunControlError } from "./terminal-run-control.ts";
@@ -45,7 +47,8 @@ import {
   parseToolInputObject,
   stripLeadingEmptyObjectPlaceholder,
 } from "../streaming/data-stream.ts";
-import { isDynamicTool } from "./tool-helpers.ts";
+import { getToolDisplay, isDynamicTool } from "./tool-helpers.ts";
+import type { ToolDisplay } from "#veryfront/tool/display.ts";
 import {
   getStreamErrorMessage,
   hasCompletedStepSignal,
@@ -59,6 +62,10 @@ import { SpanKind } from "#veryfront/observability";
 import { setActiveSpanAttributes } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { withSpan } from "#veryfront/observability/tracing/otlp-setup.ts";
 import { getHostEnv } from "#veryfront/platform/compat/process.ts";
+import {
+  createStreamFirstTokenTiming,
+  type StreamFirstTokenTiming,
+} from "./stream-first-token-timing.ts";
 import { withToolInputStatusTransitions } from "#veryfront/provider/runtime-loader/tool-input-status.ts";
 import {
   applyLifecycleSnapshotToChatStreamState,
@@ -117,6 +124,9 @@ const FIRST_PROGRESS_TIMEOUT_CODE = "FIRST_PROGRESS_TIMEOUT";
 const SEMANTIC_IDLE_TIMEOUT_CODE = "SEMANTIC_IDLE_TIMEOUT";
 const FIRST_PROGRESS_TIMEOUT_MESSAGE = "Provider did not produce semantic progress";
 
+/** Data part carrying a tool call's input activity status. */
+const TOOL_CALL_STATUS_PART_TYPE = "data-tool-call-status";
+
 /** Curated public event for a provider stream that never produced output. */
 function resolveProviderFirstProgressTimeout(
   error: unknown,
@@ -129,6 +139,17 @@ function resolveProviderFirstProgressTimeout(
 type TraceAttributePrimitive = string | number | boolean;
 type TraceAttributeValue = TraceAttributePrimitive | readonly TraceAttributePrimitive[];
 
+/**
+ * Tool input activity a `data-tool-call-status` part reports.
+ *
+ * `withToolInputStatusTransitions` injects these parts from `tool-input-start`
+ * and `tool-input-delta`, upstream of this handler's own tool-call tracking.
+ */
+export interface StreamingToolCallInputStatus {
+  toolCallName: string | null;
+  status: "pending_input" | "streaming_input";
+}
+
 export interface StreamingToolCall {
   id: string;
   name: string;
@@ -138,6 +159,8 @@ export interface StreamingToolCall {
   inputAvailable?: boolean;
   providerExecuted?: boolean;
   dynamic?: boolean;
+  /** Latest input status held back until this call's start is announced. */
+  pendingInputStatus?: StreamingToolCallInputStatus;
 }
 
 export interface StreamingToolResult {
@@ -154,6 +177,12 @@ export interface RuntimeStreamErrorEvent extends Record<string, unknown> {
   type: "error";
   error: string;
   code?: string;
+  /** Which credit limit refused the request, when the gateway named one. */
+  limit?: CreditLimit;
+}
+
+function creditLimitField(limit: CreditLimit | undefined): { limit?: CreditLimit } {
+  return limit ? { limit: { kind: limit.kind } } : {};
 }
 
 function wrapRuntimeProviderReadableStream(
@@ -270,10 +299,16 @@ function registeredContextWindowErrorEvent(error: unknown): RuntimeStreamErrorEv
  * curated provider diagnostics and explicitly public lifecycle messages are
  * relayed; anything else returns undefined so the relay keeps its neutral
  * boundary message.
+ *
+ * `limit` names the credit limit that blocked the request, so
+ * a client reading the durable stream can tell an account balance from an
+ * agent-run or provider-spend cap. Only the kind crosses: it is a closed set of
+ * three public values, while the rest of a gateway `limit` body (amounts,
+ * identifiers) is private.
  */
 export function resolveRelayableExecutionFailure(
   error: unknown,
-): { message: string; code?: string } | undefined {
+): { message: string; code?: string; limit?: CreditLimit } | undefined {
   if (isRuntimeEmptyResponseError(error)) {
     return { message: error.message, code: EMPTY_RESPONSE_ERROR_CODE };
   }
@@ -290,12 +325,17 @@ export function resolveRelayableExecutionFailure(
     return {
       message: knownProviderError.message,
       ...(knownProviderError.code ? { code: knownProviderError.code } : {}),
+      ...creditLimitField(knownProviderError.limit),
     };
   }
 
   if (isStreamLifecycleFailure(error)) {
     const event = resolveRuntimeStreamErrorEvent(error);
-    return { message: event.error, ...(event.code ? { code: event.code } : {}) };
+    return {
+      message: event.error,
+      ...(event.code ? { code: event.code } : {}),
+      ...creditLimitField(event.limit),
+    };
   }
 
   return undefined;
@@ -325,6 +365,7 @@ export function resolveRuntimeExecutionErrorEvent(error: unknown): RuntimeStream
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       }
       : { type: "error", error: "Provider stream failed" };
   }
@@ -348,6 +389,9 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
               lifecycleCode === SEMANTIC_IDLE_TIMEOUT_CODE
           ? { code: lifecycleCode }
           : {}),
+        ...(lifecycleCode === "PROVIDER_TERMINAL_ERROR"
+          ? creditLimitField(error.lifecycleError.providerLimit)
+          : {}),
       };
     }
 
@@ -357,6 +401,7 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
         type: "error",
         error: knownProviderError.message,
         code: knownProviderError.code,
+        ...creditLimitField(knownProviderError.limit),
       };
     }
 
@@ -364,6 +409,34 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
   } catch {
     return resolveRuntimeFallbackErrorEvent(error);
   }
+}
+
+/**
+ * Resolve a tool's declared labels, preferring the step's own definitions.
+ *
+ * Every lifecycle mode routes its `tool-input-start` through one of the three
+ * call sites that use this, so a declaration reaches the UI whichever
+ * implementation produced the event.
+ */
+export function createToolDisplayResolver(
+  callbacks: ChatStreamCallbacks | undefined,
+): (toolName: string) => Readonly<ToolDisplay> | undefined {
+  const declared = callbacks?.toolDisplays;
+  return (toolName) => {
+    const own = declared && hasOwn(declared, toolName) ? declared[toolName] : undefined;
+    return own ?? getToolDisplay(toolName);
+  };
+}
+
+/** Stamp the declared labels onto a `tool-input-start` event, if it has any. */
+export function withToolDisplay<T extends { type: string; toolName?: string }>(
+  event: T,
+  resolve: (toolName: string) => Readonly<ToolDisplay> | undefined,
+): T {
+  if (event.type !== "tool-input-start" || typeof event.toolName !== "string") return event;
+  if (hasOwn(event, "display")) return event;
+  const display = resolve(event.toolName);
+  return display ? { ...event, display } : event;
 }
 
 /**
@@ -382,23 +455,29 @@ export function resolveRuntimeStreamErrorEvent(error: unknown): RuntimeStreamErr
  * render. Such a call has no superseding name to wait for: the event that
  * would carry one never arrived, and `inputAvailable` stays false, which is
  * what makes that terminal path reachable at all.
+ *
+ * A tool input status held while the start was withheld is replayed last, so
+ * the status always follows the call it describes.
  */
 export function announceStreamedToolCallInput(
   controller: ReadableStreamDefaultController,
   encoder: TextEncoder,
   toolCall: StreamingToolCall,
   isDynamic: (toolName: string) => boolean = isDynamicTool,
+  getDisplay: (toolName: string) => Readonly<ToolDisplay> | undefined = getToolDisplay,
 ): void {
   if (toolCall.inputAnnounced === true) {
     return;
   }
 
   const dynamic = toolCall.dynamic ?? isDynamic(toolCall.name);
+  const display = getDisplay(toolCall.name);
   const occurrenceId = introduceToolCallOccurrence(toolCall);
   sendSSE(controller, encoder, {
     type: "tool-input-start",
     toolCallId: toolCall.id,
     toolName: toolCall.name,
+    ...(display ? { display } : {}),
     ...(occurrenceId ? { privateToolCallOccurrenceId: occurrenceId } : {}),
     ...(dynamic ? { dynamic: true } : {}),
   });
@@ -415,6 +494,53 @@ export function announceStreamedToolCallInput(
   }
 
   toolCall.inputAnnounced = true;
+
+  const heldStatus = toolCall.pendingInputStatus;
+  if (heldStatus) {
+    delete toolCall.pendingInputStatus;
+    sendToolCallInputStatus(controller, encoder, toolCall.id, {
+      ...heldStatus,
+      toolCallName: toolCall.name,
+    });
+  }
+}
+
+/** Send one tool input status to the client as the data part it arrived as. */
+function sendToolCallInputStatus(
+  controller: ReadableStreamDefaultController,
+  encoder: TextEncoder,
+  toolCallId: string,
+  status: StreamingToolCallInputStatus,
+): void {
+  sendSSE(controller, encoder, {
+    type: TOOL_CALL_STATUS_PART_TYPE,
+    data: {
+      toolCallId,
+      toolCallName: status.toolCallName,
+      status: status.status,
+    },
+  });
+}
+
+/**
+ * Read a `data-tool-call-status` part's payload, or null when it names no call.
+ *
+ * The part is injected upstream of this handler, so its shape is validated here
+ * rather than trusted.
+ */
+function readToolCallInputStatus(
+  part: RuntimeStreamPart,
+): (StreamingToolCallInputStatus & { toolCallId: string }) | null {
+  const data = "data" in part ? part.data : undefined;
+  if (!isRecord(data)) return null;
+  const { toolCallId, toolCallName, status } = data;
+  if (typeof toolCallId !== "string" || toolCallId.length === 0) return null;
+  if (status !== "pending_input" && status !== "streaming_input") return null;
+  return {
+    toolCallId,
+    toolCallName: typeof toolCallName === "string" ? toolCallName : null,
+    status,
+  };
 }
 
 export interface StreamingReasoningPart {
@@ -489,6 +615,12 @@ export interface ChatStreamCallbacks {
   availableToolNames?: readonly string[];
   /** Configured tools to flag as dynamic beyond the project registry. */
   dynamicToolNames?: readonly string[];
+  /**
+   * Declared state labels of the tools this step exposes, by name. Takes
+   * precedence over the project registry, which cannot tell a config-only or
+   * replaced tool apart from a registered one sharing its name.
+   */
+  toolDisplays?: Readonly<Record<string, Readonly<ToolDisplay>>>;
   localToolInputIdleTimeoutMs?: number;
   localToolCommitGraceMs?: number;
   requireProviderFinish?: boolean;
@@ -740,8 +872,54 @@ export interface RuntimeStreamSource {
 
 export function createRuntimeStreamSource(
   open: (signal: AbortSignal) => RuntimeStreamResult,
+  exposedToolNames: readonly string[] = [],
+  authorizedToolNames: readonly string[] = exposedToolNames,
 ): RuntimeStreamSource {
-  return { open };
+  const exposed = createPrivateSet(exposedToolNames);
+  const authorized = createPrivateSet(authorizedToolNames);
+  const aliases = createPrivateMap<string, string>();
+  for (const name of exposed) {
+    const bareName = platformMcpLegacyName(name);
+    if (bareName !== name && !exposed.has(bareName) && !authorized.has(bareName)) {
+      aliases.set(bareName, name);
+    }
+  }
+  if (aliases.size === 0) return { open };
+
+  const toolPartTypes = createPrivateSet([
+    "tool-input-start",
+    "tool-input-available",
+    "tool-call",
+    "tool-result",
+    "tool-error",
+  ]);
+  // Resolve before status tracking and lifecycle admission so every mode sees
+  // the same executable identity. Never expose a tool absent from this step.
+  return {
+    open(signal) {
+      const result = open(signal);
+      return {
+        ...result,
+        fullStream: (async function* () {
+          for await (const part of getPrivateAsyncIterator(result.fullStream)) {
+            if (
+              part !== null && typeof part === "object" && "type" in part &&
+              typeof part.type === "string" && toolPartTypes.has(part.type) && "toolName" in part &&
+              typeof part.toolName === "string" &&
+              !("providerExecuted" in part && part.providerExecuted === true)
+            ) {
+              const canonicalName = aliases.get(part.toolName);
+              if (canonicalName !== undefined) {
+                yield { ...part, toolName: canonicalName };
+                continue;
+              }
+            }
+            yield part;
+          }
+        })(),
+      };
+    },
+  };
 }
 
 export function isRuntimeStreamSource(
@@ -831,6 +1009,7 @@ async function processActiveStream(
   textPartId: string | undefined,
   callbacks: ChatStreamCallbacks | undefined,
   abortSignal: AbortSignal | undefined,
+  firstTokenTiming: StreamFirstTokenTiming,
 ): Promise<void> {
   const baseAdapter = createRuntimeStreamProviderAdapter({
     open: (signal) => source.open(signal).fullStream,
@@ -847,6 +1026,11 @@ async function processActiveStream(
   const adapter: typeof baseAdapter = {
     ...baseAdapter,
     decode(part, snapshot) {
+      // The raw provider-part boundary. Lifecycle frames come after decoding,
+      // and parts such as response metadata or an error that settles the
+      // outcome yield no frame at all, so the first chunk has to be taken here
+      // to keep the attribute's meaning the same as in legacy mode.
+      firstTokenTiming.noteChunk();
       try {
         return baseAdapter.decode(part, snapshot);
       } catch (error) {
@@ -885,10 +1069,20 @@ async function processActiveStream(
     privateToolCallAdmissions: isToolCallOccurrenceScopeEnabled(),
   });
   const toolOccurrences = createPrivateMap<string, { id: string }>();
+  const resolveActiveToolDisplay = createToolDisplayResolver(callbacks);
   let deliveryError: unknown;
   let streamOutcome!: StreamOutcome;
   try {
     for await (const frame of getPrivateAsyncIterator(run.frames)) {
+      // An empty delta is not a generated token, matching both legacy branches
+      // and the reducer's own semantic-progress check.
+      if (
+        frame.class === "semantic" &&
+        (frame.event.type === "text_content" || frame.event.type === "reasoning_content") &&
+        frame.event.delta.length > 0
+      ) {
+        firstTokenTiming.noteToken();
+      }
       if (frame.class === "semantic" && frame.event.type === "text_content") {
         callbacks?.onChunk?.(frame.event.delta);
       }
@@ -912,7 +1106,10 @@ async function processActiveStream(
             controller,
             encoder,
             withRuntimeStepMessageObservation(
-              occurrenceId ? { ...event, privateToolCallOccurrenceId: occurrenceId } : event,
+              withToolDisplay(
+                occurrenceId ? { ...event, privateToolCallOccurrenceId: occurrenceId } : event,
+                resolveActiveToolDisplay,
+              ),
               callbacks,
             ),
           );
@@ -1000,6 +1197,9 @@ export function processStreamInternal(
     ...(callbacks?.traceAttributes ?? {}),
   };
   const traceSpanName = callbacks?.traceSpanName ?? "agent.runtime.processStream";
+  // Started before the stream is opened, so the timing covers the request head
+  // as well as the model's own generation delay.
+  const firstTokenTiming = createStreamFirstTokenTiming();
 
   if (callbacks?.streamLifecycleMode === "active") {
     if (!isRuntimeStreamSource(resultOrSource)) {
@@ -1018,6 +1218,7 @@ export function processStreamInternal(
           textPartId,
           callbacks,
           abortSignal,
+          firstTokenTiming,
         ),
       traceAttributes,
       { kind: SpanKind.CLIENT },
@@ -1062,6 +1263,7 @@ export function processStreamInternal(
     const dynamicToolNames = createPrivateSet(callbacks?.dynamicToolNames ?? []);
     const isDynamic = (toolName: string) =>
       dynamicToolNames.has(toolName) || isDynamicTool(toolName);
+    const resolveToolDisplay = createToolDisplayResolver(callbacks);
     const availableToolNames = callbacks?.availableToolNames
       ? createPrivateSet(callbacks.availableToolNames)
       : null;
@@ -1280,7 +1482,7 @@ export function processStreamInternal(
     };
 
     const announceToolInputStart = (toolCall: StreamingToolCall) => {
-      announceStreamedToolCallInput(controller, encoder, toolCall, isDynamic);
+      announceStreamedToolCallInput(controller, encoder, toolCall, isDynamic, resolveToolDisplay);
     };
 
     const ensureToolLifecycle = (part: {
@@ -1306,10 +1508,12 @@ export function processStreamInternal(
           ...(dynamic ? { dynamic: true } : {}),
           inputAnnounced: true,
         });
+        const display = resolveToolDisplay(part.toolName);
         sendSSE(controller, encoder, {
           type: "tool-input-start",
           toolCallId: part.toolCallId,
           toolName: part.toolName,
+          ...(display ? { display } : {}),
           ...(observationOnly
             ? {
               privateObservedToolResult: true,
@@ -1523,12 +1727,48 @@ export function processStreamInternal(
           shadowLifecycle = null;
         }
         eventCount++;
+        firstTokenTiming.noteChunk();
 
         if (!isRecord(part) || typeof part.type !== "string") {
           continue;
         }
 
         const typedPart = part as RuntimeStreamPart;
+
+        // A tool input status names a call whose `tool-input-start` is still
+        // buffered: the start is withheld until the call commits, and a
+        // suppressed call never reaches the client at all. Forwarding the
+        // status regardless made it the only trace of a call the stream then
+        // abandoned — a durable TOOL_CALL_STATUS_CHANGED with no
+        // TOOL_CALL_START, TOOL_CALL_ARGS, TOOL_CALL_END or TOOL_CALL_RESULT
+        // beside it (veryfront-issue-inbox#5954). Hold it on the call instead
+        // and let `announceStreamedToolCallInput` replay it, so a status never
+        // precedes the call it describes and a call that never surfaces
+        // reports no status either.
+        if (typedPart.type === TOOL_CALL_STATUS_PART_TYPE) {
+          const inputStatus = readToolCallInputStatus(typedPart);
+          if (!inputStatus || suppressedToolCallIds.has(inputStatus.toolCallId)) {
+            continue;
+          }
+          const trackedToolCall = state.toolCalls.get(inputStatus.toolCallId);
+          if (!trackedToolCall) {
+            continue;
+          }
+          if (trackedToolCall.inputAnnounced !== true) {
+            trackedToolCall.pendingInputStatus = {
+              toolCallName: inputStatus.toolCallName,
+              status: inputStatus.status,
+            };
+            continue;
+          }
+          sendToolCallInputStatus(
+            controller,
+            encoder,
+            inputStatus.toolCallId,
+            inputStatus,
+          );
+          continue;
+        }
 
         if (typedPart.type.startsWith("data-")) {
           sendSSE(controller, encoder, {
@@ -1543,7 +1783,10 @@ export function processStreamInternal(
             closeReasoningSegment();
             openTextSegment();
             state.accumulatedText += typedPart.text;
-            if (typedPart.text.length > 0) noteSemanticProgress();
+            if (typedPart.text.length > 0) {
+              noteSemanticProgress();
+              firstTokenTiming.noteToken();
+            }
             sendSSE(
               controller,
               encoder,
@@ -1568,6 +1811,11 @@ export function processStreamInternal(
             const reasoningId = normalizeReasoningId(typedPart);
             openReasoningSegment(reasoningId);
             const reasoningPart = reasoningParts.get(reasoningId);
+            // A reasoning token is a generated token the caller waits for, so
+            // it opens the time to first token even when no text follows.
+            if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {
+              firstTokenTiming.noteToken();
+            }
             if (reasoningPart) {
               reasoningPart.text += typeof typedPart.delta === "string" ? typedPart.delta : "";
               if (typeof typedPart.delta === "string" && typedPart.delta.length > 0) {
@@ -1730,6 +1978,8 @@ export function processStreamInternal(
               id: toolId,
               name: typedPart.toolName,
               arguments: resolvedArguments,
+              inputDeltas: previous?.inputDeltas ?? [],
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic,
@@ -1787,6 +2037,7 @@ export function processStreamInternal(
               arguments: resolvedArguments,
               inputDeltas: previous?.inputDeltas ?? [],
               inputAnnounced: previous?.inputAnnounced ?? false,
+              pendingInputStatus: previous?.pendingInputStatus,
               inputAvailable: true,
               providerExecuted,
               dynamic: typedPart.dynamic,

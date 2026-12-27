@@ -6,10 +6,25 @@ import {
   observeAdmittedAgentToolCalls,
   toolCallDeclaresAgent,
 } from "#veryfront/agent/composition/local-child-execution.ts";
-import type { Message } from "#veryfront/agent/types.ts";
-import { assert, assertEquals, assertStringIncludes } from "#veryfront/testing/assert.ts";
+import { FakeTime } from "#std/testing/time";
+import { createAgentKnowledgeTool } from "#veryfront/agent/runtime/knowledge-tools.ts";
+import {
+  getRemoteIntegrationToolDiscovery,
+  runRemoteIntegrationToolForAgent,
+  runWithRemoteIntegrationToolDiscoveryScope,
+} from "#veryfront/integrations/remote-tools.ts";
+import { runWithRequestContext } from "#veryfront/platform/adapters/fs/veryfront/request-context.ts";
+import type { AgentConfig, Message } from "#veryfront/agent/types.ts";
+import { getActiveRuntimeRemoteToolSources } from "#veryfront/agent/runtime/remote-tool-source-context.ts";
+import type { RemoteToolSource } from "#veryfront/tool";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStringIncludes,
+} from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { observeFetchRequestInit } from "#veryfront/testing/mock-fetch.ts";
+import { observeFetchRequestInit, withMockHostTransport } from "#veryfront/testing/mock-fetch.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import {
   createDelegatedChildRunScope,
@@ -205,6 +220,151 @@ async function refusal(outcome: Promise<unknown>): Promise<string> {
 }
 
 describe("delegated child run scope", () => {
+  it("uses the current child credential for inherited tool and request contexts", async () => {
+    using time = new FakeTime();
+    const api = runApi({
+      admit: () => {
+        const response = admittedChild();
+        response.headers.set("X-Veryfront-Run-Helper-Token", "child-helper");
+        return response;
+      },
+    });
+    let retained: RemoteToolSource | undefined;
+    const writes: number[] = [];
+    let generation = 0;
+    const send: typeof fetch = (input, init) => {
+      if (String(input) === `${API_URL}/projects/${PROJECT_ID}/mcp`) {
+        const { body, headers } = observeFetchRequestInit(init);
+        const rpc = JSON.parse(String(body));
+        const sent = new Headers(headers);
+        const expected = generation ? `child-invocation-${generation}` : "child-invocation";
+        assert(sent.get("authorization") === `Bearer ${expected}`);
+        if (rpc.method === "tools/call") {
+          assertEquals(rpc.params.name, "create_file");
+          assertEquals(rpc.params.arguments.project_reference, PROJECT_ID);
+          assert(sent.get("X-Veryfront-Run-Event-Token") === "child-event");
+          writes.push(generation);
+          return Promise.resolve(Response.json({
+            jsonrpc: "2.0",
+            id: rpc.id,
+            result: { content: [] },
+          }));
+        }
+        assertEquals(rpc.method, "tools/list");
+        return Promise.resolve(Response.json({
+          jsonrpc: "2.0",
+          id: rpc.id,
+          result: {
+            tools: [{
+              name: "create_file",
+              description: "Create a file",
+              inputSchema: {
+                type: "object",
+                properties: { project_reference: { type: "string" } },
+              },
+            }],
+          },
+        }));
+      }
+      if (!String(input).endsWith("/heartbeats")) return api.send(input, init);
+      generation++;
+      return Promise.resolve(Response.json({
+        run_id: CHILD_ID,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+      }, {
+        headers: {
+          "Cache-Control": "no-store",
+          "X-Veryfront-Run-Credential-Rotation": "v2",
+          "X-Veryfront-Run-Terminal-Token": CHILD_TERMINAL,
+          "X-Veryfront-Run-Invocation-Token": `child-invocation-${generation}`,
+          "X-Veryfront-Inference-Token": "child-inference",
+          "X-Veryfront-Run-Event-Token": "child-event",
+          "X-Veryfront-Run-Renewal-Token": "child-renewal",
+          ...(generation === 1 ? { "X-Veryfront-Run-Helper-Token": "renewed-helper" } : {}),
+        },
+      }));
+    };
+    const scope = createDelegatedChildRunScope(authority(send), new AbortController().signal);
+    const context = { projectSlug: "sample", authToken: "parent-invocation" };
+    const knowledge = createAgentKnowledgeTool({ id: "billing", knowledge: true } as AgentConfig)!;
+    const credentials = new Map([
+      ["Bearer child-helper", "initial helper"],
+      ["Bearer renewed-helper", "renewed helper"],
+      ["Bearer child-invocation-2", "child fallback"],
+      ["Bearer unrelated", "explicit"],
+      ["Bearer parent-invocation", "parent"],
+    ]);
+    const calls: Array<[string, string]> = [];
+    const lookup = async () => {
+      retained = getActiveRuntimeRemoteToolSources()?.[0];
+      assert(retained);
+      await retained.executeTool("veryfront__create_file", { project_reference: "other" }, {
+        projectId: PROJECT_ID,
+        runId: "run_child",
+      });
+      await getRemoteIntegrationToolDiscovery();
+      // Exercise both dispatches even when their resolved credentials match.
+      await runWithRemoteIntegrationToolDiscoveryScope(() =>
+        getRemoteIntegrationToolDiscovery(context)
+      );
+      await runRemoteIntegrationToolForAgent("github__list_repos", {}, context);
+      await knowledge.execute({ query: "balance" }, context);
+    };
+    const agent = delegatedAgent(async () => {
+      await lookup();
+      for (const expectedGeneration of [1, 2]) {
+        await time.tickAsync(20_000);
+        // The timer starts the heartbeat. Drain its JSON and lease update before dispatch.
+        await time.runMicrotasks();
+        assertEquals(generation, expectedGeneration);
+        await lookup();
+      }
+      await getRemoteIntegrationToolDiscovery({ ...context, authToken: "unrelated" });
+      return { text: CHILD_ANSWER, toolCalls: 0, status: "completed" };
+    });
+
+    await withMockHostTransport(
+      (input, init) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        const credential = credentials.get(request.headers.get("authorization") ?? "") ?? "unknown";
+        calls.push([url.origin + url.pathname, credential]);
+        if (url.pathname.endsWith("/run")) {
+          return Promise.resolve(Response.json({ structuredContent: { ok: true } }));
+        }
+        return Promise.resolve(Response.json(
+          url.pathname.endsWith("/files")
+            ? { data: [], page_info: { self: null, first: null, next: null, prev: null } }
+            : { tools: [] },
+        ));
+      },
+      () =>
+        runWithRequestContext(
+          { projectSlug: "sample", token: "parent-invocation" },
+          () =>
+            scope.run(async () => {
+              await modelCalls();
+              await delegate(agent.execute);
+            }),
+        ),
+    );
+
+    assertEquals(generation, 2);
+    assertEquals(writes, [0, 1, 2]);
+    assert(retained);
+    await assertRejects(() => retained!.listTools(), Error, "Delegated agent run has ended");
+    assertEquals(
+      calls.slice(0, 12),
+      ["initial helper", "renewed helper", "child fallback"].flatMap((credential) => [
+        [`${API_URL}/integration-tools`, credential],
+        [`${API_URL}/integration-tools`, credential],
+        [`${API_URL}/integration-tools/github__list_repos/run`, credential],
+        [`${API_URL}/projects/sample/files`, credential],
+      ]),
+    );
+    assertEquals(calls.slice(12).map(([, auth]) => auth), ["explicit"]);
+  });
+
   it("admits a delegate call as a child of the delegating run and runs the agent as that child", async () => {
     const api = runApi();
     const agent = delegatedAgent();

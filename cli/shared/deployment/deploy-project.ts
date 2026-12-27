@@ -7,9 +7,13 @@ import {
   getEnvironmentConfig,
 } from "veryfront/config";
 import { runtime } from "#cli/runtime-adapter";
-import { createFileSystem, isNotFoundError } from "veryfront/platform";
-import { join, relative, resolve } from "veryfront/platform/path";
-import { isWithinDirectory, normalizePath } from "veryfront/utils";
+import {
+  createFileSystem,
+  isNotFoundError,
+  SOURCE_SNAPSHOT_HEADER,
+} from "veryfront/internal/platform";
+import { join, relative, resolve } from "veryfront/internal/platform/path";
+import { isWithinDirectory, normalizePath } from "veryfront/internal/utils";
 import {
   HOSTED_ENVIRONMENT_NAMES,
   isHostedEnvironmentName,
@@ -23,7 +27,7 @@ import {
   type ReadyReleaseAssetManifestResponse,
   type ReleaseAssetManifestResponse,
   routeForPage,
-} from "veryfront/release-assets";
+} from "veryfront/internal/release-assets";
 import {
   CONFIG_NOT_DEPLOYABLE,
   DEPLOYMENT_ERROR,
@@ -82,10 +86,12 @@ import {
   type DeployDeployment,
   type DeployEnvironment,
   type DeploymentRoutingConvergence,
+  type DeployProjectRecord,
   type DeployRelease,
   type EnvironmentAccessTarget,
 } from "./control-plane.ts";
-import type { DeployResult, LiveSourceResult } from "./result.ts";
+import { DEPENDENCY_LOCKFILE_PATH, serverOwnedOmittedSourceDigest } from "./server-owned-source.ts";
+import type { DeployResult, LiveSourceResult, SourceMatch } from "./result.ts";
 import { veryfrontApiCredentialEnvName } from "veryfront/utils/env-loader";
 
 export interface DeployProjectRequest {
@@ -165,6 +171,8 @@ export interface DeployPollingPolicy {
   assetManifestTimeoutMs?: number;
   environmentPollIntervalMs?: number;
   environmentTimeoutMs?: number;
+  /** How long `up` waits for Preview to serve the pushed source. */
+  sourceMatchTimeoutMs?: number;
 }
 
 export type DeployStepName =
@@ -801,18 +809,6 @@ function formatSourceReference(commitSha: string | null): string {
   return commitSha ? `pushed commit ${commitSha}` : "pushed source digest";
 }
 
-async function getReleaseSourceDigest(
-  controlPlane: DeployControlPlane,
-  projectReference: string,
-  releaseId: string,
-): Promise<string> {
-  const files = [];
-  for await (const file of controlPlane.listReleaseFiles(projectReference, releaseId)) {
-    files.push(file);
-  }
-  return computeSourceDigest(files);
-}
-
 function boundedReleaseSourceVerificationOptions(
   options: VerificationRetryOptions,
 ): Required<VerificationRetryOptions> {
@@ -860,7 +856,11 @@ export async function verifyReleaseSource(
   let sourceDigest = "";
 
   for (let attempt = 0; attempt < attempts; attempt++) {
-    sourceDigest = await getReleaseSourceDigest(controlPlane, projectReference, expected.releaseId);
+    const files = [];
+    for await (const file of controlPlane.listReleaseFiles(projectReference, expected.releaseId)) {
+      files.push(file);
+    }
+    sourceDigest = await computeSourceDigest(files);
     if (sourceDigest === expected.sourceDigest) {
       return {
         projectId: expected.projectId,
@@ -869,6 +869,20 @@ export async function verifyReleaseSource(
         commitSha: expected.commitSha,
         sourceDigest,
       };
+    }
+
+    // Only diagnose the final listing. Pins affect the served release, so a
+    // match without them can explain the mismatch but cannot authorize it.
+    if (
+      attempt === attempts - 1 &&
+      await serverOwnedOmittedSourceDigest(files, computeSourceDigest) === expected.sourceDigest
+    ) {
+      throw SOURCE_DIGEST_MISMATCH.create({
+        detail:
+          `Release ${expected.releaseId} includes ${DEPENDENCY_LOCKFILE_PATH} added after your push. ` +
+          "Preview can add this file when it resolves dependencies. Review the pins, then run " +
+          "veryfront push --branch <branch> for the release branch before deploying again.",
+      });
     }
 
     if (attempt < attempts - 1 && delayMs > 0) await wait(delayMs);
@@ -1670,6 +1684,158 @@ function findProbeFailureCode(error: unknown, depth = 0): string | undefined {
   return findProbeFailureCode(probeFailureField(error, "cause"), depth + 1);
 }
 
+/** One connect attempt a failed probe reports: where it went and how it failed. */
+type ProbeConnectAttempt = Readonly<{ address: string; code: string | undefined }>;
+
+/**
+ * Every connect attempt in the error, in the order the runtime listed them.
+ *
+ * Node carries the peer address in `address` next to that attempt's transport
+ * code, so a refused or unreachable probe can be placed without resolving the
+ * host a second time. Deno's fetch exposes no such field, and readiness then
+ * falls back to the transport reason alone.
+ */
+function collectProbeConnectAttempts(
+  error: unknown,
+  depth = 0,
+  found: ProbeConnectAttempt[] = [],
+): ProbeConnectAttempt[] {
+  if (depth > 4 || found.length >= 8 || typeof error !== "object" || error === null) return found;
+  const address = probeFailureField(error, "address");
+  if (typeof address === "string" && address.length <= 45) {
+    const code = probeFailureField(error, "code");
+    found.push({
+      address,
+      code: typeof code === "string" && PROBE_FAILURE_CODE_PATTERN.test(code) ? code : undefined,
+    });
+  }
+  const attempts = probeFailureField(error, "errors");
+  if (Array.isArray(attempts)) {
+    for (const attempt of attempts.slice(0, 8)) {
+      collectProbeConnectAttempts(attempt, depth + 1, found);
+    }
+  }
+  return collectProbeConnectAttempts(probeFailureField(error, "cause"), depth + 1, found);
+}
+
+/**
+ * The attempt worth reporting.
+ *
+ * A dual-stack host produces one attempt per family, and only an attempt to a
+ * reserved address can explain a blocked range, so that one outranks whichever
+ * the runtime listed first. Its own code travels with it: pairing one attempt's
+ * address with another's code would assert a cause neither of them reported.
+ */
+function findProbeConnectAttempt(error: unknown): ProbeConnectAttempt | undefined {
+  const attempts = collectProbeConnectAttempts(error);
+  return attempts.find((attempt) => reservedAddressKind(attempt.address) !== undefined) ??
+    attempts[0];
+}
+
+const IPV4_PATTERN = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+type ReservedAddressKind = "private" | "loopback" | "link-local";
+
+/** RFC 1918 and carrier-grade NAT, loopback and link-local; every other IPv4 is public. */
+function reservedIpv4Kind(address: string): ReservedAddressKind | undefined {
+  const octets = IPV4_PATTERN.exec(address)?.slice(1).map(Number);
+  if (octets === undefined || octets.some((octet) => octet > 255)) return undefined;
+  const [first, second] = octets;
+  if (first === undefined || second === undefined) return undefined;
+  if (first === 127) return "loopback";
+  if (first === 169 && second === 254) return "link-local";
+  if (first === 10) return "private";
+  if (first === 172 && second >= 16 && second <= 31) return "private";
+  if (first === 192 && second === 168) return "private";
+  if (first === 100 && second >= 64 && second <= 127) return "private";
+  return undefined;
+}
+
+/**
+ * Which reserved range an address sits in, if any.
+ *
+ * RFC 1918 and carrier-grade NAT, loopback and link-local for IPv4; loopback,
+ * link-local and unique-local for IPv6, from the first hextet rather than a
+ * full parse. Anything this cannot place counts as public: a wrong "not
+ * reachable from here" sends an operator after the wrong cause.
+ */
+function reservedAddressKind(address: string): ReservedAddressKind | undefined {
+  // A link-local literal may carry a zone id, as in fe80::1%eth0.
+  const literal = (address.split("%")[0] ?? "").toLowerCase();
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(literal)?.[1];
+  const ipv4Kind = reservedIpv4Kind(mapped ?? literal);
+  if (ipv4Kind !== undefined) return ipv4Kind;
+  // Only an IPv6 literal gets past here: the field this came from is not
+  // guaranteed to hold an address at all, and a host name must never be
+  // printed as one.
+  if (!/^[0-9a-f:]+$/.test(literal) || !literal.includes(":")) return undefined;
+  if (literal === "::1") return "loopback";
+  // Compression hides leading zeros, so fd5:: is 0fd5:: and not unique-local.
+  const hextet = literal.split(":")[0];
+  if (hextet === undefined || hextet === "") return undefined;
+  const prefix = Number.parseInt(hextet, 16);
+  if (!Number.isFinite(prefix)) return undefined;
+  if (prefix >= 0xfe80 && prefix <= 0xfebf) return "link-local";
+  if (prefix >= 0xfc00 && prefix <= 0xfdff) return "private";
+  return undefined;
+}
+
+/** Codes that report an attempt which never reached the host at all. */
+function isRoutingFailureCode(code: string | undefined): boolean {
+  return code === "EHOSTUNREACH" || code === "ENETUNREACH" || code === "ETIMEDOUT" ||
+    code === "UND_ERR_CONNECT_TIMEOUT";
+}
+
+/**
+ * What a readiness timeout tells an operator to do, and the peer address, if
+ * any, that earned more than the usual advice.
+ *
+ * `up` and `deploy` from a sandbox, a container or a CI runner commonly land
+ * here: the environment host resolves to an address inside the cluster, and
+ * that network has no route to it or blocks reserved ranges outright. The
+ * transport reason on its own reads as a broken deployment and sends the
+ * operator to Studio, which cannot help.
+ *
+ * How far that goes depends on the code. A code that reports no route proves
+ * the network never reached the host, so it replaces the advice. A refusal or
+ * a reset came back from somewhere, and a host with nothing listening yet
+ * refuses exactly the same way, so there the range is only worth mentioning
+ * after the advice it cannot overrule. Loopback is left out entirely: it is
+ * always reachable, so a refusal there is never about routing.
+ *
+ * The address is reported because it is the evidence, and only when it sits in
+ * a reserved range: a public peer address, and every host name the thrown
+ * message carries, stay out of the output.
+ */
+function describeReadinessTimeoutRemedy(input: {
+  attempt: ProbeConnectAttempt | undefined;
+  retry: ReadinessRetry;
+  advice: string;
+}): Readonly<{ remedy: string; peerAddress: string | undefined }> {
+  const { attempt, retry, advice } = input;
+  const kind = attempt === undefined ? undefined : reservedAddressKind(attempt.address);
+  if (attempt === undefined || kind === undefined || kind === "loopback") {
+    return { remedy: advice, peerAddress: undefined };
+  }
+  const range = `a ${kind} address (${attempt.address})`;
+  if (isRoutingFailureCode(attempt.code)) {
+    return {
+      remedy: `The host resolves to ${range}, which this network has no route to; sandboxes, ` +
+        `containers and CI runners commonly block those ranges. ${
+          retry === "up" ? "Run veryfront up" : "Deploy"
+        } from a network that can reach that address.`,
+      peerAddress: attempt.address,
+    };
+  }
+  return {
+    remedy: `${advice} The host also resolves to ${range}: if this network blocks those ranges, ` +
+      `as a sandbox, container or CI runner commonly does, ${
+        retry === "up" ? "run veryfront up" : "deploy"
+      } from a network that can reach that address instead.`,
+    peerAddress: attempt.address,
+  };
+}
+
 function isProbeDeadlineAbort(error: unknown): boolean {
   const name = probeFailureField(error, "name");
   return name === "TimeoutError" || name === "AbortError";
@@ -1745,6 +1911,188 @@ export type EnvironmentReadiness =
   | Readonly<{ kind: "unprobed" }>
   | Readonly<{ kind: "gated"; url: string; status: number }>;
 
+const DEFAULT_SOURCE_MATCH_TIMEOUT_MS = 30_000;
+
+/**
+ * Capture a served fingerprint only when the branch still describes this receipt.
+ * Nothing in the branch digest is reversed: the control plane only sets aside
+ * the dependency lockfile the API owns before comparing the upload digest.
+ * Whether the API created that file or rewrote one the push preserved, the
+ * comparison accepts it and nothing else: a foreign edit stays a mismatch,
+ * including when this invocation reuses an existing receipt instead of pushing.
+ */
+async function captureBranchSourceSnapshot(input: {
+  controlPlane: DeployControlPlane;
+  project: DeployProjectRecord;
+  branch: string;
+  sourceDigest: string;
+  projectDir: string;
+  timeoutMs?: number;
+}): Promise<string | null | undefined> {
+  if (!input.controlPlane.getBranchSourceSnapshot) return undefined;
+  const timeoutMs = finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Race the read as well as aborting it: a client that ignores the signal
+  // still cannot hold `up` past the budget.
+  const timedOut = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(new Error("Branch source read timed out"));
+    }, timeoutMs);
+  });
+  try {
+    const { branchSource, receiptOmittedDigest } = await Promise.race([
+      (async () => {
+        const receipt = await readPushReceipt(input.projectDir);
+        return {
+          branchSource: await input.controlPlane.getBranchSourceSnapshot!(
+            input.project,
+            input.branch,
+            abort.signal,
+          ),
+          // Only the receipt this comparison is about can contribute the
+          // omission; a directory holding some other receipt proves nothing.
+          receiptOmittedDigest: receipt?.sourceDigest === input.sourceDigest
+            ? receipt.serverOwnedOmittedSourceDigest
+            : undefined,
+        };
+      })(),
+      timedOut,
+    ]);
+    // Three ways the branch can describe this receipt, and nothing else: it
+    // lists what the push recorded; it lists that plus the dependency lockfile
+    // the API wrote for a push that uploaded none; or the push preserved a
+    // lockfile and the API has since rewritten it, which both sides see once
+    // that one file is set aside. A foreign edit changes a file no omission
+    // covers, so it reaches none of the three.
+    const describesReceipt = branchSource.sourceDigest === input.sourceDigest ||
+      branchSource.serverOwnedOmittedSourceDigest === input.sourceDigest ||
+      (receiptOmittedDigest !== undefined &&
+        branchSource.serverOwnedOmittedSourceDigest === receiptOmittedDigest);
+    return describesReceipt ? branchSource.snapshot : null;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether Preview serves the source just pushed.
+ *
+ * `expectedSnapshot` is the fingerprint {@link captureBranchSourceSnapshot}
+ * read for this push; the served value is the `x-veryfront-source-snapshot`
+ * header, which the proxy only sends past a protected Preview's access gate.
+ * Nothing to compare reports `unavailable`: by now the push has landed, and
+ * this check only decides how the result is worded.
+ */
+async function confirmLiveSource(input: {
+  expectedSnapshot: string | null | undefined;
+  refreshExpectedSnapshot: (timeoutMs: number) => Promise<string | null | undefined>;
+  readiness: EnvironmentReadiness;
+  target: EnvironmentReadinessTarget;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}): Promise<SourceMatch> {
+  if (
+    input.readiness.kind !== "served" || input.expectedSnapshot === undefined ||
+    !findSourceProbe(input.target)
+  ) {
+    return "unavailable";
+  }
+  // A budget the branch read already spent leaves no poll to answer with.
+  if (input.timeoutMs !== undefined && input.timeoutMs <= 0) return "unconfirmed";
+  return await waitForServedSource(input.target, input.expectedSnapshot, {
+    pollIntervalMs: input.pollIntervalMs,
+    timeoutMs: finitePositiveMs(input.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS),
+    refreshExpectedSnapshot: input.refreshExpectedSnapshot,
+  });
+}
+
+function finitePositiveMs(value: number | undefined, fallback: number): number {
+  return value === undefined || !Number.isFinite(value) ? fallback : Math.max(1, Math.trunc(value));
+}
+
+/** The probe that passes the access gate; only its responses can name a snapshot. */
+function findSourceProbe(
+  target: EnvironmentReadinessTarget,
+): EnvironmentReadinessProbe | undefined {
+  return buildEnvironmentReadinessProbes(target).find((candidate) => candidate.authenticate);
+}
+
+/**
+ * Poll the authenticated probe until Preview names `expected` as the source
+ * snapshot it served, or the timeout passes. A served or redirected response
+ * that names no snapshot means this Preview does not expose one there, so
+ * waiting cannot help.
+ */
+export async function waitForServedSource(
+  target: EnvironmentReadinessTarget,
+  expected: string | null,
+  options: {
+    pollIntervalMs?: number;
+    timeoutMs?: number;
+    refreshExpectedSnapshot?: (timeoutMs: number) => Promise<string | null | undefined>;
+  } = {},
+): Promise<SourceMatch> {
+  const probe = findSourceProbe(target);
+  if (!probe) return "unavailable";
+  const pollIntervalMs = finitePositiveMs(
+    options.pollIntervalMs,
+    DEFAULT_ENVIRONMENT_POLL_INTERVAL_MS,
+  );
+  const timeoutMs = finitePositiveMs(options.timeoutMs, DEFAULT_SOURCE_MATCH_TIMEOUT_MS);
+  const deadline = Date.now() + timeoutMs;
+  const headers = new Headers({
+    "Cache-Control": "no-cache",
+    Cookie: `authToken=${target.environmentAccessToken ?? target.apiToken}`,
+  });
+
+  const reconciledSnapshots = new Set<string>();
+  for (;;) {
+    try {
+      const response = await fetch(probe.url, {
+        method: "GET",
+        redirect: "manual",
+        headers,
+        signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+      });
+      const served = response.headers.get(SOURCE_SNAPSHOT_HEADER);
+      const answered = response.status >= 200 && response.status < 400;
+      await cancelResponseBody(response);
+      if (answered && served === null) return "unavailable";
+      if (
+        answered && served !== null && served !== expected &&
+        !reconciledSnapshots.has(served) && options.refreshExpectedSnapshot
+      ) {
+        // The API can write its resolved pins to `veryfront.dependencies.lock`
+        // after the initial branch read. Only a fresh branch that still
+        // validates against the receipt may replace that expectation; a served
+        // header alone never proves provenance.
+        // A completed read can still precede pin or provenance publication.
+        // Only a read that validates the served fingerprint reconciles it.
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) return "unconfirmed";
+        // `undefined` means the read itself failed (control-plane outage), which
+        // says nothing about the source: keep the expectation already proven.
+        // `null` means the branch no longer matches the receipt.
+        const refreshed = await options.refreshExpectedSnapshot(remainingMs);
+        if (refreshed !== undefined) {
+          if (refreshed === served) reconciledSnapshots.add(served);
+          expected = refreshed;
+        }
+      }
+      if (answered && served === expected && Date.now() <= deadline) return "confirmed";
+    } catch {
+      // A dropped poll is retried until the deadline like a stale answer.
+    }
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return "unconfirmed";
+    await wait(Math.min(pollIntervalMs, remainingMs));
+  }
+}
+
 export async function waitForEnvironmentReady(
   target: EnvironmentReadinessTarget,
   options: { pollIntervalMs?: number; timeoutMs?: number } = {},
@@ -1767,6 +2115,7 @@ export async function waitForEnvironmentReady(
       headers.set("Cookie", `authToken=${target.environmentAccessToken ?? target.apiToken}`);
     }
     let lastResponse = "no response";
+    let lastConnectAttempt: ProbeConnectAttempt | undefined;
 
     for (;;) {
       let response: Response | undefined;
@@ -1783,11 +2132,15 @@ export async function waitForEnvironmentReady(
         // cause an earlier attempt of this probe already recorded.
         if (!isProbeDeadlineAbort(error) || lastResponse === "no response") {
           lastResponse = describeProbeFailure(error);
+          lastConnectAttempt = findProbeConnectAttempt(error);
         }
       }
 
       if (response) {
         lastResponse = `HTTP ${response.status}`;
+        // The host answered, so the address an earlier attempt could not reach
+        // no longer explains anything.
+        lastConnectAttempt = undefined;
         const signInRedirect = isSignInRedirect(response, probe.url);
         const authenticationChallenge = signInRedirect ||
           response.status === 401 ||
@@ -1830,15 +2183,20 @@ export async function waitForEnvironmentReady(
 
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
+        const { remedy, peerAddress } = describeReadinessTimeoutRemedy({
+          attempt: lastConnectAttempt,
+          retry: target.retry ?? "deploy",
+          advice: target.retry === "up"
+            ? "Check the project in Studio and run veryfront up again."
+            : "Check the deployment and run deploy again.",
+        });
         throw DEPLOYMENT_ERROR.create({
           detail: `Environment URL ${probe.url} did not become ready within ${
             Math.ceil(timeoutMs / 1000)
-          }s (last response: ${lastResponse}). ${
-            target.retry === "up"
-              ? "Check the project in Studio and run veryfront up again."
-              : "Check the deployment and run deploy again."
-          }`,
-          context: { url: probe.url, timeoutMs },
+          }s (last response: ${lastResponse}). ${remedy}`,
+          context: peerAddress === undefined
+            ? { url: probe.url, timeoutMs }
+            : { url: probe.url, timeoutMs, peerAddress },
         });
       }
       await wait(Math.min(pollIntervalMs, remainingMs));
@@ -2002,10 +2360,13 @@ export function createDeployProject(options: {
   polling?: DeployPollingPolicy;
   controlPlaneFactory?: (config: ResolvedConfig) => DeployControlPlane;
   observeSource?: typeof observeLocalSource;
+  /** Source push override for tests; production uses `pushCommand`. */
+  pushSource?: typeof pushCommand;
 } = {}): DeployProject {
   const polling = options.polling ?? {};
   const createControlPlane = options.controlPlaneFactory ?? createHttpDeployControlPlane;
   const observeSource = options.observeSource ?? observeLocalSource;
+  const pushSource = options.pushSource ?? pushCommand;
 
   return {
     async execute(unresolvedRequest, observer) {
@@ -2120,7 +2481,7 @@ export function createDeployProject(options: {
             localSource?.gitSource.repositoryAvailable === false;
           const refreshWithCommit = isRefresh &&
             localSource?.gitSource.commitSha !== null;
-          await pushCommand({
+          await pushSource({
             projectDir: request.projectDir,
             branch,
             // Only the very first push of a project has no receipt to
@@ -2284,14 +2645,61 @@ export function createDeployProject(options: {
             message: urlWarning,
           });
         }
-        return { environmentUrl, readiness };
+        // `access` is assigned inside the step callback, which narrowing cannot see.
+        return { environmentUrl, readiness, access: access as EnvironmentAccess };
       };
 
       if (liveSource) {
-        const { environmentUrl, readiness } = await waitForEnvironmentUrl(
+        // A protected Preview with a static page can expose a fingerprint.
+        // Verify the branch against the receipt before comparing that value.
+        // No probeable page means there is no reason to download the branch.
+        const sourceMatchBudgetMs = finitePositiveMs(
+          polling.sourceMatchTimeoutMs,
+          DEFAULT_SOURCE_MATCH_TIMEOUT_MS,
+        );
+        const beforeBranchRead = Date.now();
+        const expectedSnapshot = environment.protected && readinessRoute !== null
+          ? await captureBranchSourceSnapshot({
+            controlPlane,
+            project: project!,
+            branch,
+            sourceDigest: source.sourceDigest,
+            projectDir: request.projectDir,
+            timeoutMs: sourceMatchBudgetMs,
+          })
+          : undefined;
+        // One budget covers reading the branch and polling Preview; the
+        // environment wait in between carries its own.
+        const pollBudgetMs = sourceMatchBudgetMs - (Date.now() - beforeBranchRead);
+        const { environmentUrl, readiness, access } = await waitForEnvironmentUrl(
           project!.slug,
           "up",
         );
+        const sourceMatch = await confirmLiveSource({
+          expectedSnapshot,
+          refreshExpectedSnapshot: (timeoutMs) =>
+            captureBranchSourceSnapshot({
+              controlPlane,
+              project: project!,
+              branch,
+              sourceDigest: source.sourceDigest,
+              projectDir: request.projectDir,
+              timeoutMs,
+            }),
+          readiness,
+          target: {
+            projectSlug: project!.slug,
+            environmentName: environment.name,
+            url: environmentUrl,
+            route: readinessRoute,
+            protected: environment.protected,
+            apiToken: config.apiToken,
+            retry: "up",
+            ...(access.kind === "exchanged" ? { environmentAccessToken: access.token } : {}),
+          },
+          pollIntervalMs: polling.environmentPollIntervalMs,
+          timeoutMs: pollBudgetMs,
+        });
 
         return {
           kind: "live-source",
@@ -2301,11 +2709,10 @@ export function createDeployProject(options: {
             environment: environment.name,
             environmentId: environment.id,
             url: environmentUrl,
-            // A 2xx proves the Preview answers, not that it serves this push:
-            // nothing yet ties the response to source.sourceDigest.
-            // Once Preview responses expose the served revision, compare it
-            // against source.sourceDigest here.
+            // A 2xx proves the Preview answers, not that it serves this push;
+            // sourceMatch is what ties the response to the pushed source.
             urlVerification: readiness.kind === "served" ? "responded" : readiness.kind,
+            sourceMatch,
             protected: environment.protected,
             commitSha: source.commitSha,
             sourceDigest: source.sourceDigest,

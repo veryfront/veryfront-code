@@ -7,8 +7,8 @@ import {
   normalize,
   relative,
   resolve,
-} from "veryfront/platform/path";
-import { createFileSystem } from "veryfront/platform";
+} from "veryfront/internal/platform/path";
+import { createFileSystem } from "veryfront/internal/platform";
 import { type RuntimeKind, runtimeKind } from "#cli/platform-runtime";
 import { ensureDir, fileExists } from "../utils/fs.ts";
 import { toComponentName, toSlug } from "../utils/string.ts";
@@ -155,7 +155,9 @@ const SCAFFOLD_DEFINITIONS: Record<ScaffoldType, ScaffoldDefinition> = {
   },
   prompt: {
     getPath: ({ projectDir, slug }) => join(projectDir, "prompts", `${slug}.ts`),
-    getContent: ({ slug }) => generatePromptTemplate(slug.replace(/-/g, "_")),
+    // Discovery honours a prompt's declared id, so declare the one its
+    // filename would derive, as the tool entry does.
+    getContent: ({ slug }) => generatePromptTemplate(filenameToId(`${slug}.ts`)),
   },
   workflow: {
     getPath: ({ projectDir, slug }) => join(projectDir, "workflows", `${slug}.ts`),
@@ -739,25 +741,79 @@ function sameIdentity(a: FileIdentity, b: FileIdentity): boolean {
     a.ctimeMs === b.ctimeMs;
 }
 
+type WriterProcessOutput = { success: boolean; stdout: Uint8Array };
+
+/**
+ * Run the writer with `input` on stdin. The npm build's Deno shim has no
+ * `Deno.Command`, so Node and Bun spawn it through `node:child_process`.
+ */
+async function runWriterProcess(
+  writerCommand: SecureWriterCommand,
+  cwd: string,
+  input: Uint8Array,
+): Promise<WriterProcessOutput> {
+  const DenoCommand = (Deno as { Command?: typeof Deno.Command }).Command;
+  if (typeof DenoCommand === "function") {
+    const child = new DenoCommand(writerCommand.command, {
+      args: writerCommand.args,
+      cwd,
+      stdin: "piped",
+      stdout: "piped",
+      stderr: "null",
+    }).spawn();
+    const writer = child.stdin.getWriter();
+    await writer.write(input);
+    await writer.close();
+    const output = await child.output();
+    return { success: output.success, stdout: output.stdout };
+  }
+  return await runWriterWithChildProcess(writerCommand, cwd, input);
+}
+
+function concatChunks(chunks: Uint8Array[]): Uint8Array {
+  const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return joined;
+}
+
+async function runWriterWithChildProcess(
+  writerCommand: SecureWriterCommand,
+  cwd: string,
+  input: Uint8Array,
+): Promise<WriterProcessOutput> {
+  const { spawn } = await import("node:child_process");
+  const child = spawn(writerCommand.command, writerCommand.args, {
+    cwd,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const chunks: Uint8Array[] = [];
+  child.stdout.on("data", (chunk: Uint8Array) => chunks.push(chunk));
+  const exitCode = new Promise<number | null>((resolve, reject) => {
+    child.on("error", reject);
+    child.stdin.on("error", reject);
+    child.on("close", resolve);
+  });
+  child.stdin.end(input);
+  const code = await exitCode;
+  return { success: code === 0, stdout: concatChunks(chunks) };
+}
+
 async function runSecureScaffoldWriter(request: SecureWriterRequest): Promise<SecureWriterResult> {
-  const writerCommand = buildSecureScaffoldWriterCommand();
-  const child = new Deno.Command(writerCommand.command, {
-    args: writerCommand.args,
-    cwd: request.rootGuard.path,
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "null",
-  }).spawn();
-  const writer = child.stdin.getWriter();
-  await writer.write(new TextEncoder().encode(JSON.stringify({
-    ...request,
-    rootGuard: {
-      identity: request.rootGuard.identity,
-      realPath: request.rootGuard.realPath,
-    },
-  })));
-  await writer.close();
-  const output = await child.output();
+  const output = await runWriterProcess(
+    buildSecureScaffoldWriterCommand(),
+    request.rootGuard.path,
+    new TextEncoder().encode(JSON.stringify({
+      ...request,
+      rootGuard: {
+        identity: request.rootGuard.identity,
+        realPath: request.rootGuard.realPath,
+      },
+    })),
+  );
   if (!output.success) throw new Error("Secure scaffold writer failed");
 
   let response: SecureWriterResponse;
@@ -816,6 +872,15 @@ function buildSecureScaffoldWriterCommand(options?: {
       fromFileUrl(new URL("./secure-writer.ts", moduleUrl)),
     ],
   };
+}
+
+/** @internal Test seam: spawn the writer as the npm build does, without `Deno.Command`. */
+export function testRunWriterProcessWithoutDenoCommand(
+  writerCommand: SecureWriterCommand,
+  cwd: string,
+  input: Uint8Array,
+): Promise<WriterProcessOutput> {
+  return runWriterWithChildProcess(writerCommand, cwd, input);
 }
 
 /** @internal Test seam for npm runtime command construction. */
