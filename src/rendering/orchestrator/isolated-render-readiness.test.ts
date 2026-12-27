@@ -33,10 +33,12 @@ function input(path: string, overrides: Partial<IsolatedRenderSupportInput> = {}
 /** An adapter whose file lookups fail, as the App component's lookup needs one. */
 function failingAdapter(onLookup: () => void) {
   const adapter = createMockAdapter();
-  adapter.fs.exists = adapter.fs.stat = () => {
+  const lookup = () => {
     onLookup();
     return Promise.reject(new Error("unreadable project"));
   };
+  adapter.fs.exists = lookup;
+  adapter.fs.stat = lookup;
   return adapter;
 }
 

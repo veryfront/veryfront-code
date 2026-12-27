@@ -12,12 +12,7 @@ import "#veryfront/schemas/_test-setup.ts";
  * @module tests/integration/rendering/pipeline-worker-isolation
  */
 
-import {
-  assert,
-  assertEquals,
-  assertRejects,
-  assertStringIncludes,
-} from "#veryfront/testing/assert.ts";
+import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { afterEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { join } from "#veryfront/compat/path";
 import { makeTempDir, waitFor } from "#veryfront/testing/deno-compat.ts";
