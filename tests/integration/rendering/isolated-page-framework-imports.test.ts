@@ -188,14 +188,18 @@ export default function Page() {
   });
 
   it("builds every supported framework import within the module limit", async () => {
-    const specifiers = [...RENDERED_FRAMEWORK_SPECIFIERS];
+    // All of "veryfront" would include `getEnv`, which a render refuses.
+    const specifiers = [...RENDERED_FRAMEWORK_SPECIFIERS].filter((name) => name !== "veryfront");
     await inProject({
       "pages/index.tsx": specifiers.map((specifier, index) =>
         `import * as M${index} from ${JSON.stringify(specifier)};`
       ).join("\n") + `
+import { defineConfig, notFound } from "veryfront";
 export default function Page() {
-  const modules = [${
-        specifiers.map((_, index) => `M${index}`).join(", ")
+  const modules = [{ defineConfig, notFound }, ${
+        specifiers.map((_, index) =>
+          `M${index}`
+        ).join(", ")
       }];
   return <main>{modules.filter((module) => typeof module === "object").length}</main>;
 }
@@ -210,7 +214,7 @@ export default function Page() {
       });
       const bytes = new TextEncoder().encode(module.source).byteLength;
       assertEquals(bytes < MAX_WORKER_MODULE_SOURCE_BYTES / 2, true, `${bytes} bytes`);
-      assertEquals(await renderMain(projectDir, true), `<main>${specifiers.length}</main>`);
+      assertEquals(await renderMain(projectDir, true), `<main>${specifiers.length + 1}</main>`);
     });
   });
 
