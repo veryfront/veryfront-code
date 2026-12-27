@@ -132,7 +132,10 @@ export async function prepareStarterModules(
   );
   // A stage that ignores the signal must not hold back readiness either.
   const aborted = new Promise<never>((_, reject) => {
-    const fail = () => reject(controller.signal.reason);
+    const fail = () => {
+      const reason: unknown = controller.signal.reason;
+      reject(reason instanceof Error ? reason : new Error("Starter module preparation stopped"));
+    };
     if (controller.signal.aborted) fail();
     else controller.signal.addEventListener("abort", fail, { once: true });
   });

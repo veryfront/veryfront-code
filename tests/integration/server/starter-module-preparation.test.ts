@@ -38,7 +38,7 @@ describe("server/starter-module-preparation", () => {
   it("leaves no framework module for a new project's page to compile", async () => {
     const projectDir = "/srv/app";
     const adapter = {
-      fs: { readFile: () => Promise.reject(new Deno.errors.NotFound()) },
+      fs: { readFile: () => Promise.reject(new Error("No such file")) },
     } as unknown as RuntimeAdapter;
     // The packages come after the framework step and cannot download here. The
     // framework modules are compiled by then.
