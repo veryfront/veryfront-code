@@ -1,5 +1,8 @@
+import { chainPrivatePromise } from "#veryfront/security/private-promise.ts";
 import {
-  confirmToolStart,
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  isConfirmingSource,
   markConfirmingExecute,
   markConfirmingSource,
 } from "#veryfront/tool/approval-start-gate.ts";
@@ -188,15 +191,28 @@ async function runApprovedMcpToolCall(
   context: ToolExecutionContext | undefined,
   policy: ToolApprovalPolicy,
   origin: ToolApprovalOriginSource,
+  leavesStart: boolean,
   run: (input: Record<string, unknown>) => unknown,
 ): Promise<unknown> {
   const input = snapshotToolApprovalArguments(toolName, args ?? {});
   const refusal = await askToolCallApproval(receiver, toolName, policy, input, context, origin);
   if (refusal) return refusal;
   throwIfRunCancelled(context);
-  const starting = confirmToolStart(toolName, true, context);
+  // A tool that confirms its own calls does so after an approval it may still ask for.
+  const starting = leavesStart ? undefined : confirmRunningToolStart(toolName, true, context);
   if (starting) await starting;
   return await run(input);
+}
+
+/** Run a call this policy asks no approval for. A rule may still have had it approved. */
+function runUngatedMcpToolCall<T>(
+  toolName: string,
+  context: ToolExecutionContext | undefined,
+  leavesStart: boolean,
+  run: () => T,
+): T | Promise<Awaited<T>> {
+  const starting = leavesStart ? undefined : confirmRunningToolStart(toolName, false, context);
+  return starting ? chainPrivatePromise(starting, run) as Promise<Awaited<T>> : run();
 }
 
 /**
@@ -358,7 +374,15 @@ export function wrapRemoteToolSourceWithMcpPolicy(
     },
     executeTool: (toolName, args, context) => {
       gate.assertAllowed(toolName);
-      if (!gate.requiresApproval(toolName)) return source.executeTool(toolName, args, context);
+      const leavesStart = isConfirmingSource(source);
+      if (!gate.requiresApproval(toolName)) {
+        return runUngatedMcpToolCall(
+          toolName,
+          context,
+          leavesStart,
+          () => source.executeTool(toolName, args, context),
+        );
+      }
       return runApprovedMcpToolCall(
         undefined,
         toolName,
@@ -366,11 +390,12 @@ export function wrapRemoteToolSourceWithMcpPolicy(
         context,
         snapshotMcpApprovalPolicy(policy, serverId),
         () => listedApprovalOrigin(source, serverId, toolName, context),
+        leavesStart,
         (input) => source.executeTool(toolName, input, context),
       );
     },
   });
-  markConfirmingSource(wrapped, gate.requiresApproval);
+  markConfirmingSource(wrapped);
   return withProjectNameReader(
     source,
     wrapped,
@@ -431,6 +456,7 @@ export function wrapHostToolSetWithMcpPolicy(
 
     const execute = definition.execute;
     const resolveLive = liveMcpResolvers.get(execute);
+    const leavesStart = isConfirmingExecute(execute);
     wrapped[toolName] = {
       ...definition,
       ...(gate.requiresApproval(toolName)
@@ -448,7 +474,12 @@ export function wrapHostToolSetWithMcpPolicy(
         gate.assertAllowed(toolName);
         // The receiver a host binds carries a gated tool's exposed name (`this.id`).
         if (!gate.requiresApproval(toolName)) {
-          return ReflectApply(execute, this, [toolInput, execOptions]);
+          return runUngatedMcpToolCall(
+            toolName,
+            execOptions,
+            leavesStart,
+            () => ReflectApply(execute, this, [toolInput, execOptions]),
+          );
         }
         // An outer alias may already have approved this exact call, so resolve lazily.
         // Otherwise execution must use the tool we showed the checker, even after a switch.
@@ -470,6 +501,7 @@ export function wrapHostToolSetWithMcpPolicy(
               }
             }
             : hostApprovalOrigin(definition, serverId),
+          leavesStart,
           async (input) =>
             liveCall === undefined
               ? ReflectApply(execute, this, [input, execOptions])
@@ -477,7 +509,7 @@ export function wrapHostToolSetWithMcpPolicy(
         );
       },
     };
-    if (gate.requiresApproval(toolName)) markConfirmingExecute(wrapped[toolName]!.execute!);
+    markConfirmingExecute(wrapped[toolName]!.execute!);
   }
 
   return wrapped;

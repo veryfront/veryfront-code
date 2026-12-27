@@ -1,4 +1,5 @@
 import "#veryfront/schemas/_test-setup.ts";
+import { bindRuntimeRemoteToolSourcesToCredentialOwner } from "#veryfront/agent/runtime/mcp-server-tool-sources.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
@@ -24,7 +25,7 @@ import {
 import { createToolsFromHostDefinitions } from "#veryfront/tool/host-tools.ts";
 import { MemoryBackend } from "#veryfront/workflow/backends/memory.ts";
 import { createWorkflowApprovalGate } from "#veryfront/workflow/tool-approval-gate.ts";
-import type { HostToolSet, RemoteToolSource, Tool } from "#veryfront/tool";
+import type { HostToolSet, RemoteToolSource, Tool, ToolExecutionContext } from "#veryfront/tool";
 import { role, type ToolApprovalGate } from "#veryfront/tool/approval.ts";
 import { createInputRequestApprovalGate } from "#veryfront/tool/approval-input-request-gate.ts";
 import { createCallbackApprovalGate } from "#veryfront/tool/approval-callback-gate.ts";
@@ -273,49 +274,192 @@ describe("an approved tool that runs in the server", () => {
     }
   });
 
-  it("does not run once the run began to end during the confirmation", async () => {
-    const events: string[] = [];
-    const control = createTerminalRunControl({ runId: "run-1" });
-    const written = Promise.withResolvers<unknown>();
-    const writing = Promise.withResolvers<void>();
-    const finalize = control.bind({ runId: "run-1", toolCallId: "call-2" });
-    admitTerminalDispatch(
-      finalize,
-      { callId: "call-2", callName: "finalize", agentId: "payer", turn: {}, owner: [] } as never,
-      () => Promise.resolve(),
-    );
-    let ending: Promise<unknown> | undefined;
-    const starts = createApprovedToolStarts(async () => {
-      ending = executeTerminalRunTool(
-        "finalize",
-        { status: "completed", output: {} },
-        finalize,
-        () => {
-          writing.resolve();
-          return written.promise;
-        },
-      ).catch(() => events.push("ended"));
-      await writing.promise;
-      setTimeout(() => written.resolve({ unrecognized: true }), 5);
-      return "confirmed";
-    });
-    const requestToolApproval = starts.gate(() =>
-      Promise.resolve({ approved: true, outcome: "approved", approvalId: "approval-1" })
-    );
-    const pay = tool({ ...base, id: "pay", approval, execute: () => events.push("ran") }) as Tool;
-    const context = control.bind({ runId: "run-1", toolCallId: "call-1", requestToolApproval });
-    await assertRejects(() =>
-      runWithToolCallOccurrences(() =>
+  describe("in layers that each may ask", () => {
+    const owner = { approvers: [role("owner")] };
+    const always = { approval: "always" as const, approvalPolicy: owner };
+    const rules = snapshotAgentToolApprovalRules([{ tools: ["pay"], ...approval }], "a");
+
+    interface Layered {
+      tool?: Tool;
+      source?: RemoteToolSource;
+      rule?: boolean;
+      context?: ToolExecutionContext;
+      denied?: number;
+      whileStarting?: () => Promise<void>;
+    }
+
+    /** Calls `pay` and tells, in order, which approvals were asked for and started, and whether it ran. */
+    async function call(events: string[], layered: Layered) {
+      let asked = 0;
+      const starts = createApprovedToolStarts(async ({ approvalIds }) => {
+        events.push(`start ${approvalIds.join()}`);
+        await layered.whileStarting?.();
+        return "confirmed";
+      });
+      const requestToolApproval = starts.gate(() => {
+        events.push(`ask ${++asked}`);
+        return Promise.resolve(
+          asked === layered.denied
+            ? { approved: false, outcome: "denied" }
+            : { approved: true, outcome: "approved", approvalId: `${asked}` },
+        );
+      });
+      const { source } = layered;
+      const context = Object.assign(layered.context ?? {}, {
+        toolCallId: "call-1",
+        requestToolApproval,
+      });
+      await runWithToolCallOccurrences(() =>
         starts.run(() =>
-          runWithToolCallOccurrenceDispatch(
-            { id: "call-1" },
-            () => executeConfiguredTool("pay", {}, { pay }, context),
-          )
+          runWithToolCallOccurrenceDispatch({ id: "call-1" }, () =>
+            executeConfiguredTool(
+              "pay",
+              {},
+              { pay: source ? true : layered.tool! },
+              context,
+              source && ["pay"],
+              source && [source],
+              undefined,
+              layered.rule ? { toolApprovalRules: rules } : undefined,
+            ))
         )
-      )
-    );
-    await ending;
-    assertEquals(events, ["ended"]);
+      );
+    }
+
+    const gated = (execute: () => unknown, policy: unknown = owner) =>
+      tool({ ...base, id: "pay", approval: policy, execute } as never) as Tool;
+    const hosted = (definition: unknown) =>
+      createToolsFromHostDefinitions({ pay: definition } as never).pay as Tool;
+    const remote = (execute: () => unknown, perCall = false) => ({
+      id: "remote",
+      listTools: () =>
+        Promise.resolve([{
+          name: "pay",
+          description: "Pay",
+          parameters: { type: "object" },
+          ...(perCall ? { approval: { perCall: true } } : {}),
+        }]),
+      executeTool: () => Promise.resolve(execute()),
+    } as RemoteToolSource);
+
+    const kinds: Record<string, (execute: () => unknown) => Layered> = {
+      "a rule, over a host definition with its own schema, over a tool": (execute) => ({
+        rule: true,
+        tool: hosted({
+          description: "Pay",
+          inputSchemaJson: { type: "object" },
+          execute: gated(execute).execute,
+        }),
+      }),
+      "a rule, over a tool, over another tool": (execute) => ({
+        rule: true,
+        tool: tool({ ...base, id: "pay", execute: gated(execute).execute } as never) as Tool,
+      }),
+      "a server policy, over a tool that decides per call": (execute) => ({
+        tool: hosted(
+          wrapHostToolSetWithMcpPolicy(
+            { pay: { ...gated(execute, () => approval) } } as never,
+            always,
+          ).pay,
+        ),
+      }),
+      "two policies of one server": (execute) => ({
+        source: wrapRemoteToolSourceWithMcpPolicy(
+          wrapRemoteToolSourceWithMcpPolicy(remote(execute), always),
+          { approval: "always", approvalPolicy: approval },
+        ),
+      }),
+      "a rule, over an allow list, over a server policy": (execute) => ({
+        rule: true,
+        source: wrapRemoteToolSourceWithMcpPolicy(
+          wrapRemoteToolSourceWithMcpPolicy(remote(execute, true), always),
+          { allow: ["pay"] },
+        ),
+      }),
+      "a rule, over a source bound to its credential owner": (execute) => ({
+        rule: true,
+        source: bindRuntimeRemoteToolSourcesToCredentialOwner(
+          [wrapRemoteToolSourceWithMcpPolicy(remote(execute, true), always)],
+          {},
+        )![0],
+      }),
+    };
+    for (const [name, layered] of Object.entries(kinds)) {
+      it(`starts once, after the last approval: ${name}`, async () => {
+        const events: string[] = [];
+        await call(events, layered(() => events.push("ran")));
+        assertEquals(events, ["ask 1", "ask 2", "start 1,2", "ran"]);
+      });
+      it(`starts nothing when the last approval is denied: ${name}`, async () => {
+        const events: string[] = [];
+        await call(events, { ...layered(() => events.push("ran")), denied: 2 });
+        assertEquals(events, ["ask 1", "ask 2"]);
+      });
+    }
+
+    const single: Record<string, (execute: () => unknown, policy?: never) => Layered> = {
+      tool: (execute) => ({ tool: gated(execute) }),
+      "host tool of a server": (execute, policy = always as never) => ({
+        tool: hosted(
+          wrapHostToolSetWithMcpPolicy({ pay: { ...base, execute } } as never, policy).pay,
+        ),
+      }),
+      "tool of a source": (execute, policy = always as never) => ({
+        source: wrapRemoteToolSourceWithMcpPolicy(remote(execute), policy),
+      }),
+    };
+    for (const [name, layered] of Object.entries(single)) {
+      it(`does not run once the run began to end during the confirmation: ${name}`, async () => {
+        const events: string[] = [];
+        const control = createTerminalRunControl({ runId: "run-1" });
+        const written = Promise.withResolvers<unknown>();
+        const finalize = control.bind({ runId: "run-1", toolCallId: "call-2" });
+        admitTerminalDispatch(
+          finalize,
+          {
+            callId: "call-2",
+            callName: "finalize",
+            agentId: "payer",
+            turn: {},
+            owner: [],
+          } as never,
+          () => Promise.resolve(),
+        );
+        let ending: Promise<unknown> | undefined;
+        const whileStarting = async () => {
+          const writing = Promise.withResolvers<void>();
+          ending = executeTerminalRunTool(
+            "finalize",
+            { status: "completed", output: {} },
+            finalize,
+            () => {
+              writing.resolve();
+              return written.promise;
+            },
+          ).catch(() => events.push("ended"));
+          await writing.promise;
+          setTimeout(() => written.resolve({ unrecognized: true }), 5);
+        };
+        const context = control.bind({ runId: "run-1" });
+        await assertRejects(() =>
+          call(events, { ...layered(() => events.push("ran")), whileStarting, context })
+        );
+        await ending;
+        assertEquals(events, ["ask 1", "start 1", "ended"]);
+      });
+    }
+
+    for (const name of ["host tool of a server", "tool of a source"]) {
+      it(`starts a call that only a rule still has approved: ${name}`, async () => {
+        const events: string[] = [];
+        const policy: Record<string, unknown> = { ...always, approvalPolicy: approval };
+        const layered = single[name]!(() => events.push("ran"), policy as never);
+        policy.approval = "never";
+        delete policy.approvalPolicy;
+        await call(events, { ...layered, rule: true });
+        assertEquals(events, ["ask 1", "start 1", "ran"]);
+      });
+    }
   });
 
   it("starts a call of an agent that another tool generates with", async () => {

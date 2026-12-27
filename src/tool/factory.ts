@@ -15,7 +15,11 @@ import {
   withToolApprovalRefusal,
   withToolApprovalRefusalOutput,
 } from "./approval.ts";
-import { confirmRunningToolStart, isConfirmingExecute } from "./approval-start-gate.ts";
+import {
+  confirmRunningToolStart,
+  isConfirmingExecute,
+  markConfirmingExecute,
+} from "./approval-start-gate.ts";
 import type { Tool, ToolConfig, ToolDiscoveryMetadata, ToolExecutionContext } from "./types.ts";
 import { readToolDiscoveryMetadata } from "./discovery-metadata.ts";
 import { snapshotActsForPerson } from "./acts-for-person.ts";
@@ -106,13 +110,16 @@ function takeHandedToolCall(receiver: unknown, input: unknown): HandedToolCall |
 /** Executes that parse their own input; module-private, so project code cannot mark one. */
 const selfParsingExecutes = createPrivateWeakStore<object, SelfParsingExecuteContract>();
 
-/** @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. */
+/**
+ * @internal Record that `execute` parses its own input with `inputSchema`, gated by `approval`. Such an execute also
+ * confirms the start of its calls.
+ */
 export function markSelfParsingExecute<T extends object>(
   execute: T,
   contract: SelfParsingExecuteContract,
 ): T {
   selfParsingExecutes.set(execute, objectFreeze({ ...contract }));
-  return execute;
+  return markConfirmingExecute(execute);
 }
 
 /**

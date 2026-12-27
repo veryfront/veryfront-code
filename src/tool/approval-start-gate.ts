@@ -4,7 +4,10 @@
  * @module tool/approval-start-gate
  */
 
-import { awaitTerminalRunControl } from "#veryfront/agent/runtime/terminal-run-control.ts";
+import {
+  awaitTerminalRunControl,
+  isTerminalRunToolName,
+} from "#veryfront/agent/runtime/terminal-run-control.ts";
 import {
   isPlatformApprovalGate,
   markApprovedStartRefusal,
@@ -251,7 +254,8 @@ export function confirmToolStart(
 
 /**
  * @internal {@link confirmToolStart} for a tool that asks for its approval while it already runs. The run may have
- * begun to end during the confirmation, so the tool then also waits for that as any other call does.
+ * begun to end during the confirmation, so the tool then also waits for that as any other call does. The tool that
+ * ends the run does not wait for itself.
  */
 export function confirmRunningToolStart(
   toolName: string,
@@ -259,11 +263,12 @@ export function confirmRunningToolStart(
   context: ToolExecutionContext | undefined,
 ): Promise<void> | undefined {
   const starting = confirmToolStart(toolName, approved, context);
-  return starting && chainPrivatePromise(starting, () => awaitTerminalRunControl(context));
+  if (!starting || isTerminalRunToolName(toolName)) return starting;
+  return chainPrivatePromise(starting, () => awaitTerminalRunControl(context));
 }
 
 const confirmingExecutes = createPrivateWeakStore<object, true>();
-const confirmingSources = createPrivateWeakStore<object, (toolName: string) => boolean>();
+const confirmingSources = createPrivateWeakStore<object, true>();
 
 /** @internal Record that `execute` confirms every call it runs, after an approval it may still ask for. */
 export function markConfirmingExecute<T extends object>(execute: T): T {
@@ -276,15 +281,21 @@ export function isConfirmingExecute(execute: unknown): boolean {
   return typeof execute === "function" && confirmingExecutes.get(execute) === true;
 }
 
-/** @internal As {@link markConfirmingExecute}, for the tools of a source that `confirms` names. */
-export function markConfirmingSource(
-  source: RemoteToolSource,
-  confirms: (toolName: string) => boolean,
-): void {
-  confirmingSources.set(source, confirms);
+/** @internal As {@link markConfirmingExecute}, for every tool of a source. */
+export function markConfirmingSource<T extends RemoteToolSource>(source: T): T {
+  confirmingSources.set(source, true);
+  return source;
 }
 
-/** @internal Whether `source` confirms its own calls of the tool. */
-export function isConfirmingSource(source: RemoteToolSource, toolName: string): boolean {
-  return confirmingSources.get(source)?.(toolName) === true;
+/** @internal Whether `source` confirms its own calls. */
+export function isConfirmingSource(source: RemoteToolSource): boolean {
+  return confirmingSources.get(source) === true;
+}
+
+/** @internal Keep the mark on a wrapper that sends every call to `source`. */
+export function inheritConfirmingSource<T extends RemoteToolSource>(
+  source: RemoteToolSource,
+  wrapper: T,
+): T {
+  return isConfirmingSource(source) ? markConfirmingSource(wrapper) : wrapper;
 }

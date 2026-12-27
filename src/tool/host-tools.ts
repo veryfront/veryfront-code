@@ -400,7 +400,7 @@ export function createToolsFromHostDefinitions(
       // transform it twice. An execute with another schema gets the definition's parsed input, so
       // that schema's defaults and transforms still apply.
       const inner = readSelfParsingExecute(definition.execute);
-      const leavesStart = inner !== undefined || isConfirmingExecute(definition.execute);
+      const leavesStart = isConfirmingExecute(definition.execute);
       const forwardsAsCalled = inner !== undefined && inner.inputSchema === definition.inputSchema;
       // When the definition runs a gated execute, one request satisfies both gates: each
       // strictness wins, and the grant below covers the inner policy, so the inner gate never
