@@ -40,6 +40,14 @@ function reader(token: string) {
   return adapter;
 }
 
+function notModified(etag: string, invalidTag?: "missing" | "strong") {
+  if (invalidTag === "missing") return new Response(null, { status: 304 });
+  return new Response(null, {
+    status: 304,
+    headers: { etag: invalidTag === "strong" ? etag.slice(2) : etag },
+  });
+}
+
 function branch(count: number) {
   const state = {
     listings: 0,
@@ -56,13 +64,10 @@ function branch(count: number) {
     const end = Math.min(count, start + Number(params.get("limit")));
     const version = state.changed || (state.inconsistent && start > 0) ? "b" : "a";
     const etag = 'W/"vf-source-v1-' + version.repeat(64) + '"';
-    const headers = { etag };
     if (state.denied) return new Response(null, { status: 403 });
     if (request.headers.get("if-none-match") === etag) {
       state.validations++;
-      if (state.invalidTag === "missing") return new Response(null, { status: 304 });
-      if (state.invalidTag === "strong") headers.etag = etag.slice(2);
-      return new Response(null, { status: 304, headers });
+      return notModified(etag, state.invalidTag);
     }
     if (start === 0) state.listings++;
     const data = [];
@@ -81,7 +86,7 @@ function branch(count: number) {
     return await Promise.resolve(Response.json({
       data,
       page_info: { self: null, first: null, next: end < count ? String(end) : null, prev: null },
-    }, { headers }));
+    }, { headers: { etag } }));
   };
   return { state, fetch };
 }
