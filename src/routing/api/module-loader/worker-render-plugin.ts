@@ -179,6 +179,8 @@ export interface WorkerRenderProjectOptions {
   userPackages?: ReadonlyMap<string, string>;
   /** Whether `userPackages` holds the versions the render must use. */
   pinned?: boolean;
+  /** Whether the import map puts a project file in place of a package's import. */
+  isProjectFile?: (args: OnResolveArgs, name: string) => boolean;
 }
 
 /** React entry points a package can depend on. */
@@ -465,7 +467,7 @@ export function createWorkerRenderPlugin(
       // modules import React by name and get the renderer's.
       const userPackages = stylesheetOptions?.userPackages;
       if (!stylesheetOptions || !userPackages || userPackages.size === 0) return;
-      const { pinned = false, projectDir, sourceSnapshot } = stylesheetOptions;
+      const { isProjectFile, pinned = false, projectDir, sourceSnapshot } = stylesheetOptions;
       const refusals = new Map<string, Promise<string | undefined>>();
       build.onResolve(
         { filter: /^(?:@[^/]+\/)?[^./@#][^/]*/ },
@@ -473,6 +475,7 @@ export function createWorkerRenderPlugin(
           if (args.namespace === FRAMEWORK_NAMESPACE) return undefined;
           const name = packageNameOf(args.path);
           if (!userPackages.has(name) || REACT_PACKAGES.has(name)) return undefined;
+          if (isProjectFile?.(args, name)) return undefined;
           let refusal = refusals.get(name);
           if (!refusal) {
             const declared = userPackages.get(name)!;

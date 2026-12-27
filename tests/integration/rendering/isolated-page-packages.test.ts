@@ -359,7 +359,7 @@ export default function Page() { return <Provider value="provided"><Value /></Pr
   });
 
   it("renders a project file the import map puts in place of an installed package", async () => {
-    const html = await renderHome({
+    const files = {
       "deno.json": JSON.stringify({ imports: { "example-local": "./lib/local.ts" } }),
       "lib/local.ts": `export default "local";\n`,
       "node_modules/example-local/package.json": JSON.stringify({
@@ -373,8 +373,15 @@ export default function Page() { return <Provider value="provided"><Value /></Pr
       "pages/index.tsx": `import value from "example-local";
 export default function Page() { return <p id="local">{value}</p>; }
 `,
-    });
-    assertStringIncludes(html, '<p id="local">local</p>');
+    };
+    const requests = [
+      {},
+      pinned({ react: REACT_DEFAULT_VERSION, "example-local": "workspace:*" }),
+      pinned({ react: REACT_DEFAULT_VERSION, "example-local": "2.0.0" }),
+    ];
+    for (const html of await renderHomeEach(files, requests)) {
+      assertStringIncludes(html, '<p id="local">local</p>');
+    }
   });
 
   it("refuses an installed alias of another package, naming it", async () => {

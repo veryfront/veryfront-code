@@ -15,6 +15,7 @@ import type {
   BuildResult,
   BundleOptions,
   Bundler,
+  OnResolveArgs,
   Plugin,
   TypeScriptDecoratorOptions,
 } from "veryfront/extensions/bundler";
@@ -135,6 +136,7 @@ const trustedRequestContextAccessor = currentRequestContext;
  * one place and resolved as a project path in another.
  */
 const REMOTE_URL_SPECIFIER = /^https?:\/\//i;
+const URL_SCHEME_SPECIFIER = /^[a-z][a-z\d+.-]*:/i;
 const NPM_REACT_SPECIFIER = /^npm:react(?:-dom)?(?:[@/]|$)/;
 const INLINE_MODULE_URL_SPECIFIER = /^(?:data|blob):/i;
 const MAX_TYPESCRIPT_CONFIG_BYTES = 1024 * 1024;
@@ -1394,6 +1396,20 @@ async function loadValidatedJSModule(options: ModuleLoadOptions): Promise<APIRou
   return loadAndTranspileModule(options);
 }
 
+/** What the project's import maps put in place of an import, if anything. */
+function importMapTarget(
+  denoImports: DenoImportMap,
+  config: VeryfrontConfig | undefined,
+  args: Pick<OnResolveArgs, "path" | "importer" | "resolveDir">,
+): string | null {
+  // A project's own veryfront config wins over its Deno config for the same
+  // specifier, matching how the rest of the build reads resolve options.
+  const configured = lookupSpecifierMapping(config?.resolve?.importMap?.imports ?? {}, args.path);
+  const referrer = args.importer ||
+    (args.resolveDir ? `${args.resolveDir}${pathHelper.sep}` : undefined);
+  return configured ?? lookupImportMapEntry(denoImports, args.path, referrer);
+}
+
 function createImportMapPlugin(options: {
   projectDir: string;
   sourceSnapshot: ProjectSourceSnapshot;
@@ -1417,8 +1433,6 @@ function createImportMapPlugin(options: {
     config,
     linksReact = false,
   } = options;
-  // A project's own veryfront config wins over its Deno config for the same
-  // specifier, matching how the rest of the build reads resolve options.
   const configuredImports = config?.resolve?.importMap?.imports ?? {};
   const importMapEntries = new Set([
     ...Object.keys(denoImports.imports),
@@ -1451,11 +1465,7 @@ function createImportMapPlugin(options: {
 
         if (pathHelper.isAbsolute(args.path) && args.namespace !== "import-map") return undefined;
 
-        const configuredPath = lookupSpecifierMapping(configuredImports, args.path);
-        const referrer = args.importer ||
-          (args.resolveDir ? `${args.resolveDir}${pathHelper.sep}` : undefined);
-        const resolvedPath = configuredPath ??
-          lookupImportMapEntry(denoImports, args.path, referrer);
+        const resolvedPath = importMapTarget(denoImports, config, args);
 
         if (!resolvedPath && args.namespace === "import-map" && args.path.startsWith(".")) {
           const modulePath = modulePathOfSpecifier(args.path);
@@ -2688,6 +2698,13 @@ function buildTranspiledModuleSourceUncached(options: {
                 stylesheets: renderStylesheets,
                 userPackages: userDeps,
                 pinned: renderDependencies !== undefined,
+                // The import map plugin does not see a package loaded natively.
+                isProjectFile: (args, name) => {
+                  const target = commonJSDeps.has(name)
+                    ? null
+                    : importMapTarget(denoImports, config, args);
+                  return target !== null && !URL_SCHEME_SPECIFIER.test(target);
+                },
               }),
             ]
             : []),
@@ -3038,7 +3055,7 @@ function suppliedDependenciesKey(
 ): string {
   if (dependencies === undefined) return "dependencies:source";
   return frameKeyParts(
-    Object.keys(dependencies).sort().flatMap((name) => [name, dependencies[name]!]),
+    Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1).flat(),
   );
 }
 
