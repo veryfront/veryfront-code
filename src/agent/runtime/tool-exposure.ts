@@ -9,6 +9,7 @@ import {
   privateTextIncludes,
   privateTextIndexOf,
   privateTextSlice,
+  privateTextStartsWith,
   privateTextToLowerCase,
   privateTextTrim,
 } from "#veryfront/security/private-text.ts";
@@ -78,15 +79,16 @@ const PLATFORM_TOOL_NAMESPACE = "veryfront";
 type ToolSearchMatchField = "exactName" | "name" | "description" | "parameterDescription";
 
 /** Ordering for a whole-query match: lower wins. */
-const TOOL_SEARCH_FIELD_PRECEDENCE: Record<ToolSearchMatchField, number> = {
+const TOOL_SEARCH_FIELD_PRECEDENCE: Record<ToolSearchMatchField | "action" | "prefix", number> = {
   exactName: 0,
-  name: 1,
-  description: 2,
-  parameterDescription: 3,
+  action: 1,
+  prefix: 2,
+  name: 3,
+  description: 4,
+  parameterDescription: 5,
 };
 
-/** Contribution to a per-term score: higher wins. Keyed by the same union as the
- * precedence above so the two orderings cannot drift apart silently. */
+/** Weight the strongest field matching each term. */
 const TOOL_SEARCH_FIELD_WEIGHTS: Record<ToolSearchMatchField, number> = {
   exactName: 4,
   name: 3,
@@ -651,15 +653,18 @@ function stemSearchTerm(term: string): string | null {
 }
 
 /**
- * Whether a word of `text` starts with `stem`: `port` is not in `export`. Only
- * ASCII space and punctuation separate words; any non-ASCII character is a
- * letter of the word it sits in.
+ * Only ASCII space and punctuation separate words. A stem such as `port`
+ * cannot match inside `export`.
  */
+function startsWord(text: string, position: number): boolean {
+  const before = position === 0 ? 32 : privateTextCharCodeAt(text, position - 1);
+  return before < 128 && !isAsciiLetterOrDigit(before);
+}
+
 function hasWordWithPrefix(text: string, stem: string): boolean {
   let position = privateTextIndexOf(text, stem);
   while (position >= 0) {
-    const before = position === 0 ? 32 : privateTextCharCodeAt(text, position - 1);
-    if (before < 128 && !isAsciiLetterOrDigit(before)) return true;
+    if (startsWord(text, position)) return true;
     position = privateTextIndexOf(text, stem, position + 1);
   }
   return false;
@@ -926,18 +931,32 @@ export function listToolExposure(input: {
 function rankWholeQueryMatches(
   query: string,
   candidates: readonly SearchableTool[],
+  allowParameterOnly = true,
 ): ToolSearchMatch[] {
   const ranked: { precedence: number; match: ToolSearchMatch }[] = [];
+  let capabilityMatch = false;
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
     if (!hasOwn(candidates, candidateIndex)) continue;
     const candidate = candidates[candidateIndex]!;
     const field = getMatchedField(query, candidate);
     if (field === null) continue;
+    if (field !== "parameterDescription") capabilityMatch = true;
+    let precedence = TOOL_SEARCH_FIELD_PRECEDENCE[field];
+    if (field === "name") {
+      const identity = parseIntegrationToolIdentity(privateTextToLowerCase(candidate.name));
+      const action = identity ? normalizeSearchText(identity.toolId) : candidate.normalizedName;
+      if (action === query) precedence = TOOL_SEARCH_FIELD_PRECEDENCE.action;
+      else if (privateTextStartsWith(action, query)) {
+        precedence = TOOL_SEARCH_FIELD_PRECEDENCE.prefix;
+      }
+    }
     pushPrivateArray(ranked, {
-      precedence: TOOL_SEARCH_FIELD_PRECEDENCE[field],
+      precedence,
       match: toSearchMatch(candidate),
     });
   }
+  // A phrase in a field example must still compete with names matching its terms.
+  if (!capabilityMatch && !allowParameterOnly) return [];
   return mapPrivateArray(
     sortSearchItems(
       ranked,
@@ -946,6 +965,35 @@ function rankWholeQueryMatches(
     ),
     ({ match }) => match,
   );
+}
+
+// Normalized search text has a single space between words.
+function wordCount(text: string): number {
+  if (!text) return 0;
+  let count = 1;
+  for (let i = privateTextIndexOf(text, " "); i >= 0; i = privateTextIndexOf(text, " ", i + 1)) {
+    count++;
+  }
+  return count;
+}
+
+/** BM25 term saturation and length normalization within the matching field. */
+function bm25Weight(
+  text: string,
+  entry: { term: string; stem: string | null },
+  length: number,
+  average: number,
+): number {
+  const term = entry.stem ?? entry.term;
+  const k1 = 1.2;
+  const b = 0.75;
+  let frequency = 0;
+  let offset = privateTextIndexOf(text, term);
+  while (offset >= 0) {
+    if (entry.stem === null || startsWord(text, offset)) frequency++;
+    offset = privateTextIndexOf(text, term, offset + term.length);
+  }
+  return frequency * (k1 + 1) / (frequency + k1 * (1 - b + b * length / average));
 }
 
 /**
@@ -1031,8 +1079,42 @@ function scoreToolExposureTerms(
   const requiredTerms = contentTermCount > 0 ? contentTermCount : terms.length;
   const minimumMatchedTerms = requiredTerms >= 3 ? Math.ceil(requiredTerms / 2) : 1;
 
+  let nameWords = 0;
+  let descriptionWords = 0;
+  const lengths = mapPrivateArray(candidates, (tool) => {
+    const name = wordCount(tool.normalizedName);
+    const description = wordCount(tool.normalizedDescription);
+    nameWords += name;
+    descriptionWords += description;
+    return { name, description };
+  });
+
+  function fieldWeight(
+    candidate: SearchableTool,
+    entry: { term: string; stem: string | null },
+    field: ToolSearchMatchField,
+    length: { name: number; description: number },
+  ): number {
+    if (field === "description") {
+      return bm25Weight(
+        candidate.normalizedDescription,
+        entry,
+        length.description,
+        descriptionWords / total,
+      );
+    }
+    if (field === "name") {
+      return bm25Weight(candidate.normalizedName, entry, length.name, nameWords / total);
+    }
+    // An exact name or a parameter match counts once regardless of schema size.
+    return 1;
+  }
+
   const scored: { score: number; match: ToolSearchMatch }[] = [];
-  function scoreCandidate(candidate: SearchableTool): void {
+  function scoreCandidate(
+    candidate: SearchableTool,
+    length: { name: number; description: number },
+  ): void {
     let score = 0;
     let matchedEvidenceCount = 0;
     let matchedContentCount = 0;
@@ -1042,12 +1124,13 @@ function scoreToolExposureTerms(
       const entry = weightedTerms[index]!;
       const field = getTermMatchedField(entry.term, entry.stem, candidate);
       if (field === null) continue;
-      score += entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field];
+      score += entry.inverseDocumentFrequency * TOOL_SEARCH_FIELD_WEIGHTS[field] *
+        fieldWeight(candidate, entry, field, length);
       if (contentEvidence && !entry.isContentWord) continue;
-      if (entry.isContentWord) matchedContentCount += 1;
+      matchedContentCount += Number(entry.isContentWord);
       matchedEvidenceCount += 1;
-      if (field !== "parameterDescription") matchedCapabilityField = true;
-      if (entry.documentFrequency <= selectiveDocumentFrequency) matchedSelectiveTerm = true;
+      matchedCapabilityField ||= field !== "parameterDescription";
+      matchedSelectiveTerm ||= entry.documentFrequency <= selectiveDocumentFrequency;
     }
     // Selectivity suppresses filler, which only means anything when there is
     // something better to prefer. A candidate matching *every* term is not filler
@@ -1069,7 +1152,7 @@ function scoreToolExposureTerms(
   }
   for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
     if (!hasOwn(candidates, candidateIndex)) continue;
-    scoreCandidate(candidates[candidateIndex]!);
+    scoreCandidate(candidates[candidateIndex]!, lengths[candidateIndex]!);
   }
 
   return mapPrivateArray(
@@ -1179,7 +1262,7 @@ function toolGroupQuery(query: string): ToolGroupQuery | undefined {
   };
 }
 
-function groupCandidates(candidates: SearchableTool[]): SearchableTool[] {
+function unshadowedCandidates(candidates: SearchableTool[]): SearchableTool[] {
   const availableNames = createPrivateSet(mapPrivateArray(
     filterPrivateArray(candidates, (candidate) => candidate.status === "available"),
     (candidate) => candidate.name,
@@ -1205,12 +1288,12 @@ function rankToolExposureMatches(input: {
     replacePrivateRegExp(/[?？]+$/u, normalizeSearchText(input.query), ""),
   );
   if (!query) return { ranked: [], hint: {} };
-  const candidates = collectSearchCandidates(input);
+  // Prefer the visible copy. A duplicate deferred entry would win
+  // the status tie-break and load weaker matches alongside the visible tool.
+  const eligible = unshadowedCandidates(collectSearchCandidates(input));
   const { group } = input;
-  if (!group) return { ranked: rankCandidates(input.query, query, candidates), hint: {} };
+  if (!group) return { ranked: rankCandidates(input.query, query, eligible), hint: {} };
 
-  // A deferred tool shadowed by a visible name cannot answer a retry either.
-  const eligible = groupCandidates(candidates);
   const members = sortSearchItems(
     mapPrivateArray(filterPrivateArray(eligible, group.matches), toSearchMatch),
     // Subgroups describe deferred tools. Keep those ahead of already visible siblings.
@@ -1220,7 +1303,7 @@ function rankToolExposureMatches(input: {
   );
   // Preserve catalog reader guidance for an unknown namespace.
   const ranked = members.length === 0 && group.kind === "namespace"
-    ? rankCandidates(input.query, query, candidates)
+    ? rankCandidates(input.query, query, eligible)
     : members;
   if (ranked.length) return { ranked, hint: {} };
   const suggestedGroup = suggestToolGroup(
@@ -1268,8 +1351,8 @@ function rankCandidates(
   const renamedMatches = findRenamedPlatformToolMatches(literalName, candidates);
   if (renamedMatches.length > 0) return renamedMatches;
 
-  // The query taken whole is the strongest signal for every non-canonical query.
-  const wholeQueryMatches = rankWholeQueryMatches(query, candidates);
+  const singleTerm = !privateTextIncludes(query, " ");
+  const wholeQueryMatches = rankWholeQueryMatches(query, candidates, singleTerm);
   if (wholeQueryMatches.length > 0) return wholeQueryMatches;
 
   const uniqueTerms = createPrivateSet<string>();

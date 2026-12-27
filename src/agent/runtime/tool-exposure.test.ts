@@ -497,6 +497,77 @@ it("capability phrase search orders all four match ranks before name tie-breakin
   );
 });
 
+it("ranks the complete namespaced action ahead of deferred extensions in both search modes", () => {
+  const actions = {
+    get_agent: "get_agent_capabilities",
+    get_run: "get_run_event",
+    get_file: "get_file_chunk",
+  };
+  for (const [action, extension] of Object.entries(actions)) {
+    const core = definition(`veryfront__${action}`, "Core reader");
+    const related = definition(`veryfront__${extension}`, "Related reader");
+    const query = action.replace("_", " ");
+    for (const authorized of [[related], [related, core]]) {
+      const input = { query, authorized, available: [core] };
+      const state = createToolExposureState();
+      const first = searchToolExposureMetadata(input).matches[0];
+      assertEquals(first?.name, core.name);
+      assertEquals(first?.status, "available");
+      assertEquals(searchToolExposure({ ...input, state }).matches.map((m) => m.name), [core.name]);
+      assertEquals(state.loadedToolNames.size, 0);
+    }
+  }
+});
+
+it("ranks action suffixes and prefixes before incidental name matches across apps", () => {
+  const authorized = [
+    definition("alpha__bulk_send_message", "Batch"),
+    definition("beta__send_message_later", "Schedule"),
+    definition("zeta__send_message", "Send now"),
+  ];
+  assertEquals(searchCatalog(authorized, "send message"), [
+    "zeta__send_message",
+    "beta__send_message_later",
+    "alpha__bulk_send_message",
+  ]);
+  assertEquals(searchCatalog(authorized, "alpha__send_message"), []);
+});
+
+it("keeps a parameter phrase from hiding a tool that names the requested capability", () => {
+  const authorized = [
+    definition("archive", "Archive an export", "Example label: list members"),
+    definition("veryfront__list_project_members", "Read the project roster"),
+  ];
+  const query = "list members";
+  const expected = ["veryfront__list_project_members", "archive"];
+  assertEquals(searchCatalog(authorized, query), expected);
+  assertEquals(
+    searchToolExposureMetadata({ query, authorized }).matches.map((m) => m.name),
+    expected,
+  );
+});
+
+it("loads a matching capability even when a visible tool mentions the phrase in a parameter", () => {
+  const state = createToolExposureState();
+  const result = searchToolExposure({
+    query: "list members",
+    available: [definition("archive", "Archive an export", "Example label: list members")],
+    authorized: [definition("veryfront__list_project_members", "Read the project roster")],
+    state,
+  });
+  assertEquals(result.loadedCount, 1);
+  assertEquals([...state.loadedToolNames], ["veryfront__list_project_members"]);
+});
+
+it("ranks focused descriptions above verbose matches and rewards repeated query terms", () => {
+  const authorized = [
+    definition("a_reader", "Find messages for a team in a mailbox with optional filters by label"),
+    definition("b_reader", "Find messages by mailbox"),
+    definition("z_reader", "Mailbox messages by mailbox"),
+  ];
+  assertEquals(searchCatalog(authorized, "messages mailbox"), ["z_reader", "b_reader", "a_reader"]);
+});
+
 it("tool search normalizes ASCII case and underscores as spaces", () => {
   assertEquals(
     searchToolExposure({

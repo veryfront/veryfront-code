@@ -158,8 +158,15 @@ metadata is navigation only and never grants execution permission.
 
 For queries with three or more terms, a candidate supported only by parameter
 descriptions must match at least half the terms. One incidental field description
-does not identify a capability. Name and tool-description matches retain their
-existing ranking, including integration catalog navigation.
+does not identify a capability. If only parameter text matches a multiword
+phrase, the runtime also evaluates individual terms across the catalog.
+Canonical integration queries retain their separate catalog navigation rules.
+
+The term pass uses BM25 with `k1 = 1.2` and `b = 0.75`. Each term contributes
+through its strongest matching field. Names and descriptions use their own
+average word counts for length normalization. A repeated parameter example
+contributes once per term regardless of schema size. The visible copy of a
+tool takes precedence over a deferred copy of the same name.
 
 Models ask in sentences, so the term pass reads the query as content words:
 
@@ -226,7 +233,8 @@ authorized reference path. Result retrieval does not widen file access.
   integration gating as the eager path.
 - Deterministic, case-insensitive matching. Underscores are treated as spaces.
   A literal exact name loads only that authorized tool. Capability phrases retain
-  broad matching ranked by name, then description and parameter descriptions.
+  broad matching. A complete action after a namespace outranks an action
+  prefix, followed by other name matches, descriptions and parameter text.
   An already-visible tool wins when it matches more strongly. Equally relevant
   deferred tools still load, so a visible catalog reader does not hide actions.
 - Bounded on every axis: query bytes, candidate count, per-schema depth, node
