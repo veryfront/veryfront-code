@@ -31,6 +31,9 @@ import { extractComponent } from "#veryfront/modules/react-loader/extract-compon
 const logger = serverLogger.component("error-page-fallback");
 
 type ErrorPageType = "404" | "500" | "_error";
+
+/** The statuses with a page of their own; `_error` serves the others. */
+const STATUS_PAGES: ReadonlyMap<number, ErrorPageType> = new Map([[404, "404"], [500, "500"]]);
 type ComponentLoaderModule = typeof import("#veryfront/modules/react-loader/component-loader.ts");
 type ComponentSourceLoader = ComponentLoaderModule["loadComponentFromSource"];
 
@@ -93,11 +96,7 @@ export async function tryErrorPageFallback(
       return null;
     }
 
-    const specificPage: ErrorPageType | null = statusCode === 404
-      ? "404"
-      : statusCode === 500
-      ? "500"
-      : null;
+    const specificPage = STATUS_PAGES.get(statusCode) ?? null;
 
     if (isHostPageRenderingRefused()) {
       const render = createIsolatedFallbackRender(req, ctx, {
@@ -133,10 +132,9 @@ export async function tryErrorPageFallback(
       dependencyPinningSource,
     });
 
-    if (specificPage) {
-      const ErrorComponent = await tryLoadErrorPage(
-        pagesDir,
-        specificPage,
+    const loadComponent = (path: string) =>
+      loadErrorComponent(
+        path,
         ctx,
         reactVersion,
         dependencySnapshot,
@@ -144,6 +142,9 @@ export async function tryErrorPageFallback(
         new URL(req.url).origin,
         reactPeers,
       );
+
+    if (specificPage) {
+      const ErrorComponent = await resolveErrorPage(pagesDir, specificPage, ctx, loadComponent);
       if (ErrorComponent) {
         logger.debug(`Found pages/${specificPage}.tsx`);
         return renderErrorPage(
@@ -160,16 +161,7 @@ export async function tryErrorPageFallback(
       }
     }
 
-    const GenericErrorComponent = await tryLoadErrorPage(
-      pagesDir,
-      "_error",
-      ctx,
-      reactVersion,
-      dependencySnapshot,
-      dependencyPinningSource,
-      new URL(req.url).origin,
-      reactPeers,
-    );
+    const GenericErrorComponent = await resolveErrorPage(pagesDir, "_error", ctx, loadComponent);
     if (!GenericErrorComponent) return null;
 
     logger.debug("Found pages/_error.tsx");
@@ -244,34 +236,14 @@ async function deleteCachedPath(cacheKey: string): Promise<void> {
   errorPagePathCache.delete(cacheKey);
 }
 
-function tryLoadErrorPage(
-  pagesDir: string,
-  pageType: ErrorPageType,
-  ctx: HandlerContext,
-  reactVersion: string,
-  dependencySnapshot: DependencyPinningSnapshot,
-  dependencyPinningSource: DependencyPinningSourceInput,
-  moduleServerOrigin?: string,
-  reactPeers?: LocalReactPeerSnapshot,
-): Promise<React.ComponentType<unknown> | null> {
-  return resolveErrorPage(pagesDir, pageType, ctx, (path) =>
-    loadErrorComponent(
-      path,
-      ctx,
-      reactVersion,
-      dependencySnapshot,
-      dependencyPinningSource,
-      moduleServerOrigin,
-      reactPeers,
-    ));
-}
+type ErrorPageLoader<T> = (path: string) => Promise<T | null>;
 
 /** Find the project's page of this type and load it; remembers where it is. */
 async function resolveErrorPage<T>(
   pagesDir: string,
   pageType: ErrorPageType,
   ctx: HandlerContext,
-  load: (path: string) => Promise<T | null>,
+  load: ErrorPageLoader<T>,
 ): Promise<T | null> {
   const cacheKey = buildErrorPageCacheKey(
     ctx.projectId ?? ctx.projectSlug,
@@ -292,41 +264,55 @@ async function resolveErrorPage<T>(
   }
 
   const basePath = joinPath(pagesDir, pageType);
+  return ctx.adapter.fs.resolveFile
+    ? await loadResolvedErrorPage(basePath, cacheKey, ctx, load)
+    : await loadProbedErrorPage(basePath, cacheKey, ctx, load);
+}
 
-  if (ctx.adapter.fs.resolveFile) {
-    try {
-      const resolvedPath = await ctx.adapter.fs.resolveFile(basePath);
-      if (!resolvedPath) {
-        await setCachedMiss(cacheKey, ctx);
-        return null;
-      }
-
-      const fullPath = joinPath(ctx.projectDir, resolvedPath);
-      const component = await load(fullPath);
-      if (component) {
-        await setCachedPath(cacheKey, fullPath);
-        return component;
-      }
-    } catch (_) {
-      // A resolution or load failure does not establish that the page is absent.
+/** Load the page the adapter resolves for a path without an extension. */
+async function loadResolvedErrorPage<T>(
+  basePath: string,
+  cacheKey: string,
+  ctx: HandlerContext,
+  load: ErrorPageLoader<T>,
+): Promise<T | null> {
+  try {
+    const resolvedPath = await ctx.adapter.fs.resolveFile?.(basePath);
+    if (!resolvedPath) {
+      await setCachedMiss(cacheKey, ctx);
+      return null;
     }
 
+    const fullPath = joinPath(ctx.projectDir, resolvedPath);
+    const page = await load(fullPath);
+    if (page) await setCachedPath(cacheKey, fullPath);
+    return page;
+  } catch (_) {
+    // A resolution or load failure does not establish that the page is absent.
     return null;
   }
+}
 
+/** Try each extension in turn, for an adapter that cannot resolve one. */
+async function loadProbedErrorPage<T>(
+  basePath: string,
+  cacheKey: string,
+  ctx: HandlerContext,
+  load: ErrorPageLoader<T>,
+): Promise<T | null> {
   let confirmedMissing = true;
   for (const ext of ERROR_PAGE_EXTENSIONS) {
-    const filePath = joinPath(pagesDir, `${pageType}${ext}`);
+    const filePath = `${basePath}${ext}`;
     try {
       const stat = await ctx.adapter.fs.stat(filePath);
       if (!stat.isFile) continue;
       // Keep an existing page retryable even if reading or importing it fails.
       confirmedMissing = false;
 
-      const component = await load(filePath);
-      if (component) {
+      const page = await load(filePath);
+      if (page) {
         await setCachedPath(cacheKey, filePath);
-        return component;
+        return page;
       }
     } catch (error) {
       if (!isNotFoundError(error)) confirmedMissing = false;

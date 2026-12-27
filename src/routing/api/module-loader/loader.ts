@@ -2981,6 +2981,13 @@ function suppliedConfigKey(config: VeryfrontConfig | undefined): string {
   ]);
 }
 
+function reusedBuildKind(
+  options: { workerRender?: boolean; inertComponentImports?: boolean },
+): "component" | "data" | "route" {
+  if (options.workerRender) return "component";
+  return options.inertComponentImports ? "data" : "route";
+}
+
 /**
  * Build a module, or reuse the build of the same module from the same source.
  */
@@ -2999,7 +3006,7 @@ function buildTranspiledModuleSource(
       pathHelper.resolve(options.projectDir),
       pathHelper.resolve(options.modulePath),
       options.frameworkLinkage,
-      options.workerRender ? "component" : options.inertComponentImports ? "data" : "route",
+      reusedBuildKind(options),
       options.allowHostTypeScriptConfigReads ? "host-config" : "snapshot-config",
       suppliedConfigKey(options.config),
     ]
