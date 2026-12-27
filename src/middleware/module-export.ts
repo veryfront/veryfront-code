@@ -48,15 +48,16 @@ function invalidMiddlewareExport(
   const hasDefault = middlewareModule && typeof middlewareModule === "object" &&
     "default" in middlewareModule;
 
-  const detail = looksLikeNext
-    ? `Found a named "middleware" export, which is the Next.js convention. ` +
+  let detail = `The module has no usable export.`;
+  if (looksLikeNext) {
+    detail = `Found a named "middleware" export, which is the Next.js convention. ` +
       `Veryfront expects a default export, and its middleware receives ` +
-      `(c, next), where c is a context carrying c.req, not the Request itself.`
-    : hasDefault
-    ? describeDefaultExport(exported)
-    : named.length > 0
-    ? `Found export(s): ${named.join(", ")}.`
-    : `The module has no usable export.`;
+      `(c, next), where c is a context carrying c.req, not the Request itself.`;
+  } else if (hasDefault) {
+    detail = describeDefaultExport(exported);
+  } else if (named.length > 0) {
+    detail = `Found export(s): ${named.join(", ")}.`;
+  }
 
   return new TypeError(
     `Invalid middleware export in ${sourceFile}. ${detail}\n` +

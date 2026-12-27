@@ -126,6 +126,10 @@ function makeWorkRequest(id: string, timeoutMs = 60_000): WorkerRequest {
   };
 }
 
+function makeMiddlewareRequest(id: string): WorkerRequest {
+  return { ...makeWorkRequest(id), kind: "middleware" } as WorkerRequest;
+}
+
 function makeDataRequest(id: string): WorkerRequest {
   return {
     type: "fetch-data",
@@ -1474,16 +1478,15 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     const controlled = createControlledPool({ maxPoolSize: 1, maxWorkersPerProject: 1 });
     pool = controlled.pool;
     const options = { projectKey: "project-a" };
-    const middleware = (id: string): WorkerRequest => ({
-      ...makeWorkRequest(id),
-      kind: "middleware",
-    } as WorkerRequest);
 
-    const waiting = pool.execute("middleware-a", ["/tmp"], middleware("m-1"), options);
+    const waiting = pool.execute("middleware-a", ["/tmp"], makeMiddlewareRequest("m-1"), options);
     const task = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
     // Middleware workers have limits of their own.
     await assertRejects(
-      () => pool!.execute("middleware-b", ["/tmp"], middleware("m-2"), { projectKey: "project-b" }),
+      () =>
+        pool!.execute("middleware-b", ["/tmp"], makeMiddlewareRequest("m-2"), {
+          projectKey: "project-b",
+        }),
       VeryfrontError,
       "Worker pool capacity reached (1/1)",
     );
@@ -1501,16 +1504,12 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
       maxQueuedRequests: 1,
     });
     pool = controlled.pool;
-    const middleware = (id: string): WorkerRequest => ({
-      ...makeWorkRequest(id),
-      kind: "middleware",
-    } as WorkerRequest);
     const run = (key: string, request: WorkerRequest, projectKey: string) =>
       pool!.execute(key, ["/tmp"], request, { projectKey });
 
-    const holdsMiddleware = run("middleware-b", middleware("m-1"), "project-b");
+    const holdsMiddleware = run("middleware-b", makeMiddlewareRequest("m-1"), "project-b");
     const holdsRoute = run("api-b", makeRequest("r-1"), "project-b");
-    const queuedMiddleware = run("middleware-a", middleware("m-2"), "project-a");
+    const queuedMiddleware = run("middleware-a", makeMiddlewareRequest("m-2"), "project-a");
     const queuedRoute = run("api-a", makeRequest("r-2"), "project-a");
     await assertRejects(
       () => run("api-a", makeRequest("r-3"), "project-a"),

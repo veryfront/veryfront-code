@@ -119,7 +119,9 @@ describe("middleware in a project worker", () => {
   it("keeps a stream open after the worker is done with the request", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({
-      start: (controller) => void (stream = controller),
+      start(controller) {
+        stream = controller;
+      },
     });
     const response = await runMiddleware(async (_c, next) => {
       const page = (await next())!;
@@ -210,7 +212,11 @@ describe("middleware in a project worker", () => {
 
   it("releases a response the middleware replaces", async () => {
     let cancelled = false;
-    const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
     const response = await runMiddleware(async (c, next) => {
       await next();
       return c.text("other");
@@ -249,7 +255,11 @@ describe("middleware in a project worker", () => {
   it("is unavailable when the worker is lost before or after next()", async () => {
     for (const callsNext of [false, true]) {
       let cancelled = false;
-      const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      });
       await assertRejects(
         () =>
           runMiddleware([], {
@@ -290,7 +300,11 @@ describe("middleware in a project worker", () => {
     ];
     for (const head of heads) {
       let cancelled = false;
-      const body = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      });
       await assertRejects(() =>
         runMiddleware([], {
           next: () => Promise.resolve(new Response(body)),

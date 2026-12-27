@@ -179,7 +179,7 @@ export class ProjectMiddlewareRuntime {
     let deleted = 0;
 
     for (const cache of [this.#cache, this.#workerFiles]) {
-      for (const key of [...cache.keys()]) {
+      for (const key of Array.from(cache.keys())) {
         if (key.split(":", 1)[0] !== expectedProject) continue;
         if (cache.delete(key)) deleted++;
       }

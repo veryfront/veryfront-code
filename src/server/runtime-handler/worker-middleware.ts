@@ -231,14 +231,16 @@ class MiddlewareRequest {
     }
     const { body } = createApplicationRequest(this.#options.request);
     if (!body) throw INVALID_ARGUMENT.create({ detail: "The request has no body" });
-    return this.#requestBody = new BodyForWorker(body);
+    this.#requestBody = new BodyForWorker(body);
+    return this.#requestBody;
   }
 
   #openResponseBody(): BodyForWorker {
     if (this.#responseBody) return this.#responseBody;
     const body = this.#response?.body;
     if (!body) throw INVALID_ARGUMENT.create({ detail: "The response has no body" });
-    return this.#responseBody = new BodyForWorker(body);
+    this.#responseBody = new BodyForWorker(body);
+    return this.#responseBody;
   }
 
   #write(chunk: unknown): null {
