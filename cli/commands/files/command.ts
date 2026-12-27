@@ -256,16 +256,18 @@ export async function putRemoteFileFromLocal(
   const content = await fs.readTextFile(localPath);
   signal?.throwIfAborted();
   // A retried guarded write would see its own committed version and report a conflict.
-  const result = await client.put<PublishedFileReceipt>(destinationUrl, {
+  // The API answers the file ID as `id`; older versions only sent `file_id`.
+  const result = await client.put<PublishedFileReceipt & { id?: string }>(destinationUrl, {
     content,
     ...(metadata ? { metadata } : {}),
     ...(expected && "absent" in expected ? { expected_absent: true } : {}),
     ...(expected && "versionId" in expected ? { required_version_id: expected.versionId } : {}),
   }, signal || expected ? { ...(signal ? { signal } : {}), retryPolicy: "none" } : undefined);
   signal?.throwIfAborted();
+  const fileId = result.id ?? result.file_id;
   return {
     path: result.path ?? normalizeProjectFilePath(remotePath),
-    ...(result.file_id ? { file_id: result.file_id } : {}),
+    ...(fileId ? { file_id: fileId } : {}),
     ...(result.version_id ? { version_id: result.version_id } : {}),
     ...(result.checksum ? { checksum: result.checksum } : {}),
   };
