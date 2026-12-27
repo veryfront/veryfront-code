@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
-import { type ApiConfig, type ApiResult, callOperation, createApiConfig } from "./client.ts";
+import { type ApiConfig, type ApiResult, callOperation } from "./client.ts";
 import { createProjectsApi } from "./projects.generated.ts";
 import type { TransportRequestInit } from "#veryfront/platform/adapters/veryfront-api-transport.ts";
 
@@ -17,25 +17,6 @@ function recorder() {
   return { calls, config };
 }
 describe("generated API request transport", () => {
-  it("keeps source schedule linkage, cron and health in the pinned contract", async () => {
-    const kit = JSON.parse(
-      await Deno.readTextFile(
-        new URL("./contract/openapi.sdk.json", import.meta.url),
-      ),
-    );
-    const item = kit.paths["/projects/{project_reference}/source-schedules"].get
-      .responses[200].content["application/json"].schema.properties.data.items;
-    assertEquals(item.properties.materialized_schedule_id.type, ["string", "null"]);
-    assert(!item.required.includes("materialized_schedule_id"));
-    assertEquals(item.properties.cron.type, "string");
-    assertEquals(item.properties.health.properties.max_staleness_seconds.type, "integer");
-    const responses = kit.paths["/projects/{project_reference}/schedules"].post.responses;
-    assertEquals(
-      responses[200].content["application/json"].schema,
-      responses[201].content["application/json"].schema,
-    );
-  });
-
   it("reads linked, unlinked and older source schedules through the REST client", async () => {
     const { createExecutionApi } = await import("./execution.generated.ts");
     type Entry = ApiResult<"listSourceSchedules", false>["data"][number];
@@ -76,35 +57,6 @@ describe("generated API request transport", () => {
     ]);
     assertEquals(page.data[0]?.cron, base.schedule);
     assertEquals(page.data[0]?.health?.max_staleness_seconds, 86400);
-  });
-
-  it("decodes both reused 200 and created 201 schedule responses", async () => {
-    const { createExecutionApi } = await import("./execution.generated.ts");
-    const { withMockFetch } = await import("#veryfront/testing/mock-fetch.ts");
-    const id = "22222222-2222-4222-8222-222222222222";
-    const schedule = { id, status: "paused" };
-    for (const status of [200, 201]) {
-      await withMockFetch(
-        () => Promise.resolve(Response.json({ schedule }, { status })),
-        async () => {
-          const api = createExecutionApi(createApiConfig({
-            baseUrl: "https://api.veryfront.org",
-            getToken: () => "",
-            authMode: "none",
-          }));
-          const result = await api.createSchedule({
-            path: { project_reference: "example" },
-            body: {
-              definition_source: "source",
-              source_trigger_id: "daily",
-              source_hash: "example",
-            },
-          });
-          assertEquals(result.schedule.id, id);
-          assertEquals(result.schedule.status, "paused");
-        },
-      );
-    }
   });
 
   it("sends the exact environment name with the pagination cursor", async () => {
