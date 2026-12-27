@@ -331,7 +331,11 @@ describe("calling an inline tool", () => {
       "p",
       "slug",
     ]);
-    assert(received && Object.hasOwn(received, "authToken") && received.authToken === undefined);
+    assert(received);
+    // The field is there without a value.
+    assertEquals(Object.entries(received).filter(([name]) => name === "authToken"), [
+      ["authToken", undefined],
+    ]);
     assert(received.abortSignal === signal);
   });
 
@@ -651,6 +655,30 @@ describe("errors in messages", () => {
       [error.slug, error.status, error.message, error.detail, error.context],
       [original.slug, original.status, original.message, "no agent", { id: "a" }],
     );
+  });
+
+  it("keeps the cause of every error, also one that is not an error", () => {
+    const socket = Object.assign(new Error("socket"), { code: "ECONNRESET" });
+    const nested = AGENT_NOT_FOUND.create({ detail: "nested", cause: socket });
+    for (
+      const outer of [AGENT_NOT_FOUND.create({ cause: nested }), new Error("x", { cause: nested })]
+    ) {
+      const { cause } = roundTrip(outer);
+      assert(isVeryfrontError(cause) && cause.detail === "nested");
+      assert(cause.cause instanceof Error);
+      assertEquals({ ...cause.cause }, { name: "Error", code: "ECONNRESET" });
+    }
+    assertEquals(roundTrip(AGENT_NOT_FOUND.create({ cause: "a text" })).cause, "a text");
+    assertEquals(roundTrip(new Error("x", { cause: { code: 7 } })).cause, { code: 7 });
+    assertEquals("cause" in roundTrip(new Error("x")), false);
+  });
+
+  it("keeps the exit code of a registered error", () => {
+    const { slug, category, status, title } = AGENT_NOT_FOUND.create();
+    const error = roundTrip(
+      new VeryfrontError("x", { slug, category, status, title, exitCode: 3 }),
+    );
+    assert(isVeryfrontError(error) && error.exitCode === 3);
   });
 
   it("keeps the name, message, stack, fields and cause of another error", () => {

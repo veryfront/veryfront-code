@@ -191,6 +191,8 @@ export interface ProjectErrorMessage {
   /** Other own fields of the error, such as `status`, which a `retryIf` can read. */
   fields?: Record<string, unknown>;
   cause?: ProjectErrorMessage;
+  /** A cause that is not an error, such as a text. */
+  causeValue?: unknown;
   /** Set for an error of the framework's error registry. */
   registered?: {
     slug: string;
@@ -198,6 +200,7 @@ export interface ProjectErrorMessage {
     status: number;
     title: string;
     suggestion?: string;
+    exitCode?: number;
     detail?: string;
     instance?: string;
     context?: unknown;
@@ -485,6 +488,17 @@ export function encodeProjectError(thrown: unknown): ProjectErrorMessage {
   }
 }
 
+function encodeCause(
+  cause: unknown,
+  causes: number,
+): Pick<ProjectErrorMessage, "cause" | "causeValue"> {
+  if (cause instanceof Error) {
+    return causes > 0 ? { cause: encodeError(cause, causes - 1) } : {};
+  }
+  const text = sendable(cause, MAX_ERROR_DATA_CODE_UNITS);
+  return text === undefined ? {} : { causeValue: JSON.parse(text) };
+}
+
 function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
   const error = ensureError(thrown);
   const message: ProjectErrorMessage = {
@@ -502,21 +516,21 @@ function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
     return {
       ...message,
       fields: errorFields(error),
-      ...(error.cause instanceof Error && causes > 0
-        ? { cause: encodeError(error.cause, causes - 1) }
-        : {}),
+      ...encodeCause(error.cause, causes),
     };
   }
-  const { slug, category, status, title, suggestion, detail, instance } = registered;
+  const { slug, category, status, title, suggestion, exitCode, detail, instance } = registered;
   const context = sendable(registered.context, MAX_ERROR_DATA_CODE_UNITS);
   return {
     ...message,
+    ...encodeCause(registered.cause, causes),
     registered: {
       slug,
       category,
       status,
       title,
       suggestion,
+      exitCode,
       detail,
       instance,
       context: context === undefined ? undefined : JSON.parse(context),
@@ -531,11 +545,13 @@ function restoreError(message: ProjectErrorMessage): Error {
 }
 
 function createError(message: ProjectErrorMessage): Error {
-  if (message.registered) return new VeryfrontError(message.message, message.registered);
+  const cause = message.cause ? restoreError(message.cause) : message.causeValue;
+  if (message.registered) {
+    return new VeryfrontError(message.message, { ...message.registered, cause });
+  }
   const outputErrors = readSchemaValidationErrors(message.outputErrors);
   if (outputErrors) return new OutputSchemaValidationError(message.message, outputErrors);
-  const cause = message.cause && restoreError(message.cause);
-  const error = new Error(message.message, cause && { cause });
+  const error = new Error(message.message, cause === undefined ? undefined : { cause });
   error.name = message.name;
   for (const [key, value] of Object.entries(message.fields ?? {})) {
     if (!ERROR_TEXT_FIELDS.has(key)) Reflect.set(error, key, value);
@@ -553,6 +569,7 @@ function isProjectErrorMessage(value: unknown): value is ProjectErrorMessage {
   if (registered === undefined) return true;
   return isRecord(registered) && isText(registered.slug) && isText(registered.category) &&
     isText(registered.title) && Number.isInteger(registered.status) &&
+    (registered.exitCode === undefined || Number.isInteger(registered.exitCode)) &&
     isOptionalText(registered.suggestion) && isOptionalText(registered.detail) &&
     isOptionalText(registered.instance);
 }
