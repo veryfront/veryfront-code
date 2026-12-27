@@ -482,6 +482,8 @@ export async function executeChannelInvoke(
     };
   }
 
+  // The agent would run without a tool that is missing here.
+  assertModulesDescribed(discovery, ["tool"]);
   const refusal = describeAgentRefusal(agent);
   if (refusal !== undefined) {
     logger.warn("Channel invoke refused an agent the project's process cannot fully run", {

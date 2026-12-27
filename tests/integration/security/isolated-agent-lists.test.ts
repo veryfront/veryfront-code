@@ -492,6 +492,12 @@ describe("a project described by its own worker", () => {
       assertEquals(refused.error, { code: "internal_error", retryable: false });
     }
     assertEquals(model.systemPrompts().length, 1);
+
+    clearProjectDiscoveryCacheForProject(PROJECT_ID);
+    await loseWorkerFor((request) => request.includes("tools/echo"));
+    const unavailable = await send("support").catch((error) => error);
+    assertEquals(unavailable.status, 503);
+    assertEquals(model.systemPrompts().length, 1);
     assertEquals(projectRanHere(), false);
   });
 });
