@@ -94,6 +94,76 @@ describe("host run credential egress", () => {
     }]);
     assertEquals(JSON.stringify(output).includes("test-event"), false);
   });
+  it("binds task child authority to the installation and rejects request overrides before fetch", async () => {
+    const { vault, owner, context } = setup();
+    const route = {
+      id: "run.task-child",
+      url: "https://api.example.test/runs",
+      credential: "invocationToken" as const,
+    };
+    const requests: Request[] = [];
+    const options = {
+      vault,
+      signal: owner.signal,
+      allowedOrigins: ["https://api.example.test"],
+      routes: [route],
+      taskParent: { projectId: "project", canonicalRunId: "parent" },
+      fetch: (request: RequestInfo | URL) => {
+        requests.push(request as Request);
+        return Promise.resolve(new Response(null, { status: 202 }));
+      },
+    };
+    assertThrows(() => createRunCredentialEgressOperation({ ...options, taskParent: undefined }));
+    for (
+      const invalid of [{ credential: "eventToken" as const }, { method: "GET" as const }, {
+        url: "https://api.example.test/other",
+      }]
+    ) {
+      assertThrows(() =>
+        createRunCredentialEgressOperation({ ...options, routes: [{ ...route, ...invalid }] })
+      );
+    }
+    const operation = createRunCredentialEgressOperation(options);
+    options.taskParent.canonicalRunId = "changed";
+    const payload = { target: { type: "workflow", id: "child" }, input: null };
+    const request = {
+      routeId: route.id,
+      body: JSON.stringify(payload),
+      observationDigest: "a".repeat(64),
+    };
+    for (
+      const invalid of [
+        { routeId: route.id, body: request.body },
+        { ...request, stepKind: "task-child-start" },
+        { ...request, body: "not json" },
+        { ...request, body: JSON.stringify({ target: payload.target }) },
+        { ...request, body: JSON.stringify({ ...payload, parent_run_id: "other" }) },
+        { ...request, body: JSON.stringify({ ...payload, project_id: "other" }) },
+        {
+          ...request,
+          body: JSON.stringify({
+            ...payload,
+            target: { ...payload.target, url: "https://other.test" },
+          }),
+        },
+        {
+          ...request,
+          body: JSON.stringify({ ...payload, target: { type: "schedule", id: "child" } }),
+        },
+        { ...request, body: JSON.stringify({ ...payload, node_id: "inherited" }) },
+      ]
+    ) await assertRejects(() => collect(operation, invalid, context));
+    assertEquals(requests.length, 0);
+    await collect(operation, request, context);
+    assertEquals(requests.length, 1);
+    const sent = requests[0]!;
+    assertEquals(await sent.json(), { ...payload, project_id: "project", parent_run_id: "parent" });
+    assertEquals(sent.headers.has("X-Veryfront-Run-Execution-Mode"), false);
+    assertEquals(sent.redirect, "error");
+    vault.close();
+    await assertRejects(() => collect(operation, request, context));
+    assertEquals(requests.length, 1);
+  });
   it("allows only the host to select a bodyless GET", async () => {
     const { operation, context, requests, routes, vault, owner } = setup();
     const status = routes[1]!;

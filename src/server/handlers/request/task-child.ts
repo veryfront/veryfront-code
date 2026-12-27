@@ -1,4 +1,8 @@
-import type { RunEventAppend } from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
+import {
+  readRunReply,
+  type RunHostWrite,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
 import type { TaskContext } from "#veryfront/task/types.ts";
 import { ORCHESTRATION_ERROR } from "#veryfront/errors";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
@@ -6,6 +10,8 @@ import { appendParentStep, readProjectExecutionParent } from "./project-run-pare
 
 const encodeComponent = encodeURIComponent;
 const readJson = Response.prototype.json;
+const stringify = JSON.stringify;
+const hasOwn = Object.hasOwn;
 const apply = Reflect.apply;
 
 /** Ingress owns credentials; task code gets only a parent-bound child capability. */
@@ -14,7 +20,7 @@ export function createTaskChildRunner(binding: {
   projectId: string;
   apiUrl: string;
   eventToken?: string;
-  hostAppend?: RunEventAppend;
+  hostAppend?: RunHostWrite;
   authToken: string;
   signal: AbortSignal;
   fetch: typeof globalThis.fetch;
@@ -36,52 +42,71 @@ export function createTaskChildRunner(binding: {
     const key = await computeHash(`${parentId}:${request.idempotencyKey}`);
     const invocationKey = `task-child:${key}`;
     const startKey = await computeHash(`${parentId}:${attemptId}:${request.idempotencyKey}`);
-    const headers = {
+    const headers = () => ({
       Authorization: `Bearer ${binding.authToken}`,
       "Content-Type": "application/json",
-    };
+    });
     const start = await appendParentStep(
       binding,
       binding.fetch,
       parentId,
       "task-child-start",
       startKey,
-      JSON.stringify({ events: [{ type: "STEP_STARTED", stepId: invocationKey }] }),
+      stringify({ events: [{ type: "STEP_STARTED", stepId: invocationKey }] }),
       binding.signal,
     );
     if (!start.ok) {
       throw ORCHESTRATION_ERROR.create({ detail: `Task child start failed (${start.status})` });
     }
-    const admitted = await binding.fetch(`${binding.apiUrl}/runs`, {
-      method: "POST",
-      signal: binding.signal,
-      headers: {
-        ...headers,
-        "Idempotency-Key": invocationKey,
-        "X-Veryfront-Run-Event-Token": binding.eventToken!,
-      },
-      body: JSON.stringify({
-        project_id: binding.projectId,
-        parent_run_id: parentId,
-        target: request.target,
-        input: request.input ?? null,
-      }),
-    });
-    if (!admitted.ok) {
-      throw ORCHESTRATION_ERROR.create({
-        detail: `Task child admission failed (${admitted.status})`,
+    const payload = { target: request.target, input: request.input ?? null };
+    let receipt: unknown;
+    if (binding.hostAppend) {
+      const admitted = await binding.hostAppend(
+        "task-child",
+        stringify(payload),
+        binding.signal,
+        key,
+      );
+      if (admitted.status < 200 || admitted.status >= 300) {
+        if (admitted.body) await cancelPrivateStream(admitted.body);
+        throw ORCHESTRATION_ERROR.create({
+          detail: `Task child admission failed (${admitted.status})`,
+        });
+      }
+      receipt = await readRunReply(admitted);
+    } else {
+      const admitted = await binding.fetch(`${binding.apiUrl}/runs`, {
+        method: "POST",
+        signal: binding.signal,
+        headers: {
+          ...headers(),
+          "Idempotency-Key": invocationKey,
+          "X-Veryfront-Run-Event-Token": binding.eventToken!,
+        },
+        body: stringify({
+          project_id: binding.projectId,
+          parent_run_id: parentId,
+          ...payload,
+        }),
       });
+      if (!admitted.ok) {
+        throw ORCHESTRATION_ERROR.create({
+          detail: `Task child admission failed (${admitted.status})`,
+        });
+      }
+      receipt = await apply(readJson, admitted, []);
     }
-    const receipt = await apply(readJson, admitted, []);
-    const childId = receipt.run_id ?? receipt.id;
-    if (typeof childId !== "string") {
+    const record = receipt && typeof receipt === "object" ? receipt as Record<string, unknown> : {};
+    const childId = (hasOwn(record, "run_id") ? record.run_id : undefined) ??
+      (hasOwn(record, "id") ? record.id : undefined);
+    if (typeof childId !== "string" || !childId || childId === "." || childId === "..") {
       throw ORCHESTRATION_ERROR.create({ detail: "Task child admission omitted its identity" });
     }
     while (true) {
       binding.signal.throwIfAborted();
       const response = await binding.fetch(
         `${binding.apiUrl}/runs/${encodeComponent(childId)}`,
-        { headers, signal: binding.signal },
+        { headers: headers(), signal: binding.signal },
       );
       if (!response.ok) {
         throw ORCHESTRATION_ERROR.create({

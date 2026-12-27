@@ -84,6 +84,39 @@ describe("Task child runner", () => {
       "task-child-start",
     ]]);
   });
+  it("admits through the host after start and only reads the admitted child directly", async () => {
+    const calls: string[] = [];
+    const key = await computeHash(parentId + ":child");
+    const run = createTaskChildRunner({
+      runId: "run_parent",
+      projectId,
+      apiUrl: "https://api.example.test",
+      eventToken,
+      authToken: "private-auth",
+      signal: new AbortController().signal,
+      hostAppend: async (endpoint, body, _signal, digest) => {
+        calls.push(endpoint);
+        if (endpoint === "events") return { status: 204, body: null };
+        assertEquals(digest, key);
+        assertEquals(JSON.parse(body), { target: { type: "task", id: "child-task" }, input: 42 });
+        return { status: 202, body: json({ run_id: "run_child" }).body };
+      },
+      fetch: (url, init) => {
+        assertEquals(String(url), "https://api.example.test/runs/run_child");
+        assertEquals(new Headers(init?.headers).has("X-Veryfront-Run-Event-Token"), false);
+        calls.push("read");
+        return Promise.resolve(
+          json({ parent_run_id: parentId, project_id: projectId, status: "completed", output: 42 }),
+        );
+      },
+    });
+    assertEquals(
+      await run({ target: { type: "task", id: "child-task" }, idempotencyKey: "child", input: 42 }),
+      42,
+    );
+    assertEquals(calls, ["events", "task-child", "read"]);
+  });
+
   it("durably starts, admits, polls, and returns only the owned child output", async () => {
     const calls: { url: string; body: unknown; headers: Headers }[] = [];
     const sleeps: number[] = [];

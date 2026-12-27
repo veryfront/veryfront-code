@@ -111,7 +111,12 @@ describe("executor run credential egress client", () => {
         id: "run.events",
         url: "https://api.example.test/runs/fixed/events",
         credential: "eventToken",
+      }, {
+        id: "run.task-child",
+        url: "https://api.example.test/runs",
+        credential: "invocationToken",
       }],
+      taskParent: { projectId: "project", canonicalRunId: "parent" },
       fetch: (input) => {
         requests.push(input as Request);
         return Promise.resolve(
@@ -182,6 +187,26 @@ describe("executor run credential egress client", () => {
       );
       await assertRejects(() => Array.fromAsync(broker.stream("project.run.event-body", 1)));
       assertEquals(requests.length, 5);
+      for (const input of ["small", "🌊".repeat(300000)]) {
+        const payload = { target: { type: "agent", id: "child" }, input };
+        const reply = await events.append(
+          "task-child",
+          JSON.stringify(payload),
+          owner.signal,
+          observationDigest,
+        );
+        assertEquals(await new Response(reply.body).text(), "hello 世界");
+        const sent = requests.at(-1)!;
+        assertEquals(sent.url, "https://api.example.test/runs");
+        assertEquals(sent.headers.get("authorization"), "Bearer test-invocation");
+        assertEquals(sent.headers.get("X-Veryfront-Run-Event-Token"), "test-event");
+        assertEquals(sent.headers.get("Idempotency-Key"), `task-child:${observationDigest}`);
+        assertEquals(await sent.json(), {
+          ...payload,
+          project_id: "project",
+          parent_run_id: "parent",
+        });
+      }
       for (
         const kind of ["task-child-start", "workflow-node-start", "workflow-node-finish"] as const
       ) {
