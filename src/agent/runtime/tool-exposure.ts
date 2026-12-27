@@ -1506,7 +1506,7 @@ export function createToolSearchDefinition(): ToolDefinition {
   return {
     name: TOOL_SEARCH_TOOL_NAME,
     description:
-      'Find authorized tools. Provide exactly one of: schema to read and load one exact contract; search for metadata; inventory ("all" or "platform") to browse; names to load exact tools; query to search and load, including up to ten tools by copying a listed group prefix exactly. Check discovery before declaring a requested tool unavailable.',
+      'Search before declaring a requested tool unavailable. Use exactly one of query, names, schema, search or inventory. For listings, query the "list only" name when shown. For a group, copy its listed group prefix.',
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -1514,45 +1514,41 @@ export function createToolSearchDefinition(): ToolDefinition {
         schema: {
           type: "string",
           minLength: 1,
-          description:
-            "Mode. One exact executable tool name. Returns its input schema and declared output schema, or null when absent, and loads it for the next step.",
+          description: "Load one exact name and return its input and any output schema.",
         },
         search: {
           type: "string",
           minLength: 1,
           description:
-            `Mode. Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase matches or ${TOOL_GROUP_RESULT_LIMIT} group members with signatures when available. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no schemas.`,
+            `Preview up to ${TOOL_SEARCH_RESULT_LIMIT} phrase or ${TOOL_GROUP_RESULT_LIMIT} group matches with available signatures. Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads no tools.`,
         },
         inventory: {
           type: "string",
           enum: ["all", "platform"],
           description:
-            "Mode. Browse tool metadata pages without loading schemas. Use all for every authorized tool, or platform for Veryfront platform tools only.",
+            "Browse authorized metadata without loading. Use platform for Veryfront only.",
         },
         domain: {
           type: "string",
           minLength: 1,
           maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
-          description:
-            "Inventory only. One exact discovery.domain value. Filters before pagination.",
+          description: "Inventory only. Exact discovery.domain before paging.",
         },
         resource: {
           type: "string",
           minLength: 1,
           maxLength: TOOL_INVENTORY_FILTER_MAX_LENGTH,
-          description:
-            "Inventory only. One exact discovery.resource value. Filters before pagination.",
+          description: "Inventory only. Exact discovery.resource before paging.",
         },
         cursor: {
           type: "string",
-          description:
-            "Inventory only. nextCursor from the preceding page. Omit for the first page.",
+          description: "Inventory only. Copy nextCursor for the next page.",
         },
         limit: {
           type: "integer",
           minimum: 1,
           maximum: 20,
-          description: "Inventory only. Metadata entries per page, default 10.",
+          description: "Inventory only. Page size, default 10.",
         },
         names: {
           type: "array",
@@ -1560,12 +1556,12 @@ export function createToolSearchDefinition(): ToolDefinition {
           minItems: 1,
           maxItems: TOOL_SEARCH_RESULT_LIMIT,
           description:
-            `Mode. Use when you need two or more exact tool names: loads up to ${TOOL_SEARCH_RESULT_LIMIT} of them for the next step in one call. Names never match by phrase; a bare platform name such as ingest_knowledge loads its veryfront__ tool; unknown names are returned in notFound. Use query for one name or a capability phrase.`,
+            "Load two or more exact tool names. Bare platform names resolve to veryfront__ tools. See notFound for misses.",
         },
         query: {
           type: "string",
           description:
-            `Mode. One exact tool name or one short capability phrase, at most ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes. Loads matching input schemas for the next step; an exact group prefix from the inventory loads up to ten group members.`,
+            `Load for the next step by exact name, phrase or group (up to ${TOOL_GROUP_RESULT_LIMIT} members). Max ${TOOL_SEARCH_QUERY_MAX_BYTES} UTF-8 bytes.`,
         },
       },
     },

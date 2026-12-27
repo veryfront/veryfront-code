@@ -66,6 +66,7 @@
       "veryfront/agent/executor-runtime": ["./src/agent/hosted/executor-runtime-entrypoint.ts"],
       "veryfront/agent/managed-broker": ["./src/agent/service/managed-broker.ts"],
       "veryfront/agent/trusted-broker": ["./src/agent/service/trusted-managed-broker.ts"],
+      "veryfront/extensions/ext-eval-report-mlflow": ["./extensions/ext-eval-report-mlflow/src/index.ts"],
       "veryfront/scaffold": ["./templates/scaffold.ts"],
       "veryfront/server/http-broker": ["./src/server/isolated-http/index.ts"],
       "veryfront/server/http-runtime": ["./src/server/isolated-http/application-runtime.ts"],

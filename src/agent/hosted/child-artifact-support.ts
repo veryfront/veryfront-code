@@ -173,7 +173,8 @@ export function normalizeHostedChildArtifactPath(path: string): string | null {
   return normalizedPath;
 }
 
-function isApprovalRefusal(result: unknown): boolean {
+/** Whether a tool call was refused, so it did nothing. */
+export function isApprovalRefusal(result: unknown): boolean {
   return isRecord(result) && result.status === "not_approved";
 }
 

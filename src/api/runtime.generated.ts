@@ -665,6 +665,7 @@ export function createRuntimeApi(config: ApiConfig) {
             { "name": "project_reference", "in": "path", "required": true },
             { "name": "cursor", "in": "query", "required": false },
             { "name": "limit", "in": "query", "required": false },
+            { "name": "name", "in": "query", "required": false },
             { "name": "sort_by", "in": "query", "required": false },
             { "name": "sort_order", "in": "query", "required": false },
           ],

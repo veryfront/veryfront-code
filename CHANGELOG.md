@@ -6,6 +6,19 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Filter environments by exact name
+
+Pass `query.name` to `listEnvironments` for a case-sensitive match. Existing
+calls without a name work as before. Keep the name on each page because several
+environments can match.
+
+`veryfront deploy` and connected `veryfront dev` now stop if multiple
+environments have the requested name. Rename duplicates before retrying.
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Internal import paths and names left the package
 
 The package now exports only what we support for your code. If TypeScript or your

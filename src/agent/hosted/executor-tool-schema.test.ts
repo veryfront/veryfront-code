@@ -141,12 +141,16 @@ describe("executor tool schema", () => {
       executorToolDefinition({ ...source, approval: undefined }, limits).approval,
       undefined,
     );
+    // Gates with nobody in common publish an empty list: still a gate, which refuses every call.
+    assertEquals(
+      executorToolDefinition({ ...source, approval: { approvers: [] } }, limits).approval,
+      { approvers: [] },
+    );
     for (
       const invalid of [
         { perCall: false },
         { perCall: true, quorum: 2 },
         { summary: "text" },
-        { approvers: [] },
         { approvers: [{ kind: "group", name: "x" }] },
         { quorum: 0 },
         { unknown: 1 },

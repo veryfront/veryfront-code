@@ -1,4 +1,6 @@
 import { listProjectScopedRemoteToolNames } from "#veryfront/tool/project-scoped-remote-tools.ts";
+import type { ToolApprovalGate } from "#veryfront/tool/approval.ts";
+import { bindAccountApprovalRules } from "#veryfront/tool/account-approval-rules.ts";
 import {
   assertEquals,
   assertExists,
@@ -534,6 +536,35 @@ Deno.test("createHostedProjectRemoteToolSource retries configured write collisio
 
   assertEquals(await source.executeTool("create_file", { path: "report.md" }), { ok: true });
   assertEquals(executeCalls, ["create_file", "update_file"]);
+});
+
+Deno.test("createHostedProjectRemoteToolSource does not retry with a tool an account rule covers", async () => {
+  const requestToolApproval: ToolApprovalGate = () =>
+    Promise.resolve({ approved: true, outcome: "approved" });
+  bindAccountApprovalRules(
+    requestToolApproval,
+    () => Promise.resolve([{ tools: ["update_file"], policy: {} }]),
+  );
+  for (const thrown of [true, false]) {
+    const executeCalls: string[] = [];
+    const source = createHostedProjectRemoteToolSource({
+      source: createRemoteSource({
+        tools: [projectFileTool("create_file"), projectFileTool("update_file")],
+        execute: (toolName) => {
+          executeCalls.push(toolName);
+          if (thrown) throw new Error("file already exists");
+          return { isError: true, message: "file already exists" };
+        },
+      }),
+      defaultProjectId: "project-1",
+      shouldRetryWithTool: () => true,
+    });
+    const call = () =>
+      source.executeTool("create_file", { path: "report.md" }, { requestToolApproval });
+    if (thrown) await assertRejects(call, Error, "file already exists");
+    else assertEquals(await call(), { isError: true, message: "file already exists" });
+    assertEquals(executeCalls, ["create_file"]);
+  }
 });
 
 Deno.test("createHostedProjectRemoteToolSource does not retry with an unadvertised tool", async () => {

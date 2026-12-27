@@ -1,3 +1,6 @@
+/** Public import for the exporter bundled with the framework and standalone CLI. */
+export const MLFLOW_EXTENSION_IMPORT = "veryfront/extensions/ext-eval-report-mlflow";
+
 /** Selection policy for every first-party extension package. */
 export type FirstPartyExtensionSelection =
   | "builtin-direct"

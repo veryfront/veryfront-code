@@ -15,6 +15,7 @@ import {
 } from "#veryfront/errors";
 import type {
   BlobResolver,
+  CapturedTenantContext,
   NodeState,
   StepBuilderContext,
   WaitNodeConfig,
@@ -191,6 +192,25 @@ export interface WorkflowHandle<TOutput = unknown> {
   result(): Promise<TOutput>;
   /** Cancel the workflow */
   cancel(): Promise<void>;
+}
+
+/**
+ * The tenant this execution runs as. The control plane mints a bearer for each execution attempt and refuses
+ * the previous attempt's once a later one owns the run, so a resumed run sends the bearer of the request that
+ * resumed it instead of the one captured at its first start (veryfront-issue-inbox#4516). Only a bearer for
+ * the same project is taken; the rest of the captured tenant, such as its release, stays as it was.
+ */
+function executionTenant(
+  captured: CapturedTenantContext | undefined,
+): CapturedTenantContext | undefined {
+  const request = getCurrentRequestContext();
+  if (
+    !captured || !request?.token || request.token === captured.token ||
+    request.projectSlug !== captured.projectSlug || request.projectId !== captured.projectId
+  ) {
+    return captured;
+  }
+  return { ...captured, token: request.token };
 }
 
 /**
@@ -786,14 +806,15 @@ export class WorkflowExecutor {
           // Retain it through terminal hooks as well as the raw DAG operations.
           this.trackExecutionOperation(run.id, lifecycle.promise);
           const nodes = this.resolveNodes(workflow, run.context);
-          const runWithTenantContext: WorkflowRun = run._tenant
+          const tenant = executionTenant(run._tenant);
+          const runWithTenantContext: WorkflowRun = tenant
             ? {
               ...run,
-              context: { ...run.context, _tenant: run._tenant },
+              context: { ...run.context, _tenant: tenant },
             }
             : run;
 
-          return runWithWorkflowTenant(run._tenant, () =>
+          return runWithWorkflowTenant(tenant, () =>
             this.executeWithTimeout(
               run.id,
               () =>

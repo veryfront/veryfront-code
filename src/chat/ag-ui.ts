@@ -28,7 +28,7 @@ import {
 } from "#veryfront/utils/sse-frames.ts";
 import type { ChatUiMessage, ChatUiMessagePart } from "./types.ts";
 import { tryResolve } from "#veryfront/extensions/contracts.ts";
-import { defineSchema } from "#veryfront/schemas/index.ts";
+import { defineSchema } from "#veryfront/schemas/define.ts";
 import type { InferSchema, SchemaValidator } from "#veryfront/extensions/schema/index.ts";
 
 type JsonPatchOperation = {

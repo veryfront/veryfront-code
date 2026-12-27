@@ -6,7 +6,7 @@
  */
 
 import { createFileSystem, exists } from "#veryfront/platform/compat/fs.ts";
-import { join } from "#veryfront/compat/path/index.ts";
+import { dirname, join, relative } from "#veryfront/compat/path/index.ts";
 import { rendererLogger as logger } from "#veryfront/utils";
 import {
   isPublicFrameworkSourceKey,
@@ -14,6 +14,7 @@ import {
   resolveRelativeFrameworkSourceImport,
 } from "#veryfront/platform/compat/framework-source-resolver.ts";
 import { isWithinDirectory } from "#veryfront/utils/path-utils.ts";
+import { PUBLISHED_RUNTIME_HELPERS } from "#veryfront/platform/compat/published-runtime-helpers.ts";
 import {
   resolveInternalModuleTarget,
   resolveVeryfrontModuleTarget,
@@ -248,6 +249,21 @@ export async function resolveRelativeFrameworkImport(
   fs: ReturnType<typeof createFileSystem>,
   existsFn: (path: string) => Promise<boolean> = exists,
 ): Promise<string | null> {
+  // DNT injects package-root helper imports into exported entry points. A
+  // root-bundled extension has its own src/ directory, so the shared relative
+  // resolver would otherwise look for those helpers at the extension root.
+  const isBundledNpmEntry = Object.values(ROOT_BUNDLED_EXTENSION_SOURCES).some((entry) =>
+    fromSourcePath === join(FRAMEWORK_ROOT, entry.replace(/\.ts$/, ".js"))
+  );
+  if (isBundledNpmEntry) {
+    for (const helper of PUBLISHED_RUNTIME_HELPERS) {
+      const helperPath = join(FRAMEWORK_ROOT, helper);
+      if (specifier === relative(dirname(fromSourcePath), helperPath).replaceAll("\\", "/")) {
+        return await existsFn(helperPath) ? helperPath : null;
+      }
+    }
+  }
+
   return await resolveRelativeFrameworkSourceImport(specifier, fromSourcePath, {
     fileSystem: fs,
     exists: existsFn,

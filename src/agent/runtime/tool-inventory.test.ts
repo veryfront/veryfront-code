@@ -652,3 +652,57 @@ it("offers bounded ranges for large platform resources alongside whole-resource 
   );
   assertEquals(render(members.slice(1)).includes("members__#"), false);
 });
+
+it("offers the exact list query only for the matching deferred platform resource", () => {
+  const discovery = {
+    version: 1 as const,
+    type: "platform" as const,
+    domain: "agents",
+    resource: "Eval runs",
+  };
+  const tools = ["get_eval_run", "list_eval_runs", "list_eval_run_summaries"].map((id) => ({
+    name: `veryfront__${id}`,
+    discovery,
+  }));
+  const render = (items: typeof tools) =>
+    withRuntimeToolInventory("", ["veryfront__tool_search"], items)[0]!.content;
+  assertStringIncludes(
+    render(tools),
+    'query: "veryfront__agents__eval-runs__" (3 tools), list only: "veryfront__list_eval_runs"',
+  );
+  for (
+    const other of ["list_eval_runs", "other__list_eval_runs", "veryfront__list_eval_runs_extra"]
+  ) {
+    const restricted = render([tools[0]!, tools[2]!, { name: other, discovery }]);
+    assertEquals(restricted.includes("list only:"), false);
+  }
+});
+
+it("reserves space for every fitting resource before adding list hints", () => {
+  const tools = Array.from({ length: 60 }, (_, i) => ({
+    name: `veryfront__list_items_${i}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: `items_${i}`,
+    },
+  }));
+  const render = (items: typeof tools) =>
+    withRuntimeToolInventory(
+      "",
+      ["veryfront__tool_search"],
+      items.flatMap((tool) => [
+        tool,
+        { ...tool, name: tool.name.replace(/(list|get)_/, "update_") },
+      ]),
+    )[0]!.content;
+  const full = render(tools);
+  const plain = render(
+    tools.map((tool) => ({ ...tool, name: tool.name.replace("list_", "get_") })),
+  );
+  assertEquals(full.match(/query: "[^"]+"/g), plain.match(/query: "[^"]+"/g));
+  const smaller = render(tools.slice(0, 30));
+  assertStringIncludes(smaller, 'list only: "veryfront__list_items_0"');
+  assertEquals(smaller.includes('list only: "veryfront__list_items_29"'), false);
+});

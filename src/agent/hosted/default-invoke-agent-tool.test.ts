@@ -1,6 +1,10 @@
 import { registerModelProvider } from "#veryfront/provider";
 import { markTrustedHostToolProvenance } from "#veryfront/tool/host-tool-provenance.ts";
 import "#veryfront/schemas/_test-setup.ts";
+import {
+  accountRulesOnlyGate,
+  bindAccountApprovalRules,
+} from "#veryfront/tool/account-approval-rules.ts";
 import { schemaToJsonSchema } from "#veryfront/schemas/index.ts";
 import {
   assert,
@@ -488,7 +492,10 @@ it("fixed hosted delegates keep every explicit input over project-agent settings
 });
 
 it("default hosted invoke resolves and runs configured child against the target project", async () => {
+  const requestToolApproval = () => Promise.reject(new Error("Nothing is asked"));
+  bindAccountApprovalRules(requestToolApproval, () => Promise.resolve([]));
   const captured: {
+    accountRules?: boolean;
     model?: string;
     bootstrapSkill?: string;
     temperature?: number;
@@ -557,6 +564,7 @@ it("default hosted invoke resolves and runs configured child against the target 
             closeSandbox: () => Promise.resolve(),
           }),
         startRuntime: (input) => {
+          captured.accountRules = accountRulesOnlyGate(input) !== undefined;
           captured.model = input.forkModel;
           captured.bootstrapSkill = input.bootstrapSkill;
           captured.temperature = input.temperature;
@@ -596,8 +604,10 @@ it("default hosted invoke resolves and runs configured child against the target 
       project_reference: "target-project",
     },
     "extraction-agent",
-    { toolCallId: "tool-call-configured-child" },
+    { toolCallId: "tool-call-configured-child", requestToolApproval },
   );
+
+  assertEquals(captured.accountRules, true);
 
   assertEquals("success" in result && result.success, true);
   assertEquals(captured.model, "resolved-configured-model");
