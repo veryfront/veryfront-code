@@ -180,7 +180,15 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/handlers/request/project-run-execute.handler.ts": {
     surface: "Project run execution capability",
-    guards: 5,
+    guards: 3,
+  },
+  "src/server/handlers/request/project-run/eval-execution.ts": {
+    surface: "Eval discovery of a project run",
+    guards: 2,
+  },
+  "src/server/handlers/request/project-run/project-process.ts": {
+    surface: "Task and eval runs in a project worker",
+    guards: 1,
   },
   "src/server/handlers/request/account-agent-protocol.ts": {
     surface:
@@ -238,7 +246,7 @@ const GUARDED_SURFACES: Record<
   },
   "src/server/runtime-handler/project-middleware.ts": {
     surface: "Project middleware",
-    guards: 13,
+    guards: 15,
   },
   "src/server/runtime-handler/project-runtime-context.ts": {
     surface: "Project runtime context capability",

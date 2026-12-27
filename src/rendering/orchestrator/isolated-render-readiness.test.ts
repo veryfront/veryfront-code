@@ -1,6 +1,7 @@
 import { assertEquals } from "#veryfront/testing/assert.ts";
 import { afterEach, beforeEach, describe, it } from "#veryfront/testing/bdd.ts";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
+import { REACT_DEFAULT_VERSION } from "#veryfront/utils/constants/cdn.ts";
 import type { LayoutItem } from "#veryfront/types";
 import {
   firstIsolatedRenderBlocker,
@@ -11,6 +12,8 @@ import {
   __setIsolatedRenderReadinessSinkForTests,
   noteIsolatedRenderReadiness,
 } from "./isolated-render-readiness.ts";
+
+const REACT_18 = `React 18.3.1 (it renders with React ${REACT_DEFAULT_VERSION})`;
 
 type Logged = { message: string; context: Record<string, unknown> | undefined };
 
@@ -60,7 +63,10 @@ describe("isolated render readiness census", () => {
     await noteIsolatedRenderReadiness(input("app/page.tsx", {
       layoutBundle: {} as IsolatedRenderSupportInput["layoutBundle"],
       nestedLayouts: [{ kind: "mdx", path: "app/layout.mdx" }] as unknown as LayoutItem[],
-      options: { dependencyPinningCacheKey: "on:1" },
+      options: {
+        dependencyPinningCacheKey: "on:1",
+        dependencyPinningDependencies: { react: "18.3.1" },
+      },
       hasClientPageIsland: () => Promise.resolve(true),
     }));
     assertEquals(logged[0]?.context, {
@@ -70,7 +76,7 @@ describe("isolated render readiness census", () => {
         "frontmatter layouts",
         "MDX layouts",
         "App Router pages",
-        "dependency-pinned React versions",
+        REACT_18,
         "client page islands",
       ],
     });
@@ -127,8 +133,11 @@ describe("the first isolated render blocker", () => {
       nestedLayouts: [{ kind: "mdx", path: "pages/layout.mdx" }] as unknown as LayoutItem[],
     }],
     ["App Router pages", "app/page.tsx", {}],
-    ["dependency-pinned React versions", "pages/index.tsx", {
-      options: { dependencyPinningCacheKey: "on:1" },
+    [REACT_18, "pages/index.tsx", {
+      options: {
+        dependencyPinningCacheKey: "on:1",
+        dependencyPinningDependencies: { react: "18.3.1" },
+      },
     }],
     ["client page islands", "pages/index.tsx", {
       hasClientPageIsland: () => Promise.resolve(true),
@@ -139,6 +148,45 @@ describe("the first isolated render blocker", () => {
       assertEquals(await firstIsolatedRenderBlocker(input(path, overrides)), feature);
     });
   }
+
+  it("accepts a dependency snapshot that selects the renderer's React", async () => {
+    const snapshots: Record<string, string>[] = [{}, { react: REACT_DEFAULT_VERSION }];
+    for (const dependencies of snapshots) {
+      const options = {
+        dependencyPinningCacheKey: "on:1",
+        dependencyPinningDependencies: dependencies,
+      };
+      assertEquals(
+        await firstIsolatedRenderBlocker(input("pages/index.tsx", { options })),
+        undefined,
+      );
+    }
+  });
+
+  it("refuses a dependency snapshot that takes React from another source", async () => {
+    const snapshots: Record<string, string>[] = [
+      { react: "workspace:*" },
+      { "react-dom": "npm:example-dom@1.0.0" },
+    ];
+    for (const dependencies of snapshots) {
+      const options = {
+        dependencyPinningCacheKey: "on:1",
+        dependencyPinningDependencies: dependencies,
+      };
+      assertEquals(
+        await firstIsolatedRenderBlocker(input("pages/index.tsx", { options })),
+        "the React or React DOM package that package.json declares",
+      );
+    }
+  });
+
+  it("refuses a dependency snapshot with no readable package.json", async () => {
+    const options = { dependencyPinningCacheKey: "on:unknown" };
+    assertEquals(
+      await firstIsolatedRenderBlocker(input("pages/index.tsx", { options })),
+      "a package.json that cannot be read",
+    );
+  });
 
   it("refuses a page of a project with an App component", async () => {
     const adapter = createMockAdapter();

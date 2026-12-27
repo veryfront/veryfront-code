@@ -2,7 +2,7 @@
   "repository": "veryfront/veryfront-api",
   "commit": "fb5d835c1059cc9ca35b17a4e55328abd457e182",
   "path": "src/api/contracts/generated/openapi.sdk.json",
-  "sha256": "d8d1899eab1e29026394c03cdaf749f99cc31b7a19128904bff90f99e974abb5",
+  "sha256": "be1e5e1f49e85563736bb290e4e3bb1a87cff855b4a86e5676855186157c297d",
   "baseSha256": "60519b7bbd35c57f0b8c1781643581162db007a6d7b5c96e302c46a2efc67d32",
   "toolTargets": {
     "repository": "veryfront/veryfront-api",
@@ -59,6 +59,14 @@
     "path": "src/api/contracts/generated/openapi.sdk.json",
     "sourceSha256": "8568d04df70c9a90e04b39afe2aa0562daa99d2652b61ea8edd98c0ead7036ef",
     "change": "Apply only source schedule cron, optional nullable materialized_schedule_id, optional health.max_staleness_seconds and the createSchedule 200 reuse response; retain the pinned stored schedule body."
+  },
+  "apiKeySelfAndIdempotency": {
+    "repository": "veryfront/veryfront-api",
+    "pullRequest": 10105,
+    "commit": "1214f68db7cbcde8502c35baace70b0c18118650",
+    "path": "src/api/contracts/generated/openapi.sdk.json",
+    "sourceSha256": "1ba607eda93b894b3ce0c2fcab174de11a3bfdd6753ca30c4cb069854a97bbbd",
+    "change": "Apply only getApiKeySelf and the createApiKey idempotency-key header, metadata-only 200 replay and 409 conflict response, with its error metadata."
   },
   "environmentServingMetadata": {
     "repository": "veryfront/veryfront-api",

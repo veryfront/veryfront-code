@@ -108,6 +108,29 @@ store need no confirmation.
 Project environment variables are available while a tool or a `system` function
 runs, not while a module loads.
 
+With `WORKER_ISOLATION_MIDDLEWARE=1`, a server that may not run project code
+itself runs the project's root `middleware.ts` in the project worker, in a
+process of its own. Without it, such a server answers `503` for a project that
+has middleware. The middleware behaves as it does elsewhere, with these limits:
+
+- It must start reading the request body before it calls `next()`.
+- It can read at most 10 MiB of a body, and return at most 10 MiB of its own. A
+  body it passes on has no limit.
+- A response body it transforms is sent when it is complete, not as a stream.
+- It may run for 30 seconds, without the time `next()` takes.
+- A response it clones is read in full, so the size and time limits apply to it.
+  Don't clone an event stream.
+- If a handler behind `next()` fails and the middleware catches the error, the
+  error has a general message. An error it does not catch stays the same.
+- Values in its memory, such as counters, are lost when its worker is replaced.
+- A request counts against the project's limit of active middleware requests
+  until `next()` answers.
+- If the worker stops or runs out of time, the server answers `503`.
+
+`WORKER_MAX_PER_PROJECT` and `WORKER_MAX_POOL_SIZE` count middleware workers
+apart from all others, so a server can hold up to twice as many processes. API
+routes behind the middleware also need `WORKER_ISOLATION_API=1`.
+
 The project worker also runs the project's tasks. A module's tasks are listed
 without the project's environment variables, so which tasks it exports cannot
 depend on them. The host starts their child
@@ -120,9 +143,24 @@ come from different releases or environments. A run that finds no room within te
 seconds fails and can be retried. A task that waits for its child runs keeps its
 place.
 
+The project worker runs the project's evals too: it loads their datasets and
+runs their metrics and checks. The host calls the eval's agent or tool and the
+models of judges, reads dataset files, and stores the report. A dataset file
+must be inside the project and not a link. The file, and the recorded result of
+each case, may hold up to 10 MiB, and all results of a run up to 32 MiB: the
+case that goes over a limit ends the run. Evals are listed without the project's
+environment variables, as tasks are. An eval whose own code calls a Veryfront Cloud model through an
+agent fails with an error that names the reason. Use an eval of that agent.
+A tool that calls such an agent fails the same way.
+
+A server that many projects share runs tasks and evals only in a process of
+their own: also set `WORKER_ISOLATION_PROCESS=1` and
+`WORKER_ISOLATION_PROCESS_LAUNCHER`. Without them, these runs fail with an error
+that names the settings.
+
 The host evaluates no other project primitive while the setting is on: runs of
-workflows and evals fail with an error, and prompts, resources, schedules and
-webhooks are not found.
+workflows fail with an error, and prompts, resources, schedules and webhooks are
+not found.
 
 For supported fixed REST tools, create a local source with the exact canonical
 tool IDs the application grants:

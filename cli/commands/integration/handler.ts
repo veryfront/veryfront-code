@@ -1,5 +1,6 @@
 import type { getStdinReader } from "veryfront/internal/platform";
 import type { ParsedArgs } from "#cli/shared/types";
+import { suggestCommand } from "../../shared/suggest.ts";
 import { parseArgsOrThrow } from "#cli/shared/args";
 import { resolveManagementConfigNoModule } from "#cli/shared/config";
 import { projectApiReference } from "#cli/shared/project-resolution";
@@ -22,6 +23,7 @@ import {
 } from "../../shared/json-output.ts";
 import {
   connectCommand,
+  INTEGRATION_SUBCOMMANDS,
   parseIntegrationArgs,
   readIntegrationCallArguments,
   requireIntegrationTarget,
@@ -51,6 +53,18 @@ export async function handleIntegrationCommand(
   // A local command: trust the shell-exported Veryfront API origin, such as a
   // staging API that resolves to a private address.
   trustOperatorConfiguredVeryfrontApiOrigins();
+  const subcommand = args._[1];
+  if (!INTEGRATION_SUBCOMMANDS.some((command) => command === subcommand)) {
+    const suggestion = typeof subcommand === "string"
+      ? suggestCommand(subcommand, [...INTEGRATION_SUBCOMMANDS])[0]
+      : undefined;
+    throw INVALID_ARGUMENT.create({
+      detail: `${subcommand === undefined ? "Missing" : "Unknown"} integration subcommand. ` +
+        `Valid subcommands: ${INTEGRATION_SUBCOMMANDS.join(", ")}. ` +
+        (suggestion ? `Did you mean ${suggestion}? ` : "") +
+        "See veryfront integration --help.",
+    });
+  }
   const options = parseArgsOrThrow(parseIntegrationArgs, "integration", args);
   if (args._.length > (options.subcommand === "list" ? 2 : 3)) {
     throw INVALID_ARGUMENT.create({

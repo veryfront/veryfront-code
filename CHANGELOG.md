@@ -17,6 +17,20 @@ Affected exports
 
 - `src/api/contract/api.generated#components changed`
 
+### Breaking: API key creation can return metadata without a secret
+
+`createApiKey` now describes both the HTTP 201 first issuance and the HTTP 200
+idempotent replay. Narrow the result with `"key" in result` before reading the
+secret. A replay returns metadata only. Pass
+`headers: { "idempotency-key": "<REQUEST_ID>" }` to identify a creation request.
+A 409 can mean different input reused the same request ID or the first request
+is still in progress. `getApiKeySelf` returns the calling key's metadata.
+
+Affected exports
+
+- `./api/identity-access#createIdentityAccessApi changed`
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Shared servers with worker isolation need the project process
 
 A server in proxy mode that does not run project code itself and has a

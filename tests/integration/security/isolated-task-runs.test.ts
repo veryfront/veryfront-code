@@ -139,6 +139,8 @@ function createSharedServerContext(): HandlerContext {
     isLocalProject: false,
     // Marks a server that many projects share.
     prepareHostedConfigContext: () => Promise.reject(new Error("must not be called")),
+    // Without it, only a runner process may run the project's code.
+    allowHostProjectCodeExecution: true,
   } as unknown as HandlerContext;
 }
 

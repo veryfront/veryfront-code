@@ -234,7 +234,9 @@ group. Group discovery never changes tool authorization.
 With more than 20 platform resources, the map uses short queries. For example,
 `@identity-access/users (2, Project members)` lists two tools. Pass
 `@identity-access/users` as `query`. The full `veryfront__identity-access__users__`
-query still works, even if the map changes between turns.
+query still works, even if the map changes between turns. If you omit the
+leading `@`, search accepts the path when it matches an authorized platform
+group or range. An exact tool name takes precedence over a bare path.
 
 For a listing, look for a `list only` name beside the group. For example,
 pass `veryfront__list_evals` as `query` to load just the listing tool. The
