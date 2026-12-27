@@ -139,7 +139,11 @@ interface RemoteIntegrationExecutionContext {
   readonly abortSignal: AbortSignal | undefined;
 }
 
-/** Result of listing the integration tools available to the current run. */
+/**
+ * Result of listing the integration tools available to the current run.
+ *
+ * @beta
+ */
 export type RemoteIntegrationToolDiscoveryResult =
   | { readonly status: "ok"; readonly tools: ToolDefinition[] }
   | { readonly status: "unavailable"; readonly reason: "request_failed" };
@@ -1261,6 +1265,8 @@ async function fenceDispatchedCallFailure(
  * a failed lookup for a project with no integration tools. The agent runtime
  * memoizes both outcomes for the current run. Direct callers inside a
  * Veryfront request receive the same request-scoped behavior.
+ *
+ * @beta
  */
 export function getRemoteIntegrationToolDiscovery(
   context?: ToolExecutionContext,
@@ -1342,6 +1348,8 @@ export async function getRemoteIntegrationToolDiscoveryWithEvidence(
  * This compatibility helper returns an empty array for unavailable catalogs.
  * Use `getRemoteIntegrationToolDiscovery` when the caller must distinguish a
  * successful empty catalog from a discovery failure.
+ *
+ * @beta
  */
 export async function getRemoteIntegrationToolDefinitions(
   context?: ToolExecutionContext,
@@ -1353,6 +1361,8 @@ export async function getRemoteIntegrationToolDefinitions(
 /**
  * Check if a tool name looks like a remote integration tool.
  * Integration tools use "integration__tool_id" format (double underscore separator).
+ *
+ * @beta
  */
 export function isRemoteIntegrationTool(toolName: string): boolean {
   return toolName.length <= MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH &&
@@ -1366,6 +1376,8 @@ export function isRemoteIntegrationTool(toolName: string): boolean {
  * its arguments and result; recording never changes the call's outcome.
  * The request, response, and caller-supplied cancellation signal remain
  * bounded for the complete network and response-body lifecycle.
+ *
+ * @beta
  */
 export async function runRemoteIntegrationTool(
   toolName: string,

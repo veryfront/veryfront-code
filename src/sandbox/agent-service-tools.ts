@@ -67,7 +67,11 @@ export interface AgentServiceSandboxToolsResult {
   closeSandbox: () => Promise<void>;
 }
 
-/** Unwrap sandbox working directory command. */
+/**
+ * Unwrap sandbox working directory command.
+ *
+ * @beta
+ */
 export function unwrapSandboxWorkingDirectoryCommand(command: string): string {
   const trimmedCommand = command.trim();
   if (!SANDBOX_WORKING_DIRECTORY_PREFIX_PATTERN.test(trimmedCommand)) {
