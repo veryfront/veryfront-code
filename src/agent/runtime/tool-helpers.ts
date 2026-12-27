@@ -113,6 +113,7 @@ import {
 import {
   accountRulesPolicy,
   HARMLESS,
+  platformToolSpellings,
   type ToolHints,
   uncoveredByWrapperApproval,
 } from "./account-rules-policy.ts";
@@ -1209,15 +1210,13 @@ async function executeConfiguredToolImplementation(
   const otherToolName = rules === undefined && accountRules === undefined
     ? undefined
     : renamedPlatformToolNameCounterpart(toolName);
-  const rulePolicyFor = (annotations: ToolHints | undefined, trustedPlatformTool: boolean) => {
-    const policy = agentToolApprovalPolicy(rules, { name: toolName, annotations });
-    // A rule that names either name of a renamed platform tool pair covers the platform tool under both names;
-    // a project or external tool is matched by its own name only.
-    const otherPolicy = otherToolName === undefined || !trustedPlatformTool
-      ? undefined
-      : agentToolApprovalPolicy(rules, { name: otherToolName, annotations });
-    if (policy === undefined || otherPolicy === undefined) return policy ?? otherPolicy;
-    return combineToolApprovalPolicies(policy, otherPolicy);
+  /** Whether `name` is a tool of the project's own, which an agent can have beside the platform tool. */
+  const isOtherTool = (name: string) => {
+    const configured = typeof toolsConfig === "object" ? toolsConfig?.[name] : undefined;
+    const own = typeof configured === "object"
+      ? configured
+      : resolveVisibleRegistryTool(name, context?.agentId);
+    return own !== undefined && !hasTrustedHostToolProvenance(own);
   };
   /** The policy for a call: the agent's rules, and approval at all when the account requires it. */
   const policyUnderRules = (
@@ -1226,9 +1225,15 @@ async function executeConfiguredToolImplementation(
     ownNames: readonly (string | undefined)[] = [],
     startsChildAgent = false,
   ): RulePolicy => {
-    const policy = rulePolicyFor(annotations, trusted);
     const names = [toolName, authorizationToolName, trusted ? otherToolName : undefined];
     for (let index = 0; index < ownNames.length; index++) pushPrivateArray(names, ownNames[index]);
+    // A rule that names a platform tool covers it under every name it has, except one that is another tool of this
+    // agent. A project or external tool is matched by its own name only.
+    const policy = agentToolApprovalPolicy(rules, {
+      name: toolName,
+      otherNames: trusted ? platformToolSpellings(names, isOtherTool) : undefined,
+      annotations,
+    });
     const required = accountRulesPolicy(
       accountRules,
       names,

@@ -47,6 +47,9 @@ interface ProjectCodeCase {
 
 const REFUSED_ROUTE = "Shared runtimes do not execute tenant API modules";
 
+/** The answer of a server whose project processes serve API routes only. */
+const REFUSED_PAGE = "This runtime runs only a project's API routes";
+
 const REFUSED_DISCOVERY = "Remote executable discovery requires an isolated project runtime";
 
 const PROJECT_CODE: Record<string, ProjectCodeCase> = {
@@ -64,8 +67,8 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   task: {
     project: "app-router",
-    runs: "refused",
-    answer: "WORKER_ISOLATION_PROCESS_LAUNCHER",
+    runs: "own process",
+    answer: "task output",
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   workflow: {
@@ -76,23 +79,70 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
   },
   eval: {
     project: "app-router",
-    runs: "refused",
-    answer: "WORKER_ISOLATION_PROCESS_LAUNCHER",
+    runs: "own process",
+    // This server has no API to store the report in, so the run itself fails.
+    answer: '"records":1,"passed":1',
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
   prompt: { project: "app-router", runs: "not loaded" },
   resource: { project: "app-router", runs: "not loaded" },
   schedule: { project: "app-router", runs: "not loaded" },
   webhook: { project: "app-router", runs: "not loaded" },
-  "api-route": { project: "app-router", runs: "refused", answer: REFUSED_ROUTE },
-  page: { project: "app-router", runs: "refused", answer: REFUSED_ROUTE },
-  layout: { project: "app-router", request: "page", runs: "refused", answer: REFUSED_ROUTE },
-  "mdx-page": { project: "app-router", runs: "refused", answer: REFUSED_ROUTE },
-  "not-found-page": { project: "app-router", runs: "refused", answer: REFUSED_ROUTE },
-  "error-page": { project: "app-router", runs: "refused", answer: REFUSED_ROUTE },
-  "pages-api-route": { project: "pages-router", runs: "refused", answer: REFUSED_ROUTE },
-  "pages-page": { project: "pages-router", runs: "refused", answer: REFUSED_ROUTE },
-  "page-data": { project: "pages-router", runs: "refused", answer: REFUSED_ROUTE },
+  "api-route": {
+    project: "app-router",
+    runs: "own process",
+    answer: "api-route output",
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  page: {
+    project: "app-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  layout: {
+    project: "app-router",
+    request: "page",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "mdx-page": {
+    project: "app-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "not-found-page": {
+    project: "app-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "error-page": {
+    project: "app-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "pages-api-route": {
+    project: "pages-router",
+    runs: "own process",
+    answer: "pages-api-route output",
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "pages-page": {
+    project: "pages-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
+  "page-data": {
+    project: "pages-router",
+    runs: "refused",
+    answer: REFUSED_PAGE,
+    answerWithoutIsolation: REFUSED_ROUTE,
+  },
   middleware: { project: "middleware", runs: "refused", answer: "runtime for project middleware" },
 };
 
@@ -110,6 +160,8 @@ const PROJECT_PROCESSES = {
   WORKER_ISOLATION_SSR: "1",
   WORKER_ISOLATION_AGENTS: "1",
   WORKER_ISOLATION_PROCESS: "1",
+  // Any program that runs its arguments is a launcher.
+  WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
 };
 
 interface ServerRun {
@@ -243,6 +295,8 @@ describe("where project code runs", () => {
       // The process ID also tells a worker thread of the server from a process.
       for (const mark of run.marks) {
         assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
+        // A refused root middleware also keeps the API route behind it from running.
+        assert(kindsOf(project).includes(mark.kind), `${mark.kind} ran\n${run.log}`);
       }
       for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
     });
@@ -270,16 +324,28 @@ describe("where project code runs", () => {
     });
   }
 
-  it("runs tasks and evals in a process that a launcher starts", { ignore: !isDeno }, async () => {
+  it("refuses API routes when no launcher starts the project process", {
+    ignore: !isDeno,
+  }, async () => {
+    const run = await runServer("pages-router", {
+      ...PROJECT_PROCESSES,
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
+    });
+    assertEquals(run.marks, [], run.log);
+    assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
+  });
+
+  it("refuses tasks and evals when no launcher starts the project process", {
+    ignore: !isDeno,
+  }, async () => {
     const run = await runServer("app-router", {
       ...PROJECT_PROCESSES,
-      // Any program that runs its arguments is a launcher.
-      WORKER_ISOLATION_PROCESS_LAUNCHER: "/usr/bin/env",
+      WORKER_ISOLATION_PROCESS_LAUNCHER: "",
     });
     for (const kind of ["task", "eval"]) {
-      assertEquals(phasesOf(run, kind), expectedPhases(kind), `${kind}\n${run.log}`);
+      assertEquals(phasesOf(run, kind), [], run.log);
+      assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
     }
-    for (const mark of run.marks) assertNotEquals(mark.pid, run.serverPid, mark.kind);
   });
 
   // The kinds a shared server refuses can still report a process of their own.
