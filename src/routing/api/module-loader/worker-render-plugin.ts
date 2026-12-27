@@ -136,6 +136,12 @@ export const selectRenderPackageSource: PackageSourceSelector = (request, { url,
   // The remote import plugin loads what the store cannot link by URL.
   if (url) return built || !store.acceptsVersion(version) ? "remote" : "store";
   if (built) throw new Error(unsupportedMessage(`"${name}${request.subpath}"`));
+  if (!store.acceptsVersion(version)) {
+    const what = `the package "${name}" at "${
+      version ?? "latest"
+    }", which is not an exact version,`;
+    throw new Error(unsupportedMessage(what));
+  }
   return "store";
 };
 
@@ -254,11 +260,11 @@ async function userPackageRefusal(
   projectDir: string,
   { name, declared, pinned }: { name: string; declared: string; pinned: boolean },
 ): Promise<string | undefined> {
-  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) {
-    return isRegistryVersion(declared)
-      ? undefined
-      : `the package "${name}" at "${declared}", which is not installed,`;
+  // Both an installed and a linked package load from the registry by name.
+  if (!isRegistryVersion(declared)) {
+    return `the package "${name}" at "${declared}", which is not a registry version,`;
   }
+  if (!await isPackageInstalled(sourceSnapshot, projectDir, name)) return undefined;
   if (await packageUsesReact(sourceSnapshot, projectDir, name)) {
     return `the package "${name}", which uses React,`;
   }

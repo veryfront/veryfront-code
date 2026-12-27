@@ -50,6 +50,7 @@ const PACKAGES: Record<string, string> = {
   "example-gfm@4.0.1": `export default function gfm(text) { return text.replaceAll("~", ""); }\n`,
   "example-version@1.0.0": `export default "1.0.0";\n`,
   "example-version@2.0.0": `export default "2.0.0";\n`,
+  "example-target@1.0.0": "",
   "example-portal@1.0.0":
     `import { createPortal } from "react-dom";\nexport const portal = createPortal;\n`,
   // A module the registry has already built names its React by path.
@@ -71,10 +72,13 @@ const registry = ((input: string | URL | Request) => {
   if (url.hostname !== "esm.sh" || id === undefined) {
     return Promise.resolve(new Response("not found", { status: 404 }));
   }
-  const code = PACKAGES[id]!;
+  // Like a package whose Node build needs what the worker does not grant.
+  const code = id.startsWith("example-target@")
+    ? `export default ${JSON.stringify(url.searchParams.get("target"))};\n`
+    : PACKAGES[id]!;
   const headers = { "content-type": "application/javascript; charset=utf-8" };
   if (pathname.endsWith(".mjs")) return Promise.resolve(new Response(code, { headers }));
-  const bundle = `/${id}/node/bundle.mjs`;
+  const bundle = `/${id}/node/bundle.mjs?target=${url.searchParams.get("target")}`;
   return Promise.resolve(
     new Response(
       `export * from "${bundle}";\n` +
@@ -296,6 +300,66 @@ export default function Page() { return <p>{gfm("hello")}</p>; }
     );
   });
 
+  it("renders an esm.sh URL's build for a JavaScript target, whatever its query asks", async () => {
+    const html = await renderHome({
+      "pages/index.tsx": `import plain from "https://esm.sh/example-target@1.0.0";
+import node from "https://esm.sh/example-target@1.0.0?target=node";
+export default function Page() { return <p id="target">{plain + " " + node}</p>; }
+`,
+    });
+    assertStringIncludes(html, '<p id="target">es2020 es2020</p>');
+  });
+
+  it("refuses an installed alias of another package, naming it", async () => {
+    const files = {
+      "node_modules/example-gfm/package.json": JSON.stringify({
+        name: "example-fork",
+        version: "4.0.1",
+        type: "module",
+        main: "index.js",
+      }),
+      "node_modules/example-gfm/index.js": `export default (text) => text;\n`,
+      "package.json": JSON.stringify({
+        dependencies: { "example-gfm": "npm:example-fork@4.0.1" },
+      }),
+      "pages/index.tsx": `import gfm from "example-gfm";
+export default function Page() { return <p>{gfm("hello")}</p>; }
+`,
+    };
+    const requests = [
+      {},
+      pinned({ react: REACT_DEFAULT_VERSION, "example-gfm": "npm:example-fork@4.0.1" }),
+    ];
+    for (const options of requests) {
+      const error = await assertRejects(() => renderHome(files, options));
+      assertStringIncludes(
+        String((error as Error).message),
+        'the package "example-gfm" at "npm:example-fork@4.0.1", which is not a registry version,',
+      );
+    }
+  });
+
+  it("refuses a declared range when the store takes exact versions only, naming it", async () => {
+    __setDependencyStoreForTests(
+      createDependencyStore({
+        directory: await makeTempDir({ prefix: "dependency-store-" }),
+        exactVersionsOnly: true,
+      }),
+    );
+    const error = await assertRejects(() =>
+      renderHome({
+        "package.json": JSON.stringify({ dependencies: { "example-gfm": "^4.0.0" } }),
+        "pages/index.tsx": `import gfm from "example-gfm";
+export default function Page() { return <p>{gfm("hello")}</p>; }
+`,
+      })
+    );
+    assertStringIncludes(
+      String((error as Error).message),
+      'the package "example-gfm" at "^4.0.0", which is not an exact version,',
+    );
+  });
+
   it("refuses a package that is neither installed nor on the registry, naming it", async () => {
     const error = await assertRejects(() =>
       renderHome({
@@ -307,7 +371,7 @@ export default function Page() { return <p>{gfm("hello")}</p>; }
     );
     assertStringIncludes(
       String((error as Error).message),
-      'the package "example-gfm" at "workspace:*", which is not installed,',
+      'the package "example-gfm" at "workspace:*", which is not a registry version,',
     );
   });
 

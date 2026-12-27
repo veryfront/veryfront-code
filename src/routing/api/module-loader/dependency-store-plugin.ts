@@ -117,9 +117,10 @@ function byCodeUnit(a: string, b: string): number {
   return a < b ? -1 : 1;
 }
 
-function canonicalQuery(search: string): string {
+function canonicalQuery(search: string, target?: string): string {
   const params = new URLSearchParams(search);
   params.delete("bundle");
+  if (target !== undefined) params.set("target", target);
   params.sort();
   return params.toString();
 }
@@ -149,6 +150,8 @@ export interface DependencyStorePluginOptions {
   lockfile?: LockfileManager;
   /** What this build may take from the store. */
   budget?: BuildBudgetOptions;
+  /** The build target of packages imported by URL, over the URL's own. */
+  urlTarget?: string;
   /** Decides where each package comes from; the store without one. */
   selectSource?: PackageSourceSelector;
 }
@@ -272,7 +275,7 @@ export function createDependencyStorePlugin(options: DependencyStorePluginOption
       version,
       subpath: parsed.subpath,
       query: queryWithLinkedPackages(
-        canonicalQuery(parsed.search),
+        canonicalQuery(parsed.search, options.urlTarget),
         parsed.packageName,
         declaredDependencies,
       ),

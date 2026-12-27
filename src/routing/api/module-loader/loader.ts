@@ -21,7 +21,7 @@ import type {
 import { readTypeScriptDecoratorOptions } from "veryfront/extensions/bundler";
 import type { RuntimeAdapter } from "#veryfront/platform/adapters/base.ts";
 import type { VeryfrontConfig } from "#veryfront/config";
-import { createHTTPPlugin } from "./esbuild-plugin.ts";
+import { createHTTPPlugin, ESM_SH_REMOTE_TARGET } from "./esbuild-plugin.ts";
 import {
   createDependencyStorePlugin,
   DEPENDENCY_NAMESPACE,
@@ -2730,7 +2730,9 @@ function buildTranspiledModuleSourceUncached(options: {
                 declaredDependencies: allDeps,
                 allowedHosts,
                 lockfile: createLockfileManager(projectDir),
-                ...(workerRender ? { selectSource: selectRenderPackageSource } : {}),
+                ...(workerRender
+                  ? { selectSource: selectRenderPackageSource, urlTarget: ESM_SH_REMOTE_TARGET }
+                  : {}),
               }),
             ]
             : []),
