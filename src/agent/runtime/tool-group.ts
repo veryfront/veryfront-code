@@ -21,6 +21,28 @@ export function isPlatformResourceGroup(query: string): boolean {
     );
 }
 
+/** Shorten only generated platform keys. Keep local or mixed range endpoints literal. */
+export function compactPlatformQuery(query: string): string {
+  const match = execPrivateRegExp(
+    /^veryfront__([a-z0-9_-]+)__([a-z0-9_-]+)__(?:#veryfront__([a-zA-Z0-9_-]+)\.\.veryfront__([a-zA-Z0-9_-]+))?$/,
+    query,
+  );
+  if (!match) return query;
+  const key = `@${match[1]}/${match[2]}`;
+  return match[3] ? `${key}#${match[3]}..${match[4]}` : key;
+}
+
+/** Expand before matching so compact queries reuse the full catalog and range checks. */
+export function expandPlatformQuery(query: string): string {
+  const match = execPrivateRegExp(
+    /^@([a-z0-9_-]+)\/([a-z0-9_-]+)(?:#([a-z0-9_-]+)\.\.([a-z0-9_-]+))?$/i,
+    query,
+  );
+  if (!match) return query;
+  const key = `veryfront__${match[1]}__${match[2]}__`;
+  return match[3] ? `${key}#veryfront__${match[3]}..veryfront__${match[4]}` : key;
+}
+
 /** The same group key drives startup guidance and deferred search. */
 export function toolGroupPrefix(
   tool: { readonly name: string; readonly discovery?: unknown },

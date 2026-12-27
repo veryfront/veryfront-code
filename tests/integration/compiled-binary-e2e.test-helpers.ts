@@ -56,8 +56,8 @@ let binaryTestCacheRoot: string | undefined;
 
 /**
  * Select the 1-based shard this test file runs. Call it before importing
- * compiled-binary-e2e.suite.ts, whose `it` then registers only every
- * COMPILED_BINARY_E2E_SHARD_COUNT-th test, starting at this shard.
+ * compiled-binary-e2e.suite.ts, which then registers the tests and
+ * groups assigned to this shard.
  */
 export function selectCompiledBinaryE2EShard(shard: number): void {
   if (!Number.isInteger(shard) || shard < 1 || shard > COMPILED_BINARY_E2E_SHARD_COUNT) {
@@ -68,20 +68,23 @@ export function selectCompiledBinaryE2EShard(shard: number): void {
 }
 
 /**
- * Wrap `it` so a shard file registers its round-robin share of the tests, in
- * declaration order, and every test lands in exactly one shard. With no shard
- * selected, as when the test file runs directly, every test is registered.
+ * Assign tests round-robin, or register all tests for an unsharded run.
+ * A group runs on its first test's shard. Count each member so the allocation
+ * of subsequent tests stays the same as if they were registered individually.
  */
 export function shardCompiledBinaryE2ETests<Args extends unknown[]>(
   register: (...args: Args) => void,
-): (...args: Args) => void {
+  shard = selectedShard,
+) {
   let declared = 0;
-  return (...args: Args) => {
-    const index = declared++;
-    if (selectedShard === undefined || index % COMPILED_BINARY_E2E_SHARD_COUNT === selectedShard) {
-      register(...args);
+  function group(...cases: Args[]) {
+    const owner = declared % COMPILED_BINARY_E2E_SHARD_COUNT;
+    declared += cases.length;
+    if (shard === undefined || shard === owner) {
+      for (const args of cases) register(...args);
     }
-  };
+  }
+  return Object.assign((...args: Args) => group(args), { group });
 }
 
 export function stripReactSSRMarkers(html: string): string {
@@ -126,8 +129,8 @@ export interface TestServer {
 type BrowserDiagnostics = ReturnType<typeof captureBrowserDiagnostics>;
 
 export interface BrowserPageSession {
-  page: import("npm:playwright").Page;
-  response: import("npm:playwright").Response | null;
+  page: import("npm:playwright@1.61.1").Page;
+  response: import("npm:playwright@1.61.1").Response | null;
   diagnostics: BrowserDiagnostics;
 }
 
@@ -639,7 +642,7 @@ export function assertNoServerLogErrors(
 }
 
 export async function assertCounterHydration(
-  page: import("npm:playwright").Page,
+  page: import("npm:playwright@1.61.1").Page,
   options: {
     expectedStrategy?: string;
     expectedPagePath?: string;

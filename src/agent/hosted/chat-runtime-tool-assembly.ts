@@ -69,6 +69,7 @@ import {
   inheritAgentKnowledgeSource,
 } from "#veryfront/agent/runtime/knowledge-tools.ts";
 import {
+  EMPTY_SKILL_MANIFEST_TOOL_NAMES,
   type HostedRuntimeAllowedToolNames,
   normalizeHostedRuntimeAllowedToolNames,
   resolveHostedRuntimeAllowedToolNames,
@@ -958,6 +959,17 @@ function renamedNamesServedByHostBindings(localTools: HostToolSet): string[] {
   return served;
 }
 
+/** Hide the skill tools of the trusted platform sources from a run that has no skills. */
+function withoutPlatformSkillTools(sources: RemoteToolSource[]): RemoteToolSource[] {
+  return mapValues(
+    sources,
+    (source) =>
+      hasTrustedPlatformSource(source)
+        ? wrapRemoteToolSourceWithMcpPolicy(source, { deny: [...EMPTY_SKILL_MANIFEST_TOOL_NAMES] })
+        : source,
+  );
+}
+
 /** Hide from the trusted platform sources the tools that host bindings serve. */
 function withoutHostBoundRenamedTools(
   sources: RemoteToolSource[],
@@ -1117,7 +1129,7 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
   );
   const bootstrapAllowedToolNames = normalizedAllowedToolNames ??
     (input.hostToolPolicy === undefined ? null : createPrivateSet(input.hostToolPolicy.allow));
-  const allowedToolNames = resolveHostedRuntimeAllowedToolNames({
+  const localAllowedToolNames = resolveHostedRuntimeAllowedToolNames({
     allowedToolNames: normalizedAllowedToolNames,
     localToolNames: ownKeys(authorizedLocalTools),
     trustedLocalToolNames: trustedHostToolNames(authorizedLocalTools),
@@ -1126,13 +1138,18 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
       (input.includeRuntimeEssentialToolsWhenEmpty === true &&
         normalizedAllowedToolNames?.size === 0),
   });
+  // For a run without a tool selector the resolver knows the local tools only.
+  // Its result withholds local skill tools when the skill manifest is empty; it
+  // is not a selector, so it must not remove every remote tool as well.
+  const allowedToolNames = normalizedAllowedToolNames === null ? null : localAllowedToolNames;
+  const withholdsSkillTools = input.taskContext.availableSkillIds?.length === 0;
   const postFormInputLocalTools = filterPostFormInputLocalTools(
     authorizedLocalTools,
     input.taskContext,
   );
   const selectedLocalTools = filterHostedChatRuntimeLocalTools({
     tools: postFormInputLocalTools,
-    allowedToolNames,
+    allowedToolNames: localAllowedToolNames,
     sourceProviderToolNames: input.sourceProviderToolNames,
   });
   const sourceProviderToolNames = createPrivateSet(input.sourceProviderToolNames ?? []);
@@ -1244,7 +1261,9 @@ async function prepareHostedChatRuntimeToolAssemblyInternal<
     });
   const filteredConfiguredRemoteToolSources = withoutHostBoundRenamedTools(
     withoutDeniedRemoteTools(
-      configuredRemoteToolSources,
+      withholdsSkillTools
+        ? withoutPlatformSkillTools(configuredRemoteToolSources)
+        : configuredRemoteToolSources,
       deniedToolNames,
       projectToolNames,
       explicitAllowedToolNames,

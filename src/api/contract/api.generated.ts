@@ -58138,7 +58138,31 @@ export interface operations {
               latest_event_id: number;
               latest_external_event_sequence: number;
               lease_owner: string | null;
+              /**
+               * Format: date-time
+               * @description When the run was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at: string;
+              /**
+               * Format: date-time
+               * @description When this worker took the lease, if retained. Renewal preserves this time.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              claimed_at: string | null;
+              /**
+               * Format: date-time
+               * @description Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_heartbeat_at: string | null;
               lease_expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the run finished, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              finished_at: string | null;
               /** Format: date-time */
               effective_deadline_at?: string;
               worker_session: {
@@ -58555,7 +58579,31 @@ export interface operations {
               latest_event_id: string;
               latest_external_event_sequence: number;
               lease_owner: string | null;
+              /**
+               * Format: date-time
+               * @description When the run was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at: string;
+              /**
+               * Format: date-time
+               * @description When this worker took the lease, if retained. Renewal preserves this time.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              claimed_at: string | null;
+              /**
+               * Format: date-time
+               * @description Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_heartbeat_at: string | null;
               lease_expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the run finished, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              finished_at: string | null;
               /** Format: date-time */
               effective_deadline_at?: string;
               worker_session: {
@@ -58965,7 +59013,31 @@ export interface operations {
               latest_event_id: string;
               latest_external_event_sequence: number;
               lease_owner: string | null;
+              /**
+               * Format: date-time
+               * @description When the run was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at: string;
+              /**
+               * Format: date-time
+               * @description When this worker took the lease, if retained. Renewal preserves this time.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              claimed_at: string | null;
+              /**
+               * Format: date-time
+               * @description Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_heartbeat_at: string | null;
               lease_expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the run finished, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              finished_at: string | null;
               /** Format: date-time */
               effective_deadline_at?: string;
               worker_session: {
@@ -59732,7 +59804,31 @@ export interface operations {
               latest_event_id: number;
               latest_external_event_sequence: number;
               lease_owner: string | null;
+              /**
+               * Format: date-time
+               * @description When the run was created.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              created_at: string;
+              /**
+               * Format: date-time
+               * @description When this worker took the lease, if retained. Renewal preserves this time.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              claimed_at: string | null;
+              /**
+               * Format: date-time
+               * @description Last stored run heartbeat. Run events can advance it independently of lease renewal and worker heartbeat.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              last_heartbeat_at: string | null;
               lease_expires_at: string | null;
+              /**
+               * Format: date-time
+               * @description When the run finished, if recorded.
+               * @example 2026-01-01T00:00:00.123Z
+               */
+              finished_at: string | null;
               /** Format: date-time */
               effective_deadline_at?: string;
               worker_session: {

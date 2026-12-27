@@ -31,6 +31,7 @@ import type { ToolDefinition, ToolDiscoveryMetadata } from "#veryfront/tool";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import { parseIntegrationToolIdentity } from "#veryfront/integrations/source-policy.ts";
 import {
+  expandPlatformQuery,
   isPlatformResourceGroup,
   parseAppGroup,
   parsePlatformRange,
@@ -1256,11 +1257,12 @@ interface ToolGroupQuery {
 /** Only explicit group syntax selects a group, never a partial tool id. */
 function toolGroupQuery(query: string): ToolGroupQuery | undefined {
   if (!isUtf8LengthWithin(query, TOOL_SEARCH_QUERY_MAX_BYTES)) return;
-  const trimmed = privateTextToLowerCase(privateTextTrim(query));
+  const expanded = expandPlatformQuery(privateTextTrim(query));
+  const trimmed = privateTextToLowerCase(expanded);
   if (isPlatformResourceGroup(trimmed)) {
     return { kind: "resource", matches: (candidate) => toolGroupPrefix(candidate) === trimmed };
   }
-  const range = parsePlatformRange(privateTextTrim(query));
+  const range = parsePlatformRange(expanded);
   if (range) return { kind: "subgroup", matches: range };
   const app = parseAppGroup(privateTextTrim(query));
   if (app) return { kind: "subgroup", matches: (candidate) => app(candidate.name) };
@@ -1319,7 +1321,7 @@ function rankToolExposureMatches(input: {
     : members;
   if (ranked.length) return { ranked, hint: {} };
   const suggestedGroup = suggestToolGroup(
-    privateTextToLowerCase(privateTextTrim(input.query)),
+    privateTextToLowerCase(expandPlatformQuery(privateTextTrim(input.query))),
     group.kind,
     eligible,
   );

@@ -2,6 +2,8 @@ import { assertEquals } from "#veryfront/testing/assert.ts";
 import { it } from "#veryfront/testing/bdd.ts";
 import {
   appToolGroups,
+  compactPlatformQuery,
+  expandPlatformQuery,
   isPlatformResourceGroup,
   parseAppGroup,
   parsePlatformRange,
@@ -94,4 +96,23 @@ it("keeps local names, case and platform names distinct at range boundaries", ()
     platformToolRanges("veryfront__projects__files__", names.map((n) => n.repeat(128))),
     [],
   );
+});
+
+it("round-trips compact platform ranges and keeps local endpoints unqualified", () => {
+  const full = "veryfront__identity-access__api_keys__";
+  for (
+    const [suffix, expected] of [
+      ["", "@identity-access/api_keys"],
+      ["#veryfront__Read..veryfront__read", "@identity-access/api_keys#Read..read"],
+      ["#read..veryfront__read", full + "#read..veryfront__read"],
+      ["#Read..read", full + "#Read..read"],
+    ] as const
+  ) {
+    const compact = compactPlatformQuery(full + suffix);
+    assertEquals(compact, expected);
+    assertEquals(expandPlatformQuery(compact), full + suffix);
+  }
+  for (const literal of ["identity-access/api_keys", "@agents/tools#one", "outlook__#mail"]) {
+    assertEquals(expandPlatformQuery(literal), literal);
+  }
 });

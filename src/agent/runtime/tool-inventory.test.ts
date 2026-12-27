@@ -14,6 +14,7 @@ import type { ChatSystemMessage } from "../../chat/types.ts";
 import {
   flattenSystemInstructions,
   hasRuntimeToolInventory,
+  withDeferredToolGroups,
   withRuntimeToolInventory,
 } from "./tool-inventory.ts";
 
@@ -458,8 +459,8 @@ it("lists title-case catalog resources as searchable platform groups", () => {
 });
 
 it("keeps app namespaces visible when platform resources exceed the resource cap", () => {
-  // Each resource entry uses 55 characters, including the newline. 46 fit.
-  const deferred = Array.from({ length: 48 }, (_, index) => ({
+  // Each compact resource entry uses 26 characters, including the newline. 98 fit.
+  const deferred = Array.from({ length: 100 }, (_, index) => ({
     name: `veryfront__tool_${index}`,
     discovery: {
       version: 1 as const,
@@ -473,12 +474,12 @@ it("keeps app namespaces visible when platform resources exceed the resource cap
     { name: "zendesk__list_tickets" },
   ])[0]!.content;
   assertStringIncludes(content, '- zendesk__: 1 tool; load with query: "zendesk__"');
-  assertStringIncludes(content, 'query: "veryfront__projects__resource_45__" (1 tool)');
-  assertEquals(content.includes("resource_46__"), false);
+  assertStringIncludes(content, "@projects/resource_97 (1)");
+  assertEquals(content.includes("@projects/resource_98"), false);
   assertStringIncludes(content, "2 additional resource groups are omitted.");
-  assertEquals(content.includes("- veryfront__tool_45"), false);
-  assertStringIncludes(content, "- veryfront__tool_46");
-  assertStringIncludes(content, "- veryfront__tool_47");
+  assertEquals(content.includes("- veryfront__tool_97"), false);
+  assertStringIncludes(content, "- veryfront__tool_98");
+  assertStringIncludes(content, "- veryfront__tool_99");
 });
 
 it("counts the complete deferred namespace advertised by a broad group query", () => {
@@ -525,7 +526,7 @@ it("shows the staging resource for project members after twenty-seven other grou
   ])[0]!.content;
   assertStringIncludes(
     content,
-    'query: "veryfront__identity-access__users__" (2 tools, Project members)',
+    "@identity-access/users (2, Project members)",
   );
   assertEquals(content.includes("resource groups are omitted"), false);
 });
@@ -701,8 +702,45 @@ it("reserves space for every fitting resource before adding list hints", () => {
   const plain = render(
     tools.map((tool) => ({ ...tool, name: tool.name.replace("list_", "get_") })),
   );
-  assertEquals(full.match(/query: "[^"]+"/g), plain.match(/query: "[^"]+"/g));
+  const expected = tools.map((_, i) => `@projects/items_${i}`);
+  for (const map of [full, plain]) {
+    assertEquals(map.match(/^@projects\/items_\d+/gm), expected);
+  }
+  assertEquals(plain.includes("<exact list only name>"), false);
   const smaller = render(tools.slice(0, 30));
   assertStringIncludes(smaller, 'list only: "veryfront__list_items_0"');
   assertEquals(smaller.includes('list only: "veryfront__list_items_29"'), false);
+});
+
+it("keeps all 33 resource queries and platform ranges compact in a broad startup map", () => {
+  const deferred = Array.from({ length: 33 }, (_, i) => ({
+    name: `veryfront__list_items_${i}`,
+    discovery: {
+      version: 1 as const,
+      type: "platform" as const,
+      domain: "projects",
+      resource: `items_${i}`,
+    },
+  }));
+  const items = [
+    ...deferred,
+    ...Array.from({ length: 9 }, (_, i) => ({
+      ...deferred[0]!,
+      name: `veryfront__read_item_${i}`,
+    })),
+    { name: "gmail__get_draft" },
+  ];
+  const content = withRuntimeToolInventory("", ["veryfront__tool_search"], items)[0]!.content;
+  const standalone = withDeferredToolGroups("", items) as string;
+  assertEquals(standalone.match(/^@.+$/gm), content.match(/^@.+$/gm));
+  assertEquals(content.length < 2100, true, `Inventory length: ${content.length}`);
+  for (let i = 1; i < 33; i++) assertStringIncludes(content, `@projects/items_${i} (1)`);
+  assertStringIncludes(
+    content,
+    'veryfront__tool_search with only {"names":["<exact list only name>"]}',
+  );
+  assertStringIncludes(content, '@projects/items_0 (10), list only: "veryfront__list_items_0"');
+  assertStringIncludes(content, "@projects/items_0#list_items_0..read_item_7 (9)");
+  assertStringIncludes(content, "@projects/items_0#read_item_8..read_item_8 (1)");
+  assertStringIncludes(content, 'query: "gmail__"');
 });

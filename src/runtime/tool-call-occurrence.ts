@@ -70,9 +70,8 @@ export function getCurrentToolCallInvocation(toolCallId: string | undefined): st
 type ToolCallContext = { toolCallId?: string };
 const approvedInvocations = createPrivateWeakStore<ToolCallContext, string | null>();
 
-/** Record on the explicit context of an approved call which dispatch it was approved in. */
+/** Record on the explicit context of a call the platform approved which dispatch that was in, if any. */
 export function recordApprovedToolCall(context: ToolCallContext): void {
-  if (!enabled.getStore()) return;
   approvedInvocations.set(context, getCurrentToolCallInvocation(context.toolCallId) ?? null);
 }
 
