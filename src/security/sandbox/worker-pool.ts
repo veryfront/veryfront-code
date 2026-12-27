@@ -125,7 +125,11 @@ import type {
   WorkerRequest,
   WorkerResponse,
 } from "./worker-types.ts";
-import { DEFAULT_ROUTE_STREAM_LIMITS, DEFAULT_WORKER_POOL_CONFIG } from "./worker-types.ts";
+import {
+  DEFAULT_ROUTE_STREAM_LIMITS,
+  DEFAULT_WORKER_POOL_CONFIG,
+  PROJECT_WORK_KINDS,
+} from "./worker-types.ts";
 
 const logger = serverLogger.component("worker-pool");
 const apply = Reflect.apply;
@@ -427,8 +431,6 @@ function callerWorkerKey(workerKey: string): string {
 
 /** The kind of work a worker does; thread limits are counted per kind. */
 type WorkerWorkKind = "api" | "data" | "render" | ProjectWorkKind;
-
-const PROJECT_WORK_KINDS = ["agent"] as const satisfies readonly ProjectWorkKind[];
 
 function isProjectWorkKind(kind: WorkerWorkKind): kind is ProjectWorkKind {
   return (PROJECT_WORK_KINDS as readonly WorkerWorkKind[]).includes(kind);
@@ -1163,7 +1165,7 @@ export class WorkerPool {
     }
 
     const projectKey = callerProjectKey ?? projectKeyOf(projectId, normalizedReadPaths);
-    this.ensureCapacityForAdmission(projectKey);
+    this.ensureCapacityForAdmission(projectKey, kind);
 
     const permissions = buildWorkerPermissions(normalizedReadPaths);
     const runner = getHostEnvBoolean(WORKER_ISOLATION_PROCESS_ENV, false) ? "process" : "worker";
@@ -1923,7 +1925,24 @@ export class WorkerPool {
     }
   }
 
-  private ensureCapacityForAdmission(projectKey: string): void {
+  /** Work can take minutes, so it leaves one of the project's workers to its requests. */
+  private ensureWorkLeavesWorker(projectKey: string): void {
+    const limit = Math.max(1, this.config.maxWorkersPerProject - 1);
+    const isWork = (entry: PoolEntry) =>
+      entry.projectKey === projectKey && isProjectWorkKind(entry.kind);
+    const countWork = () => [...this.pool.values()].filter(isWork).length;
+    if (countWork() < limit) return;
+    const victim = this.findIdleVictim(isWork);
+    if (victim) this.requestRetirement(victim[0], victim[1], "project_worker_limit");
+    if (countWork() < limit) return;
+    throw new WorkerPoolLimitError(
+      "project_worker_limit",
+      `Project worker limit for work reached (${limit}); all of these workers are busy`,
+    );
+  }
+
+  private ensureCapacityForAdmission(projectKey: string, kind: WorkerWorkKind): void {
+    if (isProjectWorkKind(kind)) this.ensureWorkLeavesWorker(projectKey);
     const limit = this.config.maxWorkersPerProject;
     if (this.countProjectWorkers(projectKey) >= limit) {
       const victim = this.findIdleVictim((entry) => entry.projectKey === projectKey);

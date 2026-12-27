@@ -1448,6 +1448,28 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     await Promise.all([work, route]);
   });
 
+  it("leaves a worker to the project's requests while work runs", async () => {
+    const controlled = createControlledPool({ maxWorkersPerProject: 2 });
+    pool = controlled.pool;
+    const options = { projectKey: "project-a" };
+
+    const work = pool.execute("work-a", ["/tmp"], makeWorkRequest("w-1"), options);
+    await assertRejects(
+      () => pool.execute("work-b", ["/tmp"], makeWorkRequest("w-2"), options),
+      VeryfrontError,
+      "Project worker limit for work reached (1)",
+    );
+    const route = pool.execute("api-a", ["/tmp"], makeRequest("r-1"), options);
+    latestWorker(controlled.workers, "api-a").complete("r-1");
+    await route;
+    latestWorker(controlled.workers, "work-a").complete("w-1");
+    await work;
+    // An idle worker gives way to other work.
+    const next = pool.execute("work-b", ["/tmp"], makeWorkRequest("w-3"), options);
+    latestWorker(controlled.workers, "work-b").complete("w-3");
+    await next;
+  });
+
   it("gives work its own deadline instead of the request budget", async () => {
     const controlled = createControlledPool({ requestWallTimeMs: 20 });
     pool = controlled.pool;

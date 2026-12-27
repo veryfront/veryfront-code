@@ -69,6 +69,7 @@ import {
   MAX_WORKER_SSR_CHUNK_BYTES,
   MAX_WORKER_SSR_OUTPUT_BYTES,
   MAX_WORKER_SSR_OUTPUT_CHUNKS,
+  PROJECT_WORK_KINDS,
 } from "./worker-types.ts";
 import {
   type InstalledWorkerEgressGuardOptions,
@@ -2383,12 +2384,6 @@ function snapshotPreparedPageRender(
   };
 }
 
-/**
- * Synchronously detach and validate one control-port request before it can be
- * observed or mutated by any later project task.
- *
- * @internal Exported for deterministic boundary regression tests.
- */
 function snapshotWorkEnvironment(value: unknown): ProjectWorkEnvironment {
   const record = requireRecordShape(
     value,
@@ -2408,6 +2403,13 @@ function snapshotWorkEnvironment(value: unknown): ProjectWorkEnvironment {
   };
 }
 
+function snapshotWorkKind(value: unknown): ProjectWorkKind {
+  for (let index = 0; index < PROJECT_WORK_KINDS.length; index++) {
+    if (value === PROJECT_WORK_KINDS[index]) return PROJECT_WORK_KINDS[index]!;
+  }
+  return invalidWorkerRequest("kind");
+}
+
 function snapshotRunWorkRequest(cloned: unknown, envelope: DataRecord): RunWorkRequest {
   const sourceIntegrationPolicy = snapshotRequiredSourceIntegrationPolicy(envelope);
   const request = requireRecordShape(
@@ -2416,8 +2418,7 @@ function snapshotRunWorkRequest(cloned: unknown, envelope: DataRecord): RunWorkR
     ["projectEnv", "environment", "skills", "consoleLevelMask"],
     "payload",
   );
-  const kind = readDataProperty(request, "kind");
-  if (kind !== "agent") return invalidWorkerRequest("kind");
+  const kind = snapshotWorkKind(readDataProperty(request, "kind"));
   const input = requireString(readDataProperty(request, "input"), "input", MAX_SAFE_INTEGER);
   if (byteLengthOf(encodeUtf8(input)) > MAX_PROJECT_WORK_JSON_BYTES) {
     return invalidWorkerRequest("input");
@@ -2445,6 +2446,12 @@ function snapshotRunWorkRequest(cloned: unknown, envelope: DataRecord): RunWorkR
   };
 }
 
+/**
+ * Synchronously detach and validate one control-port request before it can be
+ * observed or mutated by any later project task.
+ *
+ * @internal Exported for deterministic boundary regression tests.
+ */
 export function snapshotWorkerRequest(value: unknown): WorkerRequest {
   prevalidateWorkerRequestApplicationIdentity(value);
 

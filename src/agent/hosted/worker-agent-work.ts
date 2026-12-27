@@ -71,12 +71,20 @@ function toJson(value: unknown, depth = 0): JsonValue {
   return copy;
 }
 
-function toJsonRecord(value: unknown): Record<string, JsonValue> {
-  return toJson(value) as Record<string, JsonValue>;
-}
-
-function toOptionalJsonRecord(value: unknown): Record<string, JsonValue> | undefined {
-  return value === undefined ? undefined : toJsonRecord(value);
+/** The JSON form of `value`, or undefined with its `name` added to `unsupported`. */
+function describeValue(
+  name: string,
+  value: unknown,
+  unsupported: string[],
+): JsonValue | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return toJson(value);
+  } catch (error) {
+    if (!(error instanceof NotJsonError)) throw error;
+    unsupported.push(name);
+    return undefined;
+  }
 }
 
 function describeTool(tool: Tool): WorkerAgentToolDescription {
@@ -84,21 +92,23 @@ function describeTool(tool: Tool): WorkerAgentToolDescription {
   const generatedId = tool.__veryfrontGeneratedId;
   const hasOwnId = typeof tool.id === "string" && tool.id !== "" && tool.id !== generatedId;
   const unsupported: string[] = [];
+  const describeRecord = (name: string, value: unknown) =>
+    describeValue(name, value, unsupported) as Record<string, JsonValue> | undefined;
   let approval: Record<string, JsonValue> | undefined;
   if (tool.approval) {
     if (isPerCallToolApprovalPolicy(tool.approval)) unsupported.push("approval function");
-    else approval = toJsonRecord(tool.approval);
+    else approval = describeRecord("approval", tool.approval);
   }
   if (tool.actsForPerson && tool.actsForPerson.length > 0) unsupported.push("actsForPerson");
   // The answer travels as JSON, which leaves out what is undefined.
   return {
     id: hasOwnId ? tool.id : undefined,
     description: tool.description ?? "",
-    parameters: toJsonRecord(definition.parameters),
-    outputSchema: toOptionalJsonRecord(definition.outputSchema),
-    discovery: toOptionalJsonRecord(definition.discovery),
-    display: toOptionalJsonRecord(definition.display),
-    mcp: toOptionalJsonRecord(tool.mcp),
+    parameters: describeRecord("parameters", definition.parameters) ?? {},
+    outputSchema: describeRecord("outputSchema", definition.outputSchema),
+    discovery: describeRecord("discovery", definition.discovery),
+    display: describeRecord("display", definition.display),
+    mcp: describeRecord("mcp", tool.mcp),
     sensitiveArguments: tool.sensitiveArguments && [...tool.sensitiveArguments],
     env: tool.env?.map(({ name, required, secret }) => ({ name, required, secret })),
     delegatedIntegrationTools: tool.delegatedIntegrationTools &&
@@ -115,12 +125,8 @@ function describeSettings(settings: ReturnType<typeof getAgentExecutionConfig>) 
   const unsupported: string[] = [];
   for (const [key, value] of objectEntries(settings)) {
     if (value === undefined || SEPARATE_AGENT_SETTINGS.has(key)) continue;
-    try {
-      config[key] = toJson(value);
-    } catch (error) {
-      if (!(error instanceof NotJsonError)) throw error;
-      unsupported.push(key);
-    }
+    const described = describeValue(key, value, unsupported);
+    if (described !== undefined) config[key] = described;
   }
   return { config, unsupported };
 }
@@ -131,7 +137,8 @@ function describeAgent(agent: Agent, exportNames: string[]): ModuleItem {
   const inlineTools: Record<string, WorkerAgentToolDescription> = {};
 
   const systemFunction = typeof settings.system === "function";
-  if (!systemFunction && settings.system !== undefined) config.system = toJson(settings.system);
+  const system = systemFunction ? undefined : describeValue("system", settings.system, unsupported);
+  if (system !== undefined) config.system = system;
 
   if (typeof settings.tools === "boolean") {
     config.tools = settings.tools;
