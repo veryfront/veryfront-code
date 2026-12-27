@@ -140,24 +140,11 @@ async function tryExactMatch<T>(
     return null;
   }
 
-  for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
-    const entity = await loadPage(
-      `${base}/page${extension}`,
-      slug,
-      appRoot,
-      virtualRoot,
-      session,
-    );
-    if (entity) return entity;
-  }
-  for (const extension of APP_PAGE_EXTENSION_PRIORITY) {
-    const entity = await loadPage(
-      `${base}${extension}`,
-      slug,
-      appRoot,
-      virtualRoot,
-      session,
-    );
+  const candidates = [`${base}/page`, base].flatMap((stem) =>
+    APP_PAGE_EXTENSION_PRIORITY.map((extension) => `${stem}${extension}`)
+  );
+  for (const candidate of candidates) {
+    const entity = await loadPage(candidate, slug, appRoot, virtualRoot, session);
     if (entity) return entity;
   }
 
