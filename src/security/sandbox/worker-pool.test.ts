@@ -1716,6 +1716,28 @@ testSuite("WorkerPool - bounded admission and retirement", () => {
     assertEquals(worker.terminateCalls, 1);
   });
 
+  it("retires an idle worker soon after a health check at the end of its idle time", async () => {
+    using time = new FakeTime();
+    const controlled = createControlledPool({ healthCheckIntervalMs: 30_000 });
+    pool = controlled.pool;
+
+    const done = pool.execute("scope-a", ["/tmp"], makeWorkRequest("a-1"), {
+      idleTimeoutMs: 30_000,
+    });
+    const worker = latestWorker(controlled.workers, "scope-a");
+    // Idle from just after one health check, so the idle time ends during the next.
+    await time.tickAsync(30_050);
+    worker.complete("a-1");
+    await done;
+    const check = deferred<boolean>();
+    worker.healthCheckResult = check.promise;
+    await time.tickAsync(30_000);
+    assertEquals([worker.healthCheckCalls, worker.terminateCalls], [1, 0]);
+    check.resolve(true);
+    await time.tickAsync(1_000);
+    assertEquals(worker.terminateCalls, 1);
+  });
+
   it("observes idle settlement for direct worker consumers without polling", async () => {
     const controlled = createControlledPool();
     pool = controlled.pool;

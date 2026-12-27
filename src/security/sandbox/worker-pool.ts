@@ -579,6 +579,9 @@ export interface WorkerPoolDependencies {
   resolveCpuBudget?: () => CpuBudget;
 }
 
+/** How soon to look again at a worker that was busy when its idle time ended. */
+const BUSY_IDLE_RETRY_MS = 1_000;
+
 const FRAMED_SCOPE_PATTERN =
   /^veryfront-worker:v1:kind=\d+:[a-z]+:scope=(\d+:[A-Za-z0-9_=-]*):generation=/;
 
@@ -2668,15 +2671,19 @@ export class WorkerPool {
     this.startIdleTimer(projectId, entry);
   }
 
-  /** Retires the worker after its shorter idle time, or a round later if it is being checked then. */
-  private startIdleTimer(projectId: string, entry: PoolEntry): void {
-    if (entry.idleTimeoutMs === undefined || entry.activeRequests > 0) return;
+  /** Retires the worker after its shorter idle time, or once a health check at that time is over. */
+  private startIdleTimer(
+    projectId: string,
+    entry: PoolEntry,
+    delayMs = entry.idleTimeoutMs,
+  ): void {
+    if (delayMs === undefined || entry.activeRequests > 0) return;
     clearTimeout(entry.idleTimer);
     entry.idleTimer = setTimeout(() => {
       // Retiring a busy worker would keep its slot while new requests wait for another.
-      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry);
+      if (this.isBusy(entry)) this.startIdleTimer(projectId, entry, BUSY_IDLE_RETRY_MS);
       else this.requestRetirement(projectId, entry, "idle_timeout");
-    }, entry.idleTimeoutMs);
+    }, delayMs);
     unrefTimer(entry.idleTimer);
   }
 
