@@ -150,11 +150,6 @@ import { createExecutionApi } from "veryfront/api/execution";
 import { createIdentityAccessApi } from "veryfront/api/identity-access";
 ```
 
-Call `getApiKeySelf()` to read the calling key's metadata and effective scopes without its secret.
-Pass `headers: { "idempotency-key": "<REQUEST_ID>" }` to `createApiKey` to identify a creation request.
-Save the secret from the first response. A matching retry returns metadata only, so check for the
-`key` field before reading it. Reusing the request ID with different input returns a 409 problem.
-
 #### Functions
 
 | Name                      | Description                                          | Source                                                                                               |
