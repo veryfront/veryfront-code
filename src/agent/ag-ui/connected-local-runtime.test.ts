@@ -35,7 +35,7 @@ function fixture(
     appendGate?: Promise<void>;
     appendDelayMs?: number;
     appendFailure?: boolean;
-    renewOutcome?: "missing" | "error";
+    renewOutcome?: "missing" | "error" | "lease_lost" | "run_terminal";
     renew?: () => Promise<unknown>;
     studioUrl?: string;
     apiFailure?: { path: string; status: number; detail?: string; invalidJson?: boolean };
@@ -102,7 +102,19 @@ function fixture(
         ? options.renew()
         : options.renewOutcome === "error"
         ? Promise.reject(new Error("API offline"))
-        : Promise.resolve(options.renewOutcome === "missing" ? null : {}),
+        : Promise.resolve(options.renewOutcome && options.renewOutcome !== "error" ? null : {}),
+    renewRunLeaseWithOutcome: async () => ({
+      outcome: options.renewOutcome === "lease_lost" || options.renewOutcome === "run_terminal"
+        ? options.renewOutcome
+        : undefined,
+      run: options.renew
+        ? await options.renew()
+        : options.renewOutcome === "error"
+        ? await Promise.reject(new Error("API offline"))
+        : options.renewOutcome
+        ? null
+        : {},
+    }),
     appendRunEvents: (input: { events: unknown[] }) => {
       batches.push(input.events);
       return Promise.resolve();
@@ -1087,6 +1099,70 @@ describe("connected local execution", () => {
     await read;
     await reader.cancel().catch(() => {});
     assertEquals(f.completed, ["cancelled"]);
+  });
+  for (const outcome of ["run_terminal", "lease_lost"] as const) {
+    it(`stops local execution on ${outcome} renewal`, async () => {
+      using time = new FakeTime();
+      const f = fixture({ renewOutcome: outcome });
+      const run = await f.runtime.admit({
+        agentId: "assistant",
+        threadId: "thread",
+        messages: [],
+        signal: new AbortController().signal,
+      });
+      await time.tickAsync(20_000);
+      assertEquals(run.signal.aborted, true);
+      if (outcome === "lease_lost") {
+        assertEquals(run.signal.reason.message, "Veryfront local run lease lost.");
+      }
+      await run.finish("cancelled");
+      assertEquals(f.completed, outcome === "run_terminal" ? [] : ["failed"]);
+      await f.runtime.dispose();
+      assertEquals(f.completed, outcome === "run_terminal" ? [] : ["failed"]);
+    });
+  }
+  it("preserves an API terminal result when renewal settles during finalization", async () => {
+    using time = new FakeTime();
+    let resolveRenewal!: (value: unknown) => void;
+    const pending = new Promise<unknown>((resolve) => resolveRenewal = resolve);
+    const f = fixture({ renewOutcome: "run_terminal", renew: () => pending });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    await time.tickAsync(20_000);
+    const terminal = run.finish("completed");
+    await Promise.resolve();
+    assertEquals(f.completed, []);
+    resolveRenewal(null);
+    await terminal;
+    assertEquals(run.signal.aborted, true);
+    assertEquals(f.completed, []);
+    await f.runtime.dispose();
+  });
+  it("does not report a terminal API run as failed during stream cleanup", async () => {
+    using time = new FakeTime();
+    const f = fixture({ renewOutcome: "run_terminal" });
+    const run = await f.runtime.admit({
+      agentId: "assistant",
+      threadId: "thread",
+      messages: [],
+      signal: new AbortController().signal,
+    });
+    await time.tickAsync(20_000);
+    await assertRejects(() =>
+      new Response(run.wrapStream(
+        new ReadableStream({
+          start(c) {
+            c.close();
+          },
+        }),
+      )).text()
+    );
+    assertEquals(f.completed, []);
+    await f.runtime.dispose();
   });
   for (const outcome of ["missing", "error"] as const) {
     it(`records ${outcome} lease renewal as failure`, async () => {

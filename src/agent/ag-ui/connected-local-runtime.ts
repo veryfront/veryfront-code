@@ -563,18 +563,26 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
         let leaseFailed = false;
         const failLease = (message: string) => {
           leaseFailed = true;
+          clearInterval(renew);
           controller.abort(new Error(message));
         };
         let renewal: Promise<void> | undefined;
         const renewAuthority = () => {
-          if (finishing) return Promise.resolve();
+          if (finishing || controller.signal.aborted) return Promise.resolve();
           if (renewal !== undefined) return renewal;
-          renewal = client.renewRunLease({
+          renewal = client.renewRunLeaseWithOutcome({
             workerId: registered.id,
             runId: claim.run_id,
             leaseDurationSeconds: 60,
-          }).then((lease) => {
-            if (!lease) failLease("Veryfront local run lease expired.");
+          }).then(({ outcome, run: lease }) => {
+            if (outcome === "run_terminal") {
+              terminalCompleted = true;
+              clearInterval(renew);
+              controller.abort(new Error("Veryfront local run has already ended."));
+              return;
+            }
+            if (outcome === "lease_lost") failLease("Veryfront local run lease lost.");
+            else if (!lease) failLease("Veryfront local run lease expired.");
             else if (rootWriter) {
               refreshHostedRunEventWriterCapability(rootWriter, {
                 runId: claim!.run_id,
@@ -604,16 +612,17 @@ export function createConnectedLocalRuntime(options: ConnectedLocalRuntimeOption
           finishing = true;
           childScope.abort();
           finalization ??= (async () => {
-            if (terminalCompleted) {
-              await cleanupPlatform();
-              active.delete(run);
-              return;
-            }
             clearInterval(renew);
             input.signal.removeEventListener("abort", abort);
             if (status !== "completed") controller.abort();
             await renewal;
             await Promise.allSettled(childExecutions.values());
+            if (terminalCompleted) {
+              streamMirror.dispose();
+              await cleanupPlatform();
+              active.delete(run);
+              return;
+            }
             let appendError: unknown;
             try {
               streamMirror.enqueue(toolStream?.finish() ?? []);
