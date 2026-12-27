@@ -7,9 +7,13 @@ import { assert, assertEquals, assertThrows } from "#veryfront/testing/assert.ts
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { loop, step, subWorkflow } from "../dsl/index.ts";
+import { createWorkflowClient } from "../api/workflow-client.ts";
+import { MemoryBackend } from "../backends/memory.ts";
+import { runWithWorkflowTenant } from "../executor/step-executor.ts";
 import { everyCallbackWorkflow } from "../executor/every-callback-workflow.test-helpers.ts";
 import type { WorkflowContext, WorkflowDefinition, WorkflowNode } from "../types.ts";
 import { WorkflowInvoker, type WorkflowInvokerOptions } from "./invoke-definition.ts";
+import { messageDefinition } from "./message-definition.test-helpers.ts";
 import {
   type ContextWrites,
   decodeProjectError,
@@ -209,10 +213,44 @@ describe("calling a described workflow", () => {
     assertEquals(writesOf(reply), undefined);
   });
 
-  it("leaves out the tenant of the contexts that a loop passes on", () => {
-    const iteration = { iteration: 1, previousResults: [{ _tenant: { token: "secret-token" } }] };
-    const args = encodeCallArguments("loop", [{ input: {} }, iteration]);
-    assertEquals(JSON.parse(args), [[{ input: {} }], [{ iteration: 1, previousResults: [{}] }]]);
+  it("leaves out the tenant of the contexts that a loop passes on, and only that", async () => {
+    const received: unknown[] = [];
+    const backend = new MemoryBackend();
+    const client = createWorkflowClient({ backend });
+    const definition = await messageDefinition({
+      id: "tenant-loop",
+      steps: [
+        loop("repeat", {
+          maxIterations: 2,
+          while: (context, iteration) => {
+            received.push(structuredClone([context, iteration]));
+            return true;
+          },
+          steps: [step("inner", { tool: toolOf(() => ({ done: true })) })],
+        }),
+        step("after", {
+          tool: toolOf(() => ({})),
+          input: (context) => void received.push(structuredClone(context)),
+        }),
+      ],
+    });
+    client.register(definition);
+    const tenant = { projectSlug: "slug", token: "secret-token", productionMode: false };
+    try {
+      const handle = await runWithWorkflowTenant(
+        tenant,
+        () => client.start("tenant-loop", { _tenant: "project data" }),
+      );
+      await handle.settled();
+      assertEquals((await backend.getRun(handle.runId))?.status, "completed");
+    } finally {
+      await client.destroy();
+    }
+    assertEquals(received.length, 3);
+    const [, second] = received as Array<[unknown, { previousResults: unknown[] }]>;
+    assertEquals(second?.[1].previousResults.length, 1);
+    assert(!JSON.stringify(received).includes("secret-token"));
+    assert(JSON.stringify(received).includes("project data"));
   });
 
   it("carries a context that is nested deeper than a structured message may be", async () => {
@@ -466,7 +504,16 @@ describe("a call that gets no answer from project code", () => {
     let result: unknown;
     const caller = await Caller.create(oneStep(toolOf(() => result)));
     const call = () => caller.call("steps/0/tool", "tool", [{}, {}]);
-    for (result of [1n, () => 1, { nested: new Map([[1, 2]]) }, Number.NaN, new Uint8Array(1)]) {
+    for (
+      result of [
+        1n,
+        () => 1,
+        { nested: new Map([[1, 2]]) },
+        new Error("no"),
+        Number.NaN,
+        new Uint8Array(1),
+      ]
+    ) {
       assert(unanswered(await call()).includes("cannot be sent as JSON"));
     }
     // As a stored run reads it back.
@@ -527,6 +574,7 @@ describe("errors in messages", () => {
     ]);
     assertEquals({ ...error }, { name: "TypeError", status: 429 });
     assert(error.cause instanceof Error);
+    assertEquals(error.cause.stack, cause.stack);
     assertEquals({ ...error.cause }, { name: "Error", code: "ECONNRESET" });
     assertEquals(roundTrip("just text").message, "just text");
   });
@@ -536,6 +584,18 @@ describe("errors in messages", () => {
     const error = roundTrip(new OutputSchemaValidationError("bad output", errors));
     assert(error instanceof OutputSchemaValidationError);
     assertEquals(error.detail.errors, errors);
+  });
+
+  it("keeps small fields beside one that is too large", () => {
+    const large = { first: "x".repeat(200_000), second: "x".repeat(200_000) };
+    const error = roundTrip(Object.assign(new Error("busy"), large, { status: 429 }));
+    assertEquals([Reflect.get(error, "status"), Reflect.has(error, "second")], [429, false]);
+  });
+
+  it("does not let fields replace the message", () => {
+    const encoded = { ...encodeProjectError(new Error("text")), fields: { message: {}, name: 5 } };
+    const error = decodeProjectError(encoded);
+    assertEquals([error.name, error.message], ["Error", "text"]);
   });
 
   it("reports an error that cannot be read", () => {

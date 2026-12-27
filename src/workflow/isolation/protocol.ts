@@ -38,7 +38,7 @@ export const MAX_WORKFLOW_CALL_JSON_BYTES = 16 * 1024 * 1024;
 export const MAX_WORKFLOW_REFERENCE_CODE_UNITS = 4_096;
 
 const MAX_ERROR_TEXT_CODE_UNITS = 65_536;
-const MAX_ERROR_CONTEXT_CODE_UNITS = 262_144;
+const MAX_ERROR_DATA_CODE_UNITS = 262_144;
 const MAX_ERROR_CAUSES = 4;
 
 /** What each argument of a call is, by the kind of function. */
@@ -240,21 +240,37 @@ function isEmptiedByJson(value: unknown): boolean {
   return typeof value === "function" || typeof value === "symbol" ||
     (typeof value === "number" && !Number.isFinite(value)) ||
     value instanceof Map || value instanceof Set || value instanceof Promise ||
+    value instanceof Error || value instanceof RegExp ||
     value instanceof ArrayBuffer || ArrayBuffer.isView(value);
 }
 
-/** Drop tenant fields at any depth: a loop passes on the whole contexts of its iterations. */
-function messageValue(key: string, value: unknown): unknown {
-  if (key === "_tenant") return undefined;
+function messageValue(_key: string, value: unknown): unknown {
   if (isEmptiedByJson(value)) throw new TypeError(`JSON cannot hold a ${typeof value} here`);
   return value;
 }
 
+function isCapturedTenant(value: unknown): boolean {
+  return isRecord(value) && typeof value.token === "string" &&
+    typeof value.projectSlug === "string" && typeof value.productionMode === "boolean";
+}
+
+/**
+ * Leave out the tenant of a run at any depth: a loop passes on the whole contexts of its
+ * iterations. Project data may use the same name, so only the framework's own value is dropped.
+ */
+function argumentValue(key: string, value: unknown): unknown {
+  return key === "_tenant" && isCapturedTenant(value) ? undefined : messageValue(key, value);
+}
+
 /** Serialize a value for a message, or `undefined` for a value JSON leaves out. */
-export function toCallJson(value: unknown, label: string): string | undefined {
+export function toCallJson(
+  value: unknown,
+  label: string,
+  replacer = messageValue,
+): string | undefined {
   let text: string | undefined;
   try {
-    text = JSON.stringify(value, messageValue);
+    text = JSON.stringify(value, replacer);
   } catch (cause) {
     throw NOT_SUPPORTED.create({ detail: `${label} cannot be sent as JSON`, cause });
   }
@@ -275,6 +291,11 @@ export function assertCallJsonSize(text: string, label: string): void {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function withoutTenant(context: unknown): Record<string, unknown> {
+  const { _tenant: _tenant, ...shared } = context as Record<string, unknown>;
+  return shared;
 }
 
 function refuseBlobStorage(holder: Record<string, unknown>): void {
@@ -298,14 +319,15 @@ const TOOL_CONTEXT_FIELDS = [
 function encodeArgument(role: ArgumentRole, value: unknown): unknown {
   switch (role) {
     case "value":
-    case "context":
       return value;
+    case "context":
+      return withoutTenant(value);
     case "error":
       return encodeProjectError(value);
     case "builder": {
       const builder = value as Record<string, unknown>;
       refuseBlobStorage(builder);
-      const context = builder.context as Record<string, unknown>;
+      const context = withoutTenant(builder.context);
       return {
         // A run passes one object as both, and a builder may rely on that.
         ...(builder.input === context.input ? { sharesInput: true } : { input: builder.input }),
@@ -329,7 +351,7 @@ export function encodeCallArguments(call: WorkflowCallKind, args: readonly unkno
     // An empty entry keeps an absent argument apart from null.
     return value === undefined ? [] : [encodeArgument(role, value)];
   });
-  return toCallJson(encoded, "Arguments of a workflow function")!;
+  return toCallJson(encoded, "Arguments of a workflow function", argumentValue)!;
 }
 
 const unavailableBlob = () =>
@@ -415,30 +437,30 @@ export function decodeCallArguments(
   return { args, ...(context ? { context } : {}) };
 }
 
-function sendable(value: unknown): unknown {
+/** The JSON form of a value on an error, when it fits. The rest of the error is sent without it. */
+function sendable(value: unknown, limit: number): string | undefined {
   try {
     const text = JSON.stringify(value, messageValue);
-    return text !== undefined && text.length <= MAX_ERROR_CONTEXT_CODE_UNITS
-      ? JSON.parse(text)
-      : undefined;
+    return text !== undefined && text.length <= limit ? text : undefined;
   } catch {
-    // The rest of the error still says what went wrong.
     return undefined;
   }
 }
 
 const ERROR_TEXT_FIELDS = new Set(["name", "message", "stack", "cause", "__proto__"]);
 
-/** Own data fields that a JSON message can hold. */
+/** Own data fields that a JSON message can hold, as many as fit. */
 function errorFields(error: Error): Record<string, unknown> | undefined {
   const fields: Record<string, unknown> = {};
+  let budget = MAX_ERROR_DATA_CODE_UNITS;
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(error))) {
     if (!descriptor.enumerable || ERROR_TEXT_FIELDS.has(key)) continue;
-    const value = sendable(descriptor.value);
-    if (value !== undefined) fields[key] = value;
+    const text = sendable(descriptor.value, budget - key.length);
+    if (text === undefined) continue;
+    budget -= key.length + text.length;
+    fields[key] = JSON.parse(text);
   }
-  const all = sendable(fields) as Record<string, unknown> | undefined;
-  return all && Object.keys(all).length > 0 ? all : undefined;
+  return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
 /**
@@ -477,6 +499,7 @@ function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
     };
   }
   const { slug, category, status, title, suggestion, detail, instance } = registered;
+  const context = sendable(registered.context, MAX_ERROR_DATA_CODE_UNITS);
   return {
     ...message,
     registered: {
@@ -487,19 +510,28 @@ function encodeError(thrown: unknown, causes: number): ProjectErrorMessage {
       suggestion,
       detail,
       instance,
-      context: sendable(registered.context),
+      context: context === undefined ? undefined : JSON.parse(context),
     },
   };
 }
 
 function restoreError(message: ProjectErrorMessage): Error {
+  const error = createError(message);
+  if (message.stack !== undefined) error.stack = message.stack;
+  return error;
+}
+
+function createError(message: ProjectErrorMessage): Error {
   if (message.registered) return new VeryfrontError(message.message, message.registered);
   const outputErrors = readSchemaValidationErrors(message.outputErrors);
   if (outputErrors) return new OutputSchemaValidationError(message.message, outputErrors);
   const cause = message.cause && restoreError(message.cause);
   const error = new Error(message.message, cause && { cause });
   error.name = message.name;
-  return Object.assign(error, message.fields);
+  for (const [key, value] of Object.entries(message.fields ?? {})) {
+    if (!ERROR_TEXT_FIELDS.has(key)) Reflect.set(error, key, value);
+  }
+  return error;
 }
 
 function isProjectErrorMessage(value: unknown): value is ProjectErrorMessage {
@@ -519,7 +551,5 @@ function isProjectErrorMessage(value: unknown): value is ProjectErrorMessage {
 /** Rebuild an error from {@link encodeProjectError}. */
 export function decodeProjectError(message: ProjectErrorMessage): Error {
   if (!isProjectErrorMessage(message)) throw malformedMessage();
-  const error = restoreError(message);
-  if (message.stack !== undefined) error.stack = message.stack;
-  return error;
+  return restoreError(message);
 }
