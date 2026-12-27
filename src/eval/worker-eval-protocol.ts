@@ -102,7 +102,7 @@ export type WorkerEvalOutcome =
   | { outcome: "schema-uncompilable" };
 
 /** The parts of a report the server itself reads. The rest is stored as it is. */
-const getWorkerEvalOutcomeSchema = defineSchema((v) => {
+const getReadReportPartsSchema = defineSchema((v) => {
   const count = () => v.number().int().min(0);
   const results = () =>
     v.array(
@@ -113,51 +113,59 @@ const getWorkerEvalOutcomeSchema = defineSchema((v) => {
         skipped: v.boolean().optional(),
       }).passthrough(),
     ).optional();
-  return v.discriminatedUnion("outcome", [
-    v.object({
-      outcome: v.literal("report"),
-      report: v.object({
-        kind: v.literal("eval-report"),
-        startedAt: v.string(),
-        endedAt: v.string(),
-        summary: v.object({
-          records: count(),
+  return v.object({
+    kind: v.literal("eval-report"),
+    startedAt: v.string(),
+    endedAt: v.string(),
+    summary: v.object({
+      records: count(),
+      passed: count(),
+      failed: count(),
+      metrics: v.array(
+        v.object({
+          name: v.string(),
+          family: v.string(),
+          severity: v.enum(["gate", "soft", "budget"]),
           passed: count(),
           failed: count(),
-          metrics: v.array(
-            v.object({
-              name: v.string(),
-              family: v.string(),
-              severity: v.enum(["gate", "soft", "budget"]),
-              passed: count(),
-              failed: count(),
-              skipped: count(),
-            }).passthrough(),
-          ),
+          skipped: count(),
         }).passthrough(),
-        records: v.array(
-          v.object({
-            id: v.string(),
-            durationMs: v.number().min(0),
-            completed: v.boolean(),
-            error: v.string().optional(),
-            metrics: results(),
-            checks: results(),
-          }).passthrough(),
-        ),
+      ),
+    }).passthrough(),
+    records: v.array(
+      v.object({
+        id: v.string(),
+        durationMs: v.number().min(0),
+        completed: v.boolean(),
+        error: v.string().optional(),
+        metrics: results(),
+        checks: results(),
       }).passthrough(),
-    }).strict(),
+    ),
+  }).passthrough();
+});
+
+function isEvalReport(value: unknown): value is EvalReport {
+  return getReadReportPartsSchema().safeParse(value).success;
+}
+
+const getWorkerEvalOutcomeSchema = defineSchema((v) =>
+  v.discriminatedUnion("outcome", [
+    v.object({ outcome: v.literal("report"), report: v.unknown() }).strict(),
     v.object({
       outcome: v.literal("invalid-input"),
       errors: v.array(v.object({ path: v.string(), message: v.string() }).strict())
         .max(MAX_SCHEMA_VALIDATION_ERRORS),
     }).strict(),
     v.object({ outcome: v.literal("schema-uncompilable") }).strict(),
-  ]);
-});
+  ])
+);
 
 /** The outcome a worker reported, or undefined when it has another shape. */
 export function parseWorkerEvalOutcome(value: unknown): WorkerEvalOutcome | undefined {
   const parsed = getWorkerEvalOutcomeSchema().safeParse(value);
-  return parsed.success ? parsed.data as unknown as WorkerEvalOutcome : undefined;
+  if (!parsed.success) return undefined;
+  if (parsed.data.outcome !== "report") return parsed.data;
+  const { report } = parsed.data;
+  return isEvalReport(report) ? { outcome: "report", report } : undefined;
 }

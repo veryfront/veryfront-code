@@ -43,7 +43,6 @@ import type { WorkerHostServices } from "#veryfront/security/sandbox/worker-type
 import type { HandlerContext } from "../../types.ts";
 import { getProjectWorkerScope } from "../api/project-discovery.ts";
 import {
-  PREPARATION_TIMEOUT_MS,
   PROJECT_RUN_TIMEOUT_MS,
   requestModuleDescription,
   type RunProjectWork,
