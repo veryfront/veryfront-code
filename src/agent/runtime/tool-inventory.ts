@@ -1,4 +1,4 @@
-import { testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
+import { replacePrivateRegExp, testPrivateRegExp } from "#veryfront/security/private-regexp.ts";
 import { readToolDiscoveryMetadata } from "#veryfront/tool/discovery-metadata.ts";
 import type { ToolDiscoveryMetadata } from "#veryfront/tool";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
@@ -77,12 +77,14 @@ const RUNTIME_EMPTY_TOOL_INVENTORY_FOOTER =
 
 // Keep the map bounded without hiding short catalog keys after the first twenty.
 const RESOURCE_GROUP_TEXT_LIMIT = 2_560;
+const LIST_HINT_TEXT_LIMIT = 384;
 
 interface ToolGroupSummary {
   prefix: string;
   count: number;
   subgroup: string | undefined;
   displayed: boolean;
+  listName: string | undefined;
 }
 
 function countToolGroup(
@@ -98,7 +100,7 @@ function countToolGroup(
       return group;
     }
   }
-  const group = { prefix, count: 1, subgroup, displayed: false };
+  const group = { prefix, count: 1, subgroup, listName: undefined, displayed: false };
   groups[groups.length] = group;
   return group;
 }
@@ -108,7 +110,8 @@ function renderToolGroups(
   kind: "namespace" | "resource" | "app" | "platform range",
 ): string {
   if (groups.length === 0) return "";
-  let entries = "";
+  const lines: string[] = [];
+  let length = 0;
   let displayed = 0;
   for (; displayed < groups.length; displayed++) {
     const group = groups[displayed]!;
@@ -116,16 +119,30 @@ function renderToolGroups(
     if (kind === "namespace" && displayed === 20) break;
     const label = group.subgroup ? `, ${group.subgroup}` : "";
     const line = kind === "namespace"
-      ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".\n`
-      : `- query: "${group.prefix}" (${count}${label})\n`;
-    if (kind !== "namespace" && entries.length + line.length > RESOURCE_GROUP_TEXT_LIMIT) break;
+      ? `- ${group.prefix}: ${count}; load with query: "${group.prefix}".`
+      : `- query: "${group.prefix}" (${count}${label})`;
+    const nextLength = length + line.length + 1;
+    if (kind !== "namespace" && nextLength > RESOURCE_GROUP_TEXT_LIMIT) break;
     group.displayed = true;
-    entries += line;
+    length = nextLength;
+    lines[displayed] = line;
+  }
+  // Spend only spare space on shortcuts. Never displace a group or its fallback summary.
+  if (kind === "resource") {
+    let spare = Math.min(LIST_HINT_TEXT_LIMIT, RESOURCE_GROUP_TEXT_LIMIT - length);
+    for (let i = 0; i < displayed && spare > 0; i++) {
+      const group = groups[i]!;
+      if (!group.listName || group.count < 2) continue;
+      const hint = `, list only: "${group.listName}"`;
+      if (hint.length > spare) continue;
+      lines[i] += hint;
+      spare -= hint.length;
+    }
   }
   const omitted = groups.length - displayed;
   const remaining = omitted ? `\n${omitted} additional ${kind} groups are omitted.` : "";
   return `\n\nAuthorized tool ${kind} groups (load before calling):\n\n${
-    privateTextTrimEnd(entries)
+    joinPrivateArray(lines, "\n")
   }${remaining}`;
 }
 
@@ -138,7 +155,12 @@ function renderSubgroups(
   for (const [prefix, names] of catalogs) {
     const groups = split(prefix, names);
     for (let i = 0; i < groups.length; i++) {
-      subgroups[subgroups.length] = { ...groups[i]!, subgroup: undefined, displayed: false };
+      subgroups[subgroups.length] = {
+        ...groups[i]!,
+        subgroup: undefined,
+        listName: undefined,
+        displayed: false,
+      };
     }
   }
   return renderToolGroups(subgroups, kind);
@@ -171,7 +193,16 @@ function createToolGroupMap(deferredTools: readonly DeferredToolSummary[]) {
       const label = subgroup && testPrivateRegExp(/^[A-Za-z0-9][A-Za-z0-9 -]{0,39}$/, subgroup)
         ? subgroup
         : undefined;
-      toolGroups[index] = countToolGroup(resources, prefix, label);
+      const group = countToolGroup(resources, prefix, label);
+      // A resource may also have narrower listings such as list_eval_runs.
+      // Offer only the exact resource listing present in this deferred catalog.
+      if (privateTextStartsWith(tool.name, "veryfront__list_")) {
+        const key = privateTextSlice(prefix, 0, -2);
+        const resource = privateTextSlice(key, privateTextLastIndexOf(key, "__") + 2);
+        const id = replacePrivateRegExp(/-/g, resource, "_");
+        if (tool.name === `veryfront__list_${id}`) group.listName = tool.name;
+      }
+      toolGroups[index] = group;
     }
   }
   const map = renderToolGroups(namespaces, "namespace") + renderToolGroups(resources, "resource") +
