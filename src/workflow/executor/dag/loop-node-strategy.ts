@@ -7,6 +7,7 @@ import type {
 } from "../../types.ts";
 import { parseDuration } from "../../types.ts";
 import type { NodeExecutionResult } from "./types.ts";
+import { callProjectFunction, PendingProjectCall, startProjectCall } from "../project-callback.ts";
 import { sleep } from "#veryfront/utils";
 import type { NodeStrategyRuntime } from "./node-strategy-types.ts";
 import { captureWorkflowSourceIntegrationPolicy } from "../../source-integration-policy.ts";
@@ -183,6 +184,7 @@ export async function executeLoopNodeStrategy(
   input: ExecuteLoopNodeStrategyInput,
 ): Promise<NodeExecutionResult> {
   const { node, config, context, nodeStates, parentNodeIds, runtime } = input;
+  const callOptions = { signal: runtime.abortSignal };
   runtime.abortSignal?.throwIfAborted();
   const loopStateKey = `${node.id}_loop_state`;
   if (parentNodeIds.has(loopStateKey)) {
@@ -270,7 +272,12 @@ export async function executeLoopNodeStrategy(
     };
 
     const resumingOutputRetry = resumeIteration === iteration && outputRetryLoopState !== undefined;
-    const shouldContinue = resumingOutputRetry || await config.while(context, loopContext);
+    const shouldContinue = resumingOutputRetry || await callProjectFunction(
+      config.while,
+      config,
+      [context, loopContext],
+      callOptions,
+    );
     runtime.abortSignal?.throwIfAborted();
     // Capture after the condition, which may write the context steps are built from.
     const evaluationContext = resumingOutputRetry && outputRetryLoopState.evaluationContext
@@ -287,10 +294,15 @@ export async function executeLoopNodeStrategy(
       : undefined;
     let steps: WorkflowNode[];
     if (typeof config.steps === "function") {
-      const generatedSteps = config.steps(
-        resumingOutputRetry ? evaluationContext : context,
-        loopContext,
+      const stepsCall = startProjectCall(
+        config.steps,
+        config,
+        [resumingOutputRetry ? evaluationContext : context, loopContext],
+        callOptions,
       );
+      const generatedSteps = stepsCall instanceof PendingProjectCall
+        ? await stepsCall.answer
+        : stepsCall;
       const namespacedSteps = namespaceWorkflowNodes(`${node.id}/`, generatedSteps);
       const namespacedIds = collectWorkflowNodeIds(namespacedSteps);
       const resumeLegacyDynamicChildIds = resumingIterationNodeStates !== undefined &&
@@ -462,10 +474,20 @@ export async function executeLoopNodeStrategy(
 
   let completionUpdates: Record<string, unknown> = {};
   if (exitReason === "maxIterations" && config.onMaxIterations) {
-    completionUpdates = await config.onMaxIterations(context, finalLoopContext);
+    completionUpdates = await callProjectFunction(
+      config.onMaxIterations,
+      config,
+      [context, finalLoopContext],
+      callOptions,
+    );
     runtime.abortSignal?.throwIfAborted();
   } else if (exitReason === "condition" && config.onComplete) {
-    completionUpdates = await config.onComplete(context, finalLoopContext);
+    completionUpdates = await callProjectFunction(
+      config.onComplete,
+      config,
+      [context, finalLoopContext],
+      callOptions,
+    );
     runtime.abortSignal?.throwIfAborted();
   }
 
