@@ -1100,6 +1100,41 @@ export class RenderPipeline {
     );
   }
 
+  /**
+   * Compile the page and the framework providers around it while the page's
+   * data is still being fetched. On a cold server each of them waits on several
+   * shared cache lookups, which would otherwise follow the data fetch.
+   *
+   * Nothing here decides the response: a failure is left for the real load to
+   * report, and the separate CSS collector keeps the stylesheet order of that
+   * load.
+   */
+  private async preloadPageModules(
+    pageInfo: EntityInfo,
+    slug: string,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options: RenderOptions,
+  ): Promise<void> {
+    // A script page answers by itself and is never wrapped.
+    if (/\.[jt]s$/.test(pageInfo.entity.path)) return;
+    await runWithCSSCollector(() =>
+      Promise.allSettled([
+        this.config.pageRenderer.preloadComponentPage(pageInfo, slug, cachedModule, options),
+        this.config.layoutOrchestrator.preloadFrameworkProviders({
+          projectSlug: options?.projectSlug,
+          requestUrl: options?.url,
+          dependencyPinningCacheKey: options?.dependencyPinningCacheKey,
+          dependencyPinningDependencies: options?.dependencyPinningDependencies,
+          dependencyPinningConfiguredVersions: options?.dependencyPinningConfiguredVersions,
+          dependencyPinningSource: options?.dependencyPinningSource,
+          reactPeers: options?.reactPeers,
+          environment: options?.environment,
+          signal: options?.abortSignal,
+        }),
+      ])
+    );
+  }
+
   private async renderPageAttempt(input: {
     slug: string;
     options: RenderOptions;
@@ -1180,6 +1215,10 @@ export class RenderPipeline {
           : Promise.resolve();
       // An earlier failure leaves this unawaited; a cancelled preload rejects.
       layoutPreloadPromise.catch(() => {});
+      const pagePreloadPromise = isolatedRender
+        ? Promise.resolve()
+        : this.preloadPageModules(pageInfo, slug, cacheResult?.cachedModule, options);
+      pagePreloadPromise.catch(() => {});
 
       let dataFetchingProps: Record<string, unknown> | undefined;
       let resolvedParams: Record<string, string | string[]> = options?.params
@@ -1301,6 +1340,7 @@ export class RenderPipeline {
       }
 
       const bundlePrepStart = performance.now();
+      await awaitAbortable(pagePreloadPromise, options?.abortSignal);
       const pageBundleResult = await profilePhase(
         "render.prepare_bundles",
         () =>

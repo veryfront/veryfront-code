@@ -34,9 +34,11 @@ function createPipeline(observed: ObservedSSR, started: () => void): RenderPipel
       persistResult: async () => {},
     } as any,
     pageRenderer: {
+      preloadComponentPage: async () => {},
       preparePageBundles: async () => ({ pageElement: {}, pageBundle: {} }),
     } as any,
     layoutOrchestrator: {
+      preloadFrameworkProviders: async () => {},
       collectLayouts: async () => ({ layoutBundle: undefined, nestedLayouts: [] }),
       preloadLayoutModules: async () => ({
         tsxTotal: 0,

@@ -17,6 +17,10 @@ import { describe, it } from "#veryfront/testing/bdd.ts";
 import * as React from "react";
 import { createMockAdapter } from "#veryfront/platform/adapters/mock.ts";
 import { LayoutOrchestrator } from "./layout.ts";
+import {
+  clearSSRModuleCache,
+  globalModuleCache,
+} from "#veryfront/modules/react-loader/ssr-module-loader/cache/index.ts";
 import { createLayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
 import type { LayoutComponentCache } from "#veryfront/rendering/layouts/utils/component-loader.ts";
 import { type LayoutCollector, LayoutCompiler } from "#veryfront/rendering/layouts/index.ts";
@@ -631,6 +635,58 @@ describe("rendering/orchestrator/layout", () => {
     } finally {
       // The apply phase bundles the framework providers, so release the
       // bundler service the render started.
+      const esbuild = await import("veryfront/extensions/bundler");
+      await esbuild.stop();
+    }
+  });
+
+  it("reuses the preloaded framework providers when it wraps the page", async () => {
+    const orchestrator = new LayoutOrchestrator({
+      projectDir: "/provider-preload",
+      projectId: "provider-preload",
+      projectSlug: "provider-preload",
+      contentSourceId: "release-1",
+      adapter: createLayoutSourceAdapter("/provider-preload/app/layout.tsx"),
+      config: validateVeryfrontConfig({ react: { version: React.version } }),
+      mode: "production",
+      environment: "production",
+      layoutCollector: {} as LayoutCollector,
+      layoutCompiler: {} as LayoutCompiler,
+      layoutCache: createLayoutComponentCache(),
+      componentRegistry: {},
+    });
+    const requestUrl = new URL("https://site.test/");
+    const compiledModules = () => [...globalModuleCache.keys()].sort();
+    clearSSRModuleCache();
+
+    try {
+      await orchestrator.preloadFrameworkProviders({ requestUrl, environment: "preview" });
+      const preloaded = compiledModules();
+      assertEquals(preloaded.length > 0, true, "expected the preload to compile the providers");
+
+      await orchestrator.applyLayoutsAndWrappers(
+        React.createElement("div") as React.ReactElement,
+        { entity: { path: "/provider-preload/app/page.tsx", slug: "" } } as EntityInfo,
+        undefined,
+        [],
+        undefined, // layoutDataMap
+        requestUrl,
+        undefined, // params
+        undefined, // frontmatter
+        undefined, // headings
+        undefined, // projectSlug
+        undefined, // clientPageIsland
+        undefined, // pageProps
+        undefined, // dependencyPinningCacheKey
+        undefined, // dependencyPinningDependencies
+        undefined, // dependencyPinningSource
+        undefined, // signal
+        "preview",
+      );
+
+      assertEquals(compiledModules(), preloaded, "wrapping the page must compile nothing new");
+    } finally {
+      clearSSRModuleCache();
       const esbuild = await import("veryfront/extensions/bundler");
       await esbuild.stop();
     }

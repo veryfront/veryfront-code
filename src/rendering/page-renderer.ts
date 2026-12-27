@@ -223,6 +223,21 @@ export class PageRenderer {
     });
   }
 
+  /**
+   * Compile a TSX/JSX page before its data is known. The result is dropped:
+   * `preparePageBundles` builds the element once the props exist and finds the
+   * page's modules compiled. Other page types have nothing to compile early.
+   */
+  async preloadComponentPage(
+    pageInfo: EntityInfo,
+    slug: string,
+    cachedModule: RenderResult["pageModule"] | undefined,
+    options?: PageRenderOptions,
+  ): Promise<void> {
+    if (this.detectPageType(pageInfo).type !== "component") return;
+    await this.preparePageBundles(pageInfo, slug, cachedModule, options);
+  }
+
   preparePageBundles(
     pageInfo: EntityInfo,
     slug: string,

@@ -381,6 +381,50 @@ export class LayoutOrchestrator {
     );
   }
 
+  /**
+   * Compile the framework providers that wrap every page before the wrappers
+   * are applied. The load must match the one in `applyLayoutsAndWrappers`, or
+   * the compiled modules are not reused.
+   */
+  async preloadFrameworkProviders(options: {
+    projectSlug?: string;
+    requestUrl?: URL;
+    dependencyPinningCacheKey?: string;
+    dependencyPinningDependencies?: Readonly<Record<string, string>>;
+    dependencyPinningConfiguredVersions?: CapturedDependencyConfiguration;
+    dependencyPinningSource?: DependencyPinningSourceInput;
+    reactPeers?: LocalReactPeerSnapshot;
+    environment?: RenderEnvironment;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    throwIfAborted(options.signal);
+    const reactVersion = await awaitAbortable(
+      this.getReactVersion(
+        options.dependencyPinningCacheKey,
+        options.dependencyPinningDependencies,
+        options.dependencyPinningConfiguredVersions,
+        options.reactPeers,
+      ),
+      options.signal,
+    );
+    await new LayoutApplicator({
+      ...options,
+      projectDir: this.config.projectDir,
+      projectId: this.config.projectId,
+      projectSlug: options.projectSlug ?? this.config.projectSlug,
+      contentSourceId: this.config.contentSourceId,
+      adapter: this.config.adapter,
+      config: this.config.config,
+      layoutCache: this.config.layoutCache,
+      mergedComponents: {},
+      mode: this.config.mode,
+      environment: options.environment ?? this.config.environment,
+      moduleServerUrl: this.config.moduleServerUrl,
+      reactVersion,
+      isLocalProject: this.config.isLocalProject === true,
+    }).preloadFrameworkProviders();
+  }
+
   applyLayoutsAndWrappers(
     pageElement: React.ReactElement,
     pageInfo: EntityInfo,

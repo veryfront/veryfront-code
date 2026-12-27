@@ -361,6 +361,14 @@ export class LayoutApplicator {
     );
   }
 
+  /**
+   * Load the context and router providers that wrap every page, so that
+   * `applyLayouts` finds them compiled.
+   */
+  async preloadFrameworkProviders(): Promise<void> {
+    await this.loadFrameworkProviders();
+  }
+
   private async loadFrameworkProviders(): Promise<{
     PageContextProvider: BundledReact.ComponentType<Record<string, unknown>>;
     RouterProvider: BundledReact.ComponentType<Record<string, unknown>>;
