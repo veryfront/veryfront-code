@@ -34,6 +34,45 @@ const credentials = {
 };
 const input = { workerId: id, runId, leaseDurationSeconds: 30 };
 
+const worker = {
+  id,
+  project_id: id,
+  implementation_kind: "external",
+  worker_key: "worker",
+  status: "active",
+};
+
+for (const connection_status of ["online", "offline", "disabled", undefined] as const) {
+  const expected = connection_status ? { ...worker, connection_status } : worker;
+  const label = connection_status ?? "a missing connection_status";
+
+  it(`createWorker and registerWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected, token: "worker" })),
+    });
+    const registration = {
+      projectReference: id,
+      implementationKind: worker.implementation_kind,
+      implementationDisplayName: "External",
+      workerKey: worker.worker_key,
+    };
+    assertEquals(await client.createWorker(registration), expected);
+    assertEquals(await client.registerWorker(registration), expected);
+  });
+
+  it(`heartbeat and heartbeatWorker preserve ${label}`, async () => {
+    const client = createExternalAgentWorkerClient({
+      apiUrl: "https://api.example.test",
+      authToken: "owner",
+      fetch: () => Promise.resolve(Response.json({ worker: expected })),
+    });
+    assertEquals(await client.heartbeat(id), expected);
+    assertEquals(await client.heartbeatWorker(id), expected);
+  });
+}
+
 for (const outcome of ["run_terminal", "lease_lost", undefined] as const) {
   it(`renewRunLeaseWithOutcome clears the claim on ${outcome ?? "a legacy null run"}`, async () => {
     const terminal = { ...run, status: "cancelled" };
