@@ -105,8 +105,9 @@ async function awaitReply(
     signal?.throwIfAborted();
     throw interruptedCall("Project code stopped before it answered", cause);
   }
-  signal?.throwIfAborted();
+  // An error that arrives after the abort still says what happened, as it does for a local call.
   if (!reply.ok) throw reply.error;
+  signal?.throwIfAborted();
   return reply.value;
 }
 
@@ -127,8 +128,8 @@ export function createRemoteProjectFunction<F extends AnyFunction>(
 
 /** The JSON Schema documents of a schema whose validation runs somewhere else. */
 export interface RemoteProjectSchemaOptions {
-  /** What the schema returns. */
-  document: JsonSchema;
+  /** What the schema returns. Absent when it has no JSON Schema form. */
+  document?: JsonSchema;
   /** What the schema accepts. Absent when it has no JSON Schema form. */
   inputDocument?: JsonSchema;
   /** Whether the schema accepts an absent value. */

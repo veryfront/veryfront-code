@@ -70,8 +70,8 @@ function serializeCanonical(value: unknown): string | undefined {
 
 /** The JSON Schema documents of a schema whose validation runs in another process. */
 export interface RemoteSchemaDocuments {
-  /** What the schema returns. */
-  readonly document: JsonSchema;
+  /** What the schema returns. Absent when it has no JSON Schema form. */
+  readonly document?: JsonSchema;
   /** What the schema accepts. Absent when it has no JSON Schema form. */
   readonly inputDocument?: JsonSchema;
   /** Whether the schema accepts an absent value. */

@@ -84,6 +84,17 @@ describe("calling a project function", () => {
     assertEquals(isInterruptedProjectCall(error), false);
   });
 
+  it("keeps an error that arrives after the caller aborted", async () => {
+    const controller = new AbortController();
+    const refusal = new Error("refused");
+    const fn = createRemoteProjectFunction(() => {
+      controller.abort(new Error("timeout"));
+      return Promise.resolve({ ok: false, error: refusal });
+    });
+    const { signal } = controller;
+    assert(await caught(() => callProjectFunction(fn, undefined, [], { signal })) === refusal);
+  });
+
   it("cannot call a remote function directly", () => {
     assertThrows(() => createRemoteProjectFunction(lost)(), TypeError, "another process");
   });
@@ -176,6 +187,9 @@ describe("schemas that validate somewhere else", () => {
       safeParse: lost,
     });
     assertEquals(publishedApprovalResponseSchema(optional), undefined);
+
+    const undescribed = createRemoteProjectSchema({ optional: false, safeParse: lost });
+    assertEquals(await schemaIdentitySha256(undescribed), null);
   });
 });
 
