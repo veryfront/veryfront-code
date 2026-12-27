@@ -118,7 +118,7 @@ const CODE_LOADERS: Record<
   "src/config/declarative-evaluator-worker-runner.ts": {
     code: "framework",
     loads: "The declarative config worker",
-    count: 3,
+    count: 4,
   },
   "src/config/loader.ts": {
     code: "project",
@@ -194,6 +194,11 @@ const CODE_LOADERS: Record<
     code: "framework",
     loads: "The helper itself; its callers are listed too",
     count: 2,
+  },
+  "src/platform/compat/index.ts": {
+    code: "framework",
+    loads: "Nothing: re-exports the dynamicImport helper",
+    count: 1,
   },
   "src/platform/compat/opaque-deps.ts": {
     code: "framework",
@@ -378,7 +383,8 @@ function isNameOnly(node: SyntaxNode, parent: SyntaxNode, key: string): boolean 
       // `Function.prototype` reads a property and builds nothing. `redis.eval(script)` runs
       // code in Redis, not here, so `eval` counts only on the global object.
       return key === "object"
-        ? node.name === "Function"
+        ? node.name === "Function" && !parent.computed &&
+          (parent.property as SyntaxNode).name === "prototype"
         : node.name === "eval" && !parent.computed &&
           !GLOBAL_OBJECTS.has((parent.object as SyntaxNode).name as string);
     case "ObjectProperty":
@@ -431,6 +437,29 @@ function isLoadingImportCall(node: SyntaxNode): boolean {
   return target === undefined || LOADER_MODULES.has(target);
 }
 
+/** `{ Worker: Thread }` in a pattern, or `{ dynamicImport as load }` in an import or export. */
+function isRenamedLoader(node: SyntaxNode, parent: SyntaxNode): boolean {
+  if (node.type === "ObjectProperty") {
+    if (parent.type !== "ObjectPattern" || node.shorthand) return false;
+    const name = node.computed ? undefined : (node.key as SyntaxNode).name as string | undefined;
+    return LOADER_NAMES.has(name ?? literalText(node.key) ?? "");
+  }
+  if (node.type === "ImportSpecifier") {
+    if (node.importKind === "type" || parent.importKind === "type") return false;
+    const name = moduleExportName(node.imported);
+    return LOADER_NAMES.has(name) && name !== moduleExportName(node.local);
+  }
+  // A loader that leaves its file can be used under any name.
+  return node.type === "ExportSpecifier" && node.exportKind !== "type" &&
+    parent.exportKind !== "type" && LOADER_NAMES.has(moduleExportName(node.local));
+}
+
+/** The name in an import or export specifier, written as an identifier or a string. */
+function moduleExportName(node: unknown): string {
+  if (!isNode(node)) return "";
+  return node.type === "Identifier" ? node.name as string : literalText(node) ?? "";
+}
+
 /** A value reference to a loader, or `globalThis["Worker"]`. */
 function isLoaderReference(node: SyntaxNode, parent: SyntaxNode, key: string): boolean {
   if (node.type === "Identifier") {
@@ -459,7 +488,7 @@ function countLoaders(source: string, path = "source.ts"): number {
   function visit(node: SyntaxNode, parent: SyntaxNode, key: string): number {
     if (node.type.startsWith("TS") && !TYPESCRIPT_VALUE_NODES.has(node.type)) return 0;
     let count = isLoaderModuleDeclaration(node) || isLoadingImportCall(node) ||
-        isLoaderReference(node, parent, key)
+        isRenamedLoader(node, parent) || isLoaderReference(node, parent, key)
       ? 1
       : 0;
     for (const [child, childKey] of childNodes(node)) count += visit(child, node, childKey);
@@ -486,7 +515,7 @@ async function* sourcePaths(relativeDir: string): AsyncGenerator<string> {
 
 /** A cheap text check, so that files without any loader are not parsed. */
 function mayLoadCode(text: string): boolean {
-  return /\bimport\b[^;]*\(|worker_threads|["'](?:node:)?(?:vm|module)["']/.test(text) ||
+  return /\bimport\b|worker_threads|["'](?:node:)?(?:vm|module)["']/.test(text) ||
     [...LOADER_NAMES].some((name) => text.includes(name));
 }
 
@@ -535,7 +564,15 @@ describe("code loading inventory", () => {
         "const Build = Function;",
         'Reflect.construct(Function, ["return 1"]);',
         "new Worker(url);",
-        "const { Worker: Thread } = globalThis; new Worker(url);",
+        "const { Worker: Thread } = globalThis; new Thread(url);",
+        'const { "Worker": Thread } = globalThis; new Thread(url);',
+        "const { Worker } = globalThis;",
+        'import { dynamicImport as load } from "./dynamic-import.ts"; load(url);',
+        'export { dynamicImport as load } from "./dynamic-import.ts";',
+        "Function.call(null, code);",
+        "Function.apply(null, [code]);",
+        "Function.bind(null, code)();",
+        "await import /* ; */ (url);",
         "globalThis.Worker;",
         'globalThis["Worker"];',
         "createRequire(url);",
@@ -545,7 +582,10 @@ describe("code loading inventory", () => {
         'export * from "node:vm";',
         'await import("node:vm");',
       ]
-    ) assertEquals(countLoaders(source), 1, source);
+    ) {
+      assertEquals(mayLoadCode(source), true, source);
+      assertEquals(countLoaders(source), 1, source);
+    }
   });
 
   it("ignores fixed imports, types, comments, strings and other uses of a name", () => {
@@ -556,6 +596,7 @@ describe("code loading inventory", () => {
         "// import(url); eval(code)",
         'const text = "new Worker(url)";',
         "type Load = typeof import('./fixed.ts'); let w: Worker; let f: Function;",
+        'import { type Worker as Thread } from "./types.ts";',
         'import type { Worker } from "node:worker_threads";',
         "value instanceof Function;",
         "Function.prototype.call;",
