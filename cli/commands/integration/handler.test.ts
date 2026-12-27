@@ -280,3 +280,135 @@ describe("integration subcommand usage", () => {
     });
   }
 });
+
+describe("integration discovery output", () => {
+  const integration = {
+    name: "github",
+    display_name: "GitHub",
+    description: "Browse repositories",
+    auth_type: "oauth2",
+  };
+  const tool = {
+    name: "github__get_current_user",
+    description: "Get the current user",
+    inputSchema: {},
+  };
+  for (const json of [false, true]) {
+    for (const subcommand of ["list", "tools"] as const) {
+      for (const empty of [false, true]) {
+        it(`renders ${subcommand} rows (json=${json}, empty=${empty})`, async () => {
+          const first = subcommand === "list" ? integration : tool;
+          const rows = empty ? [] : [first, { ...first, name: "another", description: "" }, {
+            ...first,
+            name: "multiline",
+            description: " A short\n description\t here ",
+          }];
+          const output: string[] = [];
+          const prior = console.log;
+          console.log = (value) => output.push(String(value));
+          setJsonMode(json);
+          try {
+            await handleIntegrationCommand({
+              _: ["integration", subcommand, ...(subcommand === "tools" ? ["github"] : [])],
+            }, {
+              resolveConfig: () =>
+                Promise.resolve({
+                  apiUrl: "https://api.example.test",
+                  apiToken: "synthetic-token",
+                  projectSlug: "example",
+                }),
+              createClient: () =>
+                Promise.resolve({
+                  listIntegrations: async function* () {
+                    yield* rows;
+                  },
+                  listTools: async function* () {
+                    yield* rows;
+                  },
+                  listConnections: async function* () {
+                    yield { status: "connected" };
+                  },
+                } as unknown as IntegrationClient),
+              registerSignals: () => () => {},
+            });
+            assertEquals(
+              output,
+              json
+                ? [
+                  JSON.stringify(
+                    {
+                      success: true,
+                      command: "integration",
+                      data: { [subcommand === "list" ? "integrations" : "tools"]: rows },
+                    },
+                    null,
+                    2,
+                  ),
+                ]
+                : [
+                  empty
+                    ? subcommand === "list" ? "No integrations found." : "No tools found."
+                    : subcommand === "list"
+                    ? "github - Browse repositories"
+                    : "github__get_current_user - Get the current user",
+                  ...(empty ? [] : ["another", "multiline - A short description here"]),
+                ],
+            );
+          } finally {
+            console.log = prior;
+            setJsonMode(false);
+          }
+        });
+      }
+    }
+    it(`preserves the unconnected tools next step (json=${json})`, async () => {
+      const output: string[] = [];
+      const prior = console.log;
+      console.log = (value) => output.push(String(value));
+      setJsonMode(json);
+      const next =
+        "Connect github first: run veryfront integration connect github --project example, then run this command again.";
+      try {
+        await handleIntegrationCommand({ _: ["integration", "tools", "github"] }, {
+          resolveConfig: () =>
+            Promise.resolve({
+              apiUrl: "https://api.example.test",
+              apiToken: "synthetic-token",
+              projectSlug: "example",
+            }),
+          createClient: () =>
+            Promise.resolve({
+              project: { slug: "example" },
+              listTools: async function* () {},
+              listConnections: async function* () {},
+              getIntegration: () =>
+                Promise.resolve({
+                  credential_requirement: { mode: "oauth_connection" },
+                  tools: [tool],
+                }),
+            } as unknown as IntegrationClient),
+          registerSignals: () => () => {},
+        });
+        assertEquals(
+          output,
+          json
+            ? [
+              JSON.stringify(
+                {
+                  success: true,
+                  command: "integration",
+                  data: { tools: [], connected: false, catalog_tools: [tool], next_step: next },
+                },
+                null,
+                2,
+              ),
+            ]
+            : ["No tools found.", next],
+        );
+      } finally {
+        console.log = prior;
+        setJsonMode(false);
+      }
+    });
+  }
+});

@@ -172,7 +172,22 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else console.log(JSON.stringify(result, null, 2));
+    else if (options.subcommand === "list" || options.subcommand === "tools") {
+      const listing = result as {
+        integrations?: { name: string; description: string }[];
+        tools?: { name: string; description: string }[];
+        next_step?: string;
+      };
+      const rows = options.subcommand === "list" ? listing.integrations! : listing.tools!;
+      if (rows.length === 0) {
+        console.log(options.subcommand === "list" ? "No integrations found." : "No tools found.");
+      }
+      for (const row of rows) {
+        const description = row.description.replace(/\s+/g, " ").trim();
+        console.log(description ? `${row.name} - ${description}` : row.name);
+      }
+      if (listing.next_step) console.log(listing.next_step);
+    } else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;
     // Keep only validated outcome facts. Native Problem/consent data and causes
