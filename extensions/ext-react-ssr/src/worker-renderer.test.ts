@@ -27,3 +27,13 @@ Deno.test("React worker renderer produces a bounded byte stream", async () => {
   assertEquals(await new Response(stream).text(), "extension-owned React SSR");
   assertEquals(Object.isFrozen(renderer), true);
 });
+
+Deno.test("React worker renderer publishes one react-dom that cannot be replaced", () => {
+  const key = Symbol.for("veryfront.isolated-ssr.react-dom.v1");
+  createIsolatedSsrRenderer();
+  const published = Object.getOwnPropertyDescriptor(globalThis, key);
+  createIsolatedSsrRenderer();
+  assertEquals(Object.getOwnPropertyDescriptor(globalThis, key), published);
+  assertEquals(typeof published?.value.createPortal, "function");
+  assertEquals([published?.writable, published?.configurable], [false, false]);
+});
