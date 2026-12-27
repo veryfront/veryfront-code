@@ -795,6 +795,19 @@ describe("merge quality gate workflow", () => {
     for (const result of results) assertEquals(result.status, "fulfilled", String(result));
   });
 
+  it("does not upload or require LCOV after a failed coverage shard", async () => {
+    const jobs = asRecord((await readWorkflow()).jobs, "jobs");
+    const steps = asRecord(jobs["coverage-shards"], "coverage shards").steps as YamlRecord[];
+    const failed = { success: false, failure: true, cancelled: false };
+    const skipped = { "steps.transfer.outcome": "skipped", "steps.retry.outcome": "skipped" };
+    const upload = steps.find((step) => step.id === "transfer");
+    const gate = steps.find((step) => step.name === "Require coverage upload");
+    assert(upload && gate);
+    assert(evaluateWorkflowCondition(String(upload.if), {}));
+    assertEquals(evaluateWorkflowCondition(String(upload.if), {}, failed), false);
+    assertEquals(evaluateWorkflowCondition(String(gate.if), skipped, failed), false);
+  });
+
   it("retries the coverage transfer once only for a pre-send connection timeout", async () => {
     const jobs = asRecord((await readWorkflow()).jobs, "jobs");
     for (

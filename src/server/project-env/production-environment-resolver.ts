@@ -296,8 +296,12 @@ export class ProjectEnvironmentIdentityResolver {
         timeoutMs: this.options.timeoutMs ?? ENVIRONMENT_LOOKUP_TIMEOUT_MS,
         wrapFinalError: (error) => error,
       });
+      const query = new URLSearchParams({
+        name: scope.environmentName,
+        limit: String(MAX_ENVIRONMENT_COUNT),
+      });
       const body = await transport.request(
-        `/projects/${encodeURIComponent(scope.projectSlug)}/environments`,
+        `/projects/${encodeURIComponent(scope.projectSlug)}/environments?${query}`,
         {
           headers: { Accept: "application/json" },
           maxResponseBytes: this.options.maxResponseBytes ??

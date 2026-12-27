@@ -946,12 +946,14 @@ describe("VeryfrontRunsClient", () => {
   });
 
   it("activates every pushed source schedule when no id is given", async () => {
+    const syncId = "44444444-4444-4444-8444-444444444444";
     mockFetch([
       jsonResponse({
         data: [
-          sourceSchedule(),
+          sourceSchedule({ materialized_schedule_id: null }),
           sourceSchedule({
             id: "nightly-sync",
+            materialized_schedule_id: syncId,
             name: "Nightly sync",
             target: { kind: "task", id: "sync" },
             source_trigger_id: "nightly-sync",
@@ -964,22 +966,35 @@ describe("VeryfrontRunsClient", () => {
       jsonResponse(
         {
           schedule: storedSchedule({
-            id: "44444444-4444-4444-8444-444444444444",
+            id: syncId,
             name: "Nightly sync",
             status: "paused",
             target: { kind: "task", id: "sync" },
             source_trigger_id: "nightly-sync",
           }),
         },
-        201,
+        200,
       ),
     ]);
 
     const activated = await createTestClient().activateSourceSchedules();
 
-    assertEquals(activated.map(({ sourceTriggerId, status }) => ({ sourceTriggerId, status })), [
-      { sourceTriggerId: "weekday-digest", status: "active" },
-      { sourceTriggerId: "nightly-sync", status: "paused" },
+    assertEquals(fetchCalls.length, 3);
+    assertEquals(activated, [
+      {
+        scheduleId,
+        sourceTriggerId: "weekday-digest",
+        name: "Weekday digest",
+        status: "active",
+        created: true,
+      },
+      {
+        scheduleId: syncId,
+        sourceTriggerId: "nightly-sync",
+        name: "Nightly sync",
+        status: "paused",
+        created: false,
+      },
     ]);
     assertEquals((jsonBody(2) as { target: unknown }).target, { kind: "task", id: "sync" });
   });

@@ -6,6 +6,17 @@ versions are listed at
 
 ## Unreleased
 
+### Added: Schedule activation reports whether a schedule already existed
+
+Each result from `activateSourceSchedules` can now include `created`. It is
+`true` if the source list showed no stored schedule and `false` if it showed
+one. Older APIs may omit that information, in which case the result omits
+`created`. Existing callers need no changes.
+
+Affected exports
+
+- `./runs#ActivatedSourceSchedule changed`
+
 ## 0.1.1295 - 2026-12-27
 
 ### Breaking
