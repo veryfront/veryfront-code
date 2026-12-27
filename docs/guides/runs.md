@@ -337,6 +337,16 @@ Schedules are definitions that create runs later. One-time and cron-style
 schedules belong to the platform scheduling API, not to task or workflow
 definitions. Scheduler and runtime-adapter details stay behind the platform API.
 
+Run `veryfront schedule list` or `veryfront schedules` to list local definitions.
+For a linked project, each line shows the stored schedule status on the main
+branch (`active`, `paused`, or `deleting`) or `[not stored]` when no match exists.
+The CLI matches by source trigger ID, so a match does not confirm that you
+pushed your latest edits.
+
+With `--json`, each item includes `storedSchedule` with `id` and `status`, or
+`null` for no match. If Cloud is unavailable or your login has expired, the CLI
+still lists local definitions and omits the status and `storedSchedule`.
+
 ## Verify it worked
 
 After creating a run, watch its status and event stream:

@@ -1,28 +1,108 @@
+import {
+  createVeryfrontApiOriginBoundOutboundFetch,
+  trustOperatorConfiguredVeryfrontApiOrigins,
+} from "#cli/outbound-fetch";
+import { type ApiClient, createApiClient } from "#cli/shared/config";
 import { withProjectSourceContext } from "#cli/shared/project-source-context";
 import type { ParsedArgs } from "#cli/shared/types";
 import { discoverSchedules, type ScheduleDefinition } from "veryfront/schedule";
+import type { InferSchema } from "veryfront/extensions/schema";
+import { defineSchema } from "veryfront/schemas";
+import { getVeryfrontCloudHostBootstrap } from "../../../src/platform/cloud/resolver.ts";
 import { outputTriggerList } from "../trigger-utils.ts";
 
-function formatSchedule(schedule: ScheduleDefinition): string {
-  return `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
+const getStoredPage = defineSchema((v) =>
+  v.object({
+    data: v.array(v.object({
+      id: v.string().min(1),
+      status: v.enum(["active", "paused", "deleting"] as const),
+      definition_source: v.enum(["manual", "source"] as const),
+      source_trigger_id: v.string().nullable(),
+      runtime_target_kind: v.enum(["main_branch", "environment", "preview_branch"] as const),
+    })),
+    page_info: v.object({ next: v.string().min(1).nullable() }),
+  })
+);
+
+type StoredPage = InferSchema<ReturnType<typeof getStoredPage>>;
+type StoredSchedule = Pick<StoredPage["data"][number], "id" | "status">;
+type ListedSchedule = ScheduleDefinition & { storedSchedule?: StoredSchedule | null };
+
+// Bind the host credential and endpoint before importing schedule modules.
+function scheduleReader() {
+  try {
+    const { apiBaseUrl, apiToken, projectSlug, serviceLayer } = getVeryfrontCloudHostBootstrap();
+    if (!projectSlug || !apiToken || serviceLayer === "local") return;
+    const client = createApiClient(
+      { apiUrl: apiBaseUrl, apiToken, projectSlug },
+      createVeryfrontApiOriginBoundOutboundFetch(apiBaseUrl),
+    );
+    const path = `/projects/${encodeURIComponent(projectSlug)}/schedules`;
+    return () => listStoredSchedules(client, path);
+  } catch {
+    // Unavailable credentials (including an unreadable token file) leave discovery usable.
+    return;
+  }
+}
+
+async function listStoredSchedules(
+  client: ApiClient,
+  path: string,
+): Promise<Map<string, StoredSchedule> | undefined> {
+  const stored = new Map<string, StoredSchedule>();
+  const seen = new Set<string>();
+  const signal = AbortSignal.timeout(5_000);
+  let cursor: string | null = null;
+  do {
+    const page = getStoredPage().parse(
+      await client.get(path, cursor ? { cursor } : undefined, { signal, retryPolicy: "none" }),
+    );
+    for (const row of page.data) {
+      // Activation uses the main branch. A replacement can coexist with a deleting row.
+      const id = row.source_trigger_id;
+      if (row.definition_source !== "source" || row.runtime_target_kind !== "main_branch") continue;
+      if (!id) return;
+      if (row.status !== "deleting" || !stored.has(id)) {
+        stored.set(id, { id: row.id, status: row.status });
+      }
+    }
+    cursor = page.page_info.next;
+    if (cursor && seen.has(cursor)) return;
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return stored;
+}
+
+function formatSchedule(schedule: ListedSchedule): string {
+  const local =
+    `${schedule.id} -> ${schedule.target.kind}:${schedule.target.id} (${schedule.schedule})`;
+  const stored = schedule.storedSchedule;
+  if (stored === undefined) return local;
+  return stored ? `${local} [stored: ${stored.status}]` : `${local} [not stored]`;
 }
 
 export async function handleSchedulesCommand(
   _args: ParsedArgs,
   projectDir: string = Deno.cwd(),
 ): Promise<void> {
-  // This command only lists local definitions and makes no Cloud request, so
-  // an expired login must not stop it.
+  trustOperatorConfiguredVeryfrontApiOrigins();
   await withProjectSourceContext(projectDir, async ({ adapter, config }) => {
+    const readStored = scheduleReader();
     const result = await discoverSchedules({
       projectDir,
       adapter,
       config,
       allowHostProjectCodeExecution: true,
     });
-    await outputTriggerList({
+    // Only a complete read can establish absence. Keep the local output on any Cloud failure.
+    const stored = result.items.length && readStored
+      ? await readStored().catch(() => undefined)
+      : undefined;
+    await outputTriggerList<ListedSchedule>({
       command: "schedules",
-      items: result.items,
+      items: stored
+        ? result.items.map((item) => ({ ...item, storedSchedule: stored.get(item.id) ?? null }))
+        : result.items,
       errors: result.errors,
       formatItem: formatSchedule,
     });
