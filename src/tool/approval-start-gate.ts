@@ -6,6 +6,7 @@
 
 import { PERMISSION_DENIED } from "#veryfront/errors";
 import { getCurrentToolCallOccurrenceIdentity } from "#veryfront/runtime/tool-call-occurrence.ts";
+import { pushPrivateArray } from "#veryfront/security/private-array.ts";
 import { createPrivateAsyncLocalStorage } from "#veryfront/security/private-async-context.ts";
 import { createPrivateMap } from "#veryfront/security/private-map.ts";
 import { joinPrivateAbortSignals } from "#veryfront/security/private-abort.ts";
@@ -20,6 +21,7 @@ export interface ApprovedToolStart {
   approvalIds: readonly string[];
   /** Names this attempt of the run. The same attempt may ask again and gets the same answer. */
   attemptId: string;
+  /** The name the call was first approved under. */
   toolName: string;
   toolCallId?: string;
 }
@@ -71,7 +73,7 @@ export interface ApprovedToolStarts {
 }
 
 interface StartScope {
-  confirm(toolName: string, toolCallId: string | undefined, signal?: AbortSignal): Promise<void>;
+  confirm(toolCallId: string | undefined, signal?: AbortSignal): Promise<void>;
 }
 
 const currentStarts = createPrivateAsyncLocalStorage<StartScope>();
@@ -101,19 +103,20 @@ export function createApprovedToolStarts(
 ): ApprovedToolStarts {
   const attemptId = randomUUID();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const approvals = createPrivateMap<string, readonly string[]>();
+  const approvals = createPrivateMap<string, { toolName: string; approvalIds: string[] }>();
 
   const scope: StartScope = {
-    confirm: async (toolName, toolCallId, signal) => {
+    confirm: async (toolCallId, signal) => {
       const key = callKey(toolCallId);
-      const approvalIds = key === undefined ? undefined : approvals.get(key);
-      if (key === undefined || approvalIds === undefined) return;
+      const approved = key === undefined ? undefined : approvals.get(key);
+      if (key === undefined || approved === undefined) return;
       approvals.delete(key);
+      const { toolName, approvalIds } = approved;
       const timeout = apply(signalTimeout, AbortSignal, [timeoutMs]) as AbortSignal;
       const waiting = signal ? joinPrivateAbortSignals(signal, timeout) : timeout;
       let answer: unknown;
       try {
-        const start = freeze({ approvalIds, attemptId, toolName, toolCallId });
+        const start = freeze({ approvalIds: freeze(approvalIds), attemptId, toolName, toolCallId });
         answer = await untilAborted(confirm(start, waiting), waiting);
       } catch (error) {
         if (signal && apply(signalAborted, signal, [])) throw apply(signalReason, signal, []);
@@ -137,11 +140,12 @@ export function createApprovedToolStarts(
         if (approvalId === undefined || key === undefined || currentStarts.getStore() !== scope) {
           return refuseStart(request.toolName);
         }
-        const known = approvals.get(key) ?? [];
-        for (let index = 0; index < known.length; index++) {
-          if (known[index] === approvalId) return decision;
+        const known = approvals.get(key) ?? { toolName: request.toolName, approvalIds: [] };
+        for (let index = 0; index < known.approvalIds.length; index++) {
+          if (known.approvalIds[index] === approvalId) return decision;
         }
-        approvals.set(key, freeze([...known, approvalId]));
+        pushPrivateArray(known.approvalIds, approvalId);
+        approvals.set(key, known);
         return decision;
       }, gate),
     run: (operation) => currentStarts.run(scope, operation),
@@ -153,8 +157,7 @@ export function createApprovedToolStarts(
  * when the call used no approval or its start is confirmed, and rejects otherwise.
  */
 export async function confirmApprovedToolStart(
-  toolName: string,
   context: Pick<ToolExecutionContext, "toolCallId" | "abortSignal"> | undefined,
 ): Promise<void> {
-  await currentStarts.getStore()?.confirm(toolName, context?.toolCallId, context?.abortSignal);
+  await currentStarts.getStore()?.confirm(context?.toolCallId, context?.abortSignal);
 }

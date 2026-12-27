@@ -176,7 +176,7 @@ function createToolStandIn(
       if (unsupported.length > 0) {
         throw NOT_SUPPORTED.create({ detail: `This tool ${cannotRun(unsupported)}` });
       }
-      await confirmApprovedToolStart(description.id ?? source.exportName, context);
+      await confirmApprovedToolStart(context);
       const output = await run({
         op: "call-tool",
         ...source,

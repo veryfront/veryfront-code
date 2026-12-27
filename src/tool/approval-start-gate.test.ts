@@ -2,6 +2,11 @@ import "#veryfront/schemas/_test-setup.ts";
 import { assertEquals, assertRejects } from "#veryfront/testing/assert.ts";
 import { describe, it } from "#veryfront/testing/bdd.ts";
 import { VeryfrontError } from "#veryfront/errors";
+import {
+  introduceToolCallOccurrence,
+  runWithToolCallOccurrenceDispatch,
+  runWithToolCallOccurrences,
+} from "#veryfront/runtime/tool-call-occurrence.ts";
 import type { ToolApprovalDecision, ToolApprovalRequest } from "./approval.ts";
 import {
   type ApprovedToolStart,
@@ -33,7 +38,7 @@ async function attempt(
     for (const decision of decisions) {
       await starts.gate(() => Promise.resolve(decision))(REQUEST, signal);
     }
-    await confirmApprovedToolStart("pay", { toolCallId: "call-1", abortSignal: signal });
+    await confirmApprovedToolStart({ toolCallId: "call-1", abortSignal: signal });
   });
 }
 
@@ -102,6 +107,29 @@ describe("createApprovedToolStarts", () => {
     };
     await attempt(confirm, []);
     await attempt(confirm, [approval("a"), { approved: false, outcome: "denied" }]);
-    await confirmApprovedToolStart("pay", { toolCallId: "call-1" });
+    await confirmApprovedToolStart({ toolCallId: "call-1" });
+  });
+
+  it("keeps the approvals of a reused call id apart by its occurrence", async () => {
+    const seen: unknown[] = [];
+    const starts = createApprovedToolStarts(({ approvalIds, toolName }) => {
+      seen.push([toolName, approvalIds]);
+      return Promise.resolve("confirmed");
+    });
+    const inTurn = <T>(call: { id: string }, operation: () => Promise<T>) =>
+      runWithToolCallOccurrences(() => {
+        introduceToolCallOccurrence(call);
+        return runWithToolCallOccurrenceDispatch(call, () => starts.run(operation));
+      });
+    const approve = (id: string, toolName: string) =>
+      starts.gate(() => Promise.resolve(approval(id)))({ ...REQUEST, toolName });
+    const start = () => confirmApprovedToolStart({ toolCallId: "call-1" });
+    const [first, second] = [{ id: "call-1" }, { id: "call-1" }];
+    await inTurn(first, () => approve("a", "pay"));
+    await inTurn(second, () => approve("b", "refund"));
+    await inTurn(second, start);
+    assertEquals(seen, [["refund", ["b"]]]);
+    await inTurn(first, start);
+    assertEquals(seen, [["refund", ["b"]], ["pay", ["a"]]]);
   });
 });
