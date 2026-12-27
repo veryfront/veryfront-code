@@ -8,7 +8,7 @@ import type { Tool, ToolExecutionContext } from "#veryfront/tool/types.ts";
 import { computeHash } from "#veryfront/utils/hash-utils.ts";
 import { createWorkflowClient } from "../api/workflow-client.ts";
 import { MemoryBackend } from "../backends/memory.ts";
-import { branch, loop, step, waitForApproval } from "../dsl/index.ts";
+import { loop, step, waitForApproval, when } from "../dsl/index.ts";
 import { everyCallbackWorkflow } from "../executor/every-callback-workflow.test-helpers.ts";
 import {
   isInterruptedProjectCall,
@@ -227,7 +227,7 @@ describe("a description that cannot be trusted", () => {
     "gives data where only a function fits": node({
       type: "branch",
       fields: { condition: { kind: "data", value: true } },
-      lists: { then: [] },
+      lists: Object.fromEntries([["then", []]]),
     }),
     "has an empty reference": node({ type: "step", tool, fields: { skip: fn("context", "") } }),
     "has an overlong reference": node({
@@ -282,10 +282,7 @@ describe("an answer that cannot be trusted", () => {
     inputSchema: getChoiceSchema(),
     steps: [
       step("one", { tool: "registered", input: () => null }),
-      branch("two", {
-        condition: () => true,
-        then: [step("three", { tool: "registered" })],
-      }),
+      when("two", () => true, [step("three", { tool: "registered" })]),
     ],
   };
   const answering = async (reply: unknown) => {

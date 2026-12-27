@@ -226,7 +226,7 @@ function readSchemaAnswer(value: unknown): ValidationResult<unknown> {
   } as ValidationResult<unknown>;
 }
 
-type ReadValue = (value: unknown, call: SentCall) => unknown | Promise<unknown>;
+type ReadValue = (value: unknown, call: SentCall) => unknown;
 
 /** What a call sent, which is also how the list it built is found again. */
 interface SentCall extends Omit<StepListRecipe, "sha256"> {

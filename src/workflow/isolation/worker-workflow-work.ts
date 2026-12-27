@@ -61,7 +61,10 @@ function registeredAgentId(agent: Agent): string | undefined {
 
 function invokerOf(module: ModuleExports, exportName: string): Promise<WorkflowInvoker> {
   let created = invokers.get(module);
-  if (!created) invokers.set(module, created = new Map());
+  if (!created) {
+    created = new Map();
+    invokers.set(module, created);
+  }
   let invoker = created.get(exportName);
   if (!invoker) {
     const definition = hasOwn(module, exportName)
