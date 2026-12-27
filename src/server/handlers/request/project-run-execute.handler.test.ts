@@ -23533,6 +23533,7 @@ describe("installed captured framework task execution", () => {
       "accepted",
       "host-events",
       "host-child",
+      "host-admission",
       "host-unavailable",
       "cancel-task",
       "pause-workflow",
@@ -23548,7 +23549,8 @@ describe("installed captured framework task execution", () => {
     it(`runs captured task only after source/schema/event admission (${scenario})`, async () => {
       const internal = scenario === "internal-task";
       const cancel = scenario === "cancel-task", pause = scenario === "pause-workflow";
-      const child = scenario === "host-child";
+      const admission = scenario === "host-admission";
+      const child = scenario === "host-child" || admission;
       const hosted = child || scenario === "host-events" || scenario === "host-unavailable";
       const accepted = child || scenario === "accepted" || internal || cancel || pause ||
         scenario === "host-events";
@@ -23644,7 +23646,9 @@ describe("installed captured framework task execution", () => {
                         idempotencyKey: "child-step",
                       }),
                     Error,
-                    "Task child start failed (409)",
+                    admission
+                      ? "Task child admission failed (403)"
+                      : "Task child start failed (409)",
                   );
                 }
                 if (cancel) {
@@ -23683,7 +23687,11 @@ describe("installed captured framework task execution", () => {
               assertEquals(stepKind, "task-child-start");
               assertEquals(digest, await computeHash(`${canonicalRunId}:${attemptId}:child-step`));
               calls.push(stepKind);
-              return { status: 409, body: null };
+              return { status: admission ? 204 : 409, body: null };
+            }
+            if (endpoint === "task-child") {
+              assertEquals(digest, await computeHash(`${canonicalRunId}:child-step`));
+              return { status: 403, body: null };
             }
             const payload = JSON.parse(text);
             if (payload.schema_snapshot) {
@@ -23803,6 +23811,7 @@ describe("installed captured framework task execution", () => {
           assertEquals(direct, 0);
           assertEquals(calls[0], "events");
           if (accepted) assert(calls.length >= 2);
+          if (admission) assertEquals(calls.filter((call) => call === "task-child").length, 1);
           if (child) assertEquals(calls.filter((call) => call === "task-child-start").length, 1);
         }
         if (cancel) {

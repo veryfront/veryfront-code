@@ -4,7 +4,8 @@ import { MAX_CONVERSATION_RUN_EVENT_APPEND_REQUEST_BYTES } from "../conversation
 import type { ExecutorChannel, ExecutorOperationContext } from "../executor/channel.ts";
 import type { JsonValue } from "#veryfront/schemas/index.ts";
 import type { RunCredentialVault } from "./run-credential-vault.ts";
-import { EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
+import { PermitSemaphore } from "#veryfront/utils/permit-semaphore.ts";
+import { EXECUTOR_MAX_CONCURRENT_CALLS, EXECUTOR_MAX_FRAME_BYTES } from "../executor/protocol.ts";
 import { privateJsonStringify } from "#veryfront/security/private-json.ts";
 import { utf8ByteLength } from "#veryfront/utils/utf8-byte-length.ts";
 
@@ -34,6 +35,15 @@ const requestSchema = defineSchema((v) =>
     observationDigest: v.string().regex(/^[a-f0-9]{64}$/).optional(),
   }).strict()
 );
+const taskChildSchema = defineSchema((v) =>
+  v.object({
+    target: v.object({
+      type: v.enum(["agent", "task", "workflow"] as const),
+      id: v.string().min(1).max(512).regex(/^\S+$/),
+    }).strict(),
+    input: v.unknown(),
+  }).strict()
+);
 const exceedsFrameBudget = (request: JsonValue) =>
   utf8ByteLength(privateJsonStringify(request), RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES) >
     RUN_CREDENTIAL_EGRESS_MAX_REQUEST_BYTES;
@@ -46,19 +56,27 @@ interface HostRoute {
 }
 const unavailable = () => new Error("Run credential egress unavailable");
 
+interface WriteRequest {
+  body?: string;
+  bodyRef?: { id: number; bytes: number };
+  observationDigest?: string;
+  stepKind?: string;
+}
+
+function taskChildRetryKey(request: WriteRequest): string {
+  if (!request.observationDigest || request.stepKind || (!request.body && !request.bodyRef)) {
+    throw unavailable();
+  }
+  return `task-child:${request.observationDigest}`;
+}
+
 // Schema snapshots share run.events but do not use an observation retry key.
-function resolveObservationKey(
-  route: HostRoute,
-  request: {
-    body?: string;
-    bodyRef?: { id: number; bytes: number };
-    observationDigest?: string;
-    stepKind?: string;
-  },
-): string | undefined {
+function resolveRetryKey(route: HostRoute, request: WriteRequest): string | undefined {
   const append = route.method === "POST" && route.credential === "eventToken" &&
     (route.id === "run.events" || route.id === "run.embedding-contexts");
-  if (request.bodyRef && (!append || request.body !== undefined)) throw unavailable();
+  if (request.bodyRef && request.body !== undefined) throw unavailable();
+  if (route.id === "run.task-child") return taskChildRetryKey(request);
+  if (request.bodyRef && !append) throw unavailable();
   if (request.stepKind !== undefined && (route.id !== "run.events" || !request.observationDigest)) {
     throw unavailable();
   }
@@ -99,6 +117,8 @@ async function readAppendBody(
  */
 export function createRunCredentialEgressOperation(options: {
   vault: RunCredentialVault;
+  /** Only the broker can supply the signed task parent. */
+  taskParent?: { projectId: string; canonicalRunId: string };
   stream?: ExecutorChannel["stream"];
   signal: AbortSignal;
   allowedOrigins: readonly string[];
@@ -110,7 +130,25 @@ export function createRunCredentialEgressOperation(options: {
 } {
   const vault = options.vault, owner = options.signal, transport = options.fetch ?? hostFetch;
   const stream = options.stream;
-  let readingBody = false;
+  const taskParent = options.taskParent && { ...options.taskParent };
+  // Serialize only reverse transfers. Waiting behind an upstream response would
+  // block independent child admissions and mandatory parent observations.
+  const readerPermit = new PermitSemaphore(1, { maxQueueSize: EXECUTOR_MAX_CONCURRENT_CALLS });
+  async function pullBody(
+    ref: { id: number; bytes: number },
+    signal: AbortSignal,
+    deadline: number,
+  ) {
+    if (!stream || !await readerPermit.tryAcquire(Infinity, { signal })) throw unavailable();
+    try {
+      signal.throwIfAborted();
+      const remaining = Math.ceil(deadline - Date.now());
+      if (remaining <= 0) throw unavailable();
+      return await readAppendBody(stream, ref, signal, remaining);
+    } finally {
+      readerPermit.release();
+    }
+  }
   const origins = new Set(options.allowedOrigins.map((value) => {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.origin !== value) throw unavailable();
@@ -124,6 +162,8 @@ export function createRunCredentialEgressOperation(options: {
     if (
       !/^[a-z][a-z0-9.-]{0,127}$/.test(route.id) || routes.has(route.id) ||
       (method !== "POST" && method !== "GET") ||
+      (route.id === "run.task-child" && (!taskParent || method !== "POST" ||
+        route.credential !== "invocationToken" || !url.pathname.endsWith("/runs") || url.search)) ||
       !origins.has(url.origin) || url.username || url.password || url.hash ||
       !["invocationToken", "eventToken", "inferenceToken", "stopToken"].includes(route.credential)
     ) throw unavailable();
@@ -136,20 +176,18 @@ export function createRunCredentialEgressOperation(options: {
       const route = request.success ? routes.get(request.data.routeId) : undefined;
       if (!request.success || !route || exceedsFrameBudget(request.data)) throw unavailable();
       if (route.method === "GET" && request.data.body !== undefined) throw unavailable();
-      const observationKey = resolveObservationKey(route, request.data);
+      const retryKey = resolveRetryKey(route, request.data);
       const remaining = context.deadline - Date.now();
       if (!Number.isFinite(remaining) || remaining <= 0 || remaining > 86_400_000) {
         throw unavailable();
       }
       const ref = request.data.bodyRef;
-      if (ref && (!stream || readingBody)) throw unavailable();
       const lifetime = new AbortController();
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       const cancelRead = () => {
         void reader?.cancel().catch(() => {});
       };
       let detachAbort = () => {};
-      if (ref) readingBody = true;
       try {
         const signal = AbortSignal.any([
           owner,
@@ -161,9 +199,19 @@ export function createRunCredentialEgressOperation(options: {
         signal.addEventListener("abort", cancelRead, { once: true });
         detachAbort = () => signal.removeEventListener("abort", cancelRead);
         signal.throwIfAborted();
-        const body = ref
-          ? await readAppendBody(stream!, ref, signal, Math.ceil(remaining))
-          : request.data.body;
+        let body = ref ? await pullBody(ref, signal, context.deadline) : request.data.body;
+        const taskChild = route.id === "run.task-child";
+        if (taskChild) {
+          if (!taskParent || !body) throw unavailable();
+          const child = taskChildSchema().safeParse(JSON.parse(body));
+          if (!child.success || child.data.input === undefined) throw unavailable();
+          body = JSON.stringify({
+            project_id: taskParent.projectId,
+            parent_run_id: taskParent.canonicalRunId,
+            target: child.data.target,
+            input: child.data.input,
+          });
+        }
         // Some runtimes lose the credential mode on Request. Set it at the fetch boundary too.
         const policy = { credentials: "omit" } as const;
         const outbound = vault.withCredentials(context, (credentials) => {
@@ -171,7 +219,8 @@ export function createRunCredentialEgressOperation(options: {
           if (!token) throw unavailable();
           const headers = new Headers({ authorization: `Bearer ${token}` });
           if (route.method === "POST") headers.set("content-type", "application/json");
-          if (observationKey !== undefined) headers.set("Idempotency-Key", observationKey);
+          if (retryKey !== undefined) headers.set("Idempotency-Key", retryKey);
+          if (taskChild) headers.set("X-Veryfront-Run-Event-Token", credentials.eventToken);
           return new Request(route.url, {
             method: route.method,
             headers,
@@ -217,7 +266,6 @@ export function createRunCredentialEgressOperation(options: {
       } catch {
         throw unavailable();
       } finally {
-        if (ref) readingBody = false;
         lifetime.abort();
         detachAbort();
         try {

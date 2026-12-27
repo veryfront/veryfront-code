@@ -200,6 +200,25 @@ describe("installed project run host egress", () => {
     url: `https://api.example.test/runs/fixed/${endpoint}`,
     credential: "eventToken" as const,
   }));
+  const childRoute = {
+    id: "run.task-child",
+    url: "https://api.example.test/runs",
+    credential: "invocationToken" as const,
+  };
+  it("requires a host admission route for tasks before allocation", async () => {
+    const value = await fixture(undefined, {
+      admission: { allowedOrigins: ["https://api.example.test"], routes: eventRoutes },
+      observe() {
+        throw new Error("Unexpected allocation");
+      },
+    });
+    await assertRejects(
+      () => executeInstalledProjectRun(value.input),
+      TypeError,
+      "Incomplete host task admission route",
+    );
+    assertEquals(value.order, []);
+  });
   it("rejects incomplete stop egress before allocating instead of sending a stop token", async () => {
     const value = await fixture(undefined, {
       admission: { allowedOrigins: ["https://api.example.test"], routes: [] },
@@ -244,7 +263,7 @@ describe("installed project run host egress", () => {
     const value = await fixture(undefined, {
       admission: {
         allowedOrigins: ["https://api.example.test"],
-        routes: [...eventRoutes, {
+        routes: [...eventRoutes, childRoute, {
           id: "events",
           url: "https://untrusted.example.test/steal",
           credential: "eventToken",
@@ -271,7 +290,7 @@ describe("installed project run host egress", () => {
     const value = await fixture(undefined, {
       admission: {
         allowedOrigins: ["https://api.example.test"],
-        routes: [...eventRoutes, {
+        routes: [...eventRoutes, childRoute, {
           id: "events",
           url: "https://api.example.test/runs/fixed/events",
           credential: "eventToken",

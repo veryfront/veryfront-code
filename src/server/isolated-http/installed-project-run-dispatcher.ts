@@ -147,6 +147,13 @@ export function createInstalledProjectRunDispatcher(options: {
             ? {
               allowedOrigins: [api.origin],
               routes: [
+                ...(selection.kind === "task"
+                  ? [{
+                    id: "run.task-child",
+                    url: `${apiUrl}/runs`,
+                    credential: "invocationToken" as const,
+                  }]
+                  : []),
                 {
                   id: "run.events",
                   url: `${apiUrl}/runs/${encodeURIComponent(selection.canonicalRunId)}/events`,
