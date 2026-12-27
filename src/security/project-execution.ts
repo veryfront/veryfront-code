@@ -30,12 +30,19 @@ import {
 export type ProjectExecution = "host" | "runner" | "refuse";
 
 /** A kind of project code that a runner process can serve. */
-export type RunnerSurface = "api-route" | "middleware" | "project-run" | "workflow-run";
+export type RunnerSurface =
+  | "agent"
+  | "api-route"
+  | "middleware"
+  | "project-run"
+  | "workflow-run";
 
 /** Whether the isolation settings and this build send a surface to a worker. */
 const SURFACE_ISOLATED: Readonly<Record<RunnerSurface, () => boolean>> = {
   "api-route": () => isWorkerIsolationEnabled() && isIsolatedApiPreparationSupported(),
   "middleware": () => isMiddlewareIsolationEnabled() && isIsolatedApiPreparationSupported(),
+  // Agents, tools and prompts: listing them and running them.
+  agent: () => isAgentIsolationEnabled() && isIsolatedApiPreparationSupported(),
   // Runs of the project's tasks and evals.
   "project-run": () => isAgentIsolationEnabled() && isIsolatedApiPreparationSupported(),
   "workflow-run": () => isWorkflowIsolationEnabled() && isIsolatedApiPreparationSupported(),

@@ -14,6 +14,7 @@ import {
   getErrorMessage,
   INVALID_ARGUMENT,
   isVeryfrontError,
+  ORCHESTRATION_ERROR,
   PROJECT_WORKER_RESTARTED,
 } from "#veryfront/errors";
 import { ProjectBuildLimitError } from "#veryfront/routing/api/module-loader/source-analysis-pool.ts";
@@ -246,25 +247,56 @@ async function withCallSlot<T>(
   }
 }
 
-function createSend(project: string, { run, exportName }: WorkerWorkflow): SendWorkflowCall {
-  return async (request, { signal, toolContext }) => {
-    // A caller without a signal has no deadline of its own, such as the check of an approval.
-    const timeoutMs = signal ? PROJECT_RUN_TIMEOUT_MS : PREPARATION_TIMEOUT_MS;
-    const stop = signal ?? AbortSignal.timeout(timeoutMs);
+const callsNeverStarted = new WeakSet<Error>();
+
+/** Whether a call failed because the server was busy, so none of its code ran. */
+export function wasCallNeverStarted(error: unknown): boolean {
+  return error instanceof Error && callsNeverStarted.has(error);
+}
+
+/** Sends the calls of one workflow to `run`, within the share of its project. */
+export function createWorkflowSend(
+  project: string,
+  { run, exportName }: Pick<WorkerWorkflow, "run" | "exportName">,
+): SendWorkflowCall {
+  return async (request, { call, signal, toolContext }) => {
+    // The end of a run has no time limit, as when the code runs in the server. Any other call
+    // without a signal is a check that someone waits for.
+    const isCheck = !signal && call !== "completion" && call !== "failure";
     const work: WorkerWorkflowWorkInput = { op: "call", exportName, request };
     const options: ProjectWorkOptions = {
-      signal: stop,
-      timeoutMs,
+      signal,
+      // This time starts once the call does. Waiting for its turn does not count.
+      timeoutMs: isCheck ? PREPARATION_TIMEOUT_MS : PROJECT_RUN_TIMEOUT_MS,
       // Only a tool has a credential, for the requests the server sends for it.
       hostServices: createProjectApiServices(toolContext),
       // A run counts as stopped once its code has ended.
       waitForStop: true,
     };
-    return await withCallSlot(
-      project,
-      stop,
-      () => untilAdmitted(() => run(work, options), stop),
-    );
+    const stopWaiting = signal ??
+      AbortSignal.timeout(isCheck ? MAX_ADMISSION_WAIT_MS : PROJECT_RUN_TIMEOUT_MS);
+    let mayHaveStarted = false;
+    try {
+      return await withCallSlot(project, stopWaiting, () =>
+        untilAdmitted(async () => {
+          mayHaveStarted = true;
+          try {
+            return await run(work, options);
+          } catch (error) {
+            if (wasNotAdmitted(error)) mayHaveStarted = false;
+            throw error;
+          }
+        }, stopWaiting));
+    } catch (cause) {
+      if (mayHaveStarted || signal?.aborted) throw cause;
+      const busy = ORCHESTRATION_ERROR.create({
+        detail: "The project is busy, so the call did not start",
+        status: 503,
+        cause,
+      });
+      callsNeverStarted.add(busy);
+      throw busy;
+    }
   };
 }
 
@@ -287,7 +319,7 @@ export async function findWorkerWorkflow(
     const work: WorkerWorkflowWorkInput = { op: "describe", exportName: listed.exportName };
     const definition = await createHostWorkflowDefinition(
       await listed.run(work, { signal, timeoutMs: PREPARATION_TIMEOUT_MS }),
-      createSend(projectId, listed),
+      createWorkflowSend(projectId, listed),
     );
     // The list was made without the environment, which must not change the id.
     if (definition.id !== workflowId) return null;

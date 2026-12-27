@@ -2208,6 +2208,12 @@ async function findRunWorkflow(
   });
 }
 
+async function wasInputCheckNeverStarted(error: unknown): Promise<boolean> {
+  if (!isInterruptedProjectCall(error)) return false;
+  const { wasCallNeverStarted } = await import("./project-run/worker-workflow-execution.ts");
+  return wasCallNeverStarted((error as Error).cause);
+}
+
 async function executeWorkflowRun(
   request: ProjectRunExecuteRequest,
   ctx: HandlerContext,
@@ -2290,6 +2296,8 @@ async function executeWorkflowRun(
     } catch (error) {
       // A failure after discovery still ran against the declared schemas; keep their identity.
       response = createExecutionFailure(error, Math.max(0, deps.now() - startedAt));
+      // The check of the input comes before the run is stored, so nothing of it has started.
+      if (!request.resume && await wasInputCheckNeverStarted(error)) response.retryable = true;
     }
     return {
       ...response,

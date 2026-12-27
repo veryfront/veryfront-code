@@ -395,6 +395,24 @@ describe("workflow runs in the project worker", () => {
     assertEquals(refusals < 0, true);
   });
 
+  it("lets a run start again when its input was never checked", async () => {
+    const now = performance.now.bind(performance);
+    onWork = (request) => {
+      if (!request.input.includes('"op":"call"')) return;
+      // The server stays busy for longer than a call waits.
+      performance.now = () => now() + 6 * 60_000;
+      throw new WorkerPoolLimitError("queue_timeout", "busy");
+    };
+    try {
+      const response = await execute("report", { input: { day: "monday" } });
+      assertEquals([response.success, response.retryable], [false, true]);
+      assertStringIncludes(String(response.error), "did not start");
+      assertEquals(await backend.getRun("run-report"), null);
+    } finally {
+      performance.now = now;
+    }
+  });
+
   it("refuses workflows without the setting", async () => {
     deleteEnv("WORKER_ISOLATION_WORKFLOWS");
     await __resetPoolForTests();

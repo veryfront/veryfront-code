@@ -84,7 +84,7 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
     answer: '"records":1,"passed":1',
     answerWithoutIsolation: REFUSED_DISCOVERY,
   },
-  prompt: { project: "app-router", runs: "not loaded" },
+  prompt: { project: "app-router", runs: "own process" },
   resource: { project: "app-router", runs: "not loaded" },
   schedule: { project: "app-router", runs: "not loaded" },
   webhook: { project: "app-router", runs: "not loaded" },
@@ -153,6 +153,14 @@ const PROJECT_CODE: Record<string, ProjectCodeCase> = {
 
 /** Files that only export data: evaluating the module is all there is to see. */
 const LOAD_ONLY = ["mdx-page", "prompt", "resource", "schedule", "webhook"];
+
+/** Requests that need a description of the project, and part of the answer to each. */
+const DESCRIPTION_ANSWERS = {
+  "agent-list": `"id":"marker"`,
+  "agent-metadata": `"id":"marker"`,
+  "control-plane-list": `"id":"marker"`,
+  "direct-tool": "tool output",
+};
 
 const HOST_EXECUTION = { VERYFRONT_HOST_ALLOW_PROJECT_EXECUTION: "1" };
 const NO_ISOLATION = {};
@@ -253,6 +261,14 @@ function assertRefuses(run: ServerRun, kind: string, text: string): void {
   assertStringIncludes(answered.body, text, `${kind}\n${run.log}`);
 }
 
+/** An empty list would look like a project without agents. */
+function assertDescriptionRefused(run: ServerRun): void {
+  for (const kind of Object.keys(DESCRIPTION_ANSWERS)) {
+    const status = run.answers.get(kind)?.status;
+    assert(status !== undefined && status >= 500, `${kind}: ${status}\n${run.log}`);
+  }
+}
+
 function assertRunsAsStated(run: ServerRun, kind: string): void {
   const { runs, answer, request = kind } = PROJECT_CODE[kind]!;
   const message = `${kind} should be: ${runs}\n${run.log}`;
@@ -304,6 +320,12 @@ describe("where project code runs", () => {
         assertNotEquals(mark.pid, run.serverPid, `${mark.kind} ran in the server\n${run.log}`);
       }
       for (const kind of kindsOf(project)) assertRunsAsStated(run, kind);
+      if (project !== "app-router") return;
+      for (const [kind, answer] of Object.entries(DESCRIPTION_ANSWERS)) {
+        const answered = run.answers.get(kind);
+        assertEquals(answered?.status, 200, `${kind}\n${run.log}`);
+        assertStringIncludes(answered!.body, answer, kind);
+      }
     });
 
     it(`runs no file of the ${project} project in a shared server without isolation`, {
@@ -315,6 +337,7 @@ describe("where project code runs", () => {
         const { answer, answerWithoutIsolation = answer } = PROJECT_CODE[kind]!;
         if (answerWithoutIsolation !== undefined) assertRefuses(run, kind, answerWithoutIsolation);
       }
+      if (project === "app-router") assertDescriptionRefused(run);
     });
 
     // Without this, a file that cannot report anything would look refused.
@@ -340,7 +363,7 @@ describe("where project code runs", () => {
     assertRefuses(run, "pages-api-route", REFUSED_ROUTE);
   });
 
-  it("refuses tasks, evals and workflows when no launcher starts the project process", {
+  it("refuses runs and agent lists when no launcher starts the project process", {
     ignore: !isDeno,
   }, async () => {
     const run = await runServer("app-router", {
@@ -351,6 +374,7 @@ describe("where project code runs", () => {
       assertEquals(phasesOf(run, kind), [], run.log);
       assertRefuses(run, kind, "WORKER_ISOLATION_PROCESS_LAUNCHER");
     }
+    assertDescriptionRefused(run);
   });
 
   // The kinds a shared server refuses can still report a process of their own.
