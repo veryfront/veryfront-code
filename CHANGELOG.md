@@ -153,9 +153,8 @@ If you use `veryfront/api/execution`, stop reading `type` and
 `getConversation` and `updateConversation`. Use `conversation.agent?.id` to
 identify the displayed agent.
 
-The `veryfront/agent` export `buildHostedChildConversationBody` is removed.
-Use `bootstrapHostedChildRun` with the parent run's admission capability.
-The run creates its own child conversation.
+The `veryfront/agent` export `buildHostedChildConversationBody` is removed. It
+served the Veryfront runtime and has no public replacement.
 
 Affected exports
 
