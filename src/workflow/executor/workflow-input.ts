@@ -4,23 +4,19 @@ import {
   toSchemaValidationErrors,
 } from "#veryfront/schemas/validation-errors.ts";
 import type { WorkflowDefinition } from "../types.ts";
-import {
-  mapProjectCall,
-  type PendingProjectCall,
-  type ProjectCallOptions,
-  startProjectCall,
-} from "./project-callback.ts";
+import { mapProjectCall, type ProjectCallOptions, startProjectCall } from "./project-callback.ts";
 
 /**
  * Parse submitted input against the declared inputSchema. Invalid input fails
  * before building or executing steps, with INPUT_VALIDATION_FAILED and the validation
- * errors in `context.errors`.
+ * errors in `context.errors`. Returns the parsed input, or a `PendingProjectCall` for it when
+ * the schema validates in another process.
  */
 export function parseWorkflowInput(
   workflow: WorkflowDefinition,
   input: unknown,
   options?: ProjectCallOptions,
-): unknown | PendingProjectCall<unknown> {
+): unknown {
   const { inputSchema } = workflow;
   if (!inputSchema) return input;
   const call = startProjectCall(inputSchema.safeParse, inputSchema, [input], options);
