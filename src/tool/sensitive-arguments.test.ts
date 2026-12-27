@@ -104,7 +104,7 @@ describe("sensitiveArguments", () => {
     }
   });
 
-  it("marks them for approvers in the input request", async () => {
+  it("sends deciders visibility only for sensitive arguments present in the call", async () => {
     const bodies: { tool_call?: unknown }[] = [];
     await pay().execute(ARGS, {
       toolCallId: "call-1",
@@ -126,7 +126,7 @@ describe("sensitiveArguments", () => {
     assertEquals(bodies[0]?.tool_call, {
       name: "pay",
       arguments: ARGS,
-      argument_visibility: { iban: "approvers" },
+      argument_visibility: { iban: "deciders" },
     });
   });
 
