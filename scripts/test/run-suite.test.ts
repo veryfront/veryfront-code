@@ -196,6 +196,7 @@ describe("suite planning parity", () => {
       ],
       "e2e:binary": [
         "tests/integration/compiled-binary-e2e.memory-recycle.test.ts",
+        "tests/integration/compiled-binary-e2e.module-load-guard.test.ts",
         "tests/integration/compiled-binary-e2e.shard-1.test.ts",
         "tests/integration/compiled-binary-e2e.shard-2.test.ts",
         "tests/integration/compiled-binary-e2e.shard-3.test.ts",

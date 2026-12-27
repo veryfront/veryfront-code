@@ -35,9 +35,8 @@ interface Rule {
 }
 
 /**
- * The directories veryfront-docs copies into its published `docs/code/` tree.
- * Its sync workflow copies exactly these four and nothing else, so a relative
- * link out of one of them resolves inside this repository but 404s on the
+ * The directories the public site publishes. It takes exactly these four and
+ * nothing else, so a relative link out of one of them resolves inside this repository but 404s on the
  * published site. `docs/architecture/` is private implementation notes, which
  * makes that particular leak a boundary violation as well as a broken link.
  */
@@ -51,7 +50,7 @@ const SYNCED_DOC_DIRS = [
 const PUBLIC_DOC_ROOTS = ["README.md", ...SYNCED_DOC_DIRS];
 
 /**
- * The sync deletes the `README.md` at the root of each synced directory, so
+ * The site leaves out the `README.md` at the root of each published directory, so
  * those files never reach the published site and may keep pointing readers of
  * this repository at private notes.
  */
@@ -438,7 +437,7 @@ export async function collectUnpublishedLinkIssues(
       path,
       line,
       message:
-        `Do not link published docs to ${target}. veryfront-docs publishes only ${
+        `Do not link published docs to ${target}. The public site publishes only ${
           SYNCED_DOC_DIRS.join(", ")
         }, and drops each section README, so this link 404s on the site.`,
       text: lines[line - 1]!.trim(),
@@ -583,14 +582,9 @@ const RULES: Rule[] = [
  * Rules that must survive prose wrapping, so they run against a line joined
  * with the one after it.
  *
- * The pattern below is deliberately byte-identical to the wrapped rule in
- * veryfront-docs' `scripts/check-code-docs-quality.mjs`. This validator exists
- * to predict that one, so narrowing the pattern here alone would let a page
- * pass in this repo and still fail the sync downstream, which is the exact
- * silent breakage this check was added to prevent. It is broad enough to reject
- * an accurate sentence about `--verbose` output; phrase such a sentence around
- * what the flag lists rather than what the server "prints", or change both
- * repositories in the same change.
+ * The pattern below is deliberately broad. It also rejects an accurate sentence
+ * about `--verbose` output; phrase such a sentence around what the flag lists
+ * rather than what the server "prints".
  */
 const WRAPPED_RULES: Rule[] = [
   {
@@ -617,10 +611,7 @@ interface CoveragePage {
  * the Veryfront sign-in page instead of the app. Every page that tells a reader
  * to deploy has to say so, or the reader ships a URL nobody else can open.
  *
- * These mirror the deploy-access coverage checks veryfront-docs runs against
- * the synced `docs/code/**` tree. Keeping them here as well means a PR that
- * drops the coverage fails in this repo, instead of silently breaking the docs
- * sync in a downstream repository nobody is watching.
+ * A PR that drops this coverage fails here, before the page is published.
  */
 const DEPLOY_ACCESS_COVERAGE: CoveragePage[] = [
   {
