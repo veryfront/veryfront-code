@@ -20,6 +20,20 @@ affected.
 that are not part of the compiled server. It is off by default and applies only
 to a server that does not run project code itself.
 
+### Breaking: Source schedule response fixtures require cron
+
+When constructing a typed `listSourceSchedules` response, set `cron` to the same
+expression as `schedule`. The optional `materialized_schedule_id` is the stored
+schedule ID or null if no schedule exists. Older responses can omit this field
+and `health.max_staleness_seconds`.
+
+`createSchedule` returns the schedule for both HTTP 200 (reused) and HTTP 201
+(created).
+
+Affected exports
+
+- `src/api/contract/api.generated#operations changed`
+
 ### Breaking: Worker claim and lease renewal timestamps
 
 The run returned by `claimAgentWorkerRun`, `claimExactAgentWorkerRun`,

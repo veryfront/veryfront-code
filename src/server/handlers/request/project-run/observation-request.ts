@@ -1,0 +1,157 @@
+/**
+ * Authority, transport and deadline of the requests that record a project run.
+ *
+ * @module server/handlers/request/project-run/observation-request
+ */
+
+import { cancelPrivateStream } from "#veryfront/security/private-stream.ts";
+import type {
+  RunEgressReply,
+  RunEventAppend,
+} from "#veryfront/agent/hosted/run-credential-egress-client.ts";
+import { startRequestTiming } from "#veryfront/platform/compat/http/request-timing.ts";
+import { getBaseLogger } from "#veryfront/utils";
+import { createVeryfrontApiOriginBoundOutboundFetch } from "#veryfront/security/http/outbound-fetch.ts";
+import { ORCHESTRATION_ERROR } from "#veryfront/errors";
+import {
+  requireHostPrivateApiHttps,
+  resolveHostOwnedSourceApiBaseUrl,
+} from "#veryfront/config/host-api-base.ts";
+import {
+  addAbortSignalListenerOnce,
+  getAbortSignalReason,
+  isAbortSignalAborted,
+  removeAbortSignalListener,
+} from "#veryfront/platform/compat/abort-signal.ts";
+import {
+  IntrinsicPromise,
+  primordialPromiseThen,
+} from "#veryfront/platform/compat/primordials/promise.ts";
+import { DurableRunEventPersistenceError } from "#veryfront/agent/hosted/durable-run-event-sink.ts";
+import { snapshotRunEgressReply } from "../project-run-cancellation-observer.ts";
+import { readProjectExecutionParent } from "../project-run-parent.ts";
+import type { ProjectRunExecuteRequest } from "./contract.ts";
+
+// Captured before project code runs, which shares these globals.
+const IntrinsicReflectApply = Reflect.apply;
+const TaskSetTimeout = globalThis.setTimeout;
+const TaskClearTimeout = globalThis.clearTimeout;
+const TaskAbortController = AbortController;
+const TaskAbortControllerSignalGetter = Object.getOwnPropertyDescriptor(
+  AbortController.prototype,
+  "signal",
+)!.get!;
+const TaskAbort = AbortController.prototype.abort;
+const StringToLowerCase = String.prototype.toLowerCase;
+
+const executeLogger = getBaseLogger("SERVER").component("project-run-execute");
+
+export const PROJECT_RUN_OBSERVATION_APPEND_TIMEOUT_MS = 30_000;
+
+export function getProjectRunObservationAbortReason(signal: AbortSignal): unknown {
+  return getAbortSignalReason(signal) ??
+    new DOMException("This operation was aborted", "AbortError");
+}
+
+export async function withProjectRunObservationDeadline<T>(input: {
+  abortSignal: AbortSignal;
+  timeoutMs: number;
+  operationName: "events" | "embedding-contexts" | "schema_snapshot";
+  operation: (signal: AbortSignal, timing: ReturnType<typeof startRequestTiming>) => Promise<T>;
+}): Promise<T> {
+  if (isAbortSignalAborted(input.abortSignal)) {
+    throw getProjectRunObservationAbortReason(input.abortSignal);
+  }
+  const controller = new TaskAbortController();
+  const signal = IntrinsicReflectApply(
+    TaskAbortControllerSignalGetter,
+    controller,
+    [],
+  ) as AbortSignal;
+  const timing = startRequestTiming(signal, input.timeoutMs);
+  const timeout = TaskSetTimeout(() => {
+    const snapshot = timing.snapshot();
+    IntrinsicReflectApply(TaskAbort, controller, [
+      new DurableRunEventPersistenceError("Project run observation append timed out"),
+    ]);
+    executeLogger.warn("Project run observation deadline reached", {
+      operation: input.operationName,
+      ...snapshot,
+    });
+  }, input.timeoutMs);
+  const forwardAbort = () =>
+    IntrinsicReflectApply(TaskAbort, controller, [
+      getProjectRunObservationAbortReason(input.abortSignal),
+    ]);
+  addAbortSignalListenerOnce(input.abortSignal, forwardAbort);
+  let rejectAbort: (reason: unknown) => void = () => {};
+  const onAbort = () => rejectAbort(getProjectRunObservationAbortReason(signal));
+  const aborted = new IntrinsicPromise<never>((_resolve, reject) => {
+    rejectAbort = reject;
+    addAbortSignalListenerOnce(signal, onAbort);
+  });
+  try {
+    return await new IntrinsicPromise<T>((resolve, reject) => {
+      // Observe cancellation before starting work; project code may replace Promise.race.
+      void primordialPromiseThen(aborted, resolve, reject);
+      void primordialPromiseThen(input.operation(signal, timing), resolve, reject);
+    });
+  } finally {
+    TaskClearTimeout(timeout);
+    removeAbortSignalListener(input.abortSignal, forwardAbort);
+    removeAbortSignalListener(signal, onAbort);
+  }
+}
+
+export function createDirectRunEventAppend(
+  canonicalRunId: string,
+  eventToken: string,
+): RunEventAppend {
+  const apiUrl = requireHostPrivateApiHttps(resolveHostOwnedSourceApiBaseUrl());
+  const transport = createVeryfrontApiOriginBoundOutboundFetch(apiUrl);
+  return async (endpoint, body, signal, digest) =>
+    snapshotRunEgressReply(
+      await transport(`${apiUrl}/runs/${canonicalRunId}/${endpoint}`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${eventToken}`,
+          "Content-Type": "application/json",
+          ...(digest === undefined
+            ? {}
+            : { "Idempotency-Key": `project-runtime-observation:${digest}` }),
+        },
+        body,
+        signal,
+      }),
+    );
+}
+
+export function requireProjectRunObservationParent(
+  request: ProjectRunExecuteRequest,
+  eventToken: string | undefined,
+) {
+  if (!eventToken) {
+    throw ORCHESTRATION_ERROR.create({
+      detail: "Project run observation requires run event authority",
+    });
+  }
+  const parent = readProjectExecutionParent(
+    eventToken,
+    request.runId,
+    request.projectId,
+  );
+  if (
+    request.canonicalRunId !== undefined &&
+    (IntrinsicReflectApply(StringToLowerCase, request.canonicalRunId, []) as string) !==
+      (IntrinsicReflectApply(StringToLowerCase, parent.canonicalRunId, []) as string)
+  ) {
+    throw ORCHESTRATION_ERROR.create({ detail: "Project run observation authority mismatch" });
+  }
+
+  return { ...parent, eventToken };
+}
+
+/** Release acknowledgement bodies through operations captured before project code runs. */
+export async function cancelAcknowledgementBody({ body }: RunEgressReply): Promise<void> {
+  if (body) await cancelPrivateStream(body);
+}
