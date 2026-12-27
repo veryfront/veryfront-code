@@ -9,6 +9,7 @@ import {
   createIntegrationClient,
   createIntegrationErrorContext,
   IntegrationApiError,
+  type IntegrationClientConnection,
   MAX_REMOTE_INTEGRATION_TOOL_NAME_LENGTH,
   parseIntegrationToolIdentity,
 } from "veryfront/integrations";
@@ -46,6 +47,16 @@ export interface IntegrationCommandDependencies extends IntegrationConnectDepend
   registerSignals?: typeof registerTerminationSignals;
   exit?: (code: number) => void;
 }
+function outputConnections(connections: IntegrationClientConnection[], target: string): void {
+  if (connections.length === 0) {
+    console.log(`No connections found. Run veryfront integration connect ${target} to connect.`);
+    return;
+  }
+  for (const connection of connections) {
+    console.log(`${connection.id}  ${connection.scope}  ${connection.status}`);
+  }
+}
+
 export async function handleIntegrationCommand(
   args: ParsedArgs,
   dependencies: IntegrationCommandDependencies = {},
@@ -172,7 +183,12 @@ export async function handleIntegrationCommand(
       return;
     }
     if (isJsonMode()) await outputJson(createSuccessEnvelope("integration", result));
-    else console.log(JSON.stringify(result, null, 2));
+    else if (options.subcommand === "connections") {
+      outputConnections(
+        (result as { connections: IntegrationClientConnection[] }).connections,
+        requireIntegrationTarget(options),
+      );
+    } else console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     if (!userInterrupted) throw error;
     // Keep only validated outcome facts. Native Problem/consent data and causes

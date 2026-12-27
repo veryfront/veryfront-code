@@ -61,6 +61,7 @@ export const integrationHelp: CommandHelp = {
   notes: [
     "Requires an existing platform login or trusted API credential; this command does not launch a second platform login.",
     "Calls run once. No automatic tool replay or execution after connect.",
+    "Connections print one line per ID, scope and status. Use --json for the complete connection rows.",
     "Status and connection inventory describe observed connectivity, not provider permissions or executable readiness.",
     "Non-OAuth integrations return catalog setup requirements for the existing project environment workflow.",
     "expires_at is the one-time browser handoff deadline, not the duration of provider consent. Headless URLs are sensitive and cannot use --output.",
